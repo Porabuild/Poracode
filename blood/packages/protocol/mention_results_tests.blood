@@ -131,3 +131,11 @@ test "a plugin's core skill is declared, named like it, or its only one" {
     let refused: Option<Vec<MentionPlugin>> = try mention_plugins("{\"plugins\":{}}")
     assert refused.is_none()
 }
+
+test "terminal plugin mention exposes its core skill and app-controls MCP server" {
+    let data = "{\"plugins\":[${plugin_wire("terminal", "{\"title\":\"Terminal\",\"coreSkill\":\"terminal-inspection\",\"builtInMcpServerIds\":[\"app-controls\"]}", "terminal-inspection")}]}"
+    let rows = mention_plugins(data)?
+    assert rows.len() == 1
+    assert rows[0].id == "terminal" && rows[0].title == "Terminal"
+    assert rows[0].core == "terminal-inspection" && rows[0].tools == ["app-controls"]
+}

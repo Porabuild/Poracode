@@ -1,0 +1,239 @@
+/// Exact 1:1 behavioral tests for `runtimeEventSlice.helpers.test.ts` (3 cases),
+/// `runtimeEventSlice.history.test.ts` (2 cases), and
+/// `threadSessionConfigOptions.test.ts` (10 cases).
+namespace state
+
+priv fn res_row(id: str, instance_id: u64) -> RuntimeSliceItem {
+    RuntimeSliceItem { id: id.clone(), kind: "assistant_message", item_state: "completed", instance_id }
+}
+
+priv fn res_seed_thread(mut inv: SessionControlInventoryState, id: str, status_source: str) {
+    inv.upsert_thread(ThreadControlEntry {
+        id: id.clone(),
+        agent_kind: "example",
+        status: "idle",
+        status_source: status_source.clone(),
+        config_model: "model-a",
+        config_effort: "high",
+    })
+}
+
+priv const RES_INVENTORY: str = r#"[{"id":"reasoning","role":"effort","currentValue":"high"}]"#
+
+// ---- runtimeEventSlice.helpers.test.ts (3/3) ----
+
+test "returns the payload when the canonical type matches" {
+    let item = RuntimeSliceItem {
+        id: "i1", kind: "command_execution", item_state: "started",
+        payload: .Some(r#"{"command":"ls","status":"running"}"#),
+    }
+    assert runtime_item_payload(item, "command_execution") == .Some(r#"{"command":"ls","status":"running"}"#)
+}
+
+test "returns undefined when the type does not match" {
+    let item = RuntimeSliceItem {
+        id: "i1", kind: "command_execution", item_state: "started",
+        payload: .Some(r#"{"command":"ls"}"#),
+    }
+    assert runtime_item_payload(item, "assistant_message").is_none()
+}
+
+test "preserves `undefined` payloads unchanged" {
+    let item = RuntimeSliceItem { id: "i1", kind: "user_message", item_state: "started", payload: .None }
+    assert runtime_item_payload(item, "user_message").is_none()
+}
+
+// ---- runtimeEventSlice.history.test.ts (2/2) ----
+
+test "trims an ordinary range while preserving named controls, identity and request state" {
+    let w = runtime_history_window_new()
+    w.hydrate([res_row("old", 1), res_row("control", 2), res_row("middle", 3), res_row("tail", 4)])
+    w.request_ids = ["request"]
+    let ver = w.structural_version
+    w.record_hint(ver, ["tail"])
+
+    assert w.trim(0, 3, ["control"])
+    assert w.item_ids == ["control", "tail"]
+    assert w.items_by_id.get("control")?.instance_id == 2
+    assert w.items_by_id.get("tail")?.instance_id == 4
+    let gone: Option<RuntimeSliceItem> = try w.items_by_id.get("old")
+    assert gone.is_none()
+    assert w.request_ids == ["request"]
+    assert w.structural_version == ver + 1
+    assert w.read_hint(ver).is_none()
+}
+
+test "keeps unmatched controls before pages, relocating canonical overlaps once without replacing live objects" {
+    let w = runtime_history_window_new()
+    w.hydrate([res_row("control", 99), res_row("tail", 100)])
+
+    assert w.prepend([res_row("middle", 10)], ["control"])
+    assert w.item_ids == ["control", "middle", "tail"]
+
+    assert w.prepend([res_row("before", 11), res_row("control", 12), res_row("after", 13), res_row("after", 14)], ["control"])
+    assert w.item_ids == ["before", "control", "after", "middle", "tail"]
+    assert w.items_by_id.get("control")?.instance_id == 99
+
+    let before_ver = w.structural_version
+    assert !w.prepend([res_row("before", 21), res_row("control", 22), res_row("after", 23)], [])
+    assert w.structural_version == before_ver
+}
+
+// ---- threadSessionConfigOptions.test.ts (10/10) ----
+
+test "tracks foreign-read eligibility separately and retires it with the session" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "")
+    assert inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", agent_kind: "example", status: "idle",
+        mention_tools_available: .Some(true), cross_host_reads_available: .Some(false),
+    })
+    assert inv.threads.get("t-1")?.mention_tools_available == .Some(true)
+    assert inv.threads.get("t-1")?.cross_host_reads_available == .Some(false)
+
+    inv.reconcile_snapshots([ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", agent_kind: "example", status: "idle",
+        mention_tools_available: .Some(true), cross_host_reads_available: .Some(true),
+    }], .None)
+    assert inv.threads.get("t-1")?.cross_host_reads_available == .Some(true)
+
+    inv.mark_exited("t-1")
+    assert inv.threads.get("t-1")?.cross_host_reads_available.is_none()
+}
+
+test "preserves eligibility outside a partial runtime reconciliation" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "")
+    res_seed_thread(mut inv, "t-2", "")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", mention_tools_available: .Some(true), cross_host_reads_available: .Some(true),
+    })
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-2", mention_tools_available: .Some(true), cross_host_reads_available: .Some(true),
+    })
+
+    inv.reconcile_snapshots([ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", mention_tools_available: .Some(false), cross_host_reads_available: .Some(false),
+    }], .Some(["t-1"]))
+    assert inv.threads.get("t-1")?.mention_tools_available == .Some(false)
+    assert inv.threads.get("t-2")?.mention_tools_available == .Some(true)
+    assert inv.threads.get("t-1")?.cross_host_reads_available == .Some(false)
+    assert inv.threads.get("t-2")?.cross_host_reads_available == .Some(true)
+
+    inv.reconcile_snapshots([], .Some(["t-1"]))
+    assert inv.threads.get("t-1")?.mention_tools_available.is_none()
+    assert inv.threads.get("t-2")?.mention_tools_available == .Some(true)
+    assert inv.threads.get("t-1")?.cross_host_reads_available.is_none()
+    assert inv.threads.get("t-2")?.cross_host_reads_available == .Some(true)
+}
+
+test "preserves host-owned eligibility during a local full pull" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "server")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", mention_tools_available: .Some(true), cross_host_reads_available: .Some(true),
+    })
+    inv.reconcile_snapshots([], .None)
+    assert inv.threads.get("t-1")?.mention_tools_available == .Some(true)
+    assert inv.threads.get("t-1")?.cross_host_reads_available == .Some(true)
+}
+
+test "adopts ladder-only changes while preserving a pending effort edit" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput { thread_id: "t-1", config_model: "model-a", config_effort: "high" })
+    inv.update_effort_edit("t-1", "low")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", config_model: "model-a", config_effort: "high",
+        session_options: .Set(RES_INVENTORY),
+    })
+    let row = inv.threads.get("t-1")?
+    assert row.config_effort == "low"
+    assert row.session_options == .Present(RES_INVENTORY)
+}
+
+test "preserves old-host absence and explicitly retires on null" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput { thread_id: "t-1", session_options: .Set(RES_INVENTORY) })
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput { thread_id: "t-1", session_options: .Omit })
+    assert inv.threads.get("t-1")?.session_options == .Present(RES_INVENTORY)
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput { thread_id: "t-1", session_options: .Clear })
+    assert inv.threads.get("t-1")?.session_options == .Cleared
+}
+
+test "accepts snapshot inventories even when scalar state is unchanged" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput { thread_id: "t-1", status: "idle" })
+    inv.reconcile_snapshots([ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", status: "idle", session_options: .Set(RES_INVENTORY),
+    }], .None)
+    assert inv.threads.get("t-1")?.session_options == .Present(RES_INVENTORY)
+}
+
+test "clears provider-switched metadata and rejects retired events and snapshots" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput { thread_id: "t-1", session_options: .Set(RES_INVENTORY) })
+    inv.apply_provider_switch("t-1", "replacement", "model-b")
+    assert inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", agent_kind: "replacement", status: "launching",
+        launch_config_model: "model-b", launch_config_effort: "low",
+        mention_tools_available: .Some(true),
+    })
+    assert !inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", agent_kind: "example", session_options: .Set(RES_INVENTORY),
+    })
+    inv.reconcile_snapshots([ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", agent_kind: "example", launch_config_model: "model-a",
+        mention_tools_available: .Some(false), session_options: .Set(RES_INVENTORY),
+    }], .None)
+    let row = inv.threads.get("t-1")?
+    assert row.launch_config_model == "model-b" && row.launch_config_effort == "low"
+    assert row.mention_tools_available == .Some(true)
+    assert row.agent_kind == "replacement"
+    assert row.session_options == .Unset
+    assert row.status == "launching"
+}
+
+test "retires live controls on an authoritative exit from idle or inactive" {
+    for start_status in ["idle", "inactive"] {
+        let inv = session_control_inventory_new()
+        res_seed_thread(mut inv, "t-1", "")
+        let _ = inv.update_runtime(ThreadRuntimeSnapshotInput {
+            thread_id: "t-1", status: start_status.clone(), session_options: .Set(RES_INVENTORY),
+        })
+        inv.mark_exited("t-1")
+        let row = inv.threads.get("t-1")?
+        assert row.status == "inactive"
+        assert row.session_options == .Cleared
+        assert row.config_model == "model-a" && row.config_effort == "high"
+    }
+}
+
+test "retires controls when the owned runtime is absent from a full pull" {
+    for start_status in ["idle", "inactive", "error"] {
+        let inv = session_control_inventory_new()
+        res_seed_thread(mut inv, "t-1", "")
+        let _ = inv.update_runtime(ThreadRuntimeSnapshotInput {
+            thread_id: "t-1", status: start_status.clone(), session_options: .Set(RES_INVENTORY),
+        })
+        inv.reconcile_snapshots([], .None)
+        let row = inv.threads.get("t-1")?
+        let expected_status = if start_status == "error" { "error" } else { "inactive" }
+        assert row.status == expected_status
+        assert row.session_options == .Cleared
+        assert row.config_model == "model-a"
+    }
+}
+
+test "keeps server-owned metadata when a local runtime pull does not cover it" {
+    let inv = session_control_inventory_new()
+    res_seed_thread(mut inv, "t-1", "server")
+    let _ = inv.update_runtime(ThreadRuntimeSnapshotInput {
+        thread_id: "t-1", status_source: "server", session_options: .Set(RES_INVENTORY),
+    })
+    inv.reconcile_snapshots([], .None)
+    assert inv.threads.get("t-1")?.session_options == .Present(RES_INVENTORY)
+}

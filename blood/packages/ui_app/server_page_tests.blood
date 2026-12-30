@@ -384,3 +384,85 @@ test "MCP settings real navigation starts reads and releases state when leaving 
     let .Some(fresh)=m.model.connection.take() else {assert false;return}
     assert fresh.operation=="mcp-settings-read"
 }
+
+test "MCP editor, plugin-managed built-ins and unavailable probe status behave accurately in desktop UI" {
+    let existing = "{\"servers\":[${server_page_test_http("http-id", "remote")}]}"
+    let model = provide { std.sys.Host } { server_page_test_loaded(.Desktop, existing)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    // Reply to the automatic probe with a timeout unavailable result (no fake zero tool count) and settle oauth-status.
+    let answered_probe = false
+    while h.model.connection.take() is .Some(req) {
+        if req.operation == "mcp-settings-operation" && req.body.contains("\"probe\"") {
+            assert h.model.connection.accept(req, 200,
+                "{\"kind\":\"probe\",\"result\":{\"status\":\"unavailable\",\"toolCount\":0,\"tools\":[],\"errorCode\":\"timeout\",\"latencyMs\":1000,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false}}}", "")
+            answered_probe = true
+        } else if req.operation == "mcp-settings-operation" && req.body.contains("\"oauth-status\"") {
+            assert h.model.connection.accept(req, 200, "{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[]}", "")
+        } else {
+            assert h.model.connection.accept(req, 200, "{}", "")
+        }
+    }
+    assert answered_probe
+    // Mark the first built-in as plugin-managed and reconcile UI state.
+    let first_builtin_id = h.model.server_page.builtins[0].id.clone()
+    h.model.server_page.owners = [protocol.McpPair { key: first_builtin_id, value: "Browser Plugin" }]
+    h.model.reconcile()
+    while h.model.connection.take() is .Some(req) {
+        assert h.model.connection.accept(req, 200, "{\"result\":{\"plugins\":[]}}", "")
+    }
+    h.redraw()
+    let prefix = "surface/settings/detail/page/mcp-servers"
+    // Plugin-managed built-in renders "Managed by ..." without toggle, edit, or delete controls.
+    let builtin = "$prefix/sections/manager/builtins/list/builtin-row/#0"
+    assert h.find(builtin).is_some()
+    assert h.find("$builtin/toggle").is_none()
+    assert h.find("$builtin/edit/action").is_none() && h.find("$builtin/delete/action").is_none()
+    assert h.find("$builtin/controls/edit/action").is_none() && h.find("$builtin/controls/delete/action").is_none()
+    assert h.find("$builtin/body/identity/built-in").is_some()
+
+    // Unavailable probe renders localized detail without a fake "0 tools" count node.
+    let row = "$prefix/sections/manager/configured/list/configured-row/#0"
+    assert h.find("$row/body/probe/text").is_some()
+    assert h.find("$row/body/probe/detail").is_some()
+    assert h.find("$row/body/probe/count").is_none() && h.find("$row/body/probe/tools").is_none()
+
+    // Clicking edit opens the existing server pre-filled; Escape dismisses the modal.
+    assert h.click("$row/controls/edit/action")
+    h.redraw()
+    let _ = h.settle(90)
+    let modal = "surface/server-page-editor/place/panel"
+    assert h.find(modal).is_some() && h.model.server_page.editor.form.name == "remote"
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find(modal).is_none() && !h.model.server_page.editor.open
+
+    // Adding a new server lists projects after Global and saves only to the chosen project.
+    assert h.click("$prefix/sections/manager/toolbar/add/action")
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find(modal).is_some()
+    h.input(.Focus(hero.scene.id("$modal/name-field/name/edit")))
+    h.input(.Commit { text: "proj-tool" })
+    h.redraw()
+    h.input(.Focus(hero.scene.id("$modal/command-field/command/edit")))
+    h.input(.Commit { text: "npx" })
+    h.redraw()
+    assert h.click("$modal/mode-row/scope-trigger/action")
+    h.redraw()
+    assert h.find("$modal/scope-menu/scope-global/action").is_some()
+    assert h.click("$modal/scope-menu/#0/scope-option/action")
+    h.redraw()
+    assert h.model.server_page.editor.form.name == "proj-tool"
+    assert h.model.server_page.editor.form.command == "npx"
+    assert h.model.server_page.editor.target_scope == h.model.connection.workspace.projects[0].id
+    assert h.click("$modal/actions/save/action")
+    h.redraw()
+    assert h.model.server_page.editor.error == "" && h.model.server_page.write_error == ""
+    let .Some(save) = h.model.connection.take() else { assert false; return }
+    assert save.operation == "mcp-settings-command"
+    let body = std.json.Cursor.new(save.body)
+    assert body.field("kind")?.as_str()? == "upsert"
+    assert body.field("scope")?.field("kind")?.as_str()? == "project"
+    assert body.field("scope")?.field("projectId")?.as_str()? == h.model.connection.workspace.projects[0].id
+}

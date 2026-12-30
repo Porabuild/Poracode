@@ -25,6 +25,7 @@ pub struct SpeechSetupUi {
     pub picker_model: str = ""
     pub opened_from_mic: bool = false
     pub external_url: str = ""
+    pub prepare_job: state.SpeechSetupPrepareJob = state.SpeechSetupPrepareJob.new()
     priv job_seq: u64 = 0
     priv next_job_id: str = ""
 }
@@ -46,7 +47,12 @@ pub fn Model.speech_setup_overlay_open(s: Model) -> bool {
 }
 
 pub fn Model.speech_setup_deadline(s: Model) -> u64 {
-    state.speech_setup_next_poll_ms(s.speech_setup)
+    let base = state.speech_setup_next_poll_ms(s.speech_setup)
+    if s.speech_setup_ui.prepare_job.running() && s.speech_setup_ui.prepare_job.deadline_ms > 0 {
+        let prep = s.speech_setup_ui.prepare_job.deadline_ms
+        if base == 0 || prep < base { return prep }
+    }
+    base
 }
 
 pub fn Model.speech_setup_needs_job_id(s: Model) -> bool {
@@ -132,6 +138,9 @@ pub fn Model.speech_setup_open_from_mic(mut s: Model) {
 }
 
 pub fn Model.speech_setup_reconcile(mut s: Model) {
+    if s.speech_setup_ui.prepare_job.running() {
+        let _ = s.speech_setup_ui.prepare_job.update(mut s.connection)
+    }
     if !s.speech_setup.booted { return }
     if s.speech_setup.language != s.audio.transcriptionLanguage {
         let _ = state.speech_setup_set_language(mut s.speech_setup, mut s.connection, s.audio.transcriptionLanguage)
@@ -191,6 +200,9 @@ pub fn Model.speech_setup_action(mut s: Model, action: SpeechSetupAction, mut cm
             s.speech_setup_sync_picker()
         }
         .CancelPreparation => {
+            if s.speech_setup_ui.prepare_job.running() {
+                s.speech_setup_ui.prepare_job.cancel(mut s.connection)
+            }
             let _ = state.speech_setup_cancel_preparation(mut s.speech_setup, mut s.connection)
             s.speech_setup_sync_picker()
         }

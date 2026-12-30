@@ -1,0 +1,89 @@
+/// Process-wide overlay Escape stack and header window-drag policy
+/// (`src/renderer/components/layout/overlayEscapeStack.ts`, `headerWindowDrag.ts`).
+namespace state
+
+pub const WINDOW_DRAG_THRESHOLD_PX: f32 = 5.0
+
+@derive(Copy, Eq)
+pub struct EscapeKeyInput {
+    pub is_escape: bool = true
+    pub is_composing: bool = false
+    pub key_code: u32 = 27
+    pub popup_only: bool = false
+    pub focus_retains_escape: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct OverlayEscapeEntry {
+    pub id: u64 = 0
+    pub consumes: bool = true
+}
+
+pub struct OverlayEscapeStack {
+    pub entries: Vec<OverlayEscapeEntry> = []
+}
+
+pub fn overlay_escape_push(mut stack: OverlayEscapeStack, id: u64, consumes: bool) {
+    stack.entries.push(OverlayEscapeEntry { id, consumes })
+}
+
+pub fn overlay_escape_pop(mut stack: OverlayEscapeStack, id: u64) {
+    let i = stack.entries.len()
+    while i > 0 {
+        i -= 1
+        if stack.entries[i].id == id {
+            let _ = stack.entries.try_remove(i)
+            return
+        }
+    }
+}
+
+/// Returns the handler ID that consumed Escape, or `.None` when ignored or
+/// declined (falling through to lower handlers when the top returns `false`).
+pub fn overlay_escape_dispatch(stack: OverlayEscapeStack, input: EscapeKeyInput) -> Option<u64> {
+    if !input.is_escape || input.is_composing || input.key_code == 229u32 ||
+        input.popup_only || input.focus_retains_escape {
+        return .None
+    }
+    let i = stack.entries.len()
+    while i > 0 {
+        i -= 1
+        if stack.entries[i].consumes { return .Some(stack.entries[i].id) }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub struct HeaderDragTarget {
+    pub button: u8 = 0
+    pub compact_layout: bool = false
+    pub in_header: bool = true
+    pub own_drag_or_editable: bool = false
+    pub in_popup_or_bottom_dock: bool = false
+    pub has_open_popup: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct HeaderDragOutcome {
+    pub started_drag: bool = false
+    pub suppressed_trailing_click: bool = false
+    pub dismissed_popups_only: bool = false
+    pub dismissed_overlay_shell: bool = false
+}
+
+pub fn header_window_drag_evaluate(target: HeaderDragTarget, dx: f32, dy: f32) -> HeaderDragOutcome {
+    if target.button != 0u8 || target.compact_layout || !target.in_header ||
+        target.own_drag_or_editable || target.in_popup_or_bottom_dock {
+        return HeaderDragOutcome {}
+    }
+    let dist = std.f32.sqrt(dx * dx + dy * dy)
+    if dist < WINDOW_DRAG_THRESHOLD_PX {
+        return HeaderDragOutcome {}
+    }
+    HeaderDragOutcome {
+        started_drag: true
+        suppressed_trailing_click: true
+        dismissed_popups_only: target.has_open_popup
+        dismissed_overlay_shell: false
+    }
+}

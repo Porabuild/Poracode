@@ -8,7 +8,7 @@ namespace state
 /// scan-wide form; malformed invocation forms fail closed and are omitted.
 /// Matches the reference builder, including omitting `pluginName` because that
 /// marks a whole-plugin mention rather than a slash-picked skill.
-pub fn command_palette_skill_commands(scan: Option<protocol.SkillScan>)
+pub fn command_palette_skill_commands(scan: Option<protocol.SkillScan>, catalog: Option<Catalog> = .None)
     -> Vec<protocol.SlashCommand> {
     let out: Vec<protocol.SlashCommand> = []
     let .Some(value) = scan else { return move out }
@@ -24,11 +24,21 @@ pub fn command_palette_skill_commands(scan: Option<protocol.SkillScan>)
         let form = if !skill.invocation.is_empty() { skill.invocation.clone() } else { scan_invocation }
         let invocation = protocol.command_palette_format_skill_invocation(form, skill.name)
         if invocation.is_empty() { continue }
+        let title = skill.name.clone()
         let description = skill.description.clone()
+        let provider = skill.provider_label.clone()
+        if catalog is .Some(cat) && !skill.plugin_id.is_empty() {
+            let folder = if !skill.folder_name.is_empty() { skill.folder_name } else { skill.name }
+            let copy = skill_plugin_copy(skill.plugin_id, folder)
+            if !copy.name.is_empty() { title = cat.text(copy.name).to_owned() }
+            if !copy.description.is_empty() { description = cat.text(copy.description).to_owned() }
+            let pname = skill_plugin_name(skill.plugin_id)
+            if !pname.is_empty() { provider = cat.text(pname).to_owned() }
+        }
         let label = if description.is_empty() {
-            skill.name.clone()
+            title.clone()
         } else {
-            "${skill.name} — $description"
+            "$title — $description"
         }
         let plugin_id: Option<str> = if skill.plugin_id.is_empty() { .None } else { .Some(skill.plugin_id.clone()) }
         out.push(protocol.SlashCommand {
@@ -40,7 +50,7 @@ pub fn command_palette_skill_commands(scan: Option<protocol.SkillScan>)
             skill_name: .Some(skill.name.clone()),
             skill_path: .Some(skill.skill_file_path.clone()),
             skill_invocation: .Some(invocation),
-            skill_provider: .Some(skill.provider_label.clone()),
+            skill_provider: .Some(provider),
             skill_scope: skill.scope.clone(),
             plugin_id: plugin_id,
             plugin_name: .None
@@ -99,11 +109,12 @@ pub fn command_palette_thread_skill_catalog_authoritative(agent: Agent,
 pub fn command_palette_thread_available_commands(agent: Agent,
     thread_commands: Option<Vec<protocol.SlashCommand>>, presentation: str,
     supports_side_chat: bool, skill_scan: Option<protocol.SkillScan>,
-    local_registration: Option<protocol.CommandPaletteRegistration>)
+    local_registration: Option<protocol.CommandPaletteRegistration>,
+    catalog: Option<Catalog> = .None)
     -> Vec<protocol.SlashCommand> {
     let has_thread_commands = thread_commands is .Some(_)
     let capability = agent_slash_commands(agent)
-    let skills = command_palette_skill_commands(skill_scan)
+    let skills = command_palette_skill_commands(skill_scan, catalog)
     let disabled = command_palette_disabled_skills(agent)
     let authoritative = command_palette_thread_skill_catalog_authoritative(agent,
         presentation, has_thread_commands)
@@ -122,10 +133,11 @@ pub fn command_palette_thread_available_commands(agent: Agent,
 /// list and never enable provider-authoritative skill suppression.
 pub fn command_palette_draft_available_commands(agent: Agent, presentation: str,
     supports_side_chat: bool, skill_scan: Option<protocol.SkillScan>,
-    local_registration: Option<protocol.CommandPaletteRegistration>)
+    local_registration: Option<protocol.CommandPaletteRegistration>,
+    catalog: Option<Catalog> = .None)
     -> Vec<protocol.SlashCommand> {
     let capability = agent_slash_commands(agent)
-    let skills = command_palette_skill_commands(skill_scan)
+    let skills = command_palette_skill_commands(skill_scan, catalog)
     let disabled = command_palette_disabled_skills(agent)
     let context = protocol.CommandPaletteContext {
         presentation: presentation.clone(),

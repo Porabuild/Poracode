@@ -1,0 +1,98 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/components/layout/PageLayout.test.tsx` (4/4)
+/// - `src/renderer/components/layout/sidebarChrome.test.tsx` (5/5)
+/// - `src/renderer/components/layout/MobilePageHeader.test.tsx` (2/2)
+/// - `src/renderer/components/layout/MobilePageHeaderActions.test.tsx` (1/1)
+/// - `src/renderer/components/layout/MobilePageBottomActions.test.tsx` (1/1)
+namespace state
+
+// PageLayout.test.tsx (1-4)
+test "preserves shell descendants when switching between home and a thread" {
+    let home = page_layout_plan(PageLayoutInput { host: WindowHostSpec { is_electron: true, is_mac: true } })
+    let thread = page_layout_plan(PageLayoutInput { host: WindowHostSpec { is_electron: true, is_mac: true } })
+    assert home.preserve_shell_descendants && thread.preserve_shell_descendants
+}
+
+test "does not reserve traffic-light space in the desktop web client" {
+    let plan = page_layout_plan(PageLayoutInput { host: WindowHostSpec { is_electron: false, is_mac: true } })
+    assert !plan.reserve_traffic_light_space
+}
+
+test "reserves traffic-light space in the Electron macOS window" {
+    let plan = page_layout_plan(PageLayoutInput { host: WindowHostSpec { is_electron: true, is_mac: true } })
+    assert plan.reserve_traffic_light_space
+}
+
+test "drops the empty contentHeader on non-macOS Electron only when reclaimContentHeader is enabled" {
+    let lin = WindowHostSpec { is_electron: true }
+    let mac = WindowHostSpec { is_electron: true, is_mac: true }
+    let reclaimed = page_layout_plan(PageLayoutInput { host: lin, content_header_empty: true, reclaim_content_header: true })
+    let kept = page_layout_plan(PageLayoutInput { host: lin, content_header_empty: true, reclaim_content_header: false })
+    let mac_plan = page_layout_plan(PageLayoutInput { host: mac, content_header_empty: true, reclaim_content_header: true })
+    assert reclaimed.drop_empty_content_header && !kept.drop_empty_content_header && !mac_plan.drop_empty_content_header
+}
+
+// sidebarChrome.test.tsx (1-5)
+test "computes scroll classes cleanly across Windows, non-Windows, overflowX, and panel/overlay modes" {
+    let win_ov = sidebar_chrome_spec(SidebarChromeInput {
+        host: WindowHostSpec { is_electron: true, is_windows: true }, surface: .Overlay, overflow_x: true
+    })
+    let mac_pan = sidebar_chrome_spec(SidebarChromeInput {
+        host: WindowHostSpec { is_electron: true, is_mac: true }, surface: .Panel, overflow_x: false
+    })
+    assert win_ov.windows_thin_scrollbar && win_ov.overlay_scroll_gutter_stable && !win_ov.overflow_x_hidden
+    assert !mac_pan.windows_thin_scrollbar && !mac_pan.overlay_scroll_gutter_stable && mac_pan.overflow_x_hidden
+}
+
+test "matches main collapsed icon rail top inset on macOS Electron vs web and Windows/Linux" {
+    let mac_e = sidebar_chrome_spec(SidebarChromeInput { host: WindowHostSpec { is_electron: true, is_mac: true } })
+    let mac_web = sidebar_chrome_spec(SidebarChromeInput { host: WindowHostSpec { is_electron: false, is_mac: true } })
+    let win_e = sidebar_chrome_spec(SidebarChromeInput { host: WindowHostSpec { is_electron: true, is_windows: true } })
+    assert mac_e.collapsed_rail_top_inset_px == 38.0
+    assert mac_web.collapsed_rail_top_inset_px == 8.0 && win_e.collapsed_rail_top_inset_px == 8.0
+}
+
+test "omits duplicate horizontal padding in PrListPanel when inSidebar and keeps px-2 when standalone" {
+    let in_sb = sidebar_chrome_spec(SidebarChromeInput { in_sidebar: true })
+    let standalone = sidebar_chrome_spec(SidebarChromeInput { in_sidebar: false })
+    assert in_sb.list_horizontal_padding_px == 0.0 && standalone.list_horizontal_padding_px == 8.0
+}
+
+test "pins the project picker above the scroll container and reveals workflow actions only on hover or keyboard focus-visible" {
+    let rest = sidebar_chrome_spec(SidebarChromeInput { hovered_or_focus_visible: false })
+    let active = sidebar_chrome_spec(SidebarChromeInput { hovered_or_focus_visible: true })
+    assert rest.project_picker_pinned_above_scroll && !rest.reveal_workflow_actions && active.reveal_workflow_actions
+}
+
+test "uses main-sidebar px-2 horizontal alignment and compact desktop row density in AutomationList and ResultsList" {
+    let spec = sidebar_chrome_spec(SidebarChromeInput {})
+    assert spec.compact_list_horizontal_padding_px == 8.0 && spec.compact_desktop_row_height_px == 32.0
+}
+
+// MobilePageHeader.test.tsx (1-2)
+test "uses the shared home geometry for the centered title and trailing actions" {
+    let spec = mobile_page_header_spec(MobilePageHeaderInput { variant: .Home })
+    assert spec.centered_home_title && spec.trailing_actions_slot && !spec.back_includes_title
+}
+
+test "includes a standard page title in the back button hit target" {
+    let std_page = mobile_page_header_spec(MobilePageHeaderInput { variant: .Page })
+    let custom_page = mobile_page_header_spec(MobilePageHeaderInput { variant: .Page, has_custom_children: true })
+    assert std_page.back_includes_title && !custom_page.back_includes_title
+}
+
+// MobilePageHeaderActions.test.tsx (1)
+test "keeps actions with their own page header" {
+    let page_a = MobilePageActionSlot { page_id: "settings" }
+    assert mobile_page_register_header_action(mut page_a, "settings", "save")
+    assert !mobile_page_register_header_action(mut page_a, "projects", "foreign")
+    assert page_a.header_actions == ["save"]
+}
+
+// MobilePageBottomActions.test.tsx (1)
+test "keeps actions with their own page's bottom bar" {
+    let page_a = MobilePageActionSlot { page_id: "settings" }
+    assert mobile_page_register_bottom_action(mut page_a, "settings", "reset")
+    assert !mobile_page_register_bottom_action(mut page_a, "projects", "foreign")
+    assert page_a.bottom_actions == ["reset"]
+}

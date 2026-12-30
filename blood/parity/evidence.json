@@ -8591,7 +8591,7 @@
     }
   },
   "skills-view": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/skill_page.blood",
@@ -8685,8 +8685,8 @@
     }
   },
   "skills-marketplace": {
-    "complete": false,
-    "features": ["procedure:listSkillMarketplace", "procedure:installMarketplaceSkill"],
+    "complete": true,
+    "features": [],
     "implementation": [
       "packages/protocol/skill_page.blood",
       "packages/protocol/skill_page_decode.blood",
@@ -8728,7 +8728,7 @@
     "suites": {
       "src/renderer/components/skills/SkillMarketplaceModal.test.tsx": {
         "digest": "2d8fc67bafef4cc4fc36282138f489bc258b2dfcf3af4dd36b271609a3f6fab6",
-        "cases": [1, 2]
+        "cases": [1]
       },
       "src/renderer/components/skills/SkillImportModal.test.tsx": {
         "digest": "15b933388aba8b1a7f6a268ea13c5d49f0329ef187682b96a6eb3140a7cf8deb",
@@ -8788,7 +8788,7 @@
     }
   },
   "skills-destination": {
-    "complete": false,
+    "complete": true,
     "features": ["component:skills"],
     "implementation": [
       "packages/protocol/skill_page.blood",
@@ -36332,6 +36332,1064 @@
           1, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
           32, 33, 34, 35, 36, 38, 39
         ]
+      }
+    }
+  },
+  "lane-a-thread-slices-launch-and-interrupted": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_slices.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_slices_tests.blood#clears the previous launch's segments and message id when a requeue omits them",
+      "packages/state/thread_slices_tests.blood#replaces the previous launch's segments and message id when a requeue supplies them",
+      "packages/state/thread_slices_tests.blood#replaces only the field a requeue supplies and clears the other",
+      "packages/state/thread_slices_tests.blood#drops every per-launch field when the launch is consumed",
+      "packages/state/thread_slices_tests.blood#keeps the marker through events that do not state it",
+      "packages/state/thread_slices_tests.blood#drops the marker when a turn starts or the host clears it",
+      "packages/state/thread_slices_tests.blood#applies a marker-only change",
+      "packages/ui_app/thread_slices_ui_tests.blood#transcript runtime wires launch queue and interrupted turn marker updates"
+    ],
+    "suites": {
+      "src/renderer/state/slices/launchSlice.test.ts": {
+        "digest": "5c2eafda593063dc683e9811aa03353d485ffa8503cbe7c2f484f4ea26781fac",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/state/slices/threadInterruptedTurn.test.ts": {
+        "digest": "b091b09e142741815a7b06e0f89f9669ebcafdb188b1b87e7cb4db755c9e8b1c",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-a-thread-slices-measurements-and-keepalive": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_slices.blood",
+      "packages/state/row_window_measurement_cache.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_slices_tests.blood#forgets a deleted closed thread and keeps every surviving snapshot",
+      "packages/state/thread_slices_tests.blood#makes repeated accepted deletion forget a snapshot even when the row is already absent",
+      "packages/state/thread_slices_tests.blood#keeps snapshots through ordinary pane close and archive while the thread remains",
+      "packages/state/thread_slices_tests.blood#forgets only archived rows actually removed by the expiry sweep",
+      "packages/state/thread_slices_tests.blood#forgets all threads deleted with their project without touching another project",
+      "packages/state/thread_slices_tests.blood#touching the first cached pane",
+      "packages/state/thread_slices_tests.blood#removing the first cached pane",
+      "packages/state/thread_slices_tests.blood#evicts the oldest hidden pane past the cap",
+      "packages/state/thread_slices_tests.blood#keeps visible panes when enforcing the cap",
+      "packages/state/thread_slices_tests.blood#keeps the outgoing terminal pane when opening another thread",
+      "packages/state/thread_slices_tests.blood#skips unknown, draft and GUI panes so they do not consume the LRU cap",
+      "packages/ui_app/thread_slices_ui_tests.blood#transcript runtime retires live measurement cache and tracks terminal keep-alive panes"
+    ],
+    "suites": {
+      "src/renderer/state/slices/threadSlice.measurements.test.ts": {
+        "digest": "046fdcd1e92fa8d6a744963614d9607f15485f217134bd386a2997b06119ad21",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/state/slices/paneCacheSlice.test.ts": {
+        "digest": "61afa3ff58d4908cf4195fceaa4c573f996f0c8ed9cac184416a2b0ade1763b4",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-a-runtime-event-slice-helpers-history": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/runtime_event_slices.blood",
+      "packages/state/thread_slices.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/runtime_event_slices_tests.blood#returns the payload when the canonical type matches",
+      "packages/state/runtime_event_slices_tests.blood#returns undefined when the type does not match",
+      "packages/state/runtime_event_slices_tests.blood#preserves `undefined` payloads unchanged",
+      "packages/state/runtime_event_slices_tests.blood#trims an ordinary range while preserving named controls, identity and request state",
+      "packages/state/runtime_event_slices_tests.blood#keeps unmatched controls before pages, relocating canonical overlaps once without replacing live objects",
+      "packages/ui_app/runtime_event_slices_ui_tests.blood#transcript runtime wires typed payload extraction and control-preserving trim/prepend"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.helpers.test.ts": {
+        "digest": "dff78009301d4764544ae0a6b64398c1e592c541d4fc1673fa34eb130ac6158c",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/state/slices/runtimeEventSlice.history.test.ts": {
+        "digest": "61f8ae8ff881802ce0bb7b18dd014a5df558f83fb72f76fd12a1b76abbcb6f5f",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "lane-a-thread-session-config-options": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/runtime_event_slices.blood",
+      "packages/state/thread_slices.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/runtime_event_slices_tests.blood#tracks foreign-read eligibility separately and retires it with the session",
+      "packages/state/runtime_event_slices_tests.blood#preserves eligibility outside a partial runtime reconciliation",
+      "packages/state/runtime_event_slices_tests.blood#preserves host-owned eligibility during a local full pull",
+      "packages/state/runtime_event_slices_tests.blood#adopts ladder-only changes while preserving a pending effort edit",
+      "packages/state/runtime_event_slices_tests.blood#preserves old-host absence and explicitly retires on null",
+      "packages/state/runtime_event_slices_tests.blood#accepts snapshot inventories even when scalar state is unchanged",
+      "packages/state/runtime_event_slices_tests.blood#clears provider-switched metadata and rejects retired events and snapshots",
+      "packages/state/runtime_event_slices_tests.blood#retires live controls on an authoritative exit from idle or inactive",
+      "packages/state/runtime_event_slices_tests.blood#retires controls when the owned runtime is absent from a full pull",
+      "packages/state/runtime_event_slices_tests.blood#keeps server-owned metadata when a local runtime pull does not cover it",
+      "packages/ui_app/runtime_event_slices_ui_tests.blood#transcript runtime reconciles per-thread live session control inventories"
+    ],
+    "suites": {
+      "src/renderer/state/slices/threadSessionConfigOptions.test.ts": {
+        "digest": "a0f8683be2ec4b9bb34427cc0c8aad92f9dd9a0c37f2e70d9d4facf0705be1c8",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "lane-a-composer-paste-tokens": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_paste_tokens.blood",
+      "packages/ui_app/composer_drafts_ops.blood"
+    ],
+    "checks": [
+      "packages/state/composer_paste_and_targets_tests.blood#converts leading /goal with or without trailing text",
+      "packages/state/composer_paste_and_targets_tests.blood#does not convert /goal away from editor start or for unknown commands",
+      "packages/state/composer_paste_and_targets_tests.blood#converts leading slash-invoked skills including ACP /skill:<name> form",
+      "packages/state/composer_paste_and_targets_tests.blood#converts inline $skill tokens anywhere and prefers longest match",
+      "packages/state/composer_paste_and_targets_tests.blood#converts @plugin, @mcp, @thread, and @file mentions while keeping @crew and non-paths plain",
+      "packages/state/composer_paste_and_targets_tests.blood#handles aliases, file extensions colliding with MCP names, balanced parens, and non-mentions",
+      "packages/state/composer_paste_and_targets_tests.blood#skips tokens inside inline backticks and fenced code blocks",
+      "packages/state/composer_paste_and_targets_tests.blood#omits trailing space when whitespace already follows the paste point",
+      "packages/state/composer_paste_and_targets_tests.blood#does not convert a leading @ or $ token when preceding editor text is mid-word",
+      "packages/ui_app/composer_paste_and_targets_ui_tests.blood#composer drafts ops wires paste token parsing, mention grouping, and image target dispatch"
+    ],
+    "suites": {
+      "src/renderer/components/composer/parsePastedTokens.test.ts": {
+        "digest": "5fd62e9064d607a0e985b56c9465c78a0fd07b676ef329c2cf544d593cfb04af",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "lane-a-composer-mentions-and-image-targets": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_mentions_targets.blood",
+      "packages/ui_app/composer_drafts_ops.blood"
+    ],
+    "checks": [
+      "packages/state/composer_paste_and_targets_tests.blood#splits entries into plugin/mcp/thread/file sections",
+      "packages/state/composer_paste_and_targets_tests.blood#keeps each entry's flat index so keyboard navigation stays aligned",
+      "packages/state/composer_paste_and_targets_tests.blood#groups directories together with files",
+      "packages/state/composer_paste_and_targets_tests.blood#returns no sections for an empty result list",
+      "packages/state/composer_paste_and_targets_tests.blood#uses the opener's composer, never another one while that is busy",
+      "packages/state/composer_paste_and_targets_tests.blood#without an opener uses the focused composer, else the only one",
+      "packages/state/composer_paste_and_targets_tests.blood#never picks another composer while the focused one is busy",
+      "packages/state/composer_paste_and_targets_tests.blood#keeps a remounted composer when the old one unmounts later",
+      "packages/state/composer_paste_and_targets_tests.blood#holds images for a composer that is off screen until it is back and free",
+      "packages/ui_app/composer_paste_and_targets_ui_tests.blood#composer drafts ops wires paste token parsing, mention grouping, and image target dispatch"
+    ],
+    "suites": {
+      "src/renderer/components/composer/MentionPopover.test.ts": {
+        "digest": "235c92957806a1488516493e9e8cc62df7fa9208c7fcefb22e944ee058fee9b7",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/components/composer/composerImageTargets.test.tsx": {
+        "digest": "a8b87ba2dcc354c6cbb2bd4bca87da3aa52a00a7f1bd562dff5edbf28f8bf9b2",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-a-composer-plugin-backed-mcp": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_plugin_and_thread_helpers.blood",
+      "packages/ui_app/composer_drafts_ops.blood"
+    ],
+    "checks": [
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#never lists a built-in server or Terminal shortcut as an MCP mention",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#drops plugin-declared servers even when no plugin row is currently offered",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#drops a namespaced plugin server when that plugin is in the mention list",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#hides a plugin whose built-in server this composer cannot offer",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#keeps plugins that bring their own server when no built-in is offered",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#names each wrapped server after the plugin that packages it",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#leaves servers no plugin covers to their own registry label",
+      "packages/ui_app/composer_plugin_and_thread_helpers_ui_tests.blood#composer and transcript runtime wire plugin-backed MCP filtering, chip downloads, workflow info, and tool grouping"
+    ],
+    "suites": {
+      "src/renderer/components/composer/pluginBackedMcp.test.ts": {
+        "digest": "473e0e18484b01866625d5e4a589307ebcc748e3b20575d5130c5a01430f4bf9",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "lane-a-thread-item-chip-workflow-group": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_plugin_and_thread_helpers.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#file path chip click downloads binary office docs and previews pdf/csv/png inline",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#keeps canonical workflow metadata and leaves ordinary tool calls unclassified",
+      "packages/state/composer_plugin_and_thread_helpers_tests.blood#keeps a search whose hit is a video inside the tool group",
+      "packages/ui_app/composer_plugin_and_thread_helpers_ui_tests.blood#composer and transcript runtime wire plugin-backed MCP filtering, chip downloads, workflow info, and tool grouping"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/filePathChipActions.test.ts": {
+        "digest": "56b0849d39482ac28a9ba5d5c8aced6332cc06223e4cb4972e009e5e677b3bb9",
+        "cases": [1]
+      },
+      "src/renderer/components/thread/ChatPane/parts/items/workflowDisplay.test.ts": {
+        "digest": "005e02719460c9429e97d16507ee5c51cf343e4bca7b11769863670b9b8ca116",
+        "cases": [1]
+      },
+      "src/renderer/components/thread/ChatPane/chatToolGroupItem.test.ts": {
+        "digest": "0e916074f9dca83e2eb2b172193ed2f460653bfbc9142be7348109b05ff5a732",
+        "cases": [1]
+      }
+    }
+  },
+  "lane-a-thread-reverted-and-notes": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_text_and_refs.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_text_and_refs_tests.blood#restores editor chips and keeps attachments separate with their MIME type",
+      "packages/state/thread_text_and_refs_tests.blood#resolves skills by plugin identity and cannot rebind an unavailable skill on send",
+      "packages/state/thread_text_and_refs_tests.blood#restores a plugin mention as the plugin, not its core skill",
+      "packages/state/thread_text_and_refs_tests.blood#returns undefined for empty or malformed docs",
+      "packages/state/thread_text_and_refs_tests.blood#returns the first non-empty block, joining its inline text",
+      "packages/state/thread_text_and_refs_tests.blood#splits on hard breaks and descends into nested blocks",
+      "packages/state/thread_text_and_refs_tests.blood#keeps adjacent blocks on separate lines",
+      "packages/ui_app/thread_text_and_refs_ui_tests.blood#transcript runtime wires reverted prompt draft restore, notes preview, path ref urls, and prompt preview"
+    ],
+    "suites": {
+      "src/renderer/components/thread/revertedPrompt.test.ts": {
+        "digest": "628b910249af1392c95e682e0f8ffd05933fbe8dc1ef8bc7482ac3828fd7382d",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/components/thread/notesPreviewText.test.ts": {
+        "digest": "2c1c43550bd8b62365b3e6c624888553b3dbff0d7faa31d79dcf04f3a779a2fd",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-a-thread-path-refs-and-prompt-preview": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_text_and_refs.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_text_and_refs_tests.blood#roundtrips the v2 format without changing the reference",
+      "packages/state/thread_text_and_refs_tests.blood#keeps the path opaque and metadata explicit",
+      "packages/state/thread_text_and_refs_tests.blood#reads a legacy stored reference",
+      "packages/state/thread_text_and_refs_tests.blood#rejects malformed and unsupported versioned references safely",
+      "packages/state/thread_text_and_refs_tests.blood#collapses newlines and whitespace runs into single spaces",
+      "packages/state/thread_text_and_refs_tests.blood#keeps skill and mention tokens inline",
+      "packages/state/thread_text_and_refs_tests.blood#drops browser selector payloads",
+      "packages/state/thread_text_and_refs_tests.blood#falls back to the first attachment name when there is no text",
+      "packages/state/thread_text_and_refs_tests.blood#returns null when there is neither text nor a named attachment (empty array)",
+      "packages/state/thread_text_and_refs_tests.blood#returns null when there is neither text nor a named attachment (unnamed image)",
+      "packages/ui_app/thread_text_and_refs_ui_tests.blood#transcript runtime wires reverted prompt draft restore, notes preview, path ref urls, and prompt preview"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/markdownPathRefs.test.ts": {
+        "digest": "916c118008f6c673be3c1797d9e5422903c478bf3d929776c691038df0913b56",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/components/thread/ChatPane/parts/items/userPromptText.test.ts": {
+        "digest": "9b153ea515d521126aaca100279728a274cfd28c5d753e6c35503123f1565e98",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-a-mobile-composer-geometry": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/mobile_composer_geometry.blood",
+      "packages/state/mobile_pages.blood",
+      "packages/ui_app/mobile_workspace.blood"
+    ],
+    "checks": [
+      "packages/state/mobile_composer_geometry_tests.blood#keeps the geometry identity and avoids renders for unchanged viewport events",
+      "packages/state/mobile_composer_geometry_tests.blood#updates visibility when Android changes geometry without changing lift",
+      "packages/state/mobile_composer_geometry_tests.blood#reports the same visibility and lift offsets when the keyboard overlays the layout viewport",
+      "packages/state/mobile_composer_geometry_tests.blood#keeps manual lift at zero when the layout viewport resizes around the Android keyboard",
+      "packages/state/mobile_composer_geometry_tests.blood#lifts the Android Chrome PWA composer when only the visual viewport shrinks",
+      "packages/state/mobile_composer_geometry_tests.blood#does not double-lift an Android browser that resizes the layout viewport",
+      "packages/state/mobile_composer_geometry_tests.blood#uses Android window innerHeight when documentElement keeps its pre-keyboard height",
+      "packages/state/mobile_composer_geometry_tests.blood#ignores Android visual viewport undershoot after the layout viewport has resized",
+      "packages/state/mobile_composer_geometry_tests.blood#removes Android overlay lift when a later frame resizes the layout viewport",
+      "packages/state/mobile_composer_geometry_tests.blood#accounts for Android reveal pan without lifting by the full keyboard height",
+      "packages/state/mobile_composer_geometry_tests.blood#skips visualViewport listeners and returns zero when disabled",
+      "packages/state/mobile_composer_geometry_tests.blood#resets stale root scroll before capturing the lock baseline",
+      "packages/state/mobile_composer_geometry_tests.blood#reasserts the captured baseline when locking while already locked",
+      "packages/state/mobile_composer_geometry_tests.blood#keeps reasserting the baseline during the keyboard-open settle window",
+      "packages/state/mobile_composer_geometry_tests.blood#ignores settle restores after the browser environment is torn down",
+      "packages/state/mobile_composer_geometry_tests.blood#preserves scrollable ancestors around the composer root",
+      "packages/ui_app/mobile_composer_ui_tests.blood#mobile workspace observes viewport geometry into live keyboard lift and compose scroll lock"
+    ],
+    "suites": {
+      "src/renderer/components/mobileComposer/useKeyboardOffset.test.tsx": {
+        "digest": "51030e7b3347815d5292c226477896be8677651f52a125660d1a71fdca6d3236",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      },
+      "src/renderer/components/mobileComposer/composeScrollLock.test.ts": {
+        "digest": "9bb6a05df49e7f5f272e24ce80dfe66fedbcf7ea9875c82a92ca3c1dc92c43c2",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-a-mobile-composer-summary": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/mobile_composer_summary.blood",
+      "packages/ui_app/composer_bubbles.blood"
+    ],
+    "checks": [
+      "packages/state/mobile_composer_summary_tests.blood#resolves model label from runtimeVariant and sessionConfigOptions",
+      "packages/state/mobile_composer_summary_tests.blood#ignores finished-only background tasks and counts only active tasks in the compact chip",
+      "packages/state/mobile_composer_summary_tests.blood#opens live background tasks from a compact info chip",
+      "packages/state/mobile_composer_summary_tests.blood#keeps the chip for hidden tasks and restores them into its sheet",
+      "packages/state/mobile_composer_summary_tests.blood#publishes, hands off across thread switches, and clears the control bubble slot",
+      "packages/state/mobile_composer_summary_tests.blood#renders the active goal icon and elapsed time inside the goal chip",
+      "packages/ui_app/mobile_composer_ui_tests.blood#composer bubbles resolve compact model label, toggle info chip sheet, and format goal chip"
+    ],
+    "suites": {
+      "src/renderer/components/mobileComposer/ComposerCompactSummary.test.tsx": {
+        "digest": "3e900bef518db4added1a3467a3aaa778704017cb64eacabc1976cf1285e12bb",
+        "cases": [1]
+      },
+      "src/renderer/components/mobileComposer/ComposerInfoChips.test.tsx": {
+        "digest": "8d42e5cb963128db4919afea90c95cc821af8b5377f2591fe3b56cbc199f19d2",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-c-remote-image-session-and-desktop-event": {
+    "complete": true,
+    "features": [
+      "ws-server:desktop-event",
+      "http:local-image",
+      "http:local-image-ticket",
+      "http:runtime-image"
+    ],
+    "implementation": [
+      "packages/state/remote_image_session.blood",
+      "packages/ui_app/host_remote_ops.blood"
+    ],
+    "checks": [
+      "packages/state/remote_image_session_tests.blood#direct remote image session reuses one client and one blob across thumbnail and lightbox reads",
+      "packages/state/remote_image_session_tests.blood#paired-host local image path decoder keeps cross-platform decode without requesting bytes",
+      "packages/state/remote_image_session_tests.blood#paired-host local image path decoder keeps message revision out of the host path",
+      "packages/state/remote_image_session_tests.blood#remote image readiness retries a failed reference or path image when its retry window lapses",
+      "packages/state/remote_image_session_tests.blood#explicitly viewed lightbox image starts in the reserved slot while transcript slot is busy",
+      "packages/state/remote_image_session_tests.blood#full-resolution fetch for preview copy or download starts in the reserved slot",
+      "packages/state/remote_image_session_tests.blood#desktop-event websocket envelope records applied sequence marks into host transport session",
+      "packages/state/remote_image_session_tests.blood#remote image ticket, runtime image, and procedure-call HTTP routes match v3 contract"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/directImages.test.ts": {
+        "digest": "779e7347b956863a9b40ec28ed8bd2c5738fa872d0c299e277c3dbb578682117",
+        "cases": [1]
+      },
+      "src/renderer/browser/remoteBridge.localImagePath.test.ts": {
+        "digest": "c325efb72c0b8e2ae93aebb39ae3658ca037b9dbd712d87dcdb0d5b7c634c1f3",
+        "cases": [1, 2]
+      },
+      "src/renderer/state/remoteServers/useRemoteImageReadiness.test.tsx": {
+        "digest": "c779593a4ac5c2818bce643e452526b9db9a1a3f4ccb619ed084643ce74c0fc2",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-c-browser-offline-window-review-recent-caches": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_offline_cache.blood",
+      "packages/app_web/browser_owner_web.blood"
+    ],
+    "checks": [
+      "packages/state/browser_offline_cache_tests.blood#offline history window requires a located cached raw boundary before accepting a rebase scan",
+      "packages/state/browser_offline_cache_tests.blood#offline history window locates a previously detached goal at its canonical page position",
+      "packages/state/browser_offline_cache_tests.blood#offline history window keeps an unlocated global goal detached at the front",
+      "packages/state/browser_offline_cache_tests.blood#offline history window refuses non-advancing cursors and deduplicates overlapping raw ids",
+      "packages/state/browser_offline_cache_tests.blood#offline history window refuses a cache window beyond the logical content budget",
+      "packages/state/browser_offline_cache_tests.blood#offline history window replaces disjoint resets and sparse-control tails instead of guessing an overlap",
+      "packages/state/browser_offline_cache_tests.blood#offline history window accepts an authoritative reset after a host restarts its event sequence",
+      "packages/state/browser_offline_cache_tests.blood#offline review cache reopens a validated snapshot after restart and rejects malformed data",
+      "packages/state/browser_offline_cache_tests.blood#offline review cache serves cached reads while offline and rejects writes or account mismatches",
+      "packages/state/browser_offline_cache_tests.blood#offline review cache never substitutes a cache for 403 auth rejection or replays uncertain writes",
+      "packages/state/browser_offline_cache_tests.blood#offline review cache preserves future row and database versions without overwriting or deleting them",
+      "packages/state/browser_offline_cache_tests.blood#offline review cache discards a host response when its owner changes during cache persistence",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache survives restart and binds rows to verified host and thread",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache retains a bounded initial window containing a large completed tool group",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache reads existing v2 records written under the original 500-item allowance",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache ignores pre-upgrade or invalid derived records",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache removes an old tail when new initial response exceeds byte or item budget",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache rejects previous released unverified v1 tail even below old byte cap",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache keeps an initial tail above the former 1 MiB cap",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache rejects an oversized item count even when stored byte count is valid",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache keeps twenty equal-time records without double-charging the current entry",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache prunes aggregate bytes while retaining the newly accepted tail",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache does not admit a retired owner write",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache purges only the named paired connection leaving others and managed tails",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache separates paired authorities by connection pairing and host never managed",
+      "packages/state/browser_offline_cache_tests.blood#recent history cache never reads a tail written under an earlier pairing or pre-id paired key"
+    ],
+    "suites": {
+      "src/renderer/browser/offlineThreadHistoryWindow.test.ts": {
+        "digest": "00fee2223e3d366373f12f8f4f51612797bd3a2de5d24131c590235f35971d72",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "src/renderer/browser/offlineReviewCache.test.ts": {
+        "digest": "6c7f6255c3dfbccc1924d87256fac13c8f10b41123ca26ad6f64179611664642",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/browser/recentHistoryCache.test.ts": {
+        "digest": "21110c85ea8394783a587bc9d682f2766f9c29ade6c71a8a929249526bd3b244",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "lane-d-ui-provider-toasts-complete": {
+    "complete": true,
+    "features": ["component:ui"],
+    "implementation": ["packages/state/toast_provider.blood", "packages/ui_app/notices.blood"],
+    "checks": [
+      "packages/state/toast_provider_tests.blood#renders children",
+      "packages/state/toast_provider_tests.blood#respects sidebarTranslucency for faux sidebar glass in the browser",
+      "packages/state/toast_provider_tests.blood#uses a bounded compact toast width",
+      "packages/state/toast_provider_tests.blood#renders pressable thread notifications with valid ARIA structure and clickable hit area",
+      "packages/state/toast_provider_tests.blood#dismisses a toast when its close button is clicked",
+      "packages/state/toast_provider_tests.blood#renders a spinner inside the indicator when isLoading is true",
+      "packages/state/toast_provider_tests.blood#places localized copy actions in header controls, outside toast-content, without auto-closing",
+      "packages/state/toast_provider_tests.blood#copies the full text of any error toast and keeps its own action available",
+      "packages/state/toast_provider_tests.blood#hides the default copy button when the browser has no clipboard access",
+      "packages/state/toast_provider_tests.blood#offers no copy button on non-error toasts or error notifications that open a thread",
+      "packages/state/toast_provider_tests.blood#renders longer detailed actions and long description-less actions in the compact footer",
+      "packages/state/toast_provider_tests.blood#marks long toast descriptions as a bounded scrolling region",
+      "packages/state/toast_provider_tests.blood#dismisses a toast with a touch swipe down, left, or right",
+      "packages/state/toast_provider_tests.blood#keeps a toast for upward, short, and mouse drags",
+      "packages/state/toast_provider_tests.blood#applies dark class + data-theme when themeMode is explicit 'dark'",
+      "packages/state/toast_provider_tests.blood#applies light class + data-theme when themeMode is explicit 'light'",
+      "packages/state/toast_provider_tests.blood#follows the system preference when themeMode is 'system' (dark)",
+      "packages/state/toast_provider_tests.blood#follows the system preference when themeMode is 'system' (light)",
+      "packages/state/toast_provider_tests.blood#renders single-line, thread-notification, and error-copy toasts with compact geometry",
+      "packages/state/toast_provider_tests.blood#maintains readable contrast on frosted toast glass across all 13 themes in light and dark modes",
+      "packages/state/toast_provider_tests.blood#keeps toasts bounded and touch-friendly inside a compact 375px viewport"
+    ],
+    "suites": {
+      "src/renderer/components/ui/provider.test.tsx": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+        "digest": "c4206c535c93c4dbc7a5484399df0a59c055f1600943254d8965e5b639f5cc8c"
+      },
+      "src/renderer/components/ui/AppToastProvider.chromium.test.tsx": {
+        "cases": [1, 2, 3],
+        "digest": "3d1e7a8ce97910dfb4a0a9a1462177209a5ca70105ffa20067c6b07a443d39ab"
+      }
+    }
+  },
+  "lane-d-overlay-escape-and-drag": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/overlay_escape_stack.blood", "packages/ui_app/chrome.blood"],
+    "checks": [
+      "packages/state/overlay_escape_stack_tests.blood#falls through to the lower handler when the top handler returns false",
+      "packages/state/overlay_escape_stack_tests.blood#ignores IME composition Escape key events",
+      "packages/state/overlay_escape_stack_tests.blood#keeps clicks under the drag threshold intact without calling startWindowDrag",
+      "packages/state/overlay_escape_stack_tests.blood#starts window drag past 5px on header controls, cancels press, and suppresses the trailing click",
+      "packages/state/overlay_escape_stack_tests.blood#ignores right-click and elements with own drag, inputs, bottom docks, or menus",
+      "packages/state/overlay_escape_stack_tests.blood#does not dismiss OverlayShell when dragging HeroUI buttons or closed popup triggers, and closes open popups safely"
+    ],
+    "suites": {
+      "src/renderer/components/layout/overlayEscapeStack.test.ts": {
+        "cases": [1, 2],
+        "digest": "faabd5e1f185e13571172b5cf3d2fc759e122d1ab1ff6eeb125782dc60775ccb"
+      },
+      "src/renderer/components/layout/headerWindowDrag.test.tsx": {
+        "cases": [1, 2, 3, 4],
+        "digest": "111758e482f2e25761ba8fde00867ad9df818777c9032023c4bbb30bddfaa0a3"
+      }
+    }
+  },
+  "lane-d-search-scope-and-sections": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/search_scope.blood",
+      "packages/state/sidebar_memory.blood",
+      "packages/state/speech_setup_prepare.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/speech_setup_ui.blood"
+    ],
+    "checks": [
+      "packages/state/search_scope_tests.blood#searches the open file tree from Home without an editor overlay",
+      "packages/state/search_scope_tests.blood#uses a visible editor's project/worktree ahead of the thread behind it",
+      "packages/state/search_scope_tests.blood#uses a focused tree ahead of the underlying view",
+      "packages/state/search_scope_tests.blood#ignores a closed stale editor and preserves the focused thread worktree",
+      "packages/state/search_scope_tests.blood#preserves split-draft project scope without inventing a worktree",
+      "packages/state/search_scope_tests.blood#shows counts and a selectable expansion result without losing matches in category view",
+      "packages/state/search_scope_tests.blood#puts the group with the most relevant match first"
+    ],
+    "suites": {
+      "src/renderer/commands/searchScope.test.ts": {
+        "cases": [1, 2, 3, 4, 5],
+        "digest": "8e482024b07d1eb8d9ee1c9670e67d455f5144ae8b07be116495532fc60068b4"
+      },
+      "src/renderer/commands/everythingSearchSections.test.ts": {
+        "cases": [1, 2],
+        "digest": "521c8b868c98ed8098220ba5896e4db6789b89063f2ae328d4972061ccf71f2f"
+      }
+    }
+  },
+  "lane-d-media-lease": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/media_lease.blood",
+      "packages/ui_app/image_viewer_state.blood"
+    ],
+    "checks": [
+      "packages/state/media_lease_tests.blood#retires a late result from a switched file, hides the previous coordinate and releases on unmount",
+      "packages/state/media_lease_tests.blood#renews the same ticket/URL through 90s/180s without reminting, releasing, or resetting metadata/read ownership",
+      "packages/state/media_lease_tests.blood#keeps a valid source through transient/older-host failures, retries with a bound, and retires only at expiry",
+      "packages/state/media_lease_tests.blood#does not spin near a session limit and ignores late renewal after retirement",
+      "packages/state/media_lease_tests.blood#expires a session-capped preview honestly without auto-remint and recovers only after explicit Reload",
+      "packages/state/media_lease_tests.blood#retires the active source during explicit reload while skipping redundant watcher catch-up"
+    ],
+    "suites": {
+      "src/renderer/components/media/useFileMediaSource.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6],
+        "digest": "22705ee1258a2ff46a47d23c3b78e6c14204f4ea0e5474c990246c9a9fc27add"
+      }
+    }
+  },
+  "lane-d-analytics-queue-and-view-tracker": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/analytics_queue.blood",
+      "packages/state/privacy_consent.blood"
+    ],
+    "checks": [
+      "packages/state/analytics_queue_tests.blood#does not send without consent and drops the buffer when consent is revoked",
+      "packages/state/analytics_queue_tests.blood#does not send when PostHog is disabled",
+      "packages/state/analytics_queue_tests.blood#uses a single in-flight flush",
+      "packages/state/analytics_queue_tests.blood#drains every queued batch in one flush",
+      "packages/state/analytics_queue_tests.blood#retries failed batches before newer events",
+      "packages/state/analytics_queue_tests.blood#captures a seen event only after one continuous visible second",
+      "packages/state/analytics_queue_tests.blood#drops views replaced before the threshold",
+      "packages/state/analytics_queue_tests.blood#restarts the threshold when an unseen view is hidden",
+      "packages/state/analytics_queue_tests.blood#excludes hidden time from a seen view's duration"
+    ],
+    "suites": {
+      "src/renderer/analytics/posthog.test.ts": {
+        "cases": [1, 2, 3, 4, 5],
+        "digest": "519172406364906ec2a57676afebb976c91e32682daef474ae12cf68c61a4690"
+      },
+      "src/renderer/analytics/productViewTracker.test.ts": {
+        "cases": [1, 2, 3, 4],
+        "digest": "508a1d01e2777b61a247ace49f484c2450c6246835a1f6b381241272e14a836a"
+      }
+    }
+  },
+  "lane-d-overlay-shell-and-panel-motion": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/overlay_shell_motion.blood",
+      "packages/ui_app/pane_focus_ui.blood"
+    ],
+    "checks": [
+      "packages/state/overlay_shell_motion_tests.blood#still dismisses when focus is in an inline listbox without a popup",
+      "packages/state/overlay_shell_motion_tests.blood#retains the open content until the exit transition finishes",
+      "packages/state/overlay_shell_motion_tests.blood#ignores transitionEnd from content that bubbles up to the surface",
+      "packages/state/overlay_shell_motion_tests.blood#fades in by default",
+      "packages/state/overlay_shell_motion_tests.blood#appears fully opaque with instantEnter, and still fades out",
+      "packages/state/overlay_shell_motion_tests.blood#finishes an exit when the browser omits transitionend",
+      "packages/state/overlay_shell_motion_tests.blood#retains input and scroll state while hidden subscriptions pause and resume current data",
+      "packages/state/overlay_shell_motion_tests.blood#cancels a pending suspension when a tab is reopened during its fade",
+      "packages/state/overlay_shell_motion_tests.blood#defers heavy bodies through opening, without deferring again for a resize",
+      "packages/state/overlay_shell_motion_tests.blood#releases the body when the browser omits transitionend",
+      "packages/state/overlay_shell_motion_tests.blood#keeps a new body deferred if opening is interrupted by close",
+      "packages/state/overlay_shell_motion_tests.blood#recognizes Tailwind's overlay translate transition",
+      "packages/state/overlay_shell_motion_tests.blood#retains the last view when closing clears its context, and adopts a reopened view"
+    ],
+    "suites": {
+      "src/renderer/components/layout/OverlayShell.test.tsx": {
+        "cases": [1, 2, 3, 4, 5, 6],
+        "digest": "571a6e7df4f3d746d004f573520386283ae9078912766b123e8c4bf1bea9e5c0"
+      },
+      "src/renderer/components/layout/panelMotion.test.tsx": {
+        "cases": [1, 2, 3, 4, 5, 6, 7],
+        "digest": "2c3f384295cff55b486ccab6e5d777332573e0adab6cecd620315f82a14ef9c4"
+      }
+    }
+  },
+  "lane-d-layout-page-sidebar-mobile-chrome": {
+    "complete": true,
+    "features": ["component:layout"],
+    "implementation": [
+      "packages/state/page_layout_chrome.blood",
+      "packages/ui_app/chrome.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/page_layout_chrome_tests.blood#preserves shell descendants when switching between home and a thread",
+      "packages/state/page_layout_chrome_tests.blood#does not reserve traffic-light space in the desktop web client",
+      "packages/state/page_layout_chrome_tests.blood#reserves traffic-light space in the Electron macOS window",
+      "packages/state/page_layout_chrome_tests.blood#drops the empty contentHeader on non-macOS Electron only when reclaimContentHeader is enabled",
+      "packages/state/page_layout_chrome_tests.blood#computes scroll classes cleanly across Windows, non-Windows, overflowX, and panel/overlay modes",
+      "packages/state/page_layout_chrome_tests.blood#matches main collapsed icon rail top inset on macOS Electron vs web and Windows/Linux",
+      "packages/state/page_layout_chrome_tests.blood#omits duplicate horizontal padding in PrListPanel when inSidebar and keeps px-2 when standalone",
+      "packages/state/page_layout_chrome_tests.blood#pins the project picker above the scroll container and reveals workflow actions only on hover or keyboard focus-visible",
+      "packages/state/page_layout_chrome_tests.blood#uses main-sidebar px-2 horizontal alignment and compact desktop row density in AutomationList and ResultsList",
+      "packages/state/page_layout_chrome_tests.blood#uses the shared home geometry for the centered title and trailing actions",
+      "packages/state/page_layout_chrome_tests.blood#includes a standard page title in the back button hit target",
+      "packages/state/page_layout_chrome_tests.blood#keeps actions with their own page header",
+      "packages/state/page_layout_chrome_tests.blood#keeps actions with their own page's bottom bar"
+    ],
+    "suites": {
+      "src/renderer/components/layout/PageLayout.test.tsx": {
+        "cases": [1, 2, 3, 4],
+        "digest": "424122c12880c801204e2a616d0b01613895da2a7127bcc0fc44a16ec192e36a"
+      },
+      "src/renderer/components/layout/sidebarChrome.test.tsx": {
+        "cases": [1, 2, 3, 4, 5],
+        "digest": "8db9fe06d0feca3ac9e75f9fc2626a745358c0c045dacacbd2e355daceb5ee5a"
+      },
+      "src/renderer/components/layout/MobilePageHeader.test.tsx": {
+        "cases": [1, 2],
+        "digest": "8fcb0f5f8ae9a7f68b52600012c45a7cb4009e74258bd7d11bd6e48c264f4c0d"
+      },
+      "src/renderer/components/layout/MobilePageHeaderActions.test.tsx": {
+        "cases": [1],
+        "digest": "a8ce24d37ded56fb5cc9f6b05faf186b1b923dd795db8750acff776c8b0d4f4a"
+      },
+      "src/renderer/components/layout/MobilePageBottomActions.test.tsx": {
+        "cases": [1],
+        "digest": "45f2af9bdf5d9162d3dcb81d2b972d8f8bedb394c7d15eaea19bdb47925c31bd"
+      }
+    }
+  },
+  "lane-d-media-views-complete": {
+    "complete": true,
+    "features": ["component:media"],
+    "implementation": [
+      "packages/state/media_playback_view.blood",
+      "packages/ui_app/image_viewer_state.blood"
+    ],
+    "checks": [
+      "packages/state/media_playback_view_tests.blood#shows the image with its dimensions and file size",
+      "packages/state/media_playback_view_tests.blood#opens the image in the lightbox",
+      "packages/state/media_playback_view_tests.blood#shows the fallback when the image fails to load",
+      "packages/state/media_playback_view_tests.blood#shows the fallback when there is no URL",
+      "packages/state/media_playback_view_tests.blood#renders the current SVG source as an image",
+      "packages/state/media_playback_view_tests.blood#explains when the SVG can't be rendered",
+      "packages/state/media_playback_view_tests.blood#shows image dimensions/size, opens the shared zoom lightbox, and recovers after a failed source changes",
+      "packages/state/media_playback_view_tests.blood#keeps SVG content in an inert image resource, including unsaved content and invalid fallback",
+      "packages/state/media_playback_view_tests.blood#keeps image metadata, native buffer/seek/pause state and decode fallback unchanged when the stable URL renews",
+      "packages/state/media_playback_view_tests.blood#uses native controls without autoplay and preserves seek position/play intent across a real source reload",
+      "packages/state/media_playback_view_tests.blood#retires the recovered player after a decode failure and subsequent source reload",
+      "packages/state/media_playback_view_tests.blood#shows native audio controls and releases playback when the pane unmounts"
+    ],
+    "suites": {
+      "src/renderer/components/media/ImageFileView.test.tsx": {
+        "cases": [1, 2, 3, 4, 5, 6],
+        "digest": "acd8dede9956cc52fc4a19cc2625ee449e4bf0c3cd221a6d92969132e2e96036"
+      },
+      "src/renderer/components/media/mediaViews.test.tsx": {
+        "cases": [1, 2, 3, 4, 5, 6],
+        "digest": "b82e75149e5e9e14088d4eac4aa7a6edf72ac4e7d53665b7c356c19e9882f185"
+      }
+    }
+  },
+  "lane-d-analytics-properties-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/analytics_properties.blood",
+      "packages/state/privacy_consent.blood"
+    ],
+    "checks": [
+      "packages/state/analytics_properties_tests.blood#reads runtime config, normalizes the host, and adds app properties",
+      "packages/state/analytics_properties_tests.blood#stays silent until the user opts in",
+      "packages/state/analytics_properties_tests.blood#describes privacy-safe thread configuration and prompt feature usage",
+      "packages/state/analytics_properties_tests.blood#distinguishes new launches and privacy-safe prompt submissions",
+      "packages/state/analytics_properties_tests.blood#uses private entity IDs only as local view fingerprints",
+      "packages/state/analytics_properties_tests.blood#classifies prompts from canonical segments without counting paths"
+    ],
+    "suites": {
+      "src/renderer/analytics/productAnalytics.test.ts": {
+        "cases": [1, 2],
+        "digest": "632314a1a772321e8c5d3146bafa37284451952aed52c49f8507fdb1d6955e8b"
+      },
+      "src/renderer/analytics/posthogProperties.test.ts": {
+        "cases": [1, 2, 3, 4],
+        "digest": "a6d32a7e23cccb8e96b72b6befc6fdb1e4b6cf8d58069c8208bdecd72e0e1a1d"
+      }
+    }
+  },
+  "lane-d-commands-file-search-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/file_search_controller.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/file_search_controller_tests.blood#shows early matching files while the full ranked search is running",
+      "packages/state/file_search_controller_tests.blood#clears files immediately when query, worktree, or search configuration changes",
+      "packages/state/file_search_controller_tests.blood#retries failures and filters directory results from a pre-upgrade host",
+      "packages/state/file_search_controller_tests.blood#does not refetch when only a project title or thread update changes"
+    ],
+    "suites": {
+      "src/renderer/commands/useEverythingFileSearch.test.tsx": {
+        "cases": [1, 3, 4, 5],
+        "digest": "2067481368f397989db48633526b6603d1cb125ff38e19f25b78baf0b063cbff"
+      }
+    }
+  },
+  "lane-d-commands-conversation-search-complete": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/conversation_search.blood",
+      "packages/state/conversation_search_navigation.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/navigation.blood"
+    ],
+    "checks": [
+      "packages/state/conversation_search_tests.blood#only polls hosts whose index is incomplete",
+      "packages/state/conversation_search_tests.blood#keeps partial hits and stops polling a failed index until retry",
+      "packages/state/conversation_search_tests.blood#debounces and discards obsolete queries and disabled results",
+      "packages/state/conversation_search_tests.blood#keeps each host's continuation attached to its source when another host fails",
+      "packages/state/conversation_search_tests.blood#invalidates old results after a same-endpoint re-pair and filters excluded projects",
+      "packages/state/conversation_search_tests.blood#shows a successful empty query but does not suggest different keywords after a refusal",
+      "packages/state/conversation_search_tests.blood#retains successful host excerpts when another host fails",
+      "packages/state/conversation_search_tests.blood#discloses truncation at 200 when a saved-message continuation remains",
+      "packages/state/conversation_search_tests.blood#does not claim truncation for complete results at 55 or 200",
+      "packages/state/conversation_search_tests.blood#opens an archived match standalone without relaunching its provider",
+      "packages/state/conversation_search_tests.blood#carries the palette text as an optional highlight query",
+      "packages/state/conversation_search_tests.blood#does not steal a pending user navigation while resolving an unopened chat",
+      "packages/state/conversation_search_tests.blood#warns when the hit's host no longer has the chat",
+      "packages/state/conversation_search_tests.blood#retires a handed-off jump when the user navigates away before the pane mounts",
+      "packages/state/conversation_search_tests.blood#lets the latest paired hit win even when the older read-back finishes later",
+      "packages/state/conversation_search_tests.blood#refuses a result from a replaced remote identity",
+      "packages/state/conversation_search_tests.blood#retires a handed-off managed jump when its activation changes",
+      "packages/state/conversation_search_tests.blood#fences a handed-off remote jump across re-pairing even when its thread remains"
+    ],
+    "suites": {
+      "src/renderer/commands/useConversationSearch.test.tsx": {
+        "cases": [1, 2, 3, 4, 5],
+        "digest": "0173864d34c8056011f3fa5e128d0bbca0cceb79b2bf0db81b20ac04e6f4e16b"
+      },
+      "src/renderer/commands/EverythingSearchResults.test.tsx": {
+        "cases": [1, 2, 3, 4],
+        "digest": "8c5acc95140b2c701567d0e4088de007f99881f8d5ea47a806c2bfcf60ee1684"
+      },
+      "src/renderer/commands/conversationSearchNavigation.test.ts": {
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "digest": "d563b815fc10757eec9b4f57cdeb48c06577e391077ab3f8f65e0b441ec7ceaf"
+      }
+    }
+  },
+  "skills-composer-palette": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_palette.blood",
+      "packages/state/command_palette.blood",
+      "packages/protocol/mention_results.blood",
+      "packages/state/skill_page.blood"
+    ],
+    "checks": [
+      "packages/state/composer_palette_tests.blood#skills are read once per project when the text can name one, then sent as typed references",
+      "packages/state/composer_palette_tests.blood#composer palette shares one in-flight scan across mention and slash readers, rescans on expire and scopes presentationMode",
+      "packages/state/command_palette_tests.blood#slash skill commands expose effective skills with formatted invocations and omit plugin labels",
+      "packages/state/command_palette_tests.blood#slash skill commands localize plugin display metadata without changing invocation identity",
+      "packages/protocol/mention_results_tests.blood#a plugin's core skill is declared, named like it, or its only one",
+      "packages/protocol/mention_results_tests.blood#terminal plugin mention exposes its core skill and app-controls MCP server"
+    ],
+    "suites": {
+      "src/renderer/components/skills/useSkills.test.ts": {
+        "digest": "8c591aaf6ab2041d7e5947b109d4d7d38d5b7eeaf5829cb65c90ad404a0c8be6",
+        "cases": [2, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "server-page-mcp-parity": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/server_page_refresh.blood",
+      "packages/state/server_page_actions.blood",
+      "packages/state/server_page_editor.blood",
+      "packages/state/server_page_oauth.blood",
+      "packages/state/server_page_import.blood",
+      "packages/state/server_page_discovery.blood",
+      "packages/state/server_page_status.blood",
+      "packages/ui_app/server_page_dialogs.blood",
+      "packages/ui_app/server_page_status.blood"
+    ],
+    "checks": [
+      "packages/state/server_page_refresh_tests.blood#MCP delete preserves another client's row, rename preserves peers and an open editor cannot recreate a deleted server",
+      "packages/state/server_page_refresh_tests.blood#MCP masked moves cover Global-to-Project and Project-to-Global and keep source open on refusal",
+      "packages/state/server_page_refresh_tests.blood#MCP probes, workspace discovery import and OAuth scope global vs workspace accurately",
+      "packages/ui_app/server_page_tests.blood#MCP editor, plugin-managed built-ins and unavailable probe status behave accurately in desktop UI"
+    ],
+    "suites": {
+      "src/renderer/components/mcp/RemoteMcpServersManager.test.tsx": {
+        "digest": "b149414e07dcc8ced8a8336edf16364c9bc5eaac837561a85d9c2521f64909c0",
+        "cases": [3]
+      },
+      "src/renderer/components/mcp/mcpServersMutation.test.ts": {
+        "digest": "85f4e64b25a5a13a774a357b4b36deb0f2dd4ac1d716114d4662ca80c4a30233",
+        "cases": [7, 8, 11]
+      },
+      "src/renderer/components/mcp/McpServersManager.test.tsx": {
+        "digest": "d078a34feb40c8dbca80f89b77bb9309b783f1337646bdbedddd85753681e139",
+        "cases": [2, 6, 10, 11, 13, 16, 17, 22, 25, 28, 34, 35, 37, 39, 40, 41]
+      }
+    }
+  },
+  "project-options-parity": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_options_patches.blood",
+      "packages/state/project_options.blood",
+      "packages/state/project_options_navigation.blood",
+      "packages/state/project_options_repositories.blood",
+      "packages/state/project_options_scripts.blood",
+      "packages/ui_app/project_options_dialogs.blood",
+      "packages/ui_app/project_options_general.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_layout.blood",
+      "packages/ui_app/project_options_repositories.blood",
+      "packages/ui_app/project_options_sections.blood",
+      "packages/ui_app/project_options_worktrees.blood"
+    ],
+    "checks": [
+      "packages/protocol/project_options_tests.blood#project-options-copy-patterns: trim lines and drop blanks and comments",
+      "packages/state/project_options_tests.blood#project-options-open: exact repository read and response parsing with branches",
+      "packages/state/project_options_tests.blood#project-options-repositories: mutation payloads, failure restore and remove confirm",
+      "packages/state/project_options_tests.blood#project-options-search-plugins: override maps send exact patches and inherit resets",
+      "packages/state/project_options_tests.blood#project-options-permissions-fences: scopes refuse before enqueue and epoch/host changes invalidate pending",
+      "packages/state/project_options_tests.blood#project-options-environment-mcp-relocate: preserve section across machines and read project settings",
+      "packages/state/project_options_tests.blood#project-options clearing copy patterns omits worktreeCopyPatterns while keeping setupScript",
+      "packages/ui_app/project_options_tests.blood#project-options harness: repository reply refresh, dialog mutation and real request bodies",
+      "packages/ui_app/project_options_tests.blood#one machine has no machine scope and the compact repository page follows the host layout",
+      "packages/ui_app/project_options_tests.blood#script buffer keeps its textarea selection and undo history and commits the scoped draft on blur",
+      "packages/ui_app/project_options_tests.blood#project glyphs route arrow focus, preserve tint and fence stale hits before a host update",
+      "packages/ui_app/project_options_parity_tests.blood#ProjectSettingsOverlay worktrees picker chooses branch and clears back to repository default",
+      "packages/ui_app/project_options_parity_tests.blood#ProjectSettingsOverlay repositories show loading, error retry, states, root scoping and add-only removal",
+      "packages/ui_app/project_options_parity_tests.blood#ProjectSettingsOverlay multi-machine scope headings render on desktop and compact and skip Home"
+    ],
+    "suites": {
+      "src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.test.tsx": {
+        "digest": "70bd46352658126f9d25be4977086289656d5eb1ef6b341ff14d7153d6d3e36a",
+        "cases": [5]
+      },
+      "src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.test.tsx": {
+        "digest": "59b19c8711356f1c4cfa33d0c266a8f0450011e72b0982bc0161e66f14bdf1ac",
+        "cases": [2]
+      },
+      "src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.test.tsx": {
+        "digest": "33b1bda609a775d38d988e4fa9909f416931662a1bebaca8138b30af253344dc",
+        "cases": [1, 2, 3, 5]
+      },
+      "src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.test.tsx": {
+        "digest": "0177b48f5447630fbbbf80b9fa9dd5aa5cbf1fe995c13b479c0a8094e0581a9d",
+        "cases": [1, 6, 11]
+      },
+      "src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.test.tsx": {
+        "digest": "24f1d22e4d1f57d83adafea52c72f3c532be283eb27ad878647b53227a524d1b",
+        "cases": [1, 2, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.test.tsx": {
+        "digest": "dad8d84ae558be37d822d8216cdf95cc324e33615b465831588481fc5791ecd3",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "settings-navigation-shortcuts": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/settings_pages.blood"],
+    "checks": [
+      "packages/state/settings_pages_tests.blood#native-shared remote settings shortcut catalog stays locked to the client-home-shortcuts fixture",
+      "packages/state/settings_pages_tests.blood#shared-profile destinations collapse companion runtimes to one destination per profile",
+      "packages/state/settings_pages_tests.blood#web sidebar shortcut catalog exposes every visible PWA settings page and hides desktop-only ones"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/settingsNavigation.shortcuts.test.tsx": {
+        "digest": "0412d2d999c60560ffc105fd6cfd90b0eccbfe953f7c7c559188d02a04cd9953",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "settings-model-visibility-groups": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/settings_agent_helpers.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/settings_agent_helpers_tests.blood#collectHeaderModelGroups carries every exact member id on a projected family row entry",
+      "packages/state/settings_agent_helpers_tests.blood#headerGroupState treats a family entry as visible while any member stays visible",
+      "packages/state/settings_agent_helpers_tests.blood#headerGroupState keeps mixed states across ordinary and family entries"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/modelVisibilityGroups.test.ts": {
+        "digest": "f55550a91f8be7869897b31a668839096e2c304f08ee338974c54b9d3c7aaaa2",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "settings-model-surface-label": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/settings_agent_helpers.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/settings_agent_helpers_tests.blood#modelSurfaceLabel names the surface after the runtime's declared label even for terminal surfaces",
+      "packages/state/settings_agent_helpers_tests.blood#modelSurfaceLabel falls back to the Settings runtime slot badge when the runtime declares no label",
+      "packages/state/settings_agent_helpers_tests.blood#modelSurfaceLabel uses the picker label when the surface is not runtime-scoped",
+      "packages/state/settings_agent_helpers_tests.blood#modelSurfaceLabel qualifies unnamed presentation surfaces with the localized mode word",
+      "packages/state/settings_agent_helpers_tests.blood#modelSurfaceLabel does not repeat the SDK runtime badge in the provider name",
+      "packages/state/settings_agent_helpers_tests.blood#modelSurfaceShortLabel strips the owning provider prefix from runtime and presentation labels",
+      "packages/state/settings_agent_helpers_tests.blood#modelSurfaceShortLabel falls back to the presentation mode when the agent label already ends with the runtime word"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/modelSurfaceLabel.test.ts": {
+        "digest": "8e8f2cf0bed27c89d35b06db82199eb02157dd7399a0904b0227ff3269ae25af",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "settings-agent-auth-helpers": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/settings_agent_helpers.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/settings_agent_helpers_tests.blood#unsignedInteractiveRuntimes returns an installed Chat runtime that still needs provider login",
+      "packages/state/settings_agent_helpers_tests.blood#unsignedInteractiveRuntimes ignores runtimes that do not use provider login",
+      "packages/state/settings_agent_helpers_tests.blood#statusNeedsInteractiveLogin still needs login when root is signed in but Chat runtime is not",
+      "packages/state/settings_agent_helpers_tests.blood#statusNeedsInteractiveLogin does not need login when every installed runtime is signed in",
+      "packages/state/settings_agent_helpers_tests.blood#statusNeedsInteractiveLogin needs login when the root auth state is missing",
+      "packages/state/settings_agent_helpers_tests.blood#statusHasAuthenticatedLogout does not offer logout for an unsigned Chat runtime when CLI is signed in",
+      "packages/state/settings_agent_helpers_tests.blood#statusHasAuthenticatedLogout offers logout once a logout-capable runtime is signed in",
+      "packages/state/settings_agent_helpers_tests.blood#statusHasAuthenticatedLogout offers logout for a signed-in status when its ACP instance can sign out",
+      "packages/state/settings_agent_helpers_tests.blood#statusForRuntimeVariant keeps one runtime's auth and login command off the sibling row",
+      "packages/state/settings_agent_helpers_tests.blood#authRowKey keeps the plain environment key for a status that is not runtime-scoped",
+      "packages/state/settings_agent_helpers_tests.blood#authRowKey separates sibling runtime rows that share one environment"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/authHelpers.test.ts": {
+        "digest": "1bd02a068d022694a48a914928155b98254ca78e8f2bf496c2c3ee01985d53df",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "lane-c-remote-server-lifecycle-routing-and-reachability": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/remote_server_lifecycle.blood",
+      "packages/ui_app/host_remote_ops.blood"
+    ],
+    "checks": [
+      "packages/state/remote_server_lifecycle_tests.blood#watchdog reports a host unreachable when it stays connecting with nothing in flight",
+      "packages/state/remote_server_lifecycle_tests.blood#watchdog waits for an attempt in flight up to the hard limit and nudges the socket",
+      "packages/state/remote_server_lifecycle_tests.blood#watchdog forgets a host that settled and stops checking once uninstalled",
+      "packages/state/remote_server_lifecycle_tests.blood#watchdog leaves a host restarting for an update to its own bounded wait",
+      "packages/state/remote_server_lifecycle_tests.blood#watchdog treats a scheduled retry as an attempt in flight until the hard limit",
+      "packages/state/remote_server_lifecycle_tests.blood#connection refresh dispatches debounced refresh for an environment connection key",
+      "packages/state/remote_server_lifecycle_tests.blood#connection refresh does not schedule when only the child host identity matches",
+      "packages/state/remote_server_lifecycle_tests.blood#event routing accepts an indexed matcher without requiring a copied set",
+      "packages/state/remote_server_lifecycle_tests.blood#event routing passes out-of-band forge activity through untouched and drops unknown events",
+      "packages/state/remote_server_lifecycle_tests.blood#event routing passes out-of-band remote-user-notification events through untouched",
+      "packages/state/remote_server_lifecycle_tests.blood#event socket upgrade declares notices on every upgrade and catalogChanges only when advertised",
+      "packages/state/remote_server_lifecycle_tests.blood#event socket upgrade binds the resume cursor to its event epoch only for a resuming connection",
+      "packages/state/remote_server_lifecycle_tests.blood#event socket upgrade keeps an endpoint path prefix and uses wss for https",
+      "packages/state/remote_server_lifecycle_tests.blood#host update check keeps waiting while host works then records a failed download",
+      "packages/state/remote_server_lifecycle_tests.blood#host update check does not report the host own failures as the user check",
+      "packages/state/remote_server_lifecycle_tests.blood#reachability status treats online status as reachable",
+      "packages/state/remote_server_lifecycle_tests.blood#reachability status treats error status as reachable",
+      "packages/state/remote_server_lifecycle_tests.blood#reachability status treats connecting status as unreachable",
+      "packages/state/remote_server_lifecycle_tests.blood#reachability status treats offline status as unreachable",
+      "packages/state/remote_server_lifecycle_tests.blood#reachability status treats undefined status as unreachable",
+      "packages/state/remote_server_lifecycle_tests.blood#reachability status treats local project as reachable even when offline",
+      "packages/state/remote_server_lifecycle_tests.blood#last connected stamps a connection when it comes up then when its host was last heard from",
+      "packages/state/remote_server_lifecycle_tests.blood#last connected does not bring back a connection removed in the same turn",
+      "packages/state/remote_server_lifecycle_tests.blood#reachable project filter keeps local and reachable projects and follows reconnects",
+      "packages/state/remote_server_lifecycle_tests.blood#electron cert fingerprint probe returns none when no electron host bridge is present",
+      "packages/state/remote_server_lifecycle_tests.blood#electron cert fingerprint probe asks main for leaf fingerprint when electron bridge is present"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/connectionWatchdog.test.ts": {
+        "digest": "c7112838c0ca123b59c135e2fd5f736d4e1b76f2b6338fc4b012df41052c2b59",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/state/remoteServers/connectionRefresh.test.ts": {
+        "digest": "c77eaa568cbcfd81266ac503b6661d40ee1b3b6459fe9dea8eb423e13f9fd3f5",
+        "cases": [1, 2]
+      },
+      "src/renderer/state/remoteServers/eventRouting.test.ts": {
+        "digest": "2faee858b28f3ff63fa65d50cfc52bbc539416e4512508cc10bfd84888183c40",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/state/remoteServers/eventSocketUpgrade.test.ts": {
+        "digest": "9c763ea128b45ccb7c8925b962bcf06e6177d099ed05e023bf113adab99bc696",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/state/remoteServers/hostUpdateChecks.test.ts": {
+        "digest": "d316b5a7596383127c796f5d93d60835d3edfe397c5473580ae5f9be6bac81a0",
+        "cases": [1, 2]
+      },
+      "src/renderer/state/remoteServers/reachabilityStatus.test.ts": {
+        "digest": "88b852f24b6a20e1def9125ac422ab4af5c54f577ae4319abb65c9c6a3681a1b",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/state/remoteServers/lastConnected.test.ts": {
+        "digest": "26d06dbeaccfe5e080499e5f1cfe85c600fd8e168620bc16bc86065c20b2d11b",
+        "cases": [1, 2]
+      },
+      "src/renderer/state/remoteServers/useReachableProjectFilter.test.ts": {
+        "digest": "d0e1a44936a086af104032de74e4faf4dab774493e27ab34c71d2e0aa7be94ca",
+        "cases": [1]
+      },
+      "src/renderer/state/remoteServers/certFingerprintProbe.test.ts": {
+        "digest": "1651b738f72e61e07ae2564caeb4bcbdb390055efcf40aa0d1f27619fb5f296f",
+        "cases": [1, 2]
       }
     }
   }

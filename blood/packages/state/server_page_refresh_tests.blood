@@ -128,3 +128,215 @@ test "MCP discovery requests release storage on filter changes, cancellation and
     }
     assert !p.active
 }
+
+test "MCP delete preserves another client's row, rename preserves peers and an open editor cannot recreate a deleted server" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let id=c.workspace.projects[0].id.clone()
+    let location=c.workspace.projects[0].location.clone()
+    let mine=sp_stdio("mine","Mine",true)
+    let peer=sp_stdio("peer","Peer",true)
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([mine.clone()]),"{}",false)
+
+    // Deleting a row against a fresh read that includes another client's server removes only the targeted id.
+    assert p.remove_server(mut c,"","mine")
+    let .Some(del_read)=c.take() else {assert false;return}
+    assert c.accept(del_read,200,sp_servers([mine.clone(),peer.clone()]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    let .Some(del_cmd)=c.take() else {assert false;return}
+    let del_body=std.json.Cursor.new(del_cmd.body)
+    assert del_body.field("kind")?.as_str()?=="remove" && del_body.field("serverId")?.as_str()?=="mine"
+    assert c.accept(del_cmd,200,sp_servers([peer.clone()]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.global.len()==1 && p.global[0].id=="peer"
+
+    // Deleting a row against a fresh read where it is already gone issues no command.
+    assert p.remove_server(mut c,"","peer")
+    let .Some(gone_read)=c.take() else {assert false;return}
+    assert c.accept(gone_read,200,sp_servers([]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.write_error=="missing" && p.global.is_empty() && c.take().is_none()
+
+    // An open editor cannot recreate a server that another client already deleted.
+    p=ServerPage {}
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([peer.clone()]),"{}",false)
+    p.open_edit(c,"",p.global[0].clone())
+    p.editor_set("name","PeerRenamed")
+    assert p.save_editor(mut c)
+    let .Some(edit_read)=c.take() else {assert false;return}
+    assert c.accept(edit_read,200,sp_servers([]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.write_error=="missing" && p.global.is_empty() && c.take().is_none()
+    p.editor_cancel()
+
+    // Racing rename is rejected when another id already claimed the target name.
+    let alpha=sp_stdio("alpha","Alpha",true)
+    let taken=sp_stdio("other","Alpha2",true)
+    p=ServerPage {}
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([alpha.clone()]),"{}",false)
+    p.open_edit(c,"",p.global[0].clone())
+    p.editor_set("name","Alpha2")
+    assert p.save_editor(mut c)
+    let .Some(dup_read)=c.take() else {assert false;return}
+    assert c.accept(dup_read,200,sp_servers([alpha.clone(),taken]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.editor.open && p.editor.error=="duplicate-name" && c.take().is_none()
+    p.editor_cancel()
+
+    // Renaming a server preserves an unrelated peer added after the editor opened.
+    let added=sp_stdio("added","Added",true)
+    p=ServerPage {}
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([alpha.clone()]),"{}",false)
+    p.open_edit(c,"",p.global[0].clone())
+    p.editor_set("name","Alpha2")
+    assert p.save_editor(mut c)
+    let .Some(ren_read)=c.take() else {assert false;return}
+    assert c.accept(ren_read,200,sp_servers([alpha,added.clone()]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    let .Some(ren_cmd)=c.take() else {assert false;return}
+    assert std.json.Cursor.new(ren_cmd.body).field("server")?.field("name")?.as_str()?=="Alpha2"
+    assert c.accept(ren_cmd,200,sp_servers([sp_stdio("alpha","Alpha2",true),added]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.global.len()==2 && p.global[0].name=="Alpha2" && p.global[1].id=="added"
+
+    // Managed project edit fences against expected host snapshot and reloads on 409 conflict.
+    let proj_row=sp_stdio("proj-a","ProjA",true)
+    p=ServerPage {}
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([]),"{\"mcpServers\":[$proj_row]}",false)
+    assert p.toggle_server(mut c,id.clone(),"proj-a",false)
+    let .Some(p_read)=c.take() else {assert false;return}
+    assert c.accept(p_read,200,"{\"mcpServers\":[$proj_row]}","")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    let .Some(cas)=c.take() else {assert false;return}
+    let cas_body=std.json.Cursor.new(cas.body)
+    assert cas_body.field("kind")?.as_str()?=="compare-and-set-project" && cas_body.field("expected")?.field("id")?.as_str()?=="proj-a"
+    assert c.accept(cas,409,"{\"code\":\"settings_conflict\"}","")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.write_error=="conflict" && p.project_servers[0].enabled
+    let .Some(re_read)=c.take() else {assert false;return}
+    assert re_read.operation=="project-settings"
+}
+
+test "MCP masked moves cover Global-to-Project and Project-to-Global and keep source open on refusal" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let pid=c.workspace.projects[0].id.clone()
+    let loc=c.workspace.projects[0].location.clone()
+    let masked="{\"id\":\"g-masked\",\"name\":\"masked\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{\"TOKEN\":\"«redacted»\"}}}"
+    sp_load(mut p,mut c,pid.clone(),loc.clone(),sp_servers([masked.clone()]),"{}",false)
+    p.open_edit(c,"",p.global[0].clone())
+    p.editor_scope(c,pid.clone())
+    assert p.save_editor(mut c)
+    let .Some(mv_fail)=c.take() else {assert false;return}
+    let mv_body=std.json.Cursor.new(mv_fail.body)
+    assert mv_body.field("kind")?.as_str()?=="move" && mv_body.field("serverId")?.as_str()?=="g-masked"
+    assert mv_body.field("source")?.field("kind")?.as_str()?=="global" && mv_body.field("destination")?.field("projectId")?.as_str()?==pid
+    // Rejected move keeps source copy intact and editor open with error, refreshing project scope.
+    assert c.accept(mv_fail,409,"{\"code\":\"settings_conflict\"}","")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    assert p.editor.open && p.editor.error=="conflict" && p.global.len()==1 && p.global[0].id=="g-masked"
+    let .Some(fail_reload)=c.take() else {assert false;return}
+    assert fail_reload.operation=="project-settings"
+    assert c.accept(fail_reload,200,"{}","")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    // Retry succeeds, updates global list and reloads project settings.
+    assert p.save_editor(mut c)
+    let .Some(mv_ok)=c.take() else {assert false;return}
+    assert mv_ok.operation=="mcp-settings-command"
+    assert c.accept(mv_ok,200,sp_servers([]),"")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    assert !p.editor.open && p.global.is_empty()
+    let .Some(reload)=c.take() else {assert false;return}
+    assert reload.operation=="project-settings"
+    assert c.accept(reload,200,"{\"mcpServers\":[$masked]}","")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    assert p.project_servers.len()==1 && p.project_servers[0].id=="g-masked"
+
+    // Project-to-Global masked move also uses only owner move and keeps source on 404 refusal.
+    p.open_edit(c,pid.clone(),p.project_servers[0].clone())
+    p.editor_scope(c,"")
+    assert p.save_editor(mut c)
+    let .Some(back_fail)=c.take() else {assert false;return}
+    let back_body=std.json.Cursor.new(back_fail.body)
+    assert back_body.field("kind")?.as_str()?=="move" && back_body.field("source")?.field("projectId")?.as_str()?==pid
+    assert back_body.field("destination")?.field("kind")?.as_str()?=="global"
+    assert c.accept(back_fail,404,"{\"code\":\"not_found\"}","")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    assert p.editor.open && p.project_servers.len()==1 && p.project_servers[0].id=="g-masked"
+    assert p.save_editor(mut c)
+    let .Some(back_ok)=c.take() else {assert false;return}
+    assert c.accept(back_ok,200,sp_servers([masked]),"")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Browser)
+    assert !p.editor.open && p.global.len()==1 && p.global[0].id=="g-masked"
+}
+
+test "MCP probes, workspace discovery import and OAuth scope global vs workspace accurately" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let pid=c.workspace.projects[0].id.clone()
+    let loc=c.workspace.projects[0].location.clone()
+    let g_http=sp_http("g-http","GlobalHttp","https://global.example.test/")
+    let p_http=sp_http("p-http","ProjHttp","https://proj.example.test/")
+    sp_load(mut p,mut c,pid.clone(),loc.clone(),sp_servers([g_http]),"{\"mcpServers\":[$p_http]}",true)
+
+    let global_probes=0u64
+    let project_probes=0u64
+    while c.take() is .Some(req) {
+        if req.operation!="mcp-settings-operation" {continue}
+        let b=std.json.Cursor.new(req.body)
+        if b.field("kind")?.as_str()?=="probe" {
+            let sid=b.field("serverId")?.as_str()?
+            let scope=b.field("scope")?
+            if sid=="g-http" {
+                assert scope.field("kind")?.as_str()?=="global" && scope.get_field("projectId")?.is_none()
+                global_probes+=1
+            } else if sid=="p-http" {
+                assert scope.field("kind")?.as_str()?=="project" && scope.field("projectId")?.as_str()?==pid
+                project_probes+=1
+            }
+            assert c.accept(req,200,"{\"kind\":\"probe\",\"result\":{\"status\":\"available\",\"toolCount\":1,\"tools\":[\"ping\"],\"latencyMs\":5,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false}}}","")
+        } else if b.field("kind")?.as_str()?=="oauth-status" {
+            assert c.accept(req,200,"{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[]}","")
+        }
+    }
+    assert global_probes==1 && project_probes==1
+    // Redundant desktop updates must not re-probe unchanged enabled servers.
+    p.update(mut c,true,pid.clone(),loc.clone(),.Desktop)
+    p.update(mut c,true,pid.clone(),loc.clone(),.Desktop)
+    assert c.take().is_none()
+
+    // Workspace OAuth begin carries exact project scope.
+    assert p.oauth_begin(mut c,pid.clone(),"p-http")
+    let .Some(oauth)=c.take() else {assert false;return}
+    let ob=std.json.Cursor.new(oauth.body)
+    assert ob.field("kind")?.as_str()?=="oauth-begin" && ob.field("serverId")?.as_str()?=="p-http"
+    assert ob.field("scope")?.field("kind")?.as_str()?=="project" && ob.field("scope")?.field("projectId")?.as_str()?==pid
+    assert c.accept(oauth,200,"{\"kind\":\"oauth-begin\",\"flowId\":\"f1\",\"authorizationUrl\":\"https://auth.example.test/go\"}","")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Desktop)
+    p.close_oauth_flow()
+
+    // Importing a discovered server from a Workspace source queries that workspace and saves into it.
+    p.open_import(mut c)
+    let .Some(init_disc)=c.take() else {assert false;return}
+    assert init_disc.operation=="procedure-call" && std.json.Cursor.new(init_disc.body).field("procedure")?.as_str()?=="discoverExternalMcpServers"
+    assert c.accept(init_disc,200,"{\"result\":{\"groups\":[]}}","")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Desktop)
+    p.import_source(mut c,pid.clone())
+    let .Some(ws_disc)=c.take() else {assert false;return}
+    assert ws_disc.operation=="procedure-call" && std.json.Cursor.new(ws_disc.body).field("procedure")?.as_str()?=="discoverExternalMcpServers"
+    assert ws_disc.body.contains("projectLocation")
+    let disc_res="{\"result\":{\"groups\":[{\"providerId\":\"external-agent\",\"providerLabel\":\"External Agent\",\"sourcePath\":\".mcp.json\",\"servers\":[{\"id\":\"c1\",\"name\":\"ws-tool\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"npx\",\"args\":[\"-y\",\"ws\"],\"env\":{}}}]}]}}"
+    assert c.accept(ws_disc,200,disc_res,"")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Desktop)
+    p.import_destination(c,pid.clone())
+    p.import_toggle_pick(c,"external-agent","c1")
+    assert p.import_submit(mut c)
+    let .Some(imp_read)=c.take() else {assert false;return}
+    assert imp_read.operation=="project-settings"
+    assert c.accept(imp_read,200,"{\"mcpServers\":[]}","")
+    p.update(mut c,true,pid.clone(),loc.clone(),.Desktop)
+    let .Some(imp_cmd)=c.take() else {assert false;return}
+    let ic=std.json.Cursor.new(imp_cmd.body)
+    assert ic.field("kind")?.as_str()?=="upsert" && ic.field("scope")?.field("projectId")?.as_str()?==pid
+    assert ic.field("server")?.field("name")?.as_str()?=="ws-tool"
+}

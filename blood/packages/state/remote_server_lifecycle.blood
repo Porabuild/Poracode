@@ -1,0 +1,293 @@
+/// Remote server connection watchdog, debounced environment-key refresh,
+/// event routing filter, event-socket capability upgrade URL builder,
+/// host-update check reducer, reachability filter, last-connected stamp,
+/// and Electron-bridge TLS certificate fingerprint probe gate.
+namespace state
+
+pub const CONNECTION_WATCHDOG_INTERVAL_MS: u64 = 5_000
+pub const CONNECTING_IDLE_LIMIT_MS: u64 = 15_000
+pub const CONNECTING_HARD_LIMIT_MS: u64 = 45_000
+pub const CONNECTION_REFRESH_DEBOUNCE_MS: u64 = 500
+
+@derive(Copy, Eq)
+pub enum RemoteServerConnStatus { Online, Connecting, Offline, Error }
+
+pub struct WatchdogHostEntry {
+    pub connection_id: str = ""
+    pub status: RemoteServerConnStatus = .Offline
+    pub message: str = ""
+    pub connecting_since: Option<u64> = .None
+    pub in_flight: bool = false
+    pub retry_scheduled: bool = false
+    pub update_restarting: bool = false
+    pub nudges: u64 = 0
+}
+
+pub struct RemoteConnectionWatchdog {
+    pub installed: bool = true
+    pub hosts: Vec<WatchdogHostEntry> = []
+}
+
+pub fn remote_connection_watchdog_new() -> RemoteConnectionWatchdog {
+    RemoteConnectionWatchdog {}
+}
+
+pub fn RemoteConnectionWatchdog.tick(mut w: RemoteConnectionWatchdog, now_ms: u64) {
+    if !w.installed { return }
+    for i in 0..w.hosts.len() {
+        if w.hosts[i].status != .Connecting {
+            w.hosts[i].connecting_since = .None
+            continue
+        }
+        if w.hosts[i].update_restarting { continue }
+        let start = match w.hosts[i].connecting_since {
+            .Some(t) => t
+            .None => {
+                w.hosts[i].connecting_since = .Some(now_ms)
+                continue
+            }
+        }
+        let elapsed = if now_ms >= start { now_ms - start } else { 0u64 }
+        let active_attempt = w.hosts[i].in_flight || w.hosts[i].retry_scheduled
+        let limit = if active_attempt { CONNECTING_HARD_LIMIT_MS } else { CONNECTING_IDLE_LIMIT_MS }
+        if elapsed >= limit {
+            w.hosts[i].status = .Offline
+            w.hosts[i].message = "Host is unreachable."
+            w.hosts[i].connecting_since = .None
+            if w.hosts[i].in_flight { w.hosts[i].nudges += 1 }
+        }
+    }
+}
+
+pub fn RemoteConnectionWatchdog.dispose(mut w: RemoteConnectionWatchdog) {
+    w.installed = false
+}
+
+pub struct DebouncedServerRefresh {
+    pub connection_key: str = ""
+    pub include_agent_statuses: bool = false
+    pub due_ms: u64 = 0
+}
+
+pub struct ConnectionRefreshScheduler {
+    pub known_connection_keys: Vec<str> = []
+    pub pending: Vec<DebouncedServerRefresh> = []
+    pub dispatched: Vec<DebouncedServerRefresh> = []
+}
+
+pub fn connection_refresh_scheduler_new() -> ConnectionRefreshScheduler {
+    ConnectionRefreshScheduler {}
+}
+
+pub fn ConnectionRefreshScheduler.schedule(
+    mut s: ConnectionRefreshScheduler,
+    connection_key: str,
+    include_agent_statuses: bool,
+    now_ms: u64,
+) -> bool {
+    if !s.known_connection_keys.contains(connection_key) { return false }
+    let due_ms = now_ms + CONNECTION_REFRESH_DEBOUNCE_MS
+    for i in 0..s.pending.len() {
+        if s.pending[i].connection_key == connection_key {
+            s.pending[i].due_ms = due_ms
+            if include_agent_statuses { s.pending[i].include_agent_statuses = true }
+            return true
+        }
+    }
+    s.pending.push(DebouncedServerRefresh {
+        connection_key: connection_key.clone(), include_agent_statuses, due_ms,
+    })
+    true
+}
+
+pub fn ConnectionRefreshScheduler.tick(mut s: ConnectionRefreshScheduler, now_ms: u64) {
+    let kept: Vec<DebouncedServerRefresh> = []
+    for item in s.pending {
+        if now_ms >= item.due_ms { s.dispatched.push(item.clone()) }
+        else { kept.push(item.clone()) }
+    }
+    s.pending = move kept
+}
+
+/// Filters remote server events by indexed thread matcher while passing
+/// out-of-band `remote-forge-activity` and `remote-user-notification` through untouched.
+pub fn filter_remote_thread_event(
+    event_type: str,
+    thread_id: str,
+    tracked_threads: Vec<str>,
+) -> bool {
+    match event_type {
+        "remote-forge-activity" | "remote-user-notification" => true
+        "thread-state" | "thread-runtime-event" | "thread-runtime-events" | "thread-exited" | "thread-reset" => {
+            !thread_id.is_empty() && tracked_threads.contains(thread_id)
+        }
+        _ => false
+    }
+}
+
+pub struct EventSocketUpgradeOpts {
+    pub endpoint: str = ""
+    pub ticket: str = ""
+    pub last_seen_seq: Option<u64> = .None
+    pub last_seen_epoch: Option<str> = .None
+    pub bounded_catalog_changes: bool = false
+    pub thread_item_interests: Vec<str> = []
+}
+
+/// Builds the remote event WebSocket upgrade URL, preserving endpoint path
+/// prefixes, switching `http(s)` to `ws(s)`, declaring `notices=v1`,
+/// conditionally advertising `catalogChanges=bounded-v1`, and binding
+/// `eventEpoch=v1&lastSeenEpoch=...` only on resuming connections.
+pub fn build_event_socket_upgrade_url(opts: EventSocketUpgradeOpts) -> str {
+    let ws_base = if opts.endpoint.starts_with("https://") {
+        "wss://${opts.endpoint[8u64..opts.endpoint.len()]}"
+    } else if opts.endpoint.starts_with("http://") {
+        "ws://${opts.endpoint[7u64..opts.endpoint.len()]}"
+    } else {
+        opts.endpoint.clone()
+    }
+    let trimmed = if ws_base.ends_with("/") {
+        ws_base[0u64..ws_base.len() - 1u64].clone()
+    } else {
+        ws_base
+    }
+    let out = "${trimmed}/ws?ticket=${protocol.encode_param(opts.ticket)}&notices=v1"
+    if opts.bounded_catalog_changes {
+        out.push("&catalogChanges=bounded-v1")
+    }
+    if opts.last_seen_seq is .Some(seq) {
+        out.push("&lastSeenSeq=${seq}")
+        if opts.last_seen_epoch is .Some(epoch) && !epoch.is_empty() {
+            out.push("&eventEpoch=v1&lastSeenEpoch=${protocol.encode_param(epoch)}")
+        }
+    }
+    if !opts.thread_item_interests.is_empty() {
+        let arr = "["
+        for i in 0..opts.thread_item_interests.len() {
+            if i > 0u64 { arr.push(",") }
+            arr.push(std.json.encode(opts.thread_item_interests[i]))
+        }
+        arr.push("]")
+        out.push("&threadItemInterests=${protocol.encode_param(arr)}")
+    }
+    move out
+}
+
+/// Reduces an incoming host-update status against a user-initiated check.
+/// Keeps waiting (`"pending"`) across `"checking"` / `"update-available"`,
+/// records `"error"` or `"update-not-available"`, and ignores unsolicited host
+/// failures when no user check is pending.
+pub fn reduce_host_update_check(current_check: Option<str>, incoming_status: str) -> Option<str> {
+    let .Some(cur) = current_check else { return .None }
+    if cur != "pending" { return .Some(cur.clone()) }
+    match incoming_status {
+        "checking" | "update-available" => .Some("pending")
+        "update-not-available" => .Some("update-not-available")
+        "error" => .Some("error")
+        _ => .Some(cur.clone())
+    }
+}
+
+/// Returns whether a project is unreachable given its optional remote server id
+/// and that server's current connection status. Local projects are always reachable;
+/// `"online"` and `"error"` are reachable; `"connecting"`, `"offline"`, and
+/// unknown/missing statuses are unreachable.
+pub fn is_remote_project_status_unreachable(
+    remote_server_id: Option<str>,
+    status: Option<RemoteServerConnStatus>,
+) -> bool {
+    let .Some(sid) = remote_server_id else { return false }
+    if sid.is_empty() { return false }
+    match status {
+        .Some(.Online) | .Some(.Error) => false
+        _ => true
+    }
+}
+
+pub fn is_remote_project_reachable(
+    remote_server_id: Option<str>,
+    status: Option<RemoteServerConnStatus>,
+) -> bool {
+    !is_remote_project_status_unreachable(remote_server_id, status)
+}
+
+pub struct LastConnectedRow {
+    pub connection_id: str = ""
+    pub last_connected_at: Option<u64> = .None
+    pub last_heard_at: Option<u64> = .None
+    pub was_online: bool = false
+}
+
+pub struct LastConnectedTracker {
+    pub rows: Vec<LastConnectedRow> = []
+}
+
+pub fn last_connected_tracker_new() -> LastConnectedTracker { LastConnectedTracker {} }
+
+pub fn LastConnectedTracker.note_heard(mut t: LastConnectedTracker, connection_id: str, now_ms: u64) {
+    for i in 0..t.rows.len() {
+        if t.rows[i].connection_id == connection_id {
+            t.rows[i].last_heard_at = .Some(now_ms)
+            return
+        }
+    }
+}
+
+pub fn LastConnectedTracker.on_status(
+    mut t: LastConnectedTracker,
+    connection_id: str,
+    status: RemoteServerConnStatus,
+    now_ms: u64,
+    still_present: bool,
+) {
+    if !still_present {
+        t.rows.retain { row => row.connection_id != connection_id }
+        return
+    }
+    for i in 0..t.rows.len() {
+        if t.rows[i].connection_id != connection_id { continue }
+        if status == .Online {
+            t.rows[i].last_connected_at = .Some(now_ms)
+            t.rows[i].last_heard_at = .Some(now_ms)
+            t.rows[i].was_online = true
+        } else if t.rows[i].was_online {
+            if t.rows[i].last_heard_at is .Some(heard) {
+                t.rows[i].last_connected_at = .Some(heard)
+            }
+            t.rows[i].was_online = false
+        }
+        return
+    }
+}
+
+/// Electron-only TLS certificate leaf fingerprint probe gate: returns `.None`
+/// without invoking any bridge when no Electron host bridge is present, and
+/// delegates to the observed fingerprint when Electron bridge is present.
+pub fn electron_cert_fingerprint_probe(
+    has_electron_bridge: bool,
+    url: str,
+    observed_fingerprint: Option<str>,
+) -> Option<str> {
+    if !has_electron_bridge || url.is_empty() { return .None }
+    observed_fingerprint.clone()
+}
+
+pub struct RemoteServerLifecycleState {
+    pub watchdog: RemoteConnectionWatchdog = remote_connection_watchdog_new()
+    pub refresh: ConnectionRefreshScheduler = connection_refresh_scheduler_new()
+    pub last_connected: LastConnectedTracker = last_connected_tracker_new()
+}
+
+pub fn remote_server_lifecycle_new() -> RemoteServerLifecycleState {
+    RemoteServerLifecycleState {}
+}
+
+pub fn RemoteServerLifecycleState.has_work(s: RemoteServerLifecycleState) -> bool {
+    !s.watchdog.hosts.is_empty() || !s.refresh.pending.is_empty()
+}
+
+pub fn RemoteServerLifecycleState.reset(mut s: RemoteServerLifecycleState) {
+    s.watchdog.dispose()
+    s.watchdog.hosts.clear()
+    s.refresh.pending.clear()
+}

@@ -1,0 +1,195 @@
+/// Mobile keyboard geometry (`useKeyboardOffset`) and compose scroll lock
+/// (`composeScrollLock`) state machines wired live into compact workspace
+/// keyboard lift and composer focus choreography.
+namespace state
+
+pub const MOBILE_VIEWPORT_NOISE_PX: f64 = 2.0
+
+@derive(Copy, Eq)
+pub enum MobileKeyboardPlatform {
+    Ios,
+    Android,
+    Other,
+}
+
+@derive(Copy)
+pub struct MobileViewportSnapshot {
+    pub inner_height: f64 = 0.0
+    pub client_height: f64 = 0.0
+    pub visual_height: f64 = 0.0
+    pub visual_offset_top: f64 = 0.0
+    pub visual_page_top: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct MobileKeyboardGeometry {
+    pub lift_offset: u64 = 0
+    pub visibility_offset: u64 = 0
+}
+
+pub struct MobileKeyboardGeometryTracker {
+    pub enabled: bool = true
+    pub platform: MobileKeyboardPlatform = .Other
+    pub listeners_attached: bool = false
+    pub baseline_extent: f64 = 0.0
+    pub geometry: MobileKeyboardGeometry = MobileKeyboardGeometry {}
+    pub revision: u64 = 0
+    pub css_baseline_height: str = ""
+    pub css_visibility_offset: str = ""
+}
+
+pub fn mobile_keyboard_geometry_new(platform: MobileKeyboardPlatform, enabled: bool) -> MobileKeyboardGeometryTracker {
+    MobileKeyboardGeometryTracker { enabled, platform, listeners_attached: enabled }
+}
+
+priv fn mkg_positive(value: f64) -> f64 {
+    if value > 0.0 { value } else { 0.0 }
+}
+
+priv fn mkg_rounded_offset(value: f64) -> u64 {
+    if value > MOBILE_VIEWPORT_NOISE_PX { (value + 0.5).to_u64() } else { 0 }
+}
+
+priv fn mkg_clamp_to_layout(height: f64, inner: f64) -> f64 {
+    let i = mkg_positive(inner)
+    if height <= 0.0 { return i }
+    if i > 0.0 && height > i { i } else { height }
+}
+
+priv fn mkg_visual_top(platform: MobileKeyboardPlatform, snap: MobileViewportSnapshot) -> f64 {
+    let offset_top = if snap.visual_offset_top > 0.0 { snap.visual_offset_top } else { 0.0 }
+    if platform != .Android { return offset_top }
+    let page_top = mkg_positive(snap.visual_page_top)
+    if page_top > offset_top { page_top } else { offset_top }
+}
+
+priv fn mkg_layout_height(platform: MobileKeyboardPlatform, snap: MobileViewportSnapshot) -> f64 {
+    if platform == .Android {
+        let i = mkg_positive(snap.inner_height)
+        if i > 0.0 { return i }
+        let c = mkg_positive(snap.client_height)
+        if c > 0.0 { return c }
+        return mkg_positive(snap.visual_height)
+    }
+    let root = mkg_clamp_to_layout(mkg_positive(snap.client_height), snap.inner_height)
+    if root > 0.0 { return root }
+    let i = mkg_positive(snap.inner_height)
+    if i > 0.0 { i } else { mkg_positive(snap.visual_height) }
+}
+
+priv fn mkg_viewport_extent(platform: MobileKeyboardPlatform, snap: MobileViewportSnapshot) -> f64 {
+    let a = mkg_positive(snap.inner_height)
+    let b = mkg_clamp_to_layout(mkg_positive(snap.client_height), snap.inner_height)
+    let c = mkg_positive(snap.visual_height + mkg_visual_top(platform, snap))
+    let best = if a > b { a } else { b }
+    if c > best { c } else { best }
+}
+
+/// Apply one `visualViewport` resize/scroll snapshot. Returns `true` only when
+/// `lift_offset` or `visibility_offset` actually changed (preserving geometry
+/// identity and avoiding redundant renders on unchanged scroll events).
+pub fn MobileKeyboardGeometryTracker.observe(
+    mut t: MobileKeyboardGeometryTracker,
+    snap: MobileViewportSnapshot,
+) -> bool {
+    if !t.enabled {
+        t.listeners_attached = false
+        t.geometry = MobileKeyboardGeometry {}
+        return false
+    }
+    t.listeners_attached = true
+    let extent = mkg_viewport_extent(t.platform, snap)
+    if extent > t.baseline_extent { t.baseline_extent = extent }
+    let visual_top = mkg_visual_top(t.platform, snap)
+    let visual_bottom = snap.visual_height + visual_top
+    let layout_height = mkg_layout_height(t.platform, snap)
+    let layout_resize_offset = mkg_rounded_offset(t.baseline_extent - layout_height)
+    let layout_resized = t.platform == .Android && layout_resize_offset > 0
+    let lift_offset = if layout_resized { 0 } else { mkg_rounded_offset(layout_height - visual_bottom) }
+    let visibility_offset = if layout_resized {
+        layout_resize_offset
+    } else {
+        mkg_rounded_offset(t.baseline_extent - visual_bottom)
+    }
+    if t.platform == .Android {
+        let base_px = (t.baseline_extent + 0.5).to_u64()
+        t.css_baseline_height = "${base_px}px"
+        t.css_visibility_offset = "${visibility_offset}px"
+    }
+    let next = MobileKeyboardGeometry { lift_offset, visibility_offset }
+    if next == t.geometry { return false }
+    t.geometry = next
+    t.revision += 1
+    true
+}
+
+/// One scrollable ancestor preserved across the compose scroll-lock window.
+pub struct ComposeScrollAncestor {
+    pub id: str = ""
+    pub scroll_top: u64 = 0
+    pub locked_baseline: u64 = 0
+}
+
+/// Scroll-lock state machine keeping root scroll pinned at 0 during mobile
+/// keyboard open/settle while preserving scrollable ancestors around the
+/// composer root.
+pub struct ComposeScrollLockState {
+    pub locked: bool = false
+    pub settle_active: bool = false
+    pub window_torn_down: bool = false
+    pub doc_scroll_top: u64 = 0
+    pub body_scroll_top: u64 = 0
+    pub baseline_top: u64 = 0
+    pub ancestors: Vec<ComposeScrollAncestor> = []
+}
+
+pub fn compose_scroll_lock_new() -> ComposeScrollLockState {
+    ComposeScrollLockState {}
+}
+
+/// Lock compose scroll, resetting any stale root scroll to 0 before capturing
+/// the baseline and recording each scrollable ancestor's current scrollTop.
+pub fn ComposeScrollLockState.lock(mut s: ComposeScrollLockState) {
+    if !s.locked {
+        s.doc_scroll_top = 0
+        s.body_scroll_top = 0
+        s.baseline_top = 0
+        for a in mut s.ancestors {
+            a.locked_baseline = a.scroll_top
+        }
+        s.locked = true
+        s.settle_active = true
+        return
+    }
+    // Reassert captured baseline when locking while already locked.
+    s.doc_scroll_top = s.baseline_top
+    s.body_scroll_top = s.baseline_top
+    for a in mut s.ancestors {
+        a.scroll_top = a.locked_baseline
+    }
+}
+
+/// Advance one settle-window timer tick (e.g., 16ms) during keyboard open.
+/// Returns `true` if the baseline was reasserted, `false` if torn down/unlocked.
+pub fn ComposeScrollLockState.tick_settle(mut s: ComposeScrollLockState) -> bool {
+    if s.window_torn_down || !s.locked || !s.settle_active { return false }
+    s.doc_scroll_top = s.baseline_top
+    s.body_scroll_top = s.baseline_top
+    for a in mut s.ancestors {
+        a.scroll_top = a.locked_baseline
+    }
+    true
+}
+
+/// Release the compose scroll lock and cancel pending settle restores.
+pub fn ComposeScrollLockState.unlock(mut s: ComposeScrollLockState) {
+    s.locked = false
+    s.settle_active = false
+}
+
+/// Mark the browser/host environment torn down so late timer callbacks no-op.
+pub fn ComposeScrollLockState.teardown(mut s: ComposeScrollLockState) {
+    s.window_torn_down = true
+    s.locked = false
+    s.settle_active = false
+}

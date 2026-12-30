@@ -1,0 +1,51 @@
+/// Live UI-boundary integration tests for runtime item payload extraction,
+/// control-preserving trim/prepend history windowing, and per-thread session
+/// control inventory reconciliation mounted under `TranscriptRuntimeUi`.
+namespace ui_app
+
+test "transcript runtime wires typed payload extraction and control-preserving trim/prepend" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let item = state.RuntimeSliceItem {
+        id: "i1", kind: "command_execution", item_state: "started",
+        payload: .Some(r#"{"command":"ls"}"#), instance_id: 1,
+    }
+    assert m.transcript_runtime_item_payload(item, "command_execution") == .Some(r#"{"command":"ls"}"#)
+    assert m.transcript_runtime_item_payload(item, "assistant_message").is_none()
+
+    {
+        let b = m.transcript.bounded.view_of_mut()
+        let rt = b[0].runtime.view_of_mut()
+        let sl = rt[0].slices.view_of_mut()
+        sl[0].history_window.hydrate([
+            state.RuntimeSliceItem { id: "old", kind: "assistant_message", instance_id: 1 },
+            state.RuntimeSliceItem { id: "ctrl", kind: "assistant_message", instance_id: 2 },
+            state.RuntimeSliceItem { id: "tail", kind: "assistant_message", instance_id: 3 },
+        ])
+    }
+    assert m.transcript_trim_runtime_window(0, 2, ["ctrl"])
+    assert m.transcript_prepend_runtime_window(
+        [state.RuntimeSliceItem { id: "mid", kind: "assistant_message", instance_id: 4 }],
+        ["ctrl"],
+    )
+    assert m.transcript.bounded.view().runtime.view().slices.view().history_window.item_ids == ["ctrl", "mid", "tail"]
+}
+
+test "transcript runtime reconciles per-thread live session control inventories" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    {
+        let b = m.transcript.bounded.view_of_mut()
+        let rt = b[0].runtime.view_of_mut()
+        let sl = rt[0].slices.view_of_mut()
+        sl[0].session_controls.upsert_thread(state.ThreadControlEntry {
+            id: "t-1", agent_kind: "example", status: "idle", config_model: "m1",
+        })
+    }
+    m.transcript_reconcile_session_controls([
+        state.ThreadRuntimeSnapshotInput {
+            thread_id: "t-1", agent_kind: "example", status: "idle",
+            session_options: .Set(r#"[{"id":"reasoning"}]"#),
+        }
+    ], .None)
+    let row = m.transcript.bounded.view().runtime.view().slices.view().session_controls.threads.get("t-1")?
+    assert row.session_options == .Present(r#"[{"id":"reasoning"}]"#)
+}

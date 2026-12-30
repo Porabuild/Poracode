@@ -1,0 +1,107 @@
+namespace state
+
+priv fn sample_file_scope() -> FileSearchScope {
+    FileSearchScope {
+        project_id: "project"
+        project_path: "C:/project"
+        config: FileSearchConfig { use_ignore_files: true, exclude_patterns: [] }
+    }
+}
+
+priv fn file_entry(name: str) -> FileSearchEntry {
+    FileSearchEntry { name: name.clone(), path: name.clone(), is_dir: false }
+}
+
+test "shows early matching files while the full ranked search is running" {
+    let s = FileSearchState {}
+    s.set_input(FileSearchInput { enabled: true, query: "first", scope: sample_file_scope() })
+    let reqs = s.advance_ms(120)
+    assert (reqs.len() == 2)
+    assert (reqs[0].provisional)
+    assert (!reqs[1].provisional)
+
+    assert (s.apply_reply(FileSearchReply {
+        request_id: reqs[0].request_id, provisional: true, entries: [file_entry("direct.ts")]
+    }))
+    assert (s.entries.len() == 1 && s.entries[0].name == "direct.ts")
+    assert (s.loading)
+
+    assert (s.apply_reply(FileSearchReply {
+        request_id: reqs[1].request_id, provisional: false, entries: [file_entry("best.ts")]
+    }))
+    assert (s.entries.len() == 1 && s.entries[0].name == "best.ts")
+    assert (!s.loading)
+}
+
+test "clears files immediately when query, worktree, or search configuration changes" {
+    let s = FileSearchState {}
+    s.set_input(FileSearchInput { enabled: true, query: "first", scope: sample_file_scope() })
+    let reqs = s.advance_ms(120)
+    assert (s.apply_reply(FileSearchReply {
+        request_id: reqs[1].request_id, provisional: false, entries: [file_entry("first.ts")]
+    }))
+    assert (s.entries.len() == 1)
+
+    let wt_scope = sample_file_scope()
+    wt_scope.worktree_path = "C:/worktree"
+    wt_scope.worktree_branch = "feature"
+    s.set_input(FileSearchInput { enabled: true, query: "first", scope: wt_scope.clone() })
+    assert (s.entries.is_empty())
+    let wt_reqs = s.advance_ms(120)
+    assert (wt_reqs.len() == 2 && wt_reqs[1].effective_path == "C:/worktree")
+    assert (s.apply_reply(FileSearchReply {
+        request_id: wt_reqs[1].request_id, provisional: false, entries: [file_entry("wt.ts")]
+    }))
+
+    let cfg_scope = wt_scope
+    cfg_scope.config = FileSearchConfig {
+        use_ignore_files: false, exclude_patterns: ["**/generated"]
+    }
+    s.set_input(FileSearchInput { enabled: true, query: "first", scope: cfg_scope.clone() })
+    assert (s.entries.is_empty())
+    let cfg_reqs = s.advance_ms(120)
+    assert (cfg_reqs.len() == 2)
+    assert (!cfg_reqs[1].config.use_ignore_files)
+    assert (cfg_reqs[1].config.exclude_patterns.contains("**/generated"))
+
+    s.set_input(FileSearchInput { enabled: true, query: "", scope: cfg_scope })
+    assert (s.entries.is_empty() && !s.loading)
+}
+
+test "retries failures and filters directory results from a pre-upgrade host" {
+    let s = FileSearchState {}
+    s.set_input(FileSearchInput { enabled: true, query: "first", scope: sample_file_scope() })
+    let reqs = s.advance_ms(120)
+    s.apply_failure(reqs[1].request_id)
+    assert (s.failed && !s.loading)
+
+    s.retry()
+    assert (!s.failed && s.loading)
+    let retry_reqs = s.advance_ms(120)
+    assert (retry_reqs.len() == 2)
+    assert (s.apply_reply(FileSearchReply {
+        request_id: retry_reqs[1].request_id
+        provisional: false
+        entries: [
+            FileSearchEntry { name: "src", path: "src", is_dir: true },
+            file_entry("src.ts"),
+        ]
+    }))
+    assert (s.entries.len() == 1 && s.entries[0].name == "src.ts" && !s.failed)
+}
+
+test "does not refetch when only a project title or thread update changes" {
+    let s = FileSearchState {}
+    s.set_input(FileSearchInput { enabled: true, query: "first", scope: sample_file_scope() })
+    let reqs = s.advance_ms(120)
+    assert (reqs.len() == 2)
+    assert (s.apply_reply(FileSearchReply {
+        request_id: reqs[1].request_id, provisional: false, entries: [file_entry("first.ts")]
+    }))
+
+    // Same structural search key (project_id, effective_path, config) and query -> no refetch.
+    s.set_input(FileSearchInput { enabled: true, query: "first", scope: sample_file_scope() })
+    let next = s.advance_ms(120)
+    assert (next.is_empty())
+    assert (s.entries.len() == 1 && s.entries[0].name == "first.ts")
+}

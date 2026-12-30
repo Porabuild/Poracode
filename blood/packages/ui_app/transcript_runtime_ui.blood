@@ -10,6 +10,7 @@ pub struct TranscriptRuntimeUi {
     pub runtime_switch: state.RuntimeSwitchState = state.RuntimeSwitchState.new()
     pub switch_pane: state.PaneFocusPanelState = state.PaneFocusPanelState {}
     pub ops_routes: std.Box<ThreadOpsRoutesUi> = std.Box.new(thread_ops_routes_new())
+    pub slices: std.Box<state.ThreadSlicesState> = std.Box.new(state.thread_slices_new())
 }
 
 pub fn transcript_runtime_new() -> TranscriptRuntimeUi {
@@ -84,4 +85,175 @@ pub fn Model.transcript_hydrate_stream_tail(
     let stream = state.Stream.hydrate_retained(role, data, previous)
     let tail = stream.tail_text(limit).clone()
     (move stream, move tail)
+}
+
+/// Queue a pending thread launch, clearing any omitted per-launch fields.
+pub fn Model.transcript_queue_launch(
+    mut s: Model,
+    thread_id: str,
+    prompt: str,
+    segments: Option<Vec<protocol.PromptSegment>>,
+    user_message_item_id: Option<str>,
+    automatic_prompt: bool,
+) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].launches.queue(thread_id, prompt, segments, user_message_item_id, automatic_prompt)
+}
+
+/// Consume and drop a queued thread launch.
+pub fn Model.transcript_consume_launch(mut s: Model, thread_id: str) -> Option<state.QueuedThreadLaunch> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].launches.consume(thread_id)
+}
+
+/// Update a thread's cut-off turn marker (`interruptedTurn`).
+pub fn Model.transcript_update_interrupted_turn(
+    mut s: Model,
+    thread_id: str,
+    next_status: str,
+    patch: state.InterruptedTurnPatch,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    let existing: Option<state.ThreadRuntimeMarker> = try sl[0].interrupted_turns.get(thread_id)
+    let row = existing ?? state.ThreadRuntimeMarker { id: thread_id.clone() }
+    let changed = state.update_thread_interrupted_turn(mut row, next_status, patch)
+    let _ = sl[0].interrupted_turns.insert(thread_id.clone(), move row)
+    changed
+}
+
+/// Delete a thread's measurement snapshot from both the live transcript cache
+/// and the coordinated measurement store.
+pub fn Model.transcript_retire_thread_measurements(mut s: Model, thread_id: str) {
+    {
+        let m = s.transcript.measurements.view_of_mut()
+        m[0].forget(thread_id)
+    }
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].measurements.delete_thread(thread_id)
+}
+
+/// Touch terminal pane keep-alive LRU entries when switching threads.
+pub fn Model.transcript_touch_keep_alive(
+    mut s: Model,
+    view_kind: str,
+    current_panes: Vec<str>,
+    threads: Vec<state.KeepAliveThreadInfo>,
+    opened_ids: Vec<str>,
+) -> Vec<str> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    if state.keep_alive_patch(sl[0].keep_alive_pane_ids, view_kind, current_panes, threads, opened_ids) is .Some(next) {
+        sl[0].keep_alive_pane_ids = move next
+    }
+    sl[0].keep_alive_pane_ids.clone()
+}
+
+/// Trim or prepend runtime history window rows while preserving pinned controls.
+pub fn Model.transcript_trim_runtime_window(mut s: Model, start: u64, end: u64, preserve_ids: Vec<str>) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].history_window.trim(start, end, preserve_ids)
+}
+
+pub fn Model.transcript_prepend_runtime_window(
+    mut s: Model,
+    rows: Vec<state.RuntimeSliceItem>,
+    pinned_controls: Vec<str>,
+) -> bool {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].history_window.prepend(rows, pinned_controls)
+}
+
+/// Read a typed runtime item payload only when its canonical kind matches.
+pub fn Model.transcript_runtime_item_payload(
+    s: Model,
+    item: state.RuntimeSliceItem,
+    expected_kind: str,
+) -> Option<str> {
+    let _ = s.connection.epoch
+    state.runtime_item_payload(item, expected_kind)
+}
+
+/// Reconcile per-thread live control inventories and eligibility flags.
+pub fn Model.transcript_reconcile_session_controls(
+    mut s: Model,
+    snapshots: Vec<state.ThreadRuntimeSnapshotInput>,
+    scoped_ids: Option<Vec<str>>,
+) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let sl = rt[0].slices.view_of_mut()
+    sl[0].session_controls.reconcile_snapshots(snapshots, scoped_ids)
+}
+
+/// Classify whether a chat file-path chip should download directly on click.
+pub fn Model.transcript_should_download_chip(s: Model, path: str) -> bool {
+    let _ = s.connection.epoch
+    state.should_download_file_path_on_click(path)
+}
+
+/// Parse canonical workflow display metadata from a tool_call payload.
+pub fn Model.transcript_parse_workflow_info(s: Model, payload_json: str) -> state.WorkflowDisplayInfo {
+    let _ = s.connection.epoch
+    state.parse_workflow_info(payload_json)
+}
+
+/// Decide whether a tool_call item renders inside a compact tool group.
+pub fn Model.transcript_is_tool_group_item(
+    s: Model,
+    item_type: str,
+    tool_kind: str,
+    result_json: str,
+) -> bool {
+    let _ = s.connection.epoch
+    state.is_tool_group_item(item_type, tool_kind, result_json)
+}
+
+/// Restore a reverted user message back into draft segments and attachments.
+pub fn Model.transcript_reverted_prompt_to_draft(
+    s: Model,
+    blocks: Vec<state.RevertedContentBlock>,
+    commands: Vec<state.PasteSlashCommand>,
+) -> state.RevertedDraftResult {
+    let _ = s.connection.epoch
+    let draft = state.reverted_prompt_to_draft(blocks, commands)
+    state.RevertedDraftResult {
+        segments: state.bind_leading_skill_invocation(draft.segments, commands),
+        attachments: move draft.attachments,
+    }
+}
+
+/// Extract the first non-empty preview line of a ProseMirror notes document.
+pub fn Model.transcript_first_notes_line(s: Model, doc_json: str) -> Option<str> {
+    let _ = s.connection.epoch
+    state.first_notes_line(doc_json)
+}
+
+/// Encode and decode internal Markdown file/folder path reference URLs.
+pub fn Model.transcript_path_ref_url(s: Model, r: state.ProjectPathRef) -> str {
+    let _ = s.connection.epoch
+    state.path_ref_url(r)
+}
+
+pub fn Model.transcript_parse_path_ref_url(s: Model, href: str) -> Option<state.ProjectPathRef> {
+    let _ = s.connection.epoch
+    state.parse_path_ref_url(href)
+}
+
+/// Build the collapsed single-line preview string for a user prompt.
+pub fn Model.transcript_user_prompt_preview(s: Model, blocks: Vec<state.RevertedContentBlock>) -> Option<str> {
+    let _ = s.connection.epoch
+    state.build_user_prompt_preview(blocks)
 }

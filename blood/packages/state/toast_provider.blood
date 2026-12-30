@@ -1,0 +1,279 @@
+/// Portable AppProvider theme/glass state and AppToastProvider layout,
+/// copy actions, swipe-to-dismiss, compact viewport geometry, and frosted
+/// glass contrast verification (`src/renderer/components/ui/provider.tsx`,
+/// `src/renderer/components/ui/AppToastProvider.tsx`).
+namespace state
+
+pub const TOAST_WIDTH_PX: f32 = 360.0
+pub const TOAST_SINGLE_MAX_HEIGHT_PX: f32 = 44.0
+pub const TOAST_THREAD_MAX_HEIGHT_PX: f32 = 64.0
+pub const TOAST_COMPACT_MAX_WIDTH_PX: f32 = 355.0
+pub const TOAST_COMPACT_INSET_END_PX: f32 = 12.0
+pub const TOAST_COARSE_TARGET_MIN_PX: f32 = 36.0
+pub const TOAST_SWIPE_DISMISS_THRESHOLD_PX: f32 = 56.0
+pub const TOAST_FROST_BLUR_PX: u32 = 24
+
+pub struct AppProviderInput {
+    pub content_ready: bool = true
+    pub is_browser: bool = false
+    pub is_remote: bool = false
+    pub sidebar_translucency: bool = false
+    pub theme_mode: str = "system"
+    pub theme_preset: str = "default"
+    pub system_dark: bool = true
+}
+
+pub struct AppProviderState {
+    pub children_mounted: bool = true
+    pub resolved_theme: str = "dark"
+    pub dark_class: bool = true
+    pub light_class: bool = false
+    pub theme_preset: str = "default"
+    pub sidebar_glass: str = "off"
+    pub native_material: str = "off"
+}
+
+/// Resolves root document theme classes, preset, and faux/native sidebar glass.
+pub fn resolve_app_provider(input: AppProviderInput) -> AppProviderState {
+    let dark = if input.theme_mode == "dark" { true }
+        else if input.theme_mode == "light" { false }
+        else { input.system_dark }
+    let glass = input.content_ready && input.sidebar_translucency
+    let native = glass && !input.is_browser && !input.is_remote
+    AppProviderState {
+        children_mounted: true
+        resolved_theme: if dark { "dark" } else { "light" }
+        dark_class: dark
+        light_class: !dark
+        theme_preset: if input.theme_preset.is_empty() { "default" } else { input.theme_preset.clone() }
+        sidebar_glass: if glass { "on" } else { "off" }
+        native_material: if native { "on" } else { "off" }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ToastActionSlot { None, Inline, Footer, HeaderCopy }
+
+pub struct ToastRenderInput {
+    pub variant: str = "default"
+    pub title: str = ""
+    pub description: str = ""
+    pub action_label: str = ""
+    pub action_is_node_label: bool = false
+    pub action_is_copy: bool = false
+    pub opens_thread: bool = false
+    pub has_clipboard: bool = true
+    pub is_loading: bool = false
+    pub copied: bool = false
+    pub fallback_error: str = "Error"
+}
+
+pub struct ToastRenderSpec {
+    pub title: str = ""
+    pub description: str = ""
+    pub scrollable_description: bool = false
+    pub show_pixel_loader: bool = false
+    pub has_hit_area: bool = false
+    pub hit_aria_label: str = ""
+    pub has_nested_button: bool = false
+    pub action_slot: ToastActionSlot = .None
+    pub action_label: str = ""
+    pub show_header_copy: bool = false
+    pub header_copy_label: str = ""
+    pub copy_auto_closes: bool = false
+    pub copy_payload: str = ""
+    pub show_close_button: bool = true
+    pub close_inside_content: bool = false
+    pub action_inside_content: bool = false
+}
+
+/// Projects toast layout, ARIA hit area, header copy controls, and footer actions.
+pub fn resolve_toast_render(input: ToastRenderInput) -> ToastRenderSpec {
+    let parts = normalize_toast_content(ToastNormalizeInput {
+        variant: input.variant.clone(), title: input.title.clone(),
+        description: input.description.clone(), fallback_error: input.fallback_error.clone()
+    })
+    let trimmed_action = input.action_label.trim().clone()
+    let explicit_copy = input.action_is_copy || is_copy_toast_action(false, trimmed_action)
+    let default_copy_text = error_toast_copy_text(ToastCopyInput {
+        variant: input.variant.clone(), title: input.title.clone(),
+        description: input.description.clone(), opens_thread: input.opens_thread,
+        has_clipboard: input.has_clipboard
+    })
+    let show_header_copy = explicit_copy || !default_copy_text.is_empty()
+    let header_copy_label = if !show_header_copy { "" }
+        else if input.copied { "Copied" }
+        else if explicit_copy && !input.action_is_node_label && !trimmed_action.is_empty() { trimmed_action.clone() }
+        else { "Copy details" }
+    let action_slot: ToastActionSlot = if explicit_copy { .HeaderCopy }
+        else if trimmed_action.is_empty() { .None }
+        else if should_inline_toast_action(trimmed_action, parts.description) { .Inline }
+        else { .Footer }
+    let hit_label = if !input.opens_thread { "" }
+        else if !parts.title.trim().is_empty() { parts.title.trim().clone() }
+        else { "Open" }
+    let scrollable = !parts.description.is_empty()
+        && (!is_short_single_line_description(parts.description) || parts.description.contains("\n"))
+    ToastRenderSpec {
+        title: parts.title, description: parts.description, scrollable_description: scrollable,
+        show_pixel_loader: input.is_loading, has_hit_area: input.opens_thread,
+        hit_aria_label: hit_label, has_nested_button: false, action_slot,
+        action_label: if explicit_copy { "" } else { trimmed_action },
+        show_header_copy, header_copy_label, copy_auto_closes: false,
+        copy_payload: default_copy_text, show_close_button: true,
+        close_inside_content: false, action_inside_content: false
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ToastPointerKind { Touch, Mouse, Pen }
+
+@derive(Copy, Eq)
+pub struct ToastSwipeInput {
+    pub pointer: ToastPointerKind = .Touch
+    pub primary: bool = true
+    pub start_x: f32 = 0.0
+    pub start_y: f32 = 0.0
+    pub end_x: f32 = 0.0
+    pub end_y: f32 = 0.0
+}
+
+/// Only primary touch swipes down, left, or right past threshold dismiss a toast.
+pub fn toast_swipe_dismisses(swipe: ToastSwipeInput) -> bool {
+    if swipe.pointer != .Touch || !swipe.primary { return false }
+    let dx = swipe.end_x - swipe.start_x
+    let dy = swipe.end_y - swipe.start_y
+    dy >= TOAST_SWIPE_DISMISS_THRESHOLD_PX || std.f32.abs(dx) >= TOAST_SWIPE_DISMISS_THRESHOLD_PX
+}
+
+@derive(Copy, Eq)
+pub struct ToastGeometryInput {
+    pub viewport_w: f32 = 1280.0
+    pub viewport_h: f32 = 800.0
+    pub compact: bool = false
+    pub coarse: bool = false
+    pub has_description: bool = false
+    pub has_header_copy: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct ToastGeometrySpec {
+    pub width: f32 = 360.0
+    pub height: f32 = 40.0
+    pub left: f32 = 904.0
+    pub right: f32 = 1264.0
+    pub inset_end: f32 = 16.0
+    pub close_height: f32 = 24.0
+    pub copy_height: f32 = 24.0
+    pub close_beside_content: bool = true
+    pub desc_below_controls: bool = false
+}
+
+/// Computes bounded toast region geometry across desktop and 375px compact touch viewports.
+pub fn toast_geometry(input: ToastGeometryInput) -> ToastGeometrySpec {
+    let inset_end = if input.compact { TOAST_COMPACT_INSET_END_PX } else { 16.0 }
+    let max_w = if input.compact { TOAST_COMPACT_MAX_WIDTH_PX } else { TOAST_WIDTH_PX }
+    let margin = if input.compact { 20.0 } else { 32.0 }
+    let width = std.f32.clamp(input.viewport_w - margin, 120.0, max_w)
+    let right = input.viewport_w - inset_end
+    let left = std.f32.max(8.0, right - width)
+    let target_h = if input.coarse { TOAST_COARSE_TARGET_MIN_PX } else { 24.0 }
+    let height = if input.has_description {
+        if input.coarse && input.has_header_copy { 96.0 } else { 58.0 }
+    } else { 40.0 }
+    ToastGeometrySpec {
+        width, height, left, right, inset_end,
+        close_height: target_h, copy_height: target_h,
+        close_beside_content: !(input.coarse && input.has_header_copy),
+        desc_below_controls: input.coarse && input.has_header_copy
+    }
+}
+
+@derive(Copy, Eq)
+pub struct ToastFrostMetrics {
+    pub alpha: u8 = 242
+    pub blur_px: u32 = TOAST_FROST_BLUR_PX
+    pub title_contrast: f64 = 0.0
+    pub desc_contrast: f64 = 0.0
+    pub close_contrast: f64 = 0.0
+}
+
+/// Computes frosted toast glass alpha, blur, and WCAG contrast ratios for a theme palette.
+pub fn toast_frost_contrast(palette: protocol.Palette, dark: bool) -> ToastFrostMetrics {
+    let ink = protocol.inks(palette, dark)
+    let alpha: u8 = if dark { 242u8 } else { 245u8 }
+    let painted_bg = protocol.mix_rgb(ink.panel, ink.content, alpha.to_f64() / 255.0)
+    ToastFrostMetrics {
+        alpha
+        blur_px: TOAST_FROST_BLUR_PX
+        title_contrast: protocol.contrast(ink.foreground, painted_bg)
+        desc_contrast: protocol.contrast(ink.muted, painted_bg)
+        close_contrast: protocol.contrast(ink.muted, painted_bg)
+    }
+}
+
+pub struct LiveToastItem {
+    pub id: u64 = 0
+    pub input: ToastRenderInput = ToastRenderInput {}
+    pub spec: ToastRenderSpec = ToastRenderSpec {}
+}
+
+pub struct ToastQueueState {
+    pub items: Vec<LiveToastItem> = []
+    pub next_id: u64 = 1
+    pub body_press_count: u64 = 0
+    pub action_press_count: u64 = 0
+    pub copy_press_count: u64 = 0
+    pub last_copied_text: str = ""
+}
+
+pub fn ToastQueueState.push(mut s: ToastQueueState, input: ToastRenderInput) -> u64 {
+    let id = s.next_id
+    s.next_id += 1
+    let spec = resolve_toast_render(input)
+    s.items.push(LiveToastItem { id, input: input.clone(), spec })
+    id
+}
+
+pub fn ToastQueueState.dismiss(mut s: ToastQueueState, id: u64) -> bool {
+    let before = s.items.len()
+    s.items.retain { item => item.id != id }
+    s.items.len() < before
+}
+
+pub fn ToastQueueState.click_hit(mut s: ToastQueueState, id: u64) -> bool {
+    let found = for item in s.items {
+        if item.id == id && item.spec.has_hit_area { break true }
+    } else { false }
+    if !found { return false }
+    s.body_press_count += 1
+    s.dismiss(id)
+}
+
+pub fn ToastQueueState.click_action(mut s: ToastQueueState, id: u64) -> bool {
+    let found = for item in s.items {
+        if item.id == id && (item.spec.action_slot == .Inline || item.spec.action_slot == .Footer) { break true }
+    } else { false }
+    if !found { return false }
+    s.action_press_count += 1
+    s.dismiss(id)
+}
+
+pub fn ToastQueueState.click_copy(mut s: ToastQueueState, id: u64) -> bool {
+    for i in 0..s.items.len() {
+        if s.items[i].id != id || !s.items[i].spec.show_header_copy { continue }
+        s.copy_press_count += 1
+        if !s.items[i].spec.copy_payload.is_empty() {
+            s.last_copied_text = s.items[i].spec.copy_payload.clone()
+        }
+        s.items[i].input.copied = true
+        s.items[i].spec = resolve_toast_render(s.items[i].input)
+        return true
+    }
+    false
+}
+
+pub fn ToastQueueState.swipe(mut s: ToastQueueState, id: u64, swipe: ToastSwipeInput) -> bool {
+    if !toast_swipe_dismisses(swipe) { return false }
+    s.dismiss(id)
+}

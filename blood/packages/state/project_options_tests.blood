@@ -556,3 +556,19 @@ test "project-options submitted field saves survive closing behind a read and on
     assert !page.open && page.setup_draft.is_empty()
     assert c.jobs.is_empty() && c.take().is_none() && c.retained==0
 }
+
+test "project-options clearing copy patterns omits worktreeCopyPatterns while keeping setupScript" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project").replace("\"worktreeCopyPatterns\":[\".env\"]", "\"worktreeCopyPatterns\":[\".env\",\".env.*\"]")
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+    assert p.copy_draft == ".env\n.env.*"
+    p.edit_copy("")
+    assert p.commit_copy(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command"
+    let scripts = std.json.Cursor.new(req.body).field("patch")?.field("scripts")?
+    assert scripts.str_or("setupScript", "")? == "bun install"
+    assert scripts.get_field("worktreeCopyPatterns")?.is_none()
+}

@@ -1,0 +1,120 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/components/media/ImageFileView.test.tsx` (6/6)
+/// - `src/renderer/components/media/mediaViews.test.tsx` (6/6)
+namespace state
+
+// ImageFileView.test.tsx (1-6)
+test "shows the image with its dimensions and file size" {
+    let v = MediaPlaybackView {}
+    media_view_open_image(mut v, "http://host/pic.png", "pic.png", 2048)
+    media_view_on_image_load(mut v, 128, 96)
+    assert !media_view_shows_fallback(v)
+    assert media_format_dimensions(v.width, v.height) == "128 × 96" && v.size_bytes == 2048
+}
+
+test "opens the image in the lightbox" {
+    let v = MediaPlaybackView {}
+    media_view_open_image(mut v, "http://host/pic.png", "pic.png", 1024)
+    assert media_view_open_lightbox(mut v) && v.lightbox_opened_src == "http://host/pic.png"
+}
+
+test "shows the fallback when the image fails to load" {
+    let v = MediaPlaybackView {}
+    media_view_open_image(mut v, "http://host/broken.png", "broken.png", 512)
+    media_view_on_error(mut v)
+    assert media_view_shows_fallback(v) && !media_view_open_lightbox(mut v)
+}
+
+test "shows the fallback when there is no URL" {
+    let v = MediaPlaybackView {}
+    media_view_open_image(mut v, "", "missing.png", 0)
+    assert media_view_shows_fallback(v)
+}
+
+test "renders the current SVG source as an image" {
+    let v = MediaPlaybackView {}
+    media_view_open_svg(mut v, "icon.svg", "<svg><rect width=\"8\"/></svg>")
+    assert !media_view_shows_fallback(v) && !v.svg_inline_dom
+    assert v.svg_data_url.starts_with("data:image/svg+xml;charset=utf-8,")
+}
+
+test "explains when the SVG can't be rendered" {
+    let v = MediaPlaybackView {}
+    media_view_open_svg(mut v, "bad.svg", "<invalid")
+    media_view_on_error(mut v)
+    assert media_view_shows_fallback(v)
+}
+
+// mediaViews.test.tsx (1-6)
+test "shows image dimensions/size, opens the shared zoom lightbox, and recovers after a failed source changes" {
+    let v = MediaPlaybackView {}
+    media_view_open_image(mut v, "http://host/preview-one", "image.png", 2048)
+    media_view_on_image_load(mut v, 128, 96)
+    assert media_format_dimensions(v.width, v.height) == "128 × 96"
+    assert media_view_open_lightbox(mut v) && v.lightbox_opened_src == "http://host/preview-one"
+    media_view_on_error(mut v)
+    assert media_view_shows_fallback(v)
+    media_view_open_image(mut v, "http://host/preview-two", "image.png", 2048)
+    assert !media_view_shows_fallback(v) && v.src == "http://host/preview-two"
+}
+
+test "keeps SVG content in an inert image resource, including unsaved content and invalid fallback" {
+    let v = MediaPlaybackView {}
+    media_view_open_svg(mut v, "icon.svg", "<svg><script>probe()</script><rect width=\"8\"/></svg>")
+    assert !v.svg_inline_dom && !media_view_shows_fallback(v)
+    media_view_open_svg(mut v, "icon.svg", "<invalid")
+    media_view_on_error(mut v)
+    assert media_view_shows_fallback(v)
+}
+
+test "keeps image metadata, native buffer/seek/pause state and decode fallback unchanged when the stable URL renews" {
+    let v = MediaPlaybackView {}
+    media_view_mount_native(mut v, .Video, "http://host/stable", 10)
+    v.seek_seconds = 92.0
+    v.paused = false
+    v.width = 640
+    v.height = 360
+    v.duration_seconds = 220.0
+    media_view_mount_native(mut v, .Video, "http://host/stable", 10)
+    assert v.load_calls == 1 && v.seek_seconds == 92.0 && !v.paused && v.width == 640
+    media_view_on_error(mut v)
+    media_view_mount_native(mut v, .Video, "http://host/stable", 10)
+    assert media_view_shows_fallback(v) && v.load_calls == 1
+}
+
+test "uses native controls without autoplay and preserves seek position/play intent across a real source reload" {
+    let v = MediaPlaybackView {}
+    media_view_mount_native(mut v, .Video, "http://host/first", 2048)
+    assert v.controls && v.plays_inline && !v.autoplay
+    v.width = 320
+    v.height = 180
+    v.duration_seconds = 125.0
+    assert media_format_dimensions(v.width, v.height) == "320 × 180"
+    assert media_format_duration(v.duration_seconds) == "2:05"
+    v.seek_seconds = 42.0
+    v.paused = false
+    v.wants_play = true
+    media_view_mount_native(mut v, .Video, "http://host/renewed", 2048)
+    assert v.load_calls == 2 && v.seek_seconds == 42.0 && v.wants_play
+}
+
+test "retires the recovered player after a decode failure and subsequent source reload" {
+    let v = MediaPlaybackView {}
+    media_view_mount_native(mut v, .Video, "http://host/first", 2048)
+    v.seek_seconds = 15.0
+    v.wants_play = true
+    media_view_on_error(mut v)
+    assert media_view_shows_fallback(v)
+    media_view_mount_native(mut v, .Video, "http://host/second", 2048)
+    assert !media_view_shows_fallback(v) && v.seek_seconds == 0.0 && !v.wants_play && v.paused
+}
+
+test "shows native audio controls and releases playback when the pane unmounts" {
+    let v = MediaPlaybackView {}
+    media_view_mount_native(mut v, .Audio, "http://host/clip.mp3", 4096)
+    assert v.controls && !v.autoplay && v.mounted
+    v.wants_play = true
+    v.paused = false
+    media_view_unmount(mut v)
+    assert !v.mounted && v.paused && !v.wants_play && v.released_playback
+}

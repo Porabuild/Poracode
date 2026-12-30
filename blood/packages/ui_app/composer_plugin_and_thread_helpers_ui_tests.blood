@@ -1,0 +1,34 @@
+/// Live UI-boundary integration tests for plugin-backed MCP filtering, file
+/// path chip download routing, canonical workflow metadata parsing, and tool
+/// group classification.
+namespace ui_app
+
+test "composer and transcript runtime wire plugin-backed MCP filtering, chip downloads, workflow info, and tool grouping" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let (mcp, plugins, labels) = m.composer_filter_plugin_mcp_mentions(
+        [
+            state.PasteMcpItem { id: "browser", name: "Browser", enabled: true },
+            state.PasteMcpItem { id: "figma-id", name: "Figma", enabled: true },
+        ],
+        [
+            state.PastePluginItem {
+                id: "browser-tools", name: "browser-tools", enables_mcp_server_ids: ["browser"]
+            },
+        ],
+    )
+    assert mcp.len() == 1 && mcp[0].id == "figma-id"
+    assert plugins.len() == 1 && plugins[0].id == "browser-tools"
+    assert labels.get("browser")? == "browser-tools"
+
+    assert m.transcript_should_download_chip("/tmp/sheet.xlsx")
+    assert !m.transcript_should_download_chip("/tmp/report.pdf")
+
+    let wf = m.transcript_parse_workflow_info(
+        r#"{"workflow":{"summary":"Audit","runId":"r-9","transcriptDir":"/s/subagents/workflows/r-9"}}"#
+    )
+    assert wf.manifest_path == "/s/workflows/r-9.json"
+
+    let vid = r#"{"content":[{"type":"resource_link","uri":"file:///tmp/demo.mp4"}]}"#
+    assert m.transcript_is_tool_group_item("tool_call", "search", vid)
+    assert !m.transcript_is_tool_group_item("tool_call", "other", vid)
+}

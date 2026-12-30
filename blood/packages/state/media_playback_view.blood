@@ -1,0 +1,126 @@
+/// Portable editor image, SVG, video, and audio view state
+/// (`ImageFileView.tsx`, `SvgFileView.tsx`, `NativeMediaView.tsx`, `MediaDetails.tsx`).
+namespace state
+
+@derive(Copy, Eq)
+pub enum MediaViewKind { Image, Svg, Video, Audio }
+
+pub struct MediaPlaybackView {
+    pub kind: MediaViewKind = .Image
+    pub src: str = ""
+    pub file_name: str = ""
+    pub size_bytes: u64 = 0
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub duration_seconds: f64 = 0.0
+    pub failed_src: str = ""
+    pub svg_data_url: str = ""
+    pub svg_inline_dom: bool = false
+    pub controls: bool = true
+    pub plays_inline: bool = true
+    pub autoplay: bool = false
+    pub seek_seconds: f64 = 0.0
+    pub paused: bool = true
+    pub wants_play: bool = false
+    pub load_calls: u64 = 0
+    pub decode_failed: bool = false
+    pub mounted: bool = true
+    pub released_playback: bool = false
+    pub lightbox_opened_src: str = ""
+}
+
+pub fn media_svg_inert_data_url(raw_svg: str) -> str {
+    if raw_svg.trim().is_empty() { return "" }
+    "data:image/svg+xml;charset=utf-8,$raw_svg"
+}
+
+pub fn media_format_dimensions(width: u64, height: u64) -> str {
+    if width == 0 || height == 0 { return "" }
+    "$width × $height"
+}
+
+pub fn media_format_duration(seconds: f64) -> str {
+    if seconds <= 0.0 || seconds != seconds { return "" }
+    let total = std.f64.floor(seconds).to_u64()
+    let mins = total / 60
+    let secs = total % 60
+    if secs < 10 { "$mins:0$secs" } else { "$mins:$secs" }
+}
+
+pub fn media_view_shows_fallback(view: MediaPlaybackView) -> bool {
+    let active_src = if view.kind == .Svg { view.svg_data_url } else { view.src }
+    if active_src.is_empty() || view.failed_src == active_src { return true }
+    view.decode_failed
+}
+
+pub fn media_view_open_image(mut view: MediaPlaybackView, src: str, file_name: str, size_bytes: u64) {
+    view.kind = .Image
+    view.src = src.clone()
+    view.file_name = file_name.clone()
+    view.size_bytes = size_bytes
+    view.mounted = true
+    view.released_playback = false
+    if view.failed_src != src { view.failed_src = ""; view.decode_failed = false }
+}
+
+pub fn media_view_open_svg(mut view: MediaPlaybackView, file_name: str, raw_svg: str) {
+    let url = media_svg_inert_data_url(raw_svg)
+    view.kind = .Svg
+    view.file_name = file_name.clone()
+    view.svg_data_url = url.clone()
+    view.src = url.clone()
+    view.svg_inline_dom = false
+    view.mounted = true
+    if view.failed_src != url { view.failed_src = ""; view.decode_failed = false }
+}
+
+pub fn media_view_on_image_load(mut view: MediaPlaybackView, width: u64, height: u64) {
+    view.width = width
+    view.height = height
+    view.decode_failed = false
+    view.failed_src = ""
+}
+
+pub fn media_view_on_error(mut view: MediaPlaybackView) {
+    let active_src = if view.kind == .Svg { view.svg_data_url } else { view.src }
+    view.failed_src = active_src.clone()
+    view.decode_failed = true
+}
+
+pub fn media_view_open_lightbox(mut view: MediaPlaybackView) -> bool {
+    if media_view_shows_fallback(view) { return false }
+    view.lightbox_opened_src = view.src.clone()
+    true
+}
+
+pub fn media_view_mount_native(mut view: MediaPlaybackView, kind: MediaViewKind, src: str, size_bytes: u64) {
+    let same_src = view.mounted && view.kind == kind && view.src == src
+    view.kind = kind
+    view.size_bytes = size_bytes
+    view.controls = true
+    view.plays_inline = true
+    view.autoplay = false
+    view.mounted = true
+    view.released_playback = false
+    if same_src {
+        // Stable URL renewal keeps native buffer, seek, pause, metadata, and decode fallback intact.
+        return
+    }
+    let was_decode_failed = view.decode_failed
+    view.src = src.clone()
+    view.load_calls += 1
+    if was_decode_failed {
+        view.seek_seconds = 0.0
+        view.paused = true
+        view.wants_play = false
+        view.decode_failed = false
+        view.failed_src = ""
+    }
+}
+
+pub fn media_view_unmount(mut view: MediaPlaybackView) {
+    view.mounted = false
+    view.paused = true
+    view.wants_play = false
+    view.released_playback = true
+}

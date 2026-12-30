@@ -17,6 +17,9 @@ pub struct HostRemoteOpsUi {
     pub cross_host_relay: state.CrossHostRelayClient = state.cross_host_relay_new("")
     pub transport_session: state.HostTransportSession = state.host_transport_session_new()
     pub transport_registry: state.HostTransportRegistry = state.host_transport_registry_new()
+    pub remote_images: state.RemoteImageSession = state.remote_image_session_new()
+    pub image_readiness: state.RemoteImageReadinessCache = state.RemoteImageReadinessCache {}
+    pub lifecycle: state.RemoteServerLifecycleState = state.remote_server_lifecycle_new()
 }
 
 pub fn host_remote_ops_ui_new() -> HostRemoteOpsUi { HostRemoteOpsUi {} }
@@ -28,7 +31,8 @@ pub fn Model.reset_host_remote_ops(mut s: Model) {
             ops.agents_remote.pending || ops.socket_health.pending() ||
             ops.socket_session.is_open() || ops.catalog.has_work() || ops.choices.has_work() ||
             ops.env_ops.has_work() || ops.intake.has_work() || ops.cross_host_relay.has_work() ||
-            ops.transport_registry.active_version.is_some()
+            ops.transport_registry.active_version.is_some() || ops.remote_images.has_work() ||
+            ops.lifecycle.has_work()
     }
     if !any_active { return }
     let ops = s.host_remote_ops.view_of_mut()
@@ -44,13 +48,16 @@ pub fn Model.reset_host_remote_ops(mut s: Model) {
     ops[0].transport_session.clear_applied()
     ops[0].transport_session.clear_resume()
     ops[0].transport_registry.reset()
+    ops[0].remote_images.dispose()
+    ops[0].lifecycle.reset()
 }
 
 pub fn Model.update_host_remote_ops(mut s: Model) {
     let any_active = {
         let ops = s.host_remote_ops.view()
         ops.agents_remote.pending || ops.catalog.has_work() || ops.choices.has_work() ||
-            ops.env_ops.has_work() || ops.intake.has_work() || ops.cross_host_relay.has_work()
+            ops.env_ops.has_work() || ops.intake.has_work() || ops.cross_host_relay.has_work() ||
+            ops.lifecycle.has_work()
     }
     if !any_active { return }
     let ops = s.host_remote_ops.view_of_mut()
@@ -71,6 +78,11 @@ pub fn Model.update_host_remote_ops(mut s: Model) {
     }
     if ops[0].cross_host_relay.has_work() {
         ops[0].cross_host_relay.tick(mut s.connection, s.connection.clock())
+    }
+    if ops[0].lifecycle.has_work() {
+        let now = s.connection.clock()
+        ops[0].lifecycle.watchdog.tick(now)
+        ops[0].lifecycle.refresh.tick(now)
     }
 }
 
@@ -248,4 +260,37 @@ pub fn Model.host_transport_activate(
 ) -> state.HostTransportVersionResult {
     let ops = s.host_remote_ops.view_of_mut()
     ops[0].transport_registry.activate(version, identity_kind)
+}
+
+pub fn Model.host_apply_desktop_event(mut s: Model, raw_json: str) -> bool {
+    let ops = s.host_remote_ops.view_of_mut()
+    state.apply_desktop_event_frame(mut ops[0].transport_session, raw_json)
+}
+
+pub fn Model.host_dispatch_procedure_call(
+    mut s: Model,
+    procedure: str,
+    payload_json: str,
+) -> Option<u64> {
+    state.dispatch_remote_procedure_call(mut s.connection, procedure, payload_json)
+}
+
+pub fn Model.host_local_image_fetch(mut s: Model, path: str) -> Option<u64> {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].remote_images.request_local_image(mut s.connection, path)
+}
+
+pub fn Model.host_local_image_ticket(mut s: Model, path: str) -> Option<u64> {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].remote_images.request_local_image_ticket(mut s.connection, path)
+}
+
+pub fn Model.host_runtime_image_fetch(
+    mut s: Model,
+    thread_id: str,
+    item_id: str,
+    path_json: str,
+) -> Option<u64> {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].remote_images.request_runtime_image(mut s.connection, thread_id, item_id, path_json)
 }

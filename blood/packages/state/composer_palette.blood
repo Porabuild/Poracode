@@ -179,10 +179,10 @@ priv fn rebuild(mut p: ComposerPalette, c: Connection, key: RuntimeKey, model: s
     // The active runtime's own capabilities, not the provider's first runtime.
     agent.capabilities = move raw
     p.available = if p.owner.thread.is_empty() {
-        command_palette_draft_available_commands(agent, presentation, false, scan, p.registration)
+        command_palette_draft_available_commands(agent, presentation, false, scan, p.registration, .Some(catalog.clone()))
     } else {
         command_palette_thread_available_commands(agent, session_commands(p.thread_raw), presentation,
-            p.owner.supports_side_chat, scan, p.registration)
+            p.owner.supports_side_chat, scan, p.registration, .Some(catalog.clone()))
     }
     p.presentation = move presentation
 }

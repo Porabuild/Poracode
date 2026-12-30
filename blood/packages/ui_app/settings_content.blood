@@ -70,15 +70,63 @@ priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
     if index>=s.connection.providers.len() {return}
     let agent=s.connection.providers[index]
     let t=page_theme(s)
+    let auth_variants: Vec<state.RuntimeVariantAuth> = []
+    for surface in agent.surfaces {
+        auth_variants.push(state.RuntimeVariantAuth {
+            id: surface.runtime.clone()
+            presentation_mode: surface.presentation.clone()
+            installed: surface.installed
+            auth_state: surface.auth.clone()
+        })
+    }
+    let auth_status = state.AgentAuthStatus {
+        env_kind: agent.environment.clone()
+        env_id: agent.distro.clone()
+        installed: agent.installed
+        auth_state: agent.auth.clone()
+        variants: move auth_variants
+    }
+    let needs_login = state.status_needs_interactive_login(auth_status)
+    let can_logout = state.status_has_authenticated_logout(auth_status, .None)
+    let default_unsigned = !state.unsigned_interactive_runtimes(auth_status).is_empty()
+    let row_key = state.auth_row_key(auth_status)
     v.row("identity",ui.Box {gap:8.0,align:.Center}) {mut v=>
         agent_mark(s,mut v,"icon",agent.kind,20.0,t.foreground)
         hero.text(mut v,"label",agent.name,t,hero.Text {size:16.0,face:ui.FACE_SEMIBOLD})
+        if needs_login && !row_key.is_empty() {
+            hero.text(mut v,"auth-needed",s.catalog.text("Sign in required"),t,hero.Text {muted:true,size:12.0})
+        } else if can_logout {
+            hero.text(mut v,"auth-ok",s.catalog.text("Signed in"),t,hero.Text {muted:true,size:12.0})
+        }
     }
     for i in 0..agent.surfaces.len() {
         let surface=agent.surfaces[i]
+        let variant_unsigned = if !surface.runtime.is_empty() {
+            !state.unsigned_interactive_runtimes(state.status_for_runtime_variant(auth_status, surface.runtime)).is_empty()
+        } else { default_unsigned }
+        let short_label = state.model_surface_short_label(state.SurfaceLabelInput {
+            agent_label: agent.name.clone()
+            provider_label: agent.name.clone()
+            presentation_mode: surface.presentation.clone()
+            runtime_variant: surface.runtime.clone()
+            variant_runtime_label: surface.label.clone()
+        }, .Some(s.catalog.clone()))
+        let group_items: Vec<state.VisibilityGroupItem> = [state.VisibilityGroupItem {
+            kind: "header-provider", id: "surface:$i", hidden_models_key: surface.key.clone()
+        }]
+        let hidden_pairs: Vec<(str, str)> = []
+        for h_id in surface.hidden { hidden_pairs.push((surface.key.clone(), h_id.clone())) }
+        for choice in surface.choices {
+            group_items.push(state.VisibilityGroupItem {
+                kind: "model", id: "model:${choice.id}", hidden_models_key: surface.key.clone()
+                model_id: choice.id.clone(), family_model_ids: choice.ids.clone()
+            })
+        }
+        let grouped = state.collect_header_model_groups(group_items)
+        let entries = grouped.get("surface:$i") catch { std.NotFound { .. } => [] }
+        let vis_state = state.header_group_state(entries, hidden_pairs)
         v.col_at("runtime",i,ui.Box {gap:6.0}) {mut v=>
-            let label=if surface.presentation=="terminal" {"Terminal"} else {"Chat"}
-            hero.text(mut v,"mode",s.catalog.text(label),t,hero.Text {muted:true,size:12.0})
+            hero.text(mut v,"mode",short_label,t,hero.Text {muted:vis_state!=.None && !variant_unsigned,size:12.0})
             for j in 0..surface.choices.len() {
                 v.col_ix(j,ui.Box {}) {mut v=>
                     hero.text(mut v,"model",surface.choices[j].label,t,hero.Text {size:13.0,width:.Fill})

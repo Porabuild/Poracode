@@ -1,0 +1,83 @@
+/// Exact 1:1 behavioral tests for `ComposerCompactSummary.test.tsx` (1 case)
+/// and `ComposerInfoChips.test.tsx` (5 cases).
+namespace state
+
+test "resolves model label from runtimeVariant and sessionConfigOptions" {
+    let agent_json = r#"{"capabilities":{"models":[{"id":"root-model","label":"Root Model"}]},"runtimeVariants":{"sdk":{"capabilities":{"models":[{"id":"variant-model","label":"Variant Model Display"}]}}}}"#
+    let session_opts = r#"[{"id":"model","role":"model","name":"Model","currentValue":"session-model","values":[{"value":"session-model","name":"Session Negotiated Display"}]}]"#
+    let negotiated = mobile_composer_summary_model_label(
+        agent_json,
+        r#"{"model":"session-model","runtimeVariant":"sdk"}"#,
+        session_opts,
+    )
+    assert negotiated == "Session Negotiated Display"
+
+    let variant_label = mobile_composer_summary_model_label(
+        agent_json,
+        r#"{"model":"variant-model","runtimeVariant":"sdk"}"#,
+        "",
+    )
+    assert variant_label == "Variant Model Display"
+}
+
+test "ignores finished-only background tasks and counts only active tasks in the compact chip" {
+    let finished_only: Vec<CompactTaskRow> = [
+        CompactTaskRow { task_id: "done-1", description: "Finished build", finished: true },
+        CompactTaskRow { task_id: "done-2", description: "Finished lint", finished: true },
+    ]
+    assert mobile_composer_active_task_count(finished_only) == 0
+
+    let mixed: Vec<CompactTaskRow> = [
+        CompactTaskRow { task_id: "done-1", description: "Finished build", finished: true },
+        CompactTaskRow { task_id: "live-1", description: "pnpm test", finished: false },
+    ]
+    assert mobile_composer_active_task_count(mixed) == 1
+    let rows = mobile_composer_active_task_descriptions(mixed)
+    assert rows == ["pnpm test"]
+}
+
+test "opens live background tasks from a compact info chip" {
+    let chips = mobile_composer_info_chips_new()
+    let tasks: Vec<CompactTaskRow> = [CompactTaskRow { task_id: "task-1", description: "pnpm test", finished: false }]
+    assert chips.open_tasks_sheet("thread-1", tasks)
+    assert chips.sheet_open
+    assert mobile_composer_active_task_descriptions(tasks) == ["pnpm test"]
+}
+
+test "keeps the chip for hidden tasks and restores them into its sheet" {
+    let chips = mobile_composer_info_chips_new()
+    let tasks: Vec<CompactTaskRow> = [CompactTaskRow { task_id: "task-1", description: "pnpm test", finished: false }]
+    assert chips.open_tasks_sheet("thread-1", tasks)
+    chips.close_tasks_sheet("thread-1", tasks)
+    assert !chips.sheet_open
+    assert mobile_composer_active_task_count(tasks) == 1
+    assert chips.dismissed_tasks_key_by_thread.get("thread-1")? == "task-1"
+
+    assert chips.open_tasks_sheet("thread-1", tasks)
+    assert chips.sheet_open
+    assert chips.dismissed_tasks_key_by_thread.is_empty()
+}
+
+test "publishes, hands off across thread switches, and clears the control bubble slot" {
+    let chips = mobile_composer_info_chips_new()
+    chips.sync_control_slot("thread-slot-1", "slot-el", false)
+    assert !chips.has_chips([], false)
+    assert chips.control_slot_by_thread.get("thread-slot-1")? == "slot-el"
+
+    chips.sync_control_slot("thread-slot-2", "slot-el", true)
+    assert chips.has_chips([], false)
+    let old_slot: Option<str> = try chips.control_slot_by_thread.get("thread-slot-1")
+    assert old_slot.is_none()
+    assert chips.control_slot_by_thread.get("thread-slot-2")? == "slot-el"
+
+    chips.unmount_control_slot()
+    let gone_slot: Option<str> = try chips.control_slot_by_thread.get("thread-slot-2")
+    assert gone_slot.is_none()
+}
+
+test "renders the active goal icon and elapsed time inside the goal chip" {
+    let chip = mobile_composer_goal_chip("active", 7200)
+    assert chip.visible
+    assert chip.active_icon
+    assert chip.elapsed_label == "2h"
+}

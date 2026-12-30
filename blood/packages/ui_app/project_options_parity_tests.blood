@@ -1,0 +1,178 @@
+namespace ui_app
+
+test "ProjectSettingsOverlay worktrees picker chooses branch and clears back to repository default" {
+    let model = provide { std.sys.Host } { po_model(.Desktop)? }
+    let raw = model.connection.workspace.projects[0].raw
+    model.connection.workspace.projects[0].raw = raw.replace("\"actions\":[]", "\"actions\":[],\"worktreeCopyPatterns\":[\".env\",\".env.*\"]").replace("\"createdAt\":", "\"worktreeBaseBranch\":\"develop\",\"createdAt\":")
+    model.open_project_options()
+    let .Some(list_req) = model.connection.take() else { assert false; return }
+    assert model.connection.accept(list_req, 200, po_repos_answer(), "")
+    model.project_options.reconcile(mut model.connection)
+    model.update_project_options(.Section(.Worktrees))
+    let .Some(branch_req) = model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(branch_req.body).field("procedure")?.as_str()? == "gitListBranches"
+    let branches = "{\"result\":{\"current\":\"main\",\"branches\":[{\"name\":\"main\",\"current\":true,\"commit\":\"a\",\"isRemote\":false},{\"name\":\"develop\",\"current\":false,\"commit\":\"b\",\"isRemote\":false},{\"name\":\"release\",\"current\":false,\"commit\":\"c\",\"isRemote\":true}]}}"
+    assert model.connection.accept(branch_req, 200, branches, "")
+    model.project_options.reconcile(mut model.connection)
+    assert model.project_options.copy_draft == ".env\n.env.*"
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 1400.0, true)
+    h.redraw()
+
+    let base_btn = "surface/project-options/shell/content/scroll/center/inner/groups/shared/base-branch/value/action"
+    assert h.click(base_btn)
+    h.redraw()
+    let _ = h.settle(120)
+    let picker = "surface/project-option-picker/place/panel/options"
+    assert h.find(picker).is_some()
+    // Option #0 is Repository default branch, #1 main, #2 develop, #3 release.
+    assert h.speak("$picker/option/#3/action").contains("release")
+    assert h.click("$picker/option/#3/action")
+    h.redraw()
+    let .Some(pick_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(pick_req.body).field("patch")?.field("worktreeBaseBranch")?.as_str()? == "release"
+    let updated = h.model.connection.workspace.projects[0].raw.replace("\"worktreeBaseBranch\":\"develop\"", "\"worktreeBaseBranch\":\"release\"")
+    assert h.model.connection.accept(pick_req, 200, "{\"projects\":[$updated]}", "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+
+    assert h.click(base_btn)
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.click("$picker/option/#0/action")
+    h.redraw()
+    let .Some(clear_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(clear_req.body).field("patch")?.field("worktreeBaseBranch")?.kind()? is .Null
+}
+
+test "ProjectSettingsOverlay repositories show loading, error retry, states, root scoping and add-only removal" {
+    // Loading state and folder layout omitting plain folder root.
+    let model = provide { std.sys.Host } { po_model(.Desktop)? }
+    model.open_project_options()
+    model.update_project_options(.Section(.Repositories))
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 1400.0, true)
+    h.redraw()
+    let inner = "surface/project-options/shell/content/scroll/center/inner"
+    assert h.find("$inner/loading/status").is_some()
+
+    // Failed search displays error alert and Retry requests refresh=true.
+    let .Some(first_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(first_req.body).field("procedure")?.as_str()? == "listProjectRepositories"
+    assert h.model.connection.accept(first_req, 500, "{\"code\":\"host-error\"}", "")
+    // Settle the gitListBranches read enqueued when entering the Repositories section.
+    if h.model.connection.take() is .Some(init_br) {
+        assert std.json.Cursor.new(init_br.body).field("procedure")?.as_str()? == "gitListBranches"
+        assert h.model.connection.accept(init_br, 200, po_branches_answer(), "")
+    }
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.find("$inner/alert").is_some()
+    assert h.click("$inner/alert/retry/action")
+    h.redraw()
+    let .Some(retry_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(retry_req.body).field("procedure")?.as_str()? == "listProjectRepositories"
+    assert std.json.Cursor.new(retry_req.body).field("payload")?.field("refresh")?.as_bool()?
+
+    // Folder layout omits plain root (id==""), renders missing/not_downloaded/hidden/truncated, and skips branches on not_downloaded.
+    let folder_states = "{\"result\":{\"projectId\":\"project-fixture-001\",\"layout\":\"folder\",\"truncated\":true,\"repositories\":[{\"id\":\"\",\"name\":\"acme-workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false},{\"id\":\"api\",\"name\":\"api\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/api\"},\"source\":\"found\",\"submodule\":false,\"state\":\"missing\",\"hidden\":false},{\"id\":\"web\",\"name\":\"web-app\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/web\"},\"source\":\"found\",\"submodule\":true,\"state\":\"not_downloaded\",\"hidden\":false},{\"id\":\"docs\",\"name\":\"docs\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/docs\"},\"source\":\"found\",\"submodule\":false,\"state\":\"ready\",\"hidden\":true}]}}"
+    assert h.model.connection.accept(retry_req, 200, folder_states, "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.find("$inner/alert").is_none() && h.find("$inner/loading").is_none()
+    assert h.find("$inner/truncated").is_some()
+    assert h.find("$inner/repo/#0").is_none()
+    assert h.speak("$inner/repo/#1/head/action").contains("Folder not found")
+    assert h.speak("$inner/repo/#2/head/action").contains("git submodule update")
+    assert h.find("$inner/repo/#3/head/row/hidden").is_some()
+    assert h.click("$inner/repo/#2/head/action")
+    h.redraw()
+    assert h.model.connection.take().is_none()
+
+    // Superproject leaves root setup/copy to Worktrees and only allows removing source=="added" after confirmation.
+    let super_repos = "{\"result\":{\"projectId\":\"project-fixture-001\",\"layout\":\"superproject\",\"repositories\":[{\"id\":\"\",\"name\":\"acme-workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false},{\"id\":\"api\",\"name\":\"api\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/api\"},\"source\":\"found\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false},{\"id\":\"added:1\",\"name\":\"web-app\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/web\"},\"source\":\"added\",\"submodule\":false,\"state\":\"ready\",\"hidden\":false}]}}"
+    assert h.click("$inner/actions/refresh/action")
+    h.redraw()
+    let .Some(ref_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(ref_req, 200, super_repos, "")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    // Root repository shows base branch but omits setup script, copy patterns and remove button.
+    assert h.click("$inner/repo/#0/head/action")
+    h.redraw()
+    if h.model.connection.take() is .Some(b0) { assert h.model.connection.accept(b0, 200, po_branches_answer(), ""); h.model.project_options.reconcile(mut h.model.connection) }
+    assert h.find("$inner/repo/#0/body/base").is_some()
+    assert h.find("$inner/repo/#0/body/setup").is_none() && h.find("$inner/repo/#0/body/copy").is_none()
+    assert h.find("$inner/repo/#0/body/remove-row").is_none()
+    assert h.click("$inner/repo/#0/head/action")
+    h.redraw()
+    // Discovered child exposes setup/copy but no Remove button.
+    assert h.click("$inner/repo/#1/head/action")
+    h.redraw()
+    if h.model.connection.take() is .Some(b1) { assert h.model.connection.accept(b1, 200, po_branches_answer(), ""); h.model.project_options.reconcile(mut h.model.connection) }
+    assert h.find("$inner/repo/#1/body/setup").is_some() && h.find("$inner/repo/#1/body/remove-row").is_none()
+    assert h.click("$inner/repo/#1/head/action")
+    h.redraw()
+    // Added repository exposes Remove button -> confirmation dialog -> removeProjectRepository.
+    assert h.click("$inner/repo/#2/head/action")
+    h.redraw()
+    if h.model.connection.take() is .Some(b2) { assert h.model.connection.accept(b2, 200, po_branches_answer(), ""); h.model.project_options.reconcile(mut h.model.connection); h.redraw() }
+    assert h.click("$inner/repo/#2/body/remove-row/remove/action")
+    h.redraw()
+    h.redraw()
+    let _ = h.settle(120)
+    let rm_dialog = "surface/project-remove-repository/place/panel"
+    assert h.model.project_options.repos[2].confirm_remove
+    assert h.find("$rm_dialog/body").is_some() && h.model.connection.take().is_none()
+    assert h.click("$rm_dialog/actions/confirm/action")
+    h.redraw()
+    let .Some(rm_req) = h.model.connection.take() else { assert false; return }
+    let rm_body = std.json.Cursor.new(rm_req.body)
+    assert rm_body.field("procedure")?.as_str()? == "removeProjectRepository"
+    assert rm_body.field("payload")?.field("repositoryId")?.as_str()? == "added:1"
+}
+
+test "ProjectSettingsOverlay multi-machine scope headings render on desktop and compact and skip Home" {
+    // Two machines with same project name show shared/environment headings and machine picker on desktop and compact.
+    for is_compact in [false, true] {
+        let model = provide { std.sys.Host } { po_model(if is_compact { .Browser } else { .Desktop })? }
+        let paired = model.connection.workspace.projects[0].clone()
+        paired.id = "remote:mac:project:p"
+        paired.location = "{\"kind\":\"posix\",\"path\":\"/Users/me/project\",\"remoteServerId\":\"mac\"}"
+        paired.raw = "{\"id\":\"remote:mac:project:p\",\"name\":\"Fixture Project\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/me/project\",\"remoteServerId\":\"mac\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+        model.connection.workspace.projects.push(paired)
+        model.open_project_options()
+        if is_compact { model.update_project_options(.Section(.General)) }
+        let .Some(list_req) = model.connection.take() else { assert false; return }
+        assert model.connection.accept(list_req, 200, po_repos_answer(), "")
+        model.project_options.reconcile(mut model.connection)
+        let h = hero.scene.Harness.open<Model, Msg>(move model, if is_compact { 390.0 } else { 1280.0 }, 844.0, true)
+        h.redraw()
+        let panel = if is_compact { "surface/project-options/compact/body" } else { "surface/project-options/shell/content/scroll/center/inner" }
+        assert h.find("$panel/rows/machines/machine/#0/action").is_some()
+        assert h.find("$panel/rows/machines/machine/#1/action").is_some()
+        assert h.speak("$panel/rows/machines/machine/#0/action").contains("On Local")
+        assert h.speak("$panel/rows/machines/machine/#1/action").contains("mac")
+        assert h.find("$panel/rows/scope").is_some()
+    }
+
+    // Home project renders no environment scope even when a paired Home project exists.
+    let home_model = provide { std.sys.Host } { po_model(.Desktop)? }
+    let home_raw = "{\"id\":\"__lightcode_home__\",\"name\":\"Home\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/me\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+    home_model.connection.workspace.projects[0].id = "__lightcode_home__"
+    home_model.connection.workspace.projects[0].name = "Home"
+    home_model.connection.workspace.projects[0].raw = home_raw
+    let remote_home = home_model.connection.workspace.projects[0].clone()
+    remote_home.id = "remote:mac:__home__"
+    remote_home.location = "{\"kind\":\"posix\",\"path\":\"/Users/mac\",\"remoteServerId\":\"mac\"}"
+    remote_home.raw = "{\"id\":\"remote:mac:__home__\",\"name\":\"Home\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/mac\",\"remoteServerId\":\"mac\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+    home_model.connection.workspace.projects.push(remote_home)
+    home_model.selected_project = "__lightcode_home__"
+    home_model.project_options.open(mut home_model.connection, "__lightcode_home__")
+    let .Some(hlist) = home_model.connection.take() else { assert false; return }
+    assert home_model.connection.accept(hlist, 200, "{\"result\":{\"projectId\":\"__lightcode_home__\",\"layout\":\"single\",\"repositories\":[]}}", "")
+    home_model.project_options.reconcile(mut home_model.connection)
+    let hh = hero.scene.Harness.open<Model, Msg>(move home_model, 1280.0, 844.0, true)
+    hh.redraw()
+    let inner = "surface/project-options/shell/content/scroll/center/inner"
+    assert hh.model.project_options.environments.is_empty()
+    assert hh.find("$inner/rows/machines").is_none() && hh.find("$inner/rows/scope").is_none()
+}

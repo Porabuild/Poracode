@@ -73,6 +73,18 @@ priv fn apply_server_refresh(mut p:ServerPage,mut c:Connection,write:ServerWrite
     } else {return "project-missing"}
     p.revision+=1
     let .Some(server)=current else {return "missing"}
+    if write.is_editor && !write.edit_body.is_empty() {
+        let desired_name:Option<str>=try { std.json.Cursor.new(write.edit_body).field("server")?.str_or("name","")? }
+        if desired_name is .Some(name) {
+            let needle=std.text.lower(protocol.trim_js(name))
+            let peers=if project {p.project_servers} else {p.global}
+            for item in peers {
+                if item.id!=write.server_id && std.text.lower(protocol.trim_js(item.name))==needle {
+                    return "duplicate-name"
+                }
+            }
+        }
+    }
     let expected:Option<str>=try refreshed_definition(raw,project,write.server_id)
     let .Some(row)=expected else {return "invalid-response"}
     if row.is_empty() {return "missing"}

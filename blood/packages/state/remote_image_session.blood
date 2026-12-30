@@ -1,0 +1,348 @@
+/// Direct remote image session, paired-host local-image path decoder,
+/// image-readiness retry/reserved-viewer-slot scheduler, desktop-event
+/// WebSocket envelope intake, and remote procedure-call HTTP dispatcher.
+namespace state
+
+pub const REMOTE_IMAGE_DEFAULT_RETRY_MS: u64 = 1_000
+
+pub struct RemoteImageServerSpec {
+    pub connection_id: str = ""
+    pub endpoint: str = ""
+    pub access_token: str = ""
+}
+
+pub struct RemoteImageBlobEntry {
+    pub key: str = ""
+    pub blob_url: str = ""
+}
+
+pub struct RemoteImageSession {
+    pub connection_id: str = ""
+    pub endpoint: str = ""
+    pub access_token: str = ""
+    pub client_generation: u64 = 0
+    pub blobs: Vec<RemoteImageBlobEntry> = []
+    pub revoked_urls: Vec<str> = []
+    pub image_get_auths: Vec<str> = []
+    pub ticket_requests: u64 = 0
+    pub blob_counter: u64 = 0
+}
+
+pub fn remote_image_session_new() -> RemoteImageSession { RemoteImageSession {} }
+
+pub fn RemoteImageSession.has_work(s: RemoteImageSession) -> bool {
+    !s.connection_id.is_empty() || !s.blobs.is_empty()
+}
+
+pub fn RemoteImageSession.ensure_client(mut s: RemoteImageSession, spec: RemoteImageServerSpec) -> u64 {
+    let same = s.client_generation > 0u64 &&
+        s.connection_id == spec.connection_id &&
+        s.endpoint == spec.endpoint &&
+        s.access_token == spec.access_token
+    if same { return s.client_generation }
+    if s.client_generation > 0u64 {
+        for b in s.blobs { s.revoked_urls.push(b.blob_url.clone()) }
+        s.blobs.clear()
+    }
+    s.connection_id = spec.connection_id.clone()
+    s.endpoint = spec.endpoint.clone()
+    s.access_token = spec.access_token.clone()
+    s.client_generation += 1
+    s.client_generation
+}
+
+pub fn RemoteImageSession.resolve_path(s: RemoteImageSession, path: str) -> str {
+    for b in s.blobs {
+        if b.key == path { return b.blob_url.clone() }
+    }
+    ""
+}
+
+pub fn RemoteImageSession.request_local_image(
+    mut s: RemoteImageSession,
+    mut c: Connection,
+    path: str,
+) -> Option<u64> {
+    if !s.resolve_path(path).is_empty() || path.is_empty() { return .None }
+    let p = "/api/files/image?path=${protocol.encode_param(path)}"
+    if (try c.enqueue("local-image", Command { path: p })) is .Err(_) { return .None }
+    if !s.access_token.is_empty() {
+        s.image_get_auths.push("Bearer ${s.access_token}")
+    }
+    .Some(c.next_id)
+}
+
+pub fn RemoteImageSession.complete_local_image(
+    mut s: RemoteImageSession,
+    path: str,
+    blob_url: str,
+) {
+    for i in 0..s.blobs.len() {
+        if s.blobs[i].key == path {
+            s.blobs[i].blob_url = blob_url.clone()
+            return
+        }
+    }
+    s.blob_counter += 1
+    s.blobs.push(RemoteImageBlobEntry { key: path.clone(), blob_url: blob_url.clone() })
+}
+
+pub fn RemoteImageSession.request_local_image_ticket(
+    mut s: RemoteImageSession,
+    mut c: Connection,
+    path: str,
+) -> Option<u64> {
+    if path.is_empty() { return .None }
+    let body = "{\"path\":${std.json.encode(path)}}"
+    let .Ok(token) = try c.request_json("local-image-ticket", Command { body }) else { return .None }
+    s.ticket_requests += 1
+    .Some(token)
+}
+
+pub fn RemoteImageSession.request_runtime_image(
+    s: RemoteImageSession,
+    mut c: Connection,
+    thread_id: str,
+    item_id: str,
+    path_json: str,
+) -> Option<u64> {
+    let _ = s.client_generation
+    if thread_id.is_empty() || item_id.is_empty() || path_json.is_empty() { return .None }
+    let p = "/api/threads/${protocol.encode_param(thread_id)}/items/${protocol.encode_param(item_id)}/image?path=${protocol.encode_param(path_json)}"
+    if (try c.enqueue("runtime-image", Command { path: p })) is .Err(_) { return .None }
+    .Some(c.next_id)
+}
+
+pub fn RemoteImageSession.dispose(mut s: RemoteImageSession) {
+    for b in s.blobs { s.revoked_urls.push(b.blob_url.clone()) }
+    s.blobs.clear()
+    s.connection_id = ""
+    s.endpoint = ""
+    s.access_token = ""
+}
+
+priv fn ris_hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    .None
+}
+
+priv fn ris_percent_decode(text: str) -> str {
+    let bytes: Vec<u8> = []
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        if text.byte(i) == 37u8 && i + 2u64 < n {
+            if ris_hex_val(text.byte(i + 1u64)) is .Some(hi) &&
+                ris_hex_val(text.byte(i + 2u64)) is .Some(lo) {
+                bytes.push(hi * 16u8 + lo)
+                i += 3u64
+                continue
+            }
+        }
+        bytes.push(text.byte(i))
+        i += 1u64
+    }
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => text.clone() }
+}
+
+priv fn ris_is_drive_prefix(path: str) -> bool {
+    if path.len() < 3u64 { return false }
+    let b0 = path.byte(0u64)
+    let alpha = (b0 >= 65u8 && b0 <= 90u8) || (b0 >= 97u8 && b0 <= 122u8)
+    alpha && path.byte(1u64) == 58u8 && path.byte(2u64) == 47u8
+}
+
+/// Decodes a `file://` local image URL for the paired host's platform without
+/// issuing any network byte fetch, keeping `#...` / `?rev=...` intact for
+/// separate coordinate splitting.
+pub fn decode_remote_bridge_local_image_path(url: str, platform: Option<str>) -> str {
+    if !url.starts_with("file://") { return url.clone() }
+    let rest = url[7u64..url.len()].clone()
+    let (raw_path, suffix) = if (try rest.find("?")) is .Ok(qi) {
+        (rest[0u64..qi].clone(), rest[qi..rest.len()].clone())
+    } else {
+        (rest, "")
+    }
+    let decoded = ris_percent_decode(raw_path)
+    // UNC path: file://server/share/image.png -> //server/share/image.png
+    let host_path = if !decoded.starts_with("/") {
+        "//${decoded}"
+    } else {
+        let stripped = decoded[1u64..decoded.len()].clone()
+        let is_win = if platform is .Some(p) { p == "win32" } else { true }
+        if is_win && ris_is_drive_prefix(stripped) { stripped } else { decoded }
+    }
+    "${host_path}${suffix}"
+}
+
+pub struct LocalImageCoordinateQuery {
+    pub path: str = ""
+    pub rev: Option<str> = .None
+}
+
+pub fn local_image_coordinate_query(decoded_with_query: str) -> LocalImageCoordinateQuery {
+    let .Ok(qi) = try decoded_with_query.find("?") else {
+        return LocalImageCoordinateQuery { path: decoded_with_query.clone() }
+    }
+    let path = decoded_with_query[0u64..qi].clone()
+    let query = decoded_with_query[qi + 1u64..decoded_with_query.len()].clone()
+    let rev: Option<str> = .None
+    let pos = 0u64
+    let n = query.len()
+    while pos <= n {
+        let rem = query[pos..n].clone()
+        let next_amp = try rem.find("&")
+        let part = if next_amp is .Ok(ai) { rem[0u64..ai].clone() } else { rem.clone() }
+        if part.starts_with("rev=") {
+            rev = .Some(ris_percent_decode(part[4u64..part.len()].clone()))
+        }
+        if next_amp is .Ok(ai) { pos = pos + ai + 1u64 } else { break }
+    }
+    LocalImageCoordinateQuery { path, rev }
+}
+
+pub struct RemoteImageReadinessSlot {
+    pub key: str = ""
+    pub is_ref: bool = false
+    pub blob_url: str = ""
+    pub in_flight: bool = false
+    pub failed_at_ms: Option<u64> = .None
+    pub reserved_viewer: bool = false
+}
+
+/// Bounded remote image readiness scheduler supporting automatic retry-window
+/// resumption (without requiring a re-render) and a reserved explicit-viewer
+/// slot for lightbox, preview, copy, and download reads.
+pub struct RemoteImageReadinessCache {
+    pub max_concurrent: u64 = 1u64
+    pub retry_window_ms: u64 = REMOTE_IMAGE_DEFAULT_RETRY_MS
+    pub slots: Vec<RemoteImageReadinessSlot> = []
+    pub requested: Vec<str> = []
+    pub queued: Vec<str> = []
+}
+
+pub fn remote_image_readiness_new(
+    max_concurrent: u64 = 1u64,
+    retry_window_ms: u64 = REMOTE_IMAGE_DEFAULT_RETRY_MS,
+) -> RemoteImageReadinessCache {
+    RemoteImageReadinessCache { max_concurrent, retry_window_ms }
+}
+
+priv fn rir_active_transcript_count(c: RemoteImageReadinessCache) -> u64 {
+    let count = 0u64
+    for s in c.slots {
+        if s.in_flight && !s.reserved_viewer { count += 1 }
+    }
+    count
+}
+
+priv fn rir_find_slot(c: RemoteImageReadinessCache, key: str) -> Option<u64> {
+    for i in 0..c.slots.len() {
+        if c.slots[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct RemoteImageRequestOpts {
+    pub is_ref: bool = false
+    pub reserved_viewer: bool = false
+}
+
+pub fn RemoteImageReadinessCache.request_image(
+    mut c: RemoteImageReadinessCache,
+    key: str,
+    opts: RemoteImageRequestOpts = RemoteImageRequestOpts {},
+) -> str {
+    let is_ref = opts.is_ref
+    let reserved_viewer = opts.reserved_viewer
+    if rir_find_slot(c, key) is .Some(idx) {
+        if !c.slots[idx].blob_url.is_empty() { return c.slots[idx].blob_url.clone() }
+        if c.slots[idx].in_flight { return "" }
+        c.slots[idx].in_flight = true
+        c.slots[idx].failed_at_ms = .None
+        c.slots[idx].reserved_viewer = reserved_viewer
+        c.requested.push(key.clone())
+        return ""
+    }
+    let can_start = reserved_viewer || rir_active_transcript_count(c) < c.max_concurrent
+    if can_start {
+        c.slots.push(RemoteImageReadinessSlot {
+            key: key.clone(), is_ref, in_flight: true, reserved_viewer,
+        })
+        c.requested.push(key.clone())
+    } else {
+        c.slots.push(RemoteImageReadinessSlot {
+            key: key.clone(), is_ref, in_flight: false, reserved_viewer: false,
+        })
+        c.queued.push(key.clone())
+    }
+    ""
+}
+
+pub fn RemoteImageReadinessCache.settle_image(
+    mut c: RemoteImageReadinessCache,
+    key: str,
+    blob_url: Option<str>,
+    now_ms: u64,
+) {
+    let .Some(idx) = rir_find_slot(c, key) else { return }
+    c.slots[idx].in_flight = false
+    if blob_url is .Some(url) && !url.is_empty() {
+        c.slots[idx].blob_url = url.clone()
+        c.slots[idx].failed_at_ms = .None
+    } else {
+        c.slots[idx].failed_at_ms = .Some(now_ms)
+    }
+}
+
+pub fn RemoteImageReadinessCache.tick_retries(mut c: RemoteImageReadinessCache, now_ms: u64) -> u64 {
+    let retried = 0u64
+    for i in 0..c.slots.len() {
+        if c.slots[i].in_flight || !c.slots[i].blob_url.is_empty() { continue }
+        if c.slots[i].failed_at_ms is .Some(failed_at) &&
+            now_ms >= failed_at + c.retry_window_ms {
+            c.slots[i].failed_at_ms = .None
+            c.slots[i].in_flight = true
+            c.requested.push(c.slots[i].key.clone())
+            retried += 1
+        }
+    }
+    retried
+}
+
+pub fn RemoteImageReadinessCache.url_for(c: RemoteImageReadinessCache, key: str) -> str {
+    if rir_find_slot(c, key) is .Some(idx) { return c.slots[idx].blob_url.clone() }
+    ""
+}
+
+priv fn ris_parse_desktop_event(raw_json: str) -> Option<(u64, HostSequenceSpace, Vec<str>)> fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(raw_json)
+    if cur.field("type")?.as_str()? != "desktop-event" { return .None }
+    let seq = cur.field("seq")?.as_u64()?
+    let space_str = cur.str_or("space", "loopback")?
+    let space = if space_str == "ipc" { HostSequenceSpace.Ipc } else { HostSequenceSpace.Loopback }
+    let ev = cur.field("event")?.decode<std.json.Value>()?.encode()
+    .Some((seq, space, host_event_thread_ids(ev)))
+}
+
+/// Applies a `websocket.server.desktop-event` frame into `HostTransportSession`.
+pub fn apply_desktop_event_frame(mut session: HostTransportSession, raw_json: str) -> bool {
+    let parsed = ris_parse_desktop_event(raw_json) catch { std.json.Bad { .. } => .None }
+    let .Some((seq, space, ids)) = parsed else { return false }
+    session.record_applied(seq, ids, space)
+    true
+}
+
+/// Dispatches a schema-checked `http:procedure-call` (`POST /api/git/call`).
+pub fn dispatch_remote_procedure_call(
+    mut c: Connection,
+    procedure: str,
+    payload_json: str,
+) -> Option<u64> {
+    if procedure.is_empty() { return .None }
+    let token: Option<u64> = try c.call(procedure, payload_json)
+    token
+}

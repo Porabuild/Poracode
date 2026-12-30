@@ -33,6 +33,8 @@ pub struct PrivacyConsentState {
     pub is_dev: bool = false
     pub hard_disabled: bool = false
     pub external_url: str = ""
+    pub analytics: AnalyticsBatchQueue = AnalyticsBatchQueue {}
+    pub view_tracker: ProductViewTrackerState = ProductViewTrackerState {}
 }
 
 pub fn privacy_consent_new() -> PrivacyConsentState {
@@ -96,6 +98,8 @@ pub fn PrivacyConsentState.accept_standard(mut p: PrivacyConsentState) {
         native_crash_dumps: false
         consent_decided: true
     }
+    let eff = p.effective_consent()
+    analytics_set_consent(mut p.analytics, eff.product_analytics)
 }
 
 pub fn PrivacyConsentState.save_choices(mut p: PrivacyConsentState) {
@@ -105,6 +109,8 @@ pub fn PrivacyConsentState.save_choices(mut p: PrivacyConsentState) {
         native_crash_dumps: p.draft_crash && p.draft_native_dumps
         consent_decided: true
     }
+    let eff = p.effective_consent()
+    analytics_set_consent(mut p.analytics, eff.product_analytics)
 }
 
 pub fn PrivacyConsentState.decline_all(mut p: PrivacyConsentState) {
@@ -114,6 +120,7 @@ pub fn PrivacyConsentState.decline_all(mut p: PrivacyConsentState) {
         native_crash_dumps: false
         consent_decided: true
     }
+    analytics_set_consent(mut p.analytics, false)
 }
 
 pub fn PrivacyConsentState.open_telemetry_doc(mut p: PrivacyConsentState) {
@@ -142,4 +149,13 @@ pub fn PrivacyConsentState.effective_consent(p: PrivacyConsentState) -> Effectiv
         crash_reports: p.settings.crash_reports
         native_crash_dumps: p.settings.crash_reports && p.settings.native_crash_dumps
     }
+}
+
+pub fn PrivacyConsentState.analytics_target(
+    p: PrivacyConsentState, cfg: ProductAnalyticsRuntimeConfig,
+) -> ProductAnalyticsBatchTarget {
+    let eff = p.effective_consent()
+    analytics_configure_target(ProductAnalyticsRuntimeConfig {
+        consented: eff.product_analytics, ..cfg.clone()
+    })
 }

@@ -1,0 +1,116 @@
+/// Portable `PageLayout`, `sidebarChrome`, `MobilePageHeader`,
+/// `MobilePageHeaderActions`, and `MobilePageBottomActions` geometry & ownership.
+namespace state
+
+@derive(Copy, Eq)
+pub struct PageLayoutInput {
+    pub host: WindowHostSpec = WindowHostSpec {}
+    pub content_header_empty: bool = false
+    pub reclaim_content_header: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct PageLayoutPlan {
+    pub preserve_shell_descendants: bool = true
+    pub reserve_traffic_light_space: bool = false
+    pub drop_empty_content_header: bool = false
+}
+
+pub fn page_layout_plan(input: PageLayoutInput) -> PageLayoutPlan {
+    PageLayoutPlan {
+        preserve_shell_descendants: true
+        reserve_traffic_light_space: has_mac_window_chrome(input.host)
+        drop_empty_content_header: input.host.is_electron && !input.host.is_mac &&
+            input.content_header_empty && input.reclaim_content_header
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SidebarScrollSurface { Panel, Overlay }
+
+@derive(Copy, Eq)
+pub struct SidebarChromeInput {
+    pub host: WindowHostSpec = WindowHostSpec {}
+    pub surface: SidebarScrollSurface = .Panel
+    pub overflow_x: bool = false
+    pub in_sidebar: bool = true
+    pub hovered_or_focus_visible: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct SidebarChromeSpec {
+    pub overflow_x_hidden: bool = true
+    pub windows_thin_scrollbar: bool = false
+    pub overlay_scroll_gutter_stable: bool = false
+    pub collapsed_rail_top_inset_px: f32 = 8.0
+    pub list_horizontal_padding_px: f32 = 8.0
+    pub project_picker_pinned_above_scroll: bool = true
+    pub reveal_workflow_actions: bool = false
+    pub compact_list_horizontal_padding_px: f32 = 8.0
+    pub compact_desktop_row_height_px: f32 = 32.0
+}
+
+pub fn sidebar_chrome_spec(input: SidebarChromeInput) -> SidebarChromeSpec {
+    SidebarChromeSpec {
+        overflow_x_hidden: !input.overflow_x
+        windows_thin_scrollbar: input.host.is_windows
+        overlay_scroll_gutter_stable: input.surface == .Overlay
+        collapsed_rail_top_inset_px: if has_mac_window_chrome(input.host) { 38.0 } else { 8.0 }
+        list_horizontal_padding_px: if input.in_sidebar { 0.0 } else { 8.0 }
+        project_picker_pinned_above_scroll: true
+        reveal_workflow_actions: input.hovered_or_focus_visible
+        compact_list_horizontal_padding_px: 8.0
+        compact_desktop_row_height_px: 32.0
+    }
+}
+
+@derive(Copy, Eq)
+pub enum MobileHeaderVariant { Home, Page }
+
+@derive(Copy, Eq)
+pub struct MobilePageHeaderInput {
+    pub variant: MobileHeaderVariant = .Home
+    pub has_custom_children: bool = false
+    pub has_title_click: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct MobilePageHeaderSpec {
+    pub centered_home_title: bool = false
+    pub trailing_actions_slot: bool = false
+    pub back_includes_title: bool = false
+}
+
+pub fn mobile_page_header_spec(input: MobilePageHeaderInput) -> MobilePageHeaderSpec {
+    if input.variant == .Home {
+        return MobilePageHeaderSpec {
+            centered_home_title: true
+            trailing_actions_slot: true
+            back_includes_title: false
+        }
+    }
+    MobilePageHeaderSpec {
+        centered_home_title: false
+        trailing_actions_slot: true
+        back_includes_title: !input.has_custom_children && !input.has_title_click
+    }
+}
+
+/// Scoped mobile header/bottom action slots: actions render only in their own page's bar.
+pub struct MobilePageActionSlot {
+    pub page_id: str = ""
+    pub header_actions: Vec<str> = []
+    pub bottom_actions: Vec<str> = []
+}
+
+pub fn mobile_page_register_header_action(mut slot: MobilePageActionSlot, page_id: str, action_id: str) -> bool {
+    if slot.page_id != page_id { return false }
+    slot.header_actions.push(action_id.clone())
+    true
+}
+
+pub fn mobile_page_register_bottom_action(mut slot: MobilePageActionSlot, page_id: str, action_id: str) -> bool {
+    if slot.page_id != page_id { return false }
+    slot.bottom_actions.push(action_id.clone())
+    true
+}

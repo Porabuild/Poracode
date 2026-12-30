@@ -1,0 +1,155 @@
+/// Plugin-backed MCP mention filtering (`pluginBackedMcp`), file path chip
+/// download classification (`filePathChipActions`), canonical workflow tool
+/// metadata parsing (`workflowDisplay`), and chat tool-group video hit
+/// classification (`chatToolGroupItem`).
+namespace state
+
+/// Built-in capability servers that are surfaced as plugins rather than raw MCP
+/// server mentions.
+priv fn pbm_is_builtin_plugin_server(id: str) -> bool {
+    id == "app-controls" || id == "browser" || id == "computer-use" ||
+        id == "chrome" || id == "crossagent" || id == "workflows"
+}
+
+priv fn pbm_matches_plugin_prefix(item: PasteMcpItem, plugins: Vec<PastePluginItem>) -> bool {
+    for p in plugins {
+        if p.id.is_empty() { continue }
+        let prefix = "${p.id}."
+        if item.id.starts_with(prefix) || item.name.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Filter standalone MCP mentions by excluding built-in plugin servers,
+/// plugin-declared servers, `plugin:*` servers, and `<pluginId>.*` namespaced
+/// servers when that plugin is offered.
+pub fn without_plugin_backed_mcp_mentions(
+    mcp_mentions: Vec<PasteMcpItem>,
+    plugin_mentions: Vec<PastePluginItem>,
+) -> Vec<PasteMcpItem> {
+    let wrapped: Vec<str> = []
+    for p in plugin_mentions {
+        for sid in p.enables_mcp_server_ids {
+            if !wrapped.contains(sid) { wrapped.push(sid.clone()) }
+        }
+    }
+    let out: Vec<PasteMcpItem> = []
+    for item in mcp_mentions {
+        if pbm_is_builtin_plugin_server(item.id) { continue }
+        if wrapped.contains(item.id) { continue }
+        if item.id.starts_with("plugin:") { continue }
+        if pbm_matches_plugin_prefix(item, plugin_mentions) { continue }
+        out.push(item.clone())
+    }
+    move out
+}
+
+/// Keep only plugin mentions whose required built-in servers are offered by
+/// the current composer (plugins bringing their own server are always kept).
+pub fn plugin_mentions_for_available_mcp(
+    plugin_mentions: Vec<PastePluginItem>,
+    available_mcp: Vec<PasteMcpItem>,
+) -> Vec<PastePluginItem> {
+    let out: Vec<PastePluginItem> = []
+    for p in plugin_mentions {
+        if p.enables_mcp_server_ids.is_empty() {
+            out.push(p.clone())
+            continue
+        }
+        let all_offered = true
+        for req_id in p.enables_mcp_server_ids {
+            let found = available_mcp.any { m => m.id == req_id }
+            if !found { all_offered = false; break }
+        }
+        if all_offered { out.push(p.clone()) }
+    }
+    move out
+}
+
+/// Map each wrapped MCP server id to the label of the plugin that packages it.
+pub fn plugin_labels_for_mcp_servers(
+    plugin_mentions: Vec<PastePluginItem>,
+) -> std.OrderedMap<str, str> {
+    let map = std.OrderedMap.new<str, str>()
+    for p in plugin_mentions {
+        for sid in p.enables_mcp_server_ids {
+            if !sid.is_empty() && !p.name.is_empty() {
+                let _ = map.insert(sid.clone(), p.name.clone())
+            }
+        }
+    }
+    move map
+}
+
+/// Whether clicking a chat file-path chip should trigger a direct download
+/// instead of opening an inline preview/editor (e.g., Office binary documents
+/// like `.docx` / `.xlsx` download; `.pdf`, `.csv`, `.png` open inline).
+pub fn should_download_file_path_on_click(path: str) -> bool {
+    let dot: Option<u64> = try path.rfind(".")
+    let .Some(idx) = dot else { return false }
+    if idx + 1 >= path.len() { return false }
+    let ext_raw = ""
+    ext_raw.push(path[(idx + 1)..path.len()])
+    let ext = std.text.ascii_lower_str(ext_raw)
+    ext == "docx" || ext == "xlsx" || ext == "pptx" || ext == "doc" || ext == "xls" ||
+        ext == "ppt" || ext == "odt" || ext == "ods" || ext == "odp" || ext == "zip" ||
+        ext == "tar" || ext == "gz" || ext == "tgz" || ext == "dmg" || ext == "pkg"
+}
+
+/// Parsed canonical workflow metadata from a tool_call payload.
+pub struct WorkflowDisplayInfo {
+    pub description: str = ""
+    pub run_id: str = ""
+    pub manifest_path: str = ""
+    pub phases: Vec<str> = []
+    pub planned_agents: Vec<str> = []
+    pub live_agents: Vec<str> = []
+}
+
+priv fn wf_manifest_from_transcript_dir(transcript_dir: str, run_id: str) -> str {
+    if transcript_dir.is_empty() || run_id.is_empty() { return "" }
+    let marker = "/subagents/workflows/"
+    let pos: Option<u64> = try transcript_dir.find(marker)
+    if pos is .Some(i) {
+        let base = ""
+        base.push(transcript_dir[0..i])
+        return "$base/workflows/$run_id.json"
+    }
+    ""
+}
+
+priv fn wf_parse_checked(payload_json: str) -> WorkflowDisplayInfo fails { std.json.Bad } {
+    let root = std.json.Cursor.new(payload_json)
+    let .Some(wf) = root.get_field("workflow")? else { return WorkflowDisplayInfo {} }
+    let summary = wf.str_or("summary", "")?
+    let run_id = wf.str_or("runId", "")?
+    let transcript_dir = wf.str_or("transcriptDir", "")?
+    let manifest_path = wf_manifest_from_transcript_dir(transcript_dir, run_id)
+    WorkflowDisplayInfo {
+        description: move summary,
+        run_id: move run_id,
+        manifest_path: move manifest_path,
+    }
+}
+
+/// Parse canonical `workflow` metadata from a tool payload JSON without
+/// mutating it; ordinary tool calls return an empty `WorkflowDisplayInfo`.
+pub fn parse_workflow_info(payload_json: str) -> WorkflowDisplayInfo {
+    if payload_json.is_empty() { return WorkflowDisplayInfo {} }
+    let parsed: Option<WorkflowDisplayInfo> = try wf_parse_checked(payload_json)
+    parsed ?? WorkflowDisplayInfo {}
+}
+
+priv fn ctg_has_video_uri(result_json: str) -> bool {
+    let lower = std.text.ascii_lower_str(result_json)
+    lower.contains(".mp4") || lower.contains(".webm") || lower.contains(".mov") || lower.contains(".m4v")
+}
+
+/// Whether a tool_call item belongs inside the compact tool group: search
+/// tools whose hits happen to be video files remain grouped, while non-search
+/// tools that produce a video clip render outside the group.
+pub fn is_tool_group_item(item_type: str, tool_kind: str, result_json: str) -> bool {
+    if item_type != "tool_call" { return false }
+    if tool_kind == "search" { return true }
+    !ctg_has_video_uri(result_json)
+}

@@ -1,0 +1,258 @@
+/// Thread store slice state machines for queued launch parameters
+/// (`launchSlice`), cut-off turn markers (`threadInterruptedTurn`), timeline
+/// measurement snapshot retirement (`threadSlice.measurements`), and terminal
+/// pane keep-alive LRU caching (`paneCacheSlice`).
+namespace state
+
+/// Max hidden terminal panes kept alive in the LRU cache.
+pub const MAX_KEEP_ALIVE_PANES: u64 = 8
+
+/// One thread's queued launch fields.
+pub struct QueuedThreadLaunch {
+    pub prompt: str = ""
+    pub segments: Option<Vec<protocol.PromptSegment>> = .None
+    pub user_message_item_id: Option<str> = .None
+    pub automatic_prompt: bool = false
+}
+
+/// Per-thread pending launch queue (`launchSlice`).
+pub struct LaunchQueueState {
+    pub by_thread: std.OrderedMap<str, QueuedThreadLaunch> = std.OrderedMap.new<str, QueuedThreadLaunch>()
+}
+
+pub fn launch_queue_new() -> LaunchQueueState { LaunchQueueState {} }
+
+/// Queue or replace a thread's pending launch. Any per-launch field omitted on
+/// a requeue is cleared for that thread while leaving other threads untouched.
+pub fn LaunchQueueState.queue(
+    mut q: LaunchQueueState,
+    thread_id: str,
+    prompt: str,
+    segments: Option<Vec<protocol.PromptSegment>>,
+    user_message_item_id: Option<str>,
+    automatic_prompt: bool,
+) {
+    let _ = q.by_thread.insert(thread_id.clone(), QueuedThreadLaunch {
+        prompt: prompt.clone(),
+        segments: segments.clone(),
+        user_message_item_id: user_message_item_id.clone(),
+        automatic_prompt,
+    })
+}
+
+/// Consume and drop every per-launch field for `thread_id`.
+pub fn LaunchQueueState.consume(mut q: LaunchQueueState, thread_id: str) -> Option<QueuedThreadLaunch> {
+    q.by_thread.remove(thread_id)
+}
+
+/// Tri-state update for a thread's `interruptedTurn` marker.
+pub enum InterruptedTurnPatch {
+    Omit,
+    Clear,
+    Set(str),
+}
+
+/// Runtime state row tracking a thread's status and `interruptedTurn` marker.
+pub struct ThreadRuntimeMarker {
+    pub id: str = ""
+    pub status: str = "idle"
+    pub interrupted_turn: Option<str> = .None
+    pub revision: u64 = 0
+}
+
+/// Apply one runtime state update to a thread's cut-off turn marker.
+/// Returns `true` when the row changed (including marker-only changes).
+pub fn update_thread_interrupted_turn(
+    mut row: ThreadRuntimeMarker,
+    next_status: str,
+    patch: InterruptedTurnPatch,
+) -> bool {
+    let next_marker: Option<str> = match patch {
+        .Clear => .None,
+        .Set(value) => .Some(value.clone()),
+        .Omit => if next_status == "working" { .None } else { row.interrupted_turn.clone() },
+    }
+    let changed = row.status != next_status || row.interrupted_turn != next_marker
+    if changed {
+        row.status = next_status.clone()
+        row.interrupted_turn = move next_marker
+        row.revision += 1
+    }
+    changed
+}
+
+/// Thread metadata entry tracked for measurement snapshot retirement.
+pub struct MeasurementThreadRow {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub archived: bool = false
+    pub archived_at_ms: u64 = 0
+}
+
+/// Coordinated timeline measurement, prompt-anchor, and scroll-request store
+/// paired with `RowWindowMeasurementCache` retirement.
+pub struct ThreadMeasurementStore {
+    pub cache: RowWindowMeasurementCache = RowWindowMeasurementCache.new()
+    pub threads: Vec<MeasurementThreadRow> = []
+    pub visible_panes: Vec<str> = []
+    pub prompt_anchors: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub scroll_requests: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub runtime_items: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+pub fn thread_measurement_store_new() -> ThreadMeasurementStore {
+    ThreadMeasurementStore {}
+}
+
+pub fn ThreadMeasurementStore.forget_snapshot(mut s: ThreadMeasurementStore, thread_id: str) {
+    s.cache.forget(thread_id)
+    let _ = s.prompt_anchors.remove(thread_id)
+    let _ = s.scroll_requests.remove(thread_id)
+}
+
+/// Delete a thread and unconditionally retire its measurement snapshot, prompt
+/// anchor, and scroll request (even if the row was already removed).
+pub fn ThreadMeasurementStore.delete_thread(mut s: ThreadMeasurementStore, thread_id: str) {
+    s.threads.retain { row => row.id != thread_id }
+    s.visible_panes.retain { id => id != thread_id }
+    s.forget_snapshot(thread_id)
+}
+
+/// Close a pane without retiring its measurement snapshot while the thread
+/// row remains in the store.
+pub fn ThreadMeasurementStore.close_pane(mut s: ThreadMeasurementStore, thread_id: str) {
+    s.visible_panes.retain { id => id != thread_id }
+}
+
+/// Archive a thread while preserving its measurement snapshot and anchors.
+pub fn ThreadMeasurementStore.archive_thread(
+    mut s: ThreadMeasurementStore,
+    thread_id: str,
+    archived_at_ms: u64,
+) {
+    for row in mut s.threads {
+        if row.id == thread_id {
+            row.archived = true
+            row.archived_at_ms = archived_at_ms
+            break
+        }
+    }
+}
+
+/// Purge archived threads older than `max_age_days` at `now_ms`, retiring only
+/// the snapshots of rows actually removed by the sweep.
+pub fn ThreadMeasurementStore.purge_stale_archived(
+    mut s: ThreadMeasurementStore,
+    now_ms: u64,
+    max_age_days: u64,
+) -> Vec<str> {
+    let cutoff = now_ms.saturating_sub(max_age_days * 24 * 60 * 60 * 1000)
+    let removed: Vec<str> = []
+    let kept: Vec<MeasurementThreadRow> = []
+    for row in s.threads {
+        if row.archived && row.archived_at_ms > 0 && row.archived_at_ms < cutoff {
+            removed.push(row.id.clone())
+        } else {
+            kept.push(row.clone())
+        }
+    }
+    s.threads = move kept
+    for id in removed {
+        s.visible_panes.retain { p => p != id }
+        s.forget_snapshot(id)
+    }
+    move removed
+}
+
+/// Delete a project and retire every thread belonging to it without touching
+/// surviving projects or already-loaded runtime item maps.
+pub fn ThreadMeasurementStore.delete_project(mut s: ThreadMeasurementStore, project_id: str) -> Vec<str> {
+    let removed: Vec<str> = []
+    let kept: Vec<MeasurementThreadRow> = []
+    for row in s.threads {
+        if row.project_id == project_id {
+            removed.push(row.id.clone())
+        } else {
+            kept.push(row.clone())
+        }
+    }
+    s.threads = move kept
+    for id in removed {
+        s.visible_panes.retain { p => p != id }
+        s.forget_snapshot(id)
+    }
+    move removed
+}
+
+/// Minimal thread descriptor for terminal keep-alive eligibility.
+pub struct KeepAliveThreadInfo {
+    pub id: str = ""
+    pub presentation_mode: str = "terminal"
+}
+
+/// Touch one or more thread ids to the most-recent end of the keep-alive LRU
+/// list, evicting the oldest non-visible panes beyond `MAX_KEEP_ALIVE_PANES`.
+pub fn touch_keep_alive_ids(
+    current: Vec<str>,
+    thread_ids: Vec<str>,
+    visible_pane_ids: Vec<str>,
+) -> Vec<str> {
+    let next = current.clone()
+    for id in thread_ids {
+        next.retain { existing => existing != id }
+        next.push(id.clone())
+    }
+    while next.len() > MAX_KEEP_ALIVE_PANES {
+        let .Some(idx) = next.find_index { id => !visible_pane_ids.contains(id) } else { break }
+        let _ = next.try_remove(idx)
+    }
+    move next
+}
+
+/// Remove a thread id from the keep-alive list.
+pub fn remove_keep_alive_id(current: Vec<str>, thread_id: str) -> Vec<str> {
+    let next = current.clone()
+    next.retain { id => id != thread_id }
+    move next
+}
+
+priv fn is_keep_alive_terminal_pane(threads: Vec<KeepAliveThreadInfo>, pane_id: str) -> bool {
+    if pane_id.starts_with("draft:") { return false }
+    for row in threads {
+        if row.id == pane_id { return row.presentation_mode != "gui" }
+    }
+    false
+}
+
+/// Compute the keep-alive patch when opening `opened_ids`, retaining outgoing
+/// terminal panes while skipping unknown, draft, and GUI panes.
+pub fn keep_alive_patch(
+    current: Vec<str>,
+    view_kind: str,
+    current_panes: Vec<str>,
+    threads: Vec<KeepAliveThreadInfo>,
+    opened_ids: Vec<str>,
+) -> Option<Vec<str>> {
+    let active_panes: Vec<str> = if view_kind == "thread" { current_panes.clone() } else { [] }
+    let eligible: Vec<str> = []
+    for id in active_panes {
+        if is_keep_alive_terminal_pane(threads, id) { eligible.push(id.clone()) }
+    }
+    for id in opened_ids {
+        if is_keep_alive_terminal_pane(threads, id) { eligible.push(id.clone()) }
+    }
+    if eligible.is_empty() { return .None }
+    .Some(touch_keep_alive_ids(current, eligible, active_panes))
+}
+
+/// Combined live thread slice state mounted under `TranscriptRuntimeUi`.
+pub struct ThreadSlicesState {
+    pub launches: LaunchQueueState = launch_queue_new()
+    pub measurements: ThreadMeasurementStore = thread_measurement_store_new()
+    pub keep_alive_pane_ids: Vec<str> = []
+    pub interrupted_turns: std.OrderedMap<str, ThreadRuntimeMarker> = std.OrderedMap.new<str, ThreadRuntimeMarker>()
+    pub history_window: RuntimeHistoryWindowState = runtime_history_window_new()
+    pub session_controls: SessionControlInventoryState = session_control_inventory_new()
+}
+
+pub fn thread_slices_new() -> ThreadSlicesState { ThreadSlicesState {} }

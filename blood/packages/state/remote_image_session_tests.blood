@@ -1,0 +1,127 @@
+namespace state
+
+priv fn ris_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    if !c.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1u64
+    c.host_id = "image-host"
+    c.nonce = "nonce-img"
+    c.endpoint = "https://host.test/"
+    c.grant.access = "access-test"
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+test "direct remote image session reuses one client and one blob across thumbnail and lightbox reads" {
+    let c = provide { std.sys.Host } { ris_conn()? }
+    let s = remote_image_session_new()
+    let spec = RemoteImageServerSpec {
+        connection_id: "image-host", endpoint: "https://host.test/", access_token: "access-test",
+    }
+    let gen1 = s.ensure_client(spec)
+    assert gen1 == 1u64
+    assert s.resolve_path("/tmp/attached.png").is_empty()
+    let .Some(tok) = s.request_local_image(mut c, "/tmp/attached.png") else { assert false; return }
+    assert tok != 0u64
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "local-image"
+    s.complete_local_image("/tmp/attached.png", "blob:direct-attachment")
+    assert s.resolve_path("/tmp/attached.png") == "blob:direct-attachment"
+    // Reusing the same server keeps generation 1 and triggers no second GET or ticket mint.
+    assert s.ensure_client(spec) == 1u64
+    assert s.request_local_image(mut c, "/tmp/attached.png").is_none()
+    assert s.ticket_requests == 0u64 && s.image_get_auths == ["Bearer access-test"]
+    // Access-token rotation rebuilds client generation and revokes the previous blob URL.
+    let gen2 = s.ensure_client(RemoteImageServerSpec {
+        connection_id: "image-host", endpoint: "https://host.test/", access_token: "repaired-access-test",
+    })
+    assert gen2 == 2u64
+    assert s.revoked_urls == ["blob:direct-attachment"]
+    assert s.resolve_path("/tmp/attached.png").is_empty()
+    s.dispose()
+}
+
+test "paired-host local image path decoder keeps cross-platform decode without requesting bytes" {
+    let c = provide { std.sys.Host } { ris_conn()? }
+    assert decode_remote_bridge_local_image_path("file:///C:/shots/image%2525.png", .Some("win32")) == "C:/shots/image%25.png"
+    assert decode_remote_bridge_local_image_path("file:///C:/shots/image.png", .Some("linux")) == "/C:/shots/image.png"
+    assert decode_remote_bridge_local_image_path("file:///tmp/image%2525.png", .Some("darwin")) == "/tmp/image%25.png"
+    assert decode_remote_bridge_local_image_path("file:///C:/shots/image.png", .None) == "C:/shots/image.png"
+    assert decode_remote_bridge_local_image_path("file://server/share/image.png", .None) == "//server/share/image.png"
+    assert c.take().is_none()
+}
+
+test "paired-host local image path decoder keeps message revision out of the host path" {
+    let decoded = decode_remote_bridge_local_image_path("file:///C:/shots/image.png?rev=item%2F1%26x", .Some("win32"))
+    let q = local_image_coordinate_query(decoded)
+    assert q.path == "C:/shots/image.png"
+    assert q.rev == .Some("item/1&x")
+}
+
+test "remote image readiness retries a failed reference or path image when its retry window lapses" {
+    let cache = remote_image_readiness_new(2u64, 1_000u64)
+    assert cache.request_image("ref:thread-1:item-1", RemoteImageRequestOpts { is_ref: true }).is_empty()
+    assert cache.request_image("path:C:/shots/after.png").is_empty()
+    assert cache.requested.len() == 2u64
+    cache.settle_image("ref:thread-1:item-1", .None, 100u64)
+    cache.settle_image("path:C:/shots/after.png", .None, 100u64)
+    assert cache.url_for("ref:thread-1:item-1").is_empty()
+    assert cache.tick_retries(1_099u64) == 0u64
+    assert cache.tick_retries(1_100u64) == 2u64
+    assert cache.requested.len() == 4u64
+    cache.settle_image("ref:thread-1:item-1", .Some("blob:image-2"), 1_110u64)
+    cache.settle_image("path:C:/shots/after.png", .Some("blob:image-3"), 1_110u64)
+    assert cache.url_for("ref:thread-1:item-1") == "blob:image-2"
+    assert cache.url_for("path:C:/shots/after.png") == "blob:image-3"
+}
+
+test "explicitly viewed lightbox image starts in the reserved slot while transcript slot is busy" {
+    let cache = remote_image_readiness_new(1u64, 1_000u64)
+    for p in ["/held.png", "/queued-a.png", "/queued-b.png"] {
+        let _ = cache.request_image(p)
+    }
+    assert cache.requested == ["/held.png"] && cache.queued.len() == 2u64
+    let _ = cache.request_image("/lightbox.png", RemoteImageRequestOpts { reserved_viewer: true })
+    assert cache.requested.len() == 2u64 && cache.requested[1] == "/lightbox.png"
+}
+
+test "full-resolution fetch for preview copy or download starts in the reserved slot" {
+    let cache = remote_image_readiness_new(1u64, 1_000u64)
+    for p in ["/held.png", "/queued-a.png", "/queued-b.png"] {
+        let _ = cache.request_image(p)
+    }
+    assert cache.requested == ["/held.png"]
+    let _ = cache.request_image("/original.png", RemoteImageRequestOpts { reserved_viewer: true })
+    assert cache.requested.len() == 2u64 && cache.requested[1] == "/original.png"
+}
+
+test "desktop-event websocket envelope records applied sequence marks into host transport session" {
+    let session = host_transport_session_new()
+    assert apply_desktop_event_frame(mut session, r#"{"type":"desktop-event","seq":17,"space":"loopback","event":{"threadId":"t-1"}}"#)
+    assert apply_desktop_event_frame(mut session, r#"{"type":"desktop-event","seq":42,"space":"ipc","event":{"batches":[{"threadId":"t-2"}]}}"#)
+    assert !apply_desktop_event_frame(mut session, r#"{"type":"other","seq":99,"event":{}}"#)
+    assert session.applied_sequence(.Loopback) == 17u64
+    assert session.thread_sequence("t-1", .Loopback) == .Some(17u64)
+    assert session.thread_sequence("t-2", .Ipc) == .Some(42u64)
+}
+
+test "remote image ticket, runtime image, and procedure-call HTTP routes match v3 contract" {
+    let c = provide { std.sys.Host } { ris_conn()? }
+    let s = remote_image_session_new()
+    assert s.request_local_image_ticket(mut c, "/tmp/shot.png").is_some()
+    let .Some(r1) = c.take() else { assert false; return }
+    assert r1.operation == "local-image-ticket"
+    let _ = c.accept(r1, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    assert dispatch_remote_procedure_call(mut c, "listPlugins", "{}").is_some()
+    let .Some(r3) = c.take() else { assert false; return }
+    assert r3.operation == "procedure-call" && r3.body.contains("listPlugins")
+    let _ = c.accept(r3, 500, r#"{"error":{"code":"test","message":"done"}}"#, "")
+
+    // Binary bearer-or-query runtime-image route verified last after bearer calls.
+    assert s.request_runtime_image(mut c, "t-1", "i-1", r#"["images",0]"#).is_some()
+    let .Some(r2) = c.take() else { assert false; return }
+    assert r2.operation == "runtime-image" && r2.path.starts_with("/api/threads/t-1/items/i-1/image")
+}

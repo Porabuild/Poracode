@@ -1,0 +1,361 @@
+/// Portable saved-message multi-host search and result state projection
+/// (`useConversationSearch.ts`, `EverythingSearchResults.tsx`).
+namespace state
+
+@derive(Copy, Eq)
+pub enum ConversationSourceKind { Managed, Remote }
+
+pub struct ConversationSource {
+    pub kind: ConversationSourceKind = .Managed
+    pub connection_key: str = ""
+    pub activation_seq: u64 = 1
+    pub generation: u64 = 1
+}
+
+pub struct ConversationSearchHit {
+    pub thread_id: str = ""
+    pub item_id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub project_name: str = ""
+    pub archived: bool = false
+    pub role: str = "user"
+    pub excerpt: str = ""
+    pub source: ConversationSource = ConversationSource {}
+}
+
+pub struct ConversationSearchPage {
+    pub entries: Vec<ConversationSearchHit> = []
+    pub next_cursor: Option<str> = .None
+    pub indexing: bool = false
+}
+
+pub struct ConversationHostRegistration {
+    pub source: ConversationSource = ConversationSource {}
+    pub token_fingerprint: str = ""
+    pub excluded_projects: Vec<str> = []
+}
+
+pub struct ConversationHostState {
+    pub source: ConversationSource = ConversationSource {}
+    pub token_fingerprint: str = ""
+    pub excluded_projects: Vec<str> = []
+    pub entries: Vec<ConversationSearchHit> = []
+    pub next_cursor: Option<str> = .None
+    pub indexing: bool = false
+    pub failed: bool = false
+    pub needs_initial: bool = false
+    pub load_more_pending: bool = false
+    pub in_flight: bool = false
+}
+
+pub struct ConversationSearchRequest {
+    pub query_seq: u64 = 0
+    pub source: ConversationSource = ConversationSource {}
+    pub query: str = ""
+    pub cursor: Option<str> = .None
+    pub append: bool = false
+}
+
+pub struct ConversationSearchInput {
+    pub query: str = ""
+    pub enabled: bool = false
+}
+
+pub struct ConversationSearchState {
+    pub enabled: bool = false
+    pub query: str = ""
+    pub loading: bool = false
+    pub debounce_elapsed_ms: u64 = 0
+    pub active_query_seq: u64 = 0
+    pub hosts: Vec<ConversationHostState> = []
+}
+
+pub fn conversation_remote_thread_id(connection_key: str, thread_id: str) -> str {
+    "remote:{connection_key}:{thread_id}"
+}
+
+priv fn same_source_slot(a: ConversationSource, b: ConversationSource) -> bool {
+    a.kind == b.kind && a.connection_key == b.connection_key
+}
+
+priv fn same_source_exact(a: ConversationSource, b: ConversationSource) -> bool {
+    a.kind == b.kind && a.connection_key == b.connection_key
+        && a.activation_seq == b.activation_seq && a.generation == b.generation
+}
+
+/// Synchronizes connected hosts, invalidating entries on same-endpoint re-pair
+/// and updating excluded project filters immediately.
+pub fn ConversationSearchState.sync_hosts(
+    mut s: ConversationSearchState, regs: Vec<ConversationHostRegistration>,
+) {
+    let next: Vec<ConversationHostState> = []
+    let repaired = false
+    for reg in regs {
+        let found: Option<ConversationHostState> = .None
+        for old in s.hosts {
+            if same_source_slot(old.source, reg.source) {
+                found = .Some(old.clone())
+                break
+            }
+        }
+        if found is .Some(prev) {
+            let changed = !same_source_exact(prev.source, reg.source)
+                || prev.token_fingerprint != reg.token_fingerprint
+            if changed {
+                repaired = true
+                next.push(ConversationHostState {
+                    source: reg.source.clone(), token_fingerprint: reg.token_fingerprint.clone(),
+                    excluded_projects: reg.excluded_projects.clone(),
+                    needs_initial: s.enabled && s.query.trim().len() >= 2
+                })
+            } else {
+                let kept = prev.clone()
+                kept.excluded_projects = reg.excluded_projects.clone()
+                next.push(kept)
+            }
+        } else {
+            next.push(ConversationHostState {
+                source: reg.source.clone(), token_fingerprint: reg.token_fingerprint.clone(),
+                excluded_projects: reg.excluded_projects.clone(),
+                needs_initial: s.enabled && s.query.trim().len() >= 2
+            })
+        }
+    }
+    s.hosts = next
+    if repaired && s.enabled && s.query.trim().len() >= 2 {
+        s.debounce_elapsed_ms = 0
+        s.loading = true
+    }
+}
+
+pub fn ConversationSearchState.set_input(mut s: ConversationSearchState, input: ConversationSearchInput) {
+    let trimmed = input.query.trim().clone()
+    let prev_trimmed = s.query.trim().clone()
+    let changed = trimmed != prev_trimmed || s.enabled != input.enabled
+    s.query = input.query.clone()
+    s.enabled = input.enabled
+    if !changed { return }
+    s.active_query_seq += 1
+    s.debounce_elapsed_ms = 0
+    let active = input.enabled && trimmed.len() >= 2
+    s.loading = active
+    for i in 0..s.hosts.len() {
+        s.hosts[i].entries = []
+        s.hosts[i].next_cursor = .None
+        s.hosts[i].indexing = false
+        s.hosts[i].failed = false
+        s.hosts[i].load_more_pending = false
+        s.hosts[i].in_flight = false
+        s.hosts[i].needs_initial = active
+    }
+}
+
+/// Advances the 150ms debounce/poll cadence and emits requests ONLY for hosts
+/// needing initial query, incomplete-index polling, or cursor continuation.
+pub fn ConversationSearchState.advance_ms(
+    mut s: ConversationSearchState, delta_ms: u64,
+) -> Vec<ConversationSearchRequest> {
+    let trimmed = s.query.trim().clone()
+    if !s.enabled || trimmed.len() < 2 { return [] }
+    s.debounce_elapsed_ms += delta_ms
+    if s.debounce_elapsed_ms < 150 { return [] }
+    s.debounce_elapsed_ms = 0
+    let out: Vec<ConversationSearchRequest> = []
+    for i in 0..s.hosts.len() {
+        let h = s.hosts[i].clone()
+        if h.in_flight { continue }
+        if h.needs_initial {
+            s.hosts[i].needs_initial = false
+            s.hosts[i].in_flight = true
+            out.push(ConversationSearchRequest {
+                query_seq: s.active_query_seq, source: h.source.clone(),
+                query: trimmed.clone(), cursor: .None, append: false
+            })
+        } else if h.load_more_pending {
+            if h.next_cursor is .Some(cur) {
+                s.hosts[i].load_more_pending = false
+                s.hosts[i].in_flight = true
+                out.push(ConversationSearchRequest {
+                    query_seq: s.active_query_seq, source: h.source.clone(),
+                    query: trimmed.clone(), cursor: .Some(cur.clone()), append: true
+                })
+            } else {
+                s.hosts[i].load_more_pending = false
+            }
+        } else if h.indexing && !h.failed {
+            s.hosts[i].in_flight = true
+            out.push(ConversationSearchRequest {
+                query_seq: s.active_query_seq, source: h.source.clone(),
+                query: trimmed.clone(), cursor: .None, append: false
+            })
+        }
+    }
+    out
+}
+
+pub struct ConversationSearchReply {
+    pub query_seq: u64 = 0
+    pub source: ConversationSource = ConversationSource {}
+    pub page: ConversationSearchPage = ConversationSearchPage {}
+    pub append: bool = false
+}
+
+pub fn ConversationSearchState.apply_reply(
+    mut s: ConversationSearchState, reply: ConversationSearchReply,
+) -> bool {
+    if reply.query_seq != s.active_query_seq || !s.enabled { return false }
+    for i in 0..s.hosts.len() {
+        if !same_source_exact(s.hosts[i].source, reply.source) { continue }
+        s.hosts[i].in_flight = false
+        s.hosts[i].failed = false
+        s.hosts[i].indexing = reply.page.indexing
+        s.hosts[i].next_cursor = reply.page.next_cursor.clone()
+        if !reply.append { s.hosts[i].entries = [] }
+        for hit in reply.page.entries {
+            let stamped = hit.clone()
+            stamped.source = reply.source.clone()
+            s.hosts[i].entries.push(stamped)
+        }
+        s.refresh_loading()
+        return true
+    }
+    false
+}
+
+pub fn ConversationSearchState.apply_failure(
+    mut s: ConversationSearchState, query_seq: u64, source: ConversationSource,
+) {
+    if query_seq != s.active_query_seq { return }
+    for i in 0..s.hosts.len() {
+        if !same_source_exact(s.hosts[i].source, source) { continue }
+        s.hosts[i].in_flight = false
+        s.hosts[i].failed = true
+        s.hosts[i].indexing = false
+        s.hosts[i].load_more_pending = false
+        s.refresh_loading()
+        return
+    }
+}
+
+pub fn ConversationSearchState.retry(mut s: ConversationSearchState) {
+    let any = false
+    for i in 0..s.hosts.len() {
+        if s.hosts[i].failed {
+            s.hosts[i].failed = false
+            s.hosts[i].needs_initial = true
+            any = true
+        }
+    }
+    if any {
+        s.debounce_elapsed_ms = 0
+        s.loading = true
+    }
+}
+
+pub fn ConversationSearchState.load_more(mut s: ConversationSearchState) {
+    let any = false
+    for i in 0..s.hosts.len() {
+        if s.hosts[i].next_cursor.is_some() {
+            s.hosts[i].load_more_pending = true
+            any = true
+        }
+    }
+    if any { s.debounce_elapsed_ms = 0 }
+}
+
+priv fn ConversationSearchState.refresh_loading(mut s: ConversationSearchState) {
+    s.loading = for h in s.hosts {
+        if h.in_flight || h.needs_initial { break true }
+    } else { false }
+}
+
+pub fn ConversationSearchState.visible_count(s: ConversationSearchState) -> u64 {
+    let total = 0u64
+    for h in s.hosts {
+        for hit in h.entries {
+            if !h.excluded_projects.contains(hit.project_id) { total += 1 }
+        }
+    }
+    total
+}
+
+pub fn ConversationSearchState.visible_entries(s: ConversationSearchState) -> Vec<ConversationSearchHit> {
+    let out: Vec<ConversationSearchHit> = []
+    for h in s.hosts {
+        for hit in h.entries {
+            if !h.excluded_projects.contains(hit.project_id) {
+                out.push(hit.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn ConversationSearchState.any_indexing(s: ConversationSearchState) -> bool {
+    for h in s.hosts { if h.indexing { return true } }
+    false
+}
+
+pub fn ConversationSearchState.any_failed(s: ConversationSearchState) -> bool {
+    for h in s.hosts { if h.failed { return true } }
+    false
+}
+
+pub fn ConversationSearchState.has_more(s: ConversationSearchState) -> bool {
+    for h in s.hosts { if h.next_cursor.is_some() { return true } }
+    false
+}
+
+pub fn ConversationSearchState.reset(mut s: ConversationSearchState) {
+    s.enabled = false
+    s.query = ""
+    s.loading = false
+    s.debounce_elapsed_ms = 0
+    s.active_query_seq += 1
+    for i in 0..s.hosts.len() {
+        s.hosts[i].entries = []
+        s.hosts[i].next_cursor = .None
+        s.hosts[i].indexing = false
+        s.hosts[i].failed = false
+        s.hosts[i].needs_initial = false
+        s.hosts[i].load_more_pending = false
+        s.hosts[i].in_flight = false
+    }
+}
+
+/// Result state projection for `EverythingSearchResults.tsx`.
+@derive(Copy, Eq)
+pub struct SearchResultsBannerInput {
+    pub hit_count: u64 = 0
+    pub messages_failed: bool = false
+    pub messages_have_more: bool = false
+}
+
+pub struct SearchResultsBanner {
+    pub show_empty_state: bool = false
+    pub empty_heading: str = ""
+    pub empty_hint: str = ""
+    pub visible_count: u64 = 0
+    pub badge_label: str = ""
+    pub truncation_notice: str = ""
+}
+
+pub fn conversation_search_results_banner(input: SearchResultsBannerInput) -> SearchResultsBanner {
+    if input.hit_count == 0 {
+        if input.messages_failed {
+            return SearchResultsBanner {}
+        }
+        return SearchResultsBanner {
+            show_empty_state: true
+            empty_heading: "No results"
+            empty_hint: "Try different keywords or choose a category."
+        }
+    }
+    let truncated = input.hit_count >= 200 && input.messages_have_more
+    SearchResultsBanner {
+        visible_count: input.hit_count
+        badge_label: if truncated { "200+" } else { "{input.hit_count}" }
+        truncation_notice: if truncated { "Showing the first 200 results" } else { "" }
+    }
+}

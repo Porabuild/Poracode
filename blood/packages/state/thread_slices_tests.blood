@@ -1,0 +1,252 @@
+/// Exact 1:1 behavioral tests for `launchSlice.test.ts` (4 cases),
+/// `threadInterruptedTurn.test.ts` (3 cases),
+/// `threadSlice.measurements.test.ts` (5 cases), and
+/// `paneCacheSlice.test.ts` (6 cases).
+namespace state
+
+priv fn ts_text_seg(content: str) -> Vec<protocol.PromptSegment> {
+    [protocol.PromptSegment { kind: "text", content: content.clone() }]
+}
+
+priv fn ts_seed_cache(mut store: ThreadMeasurementStore, id: str) {
+    store.cache.write(id, .Some("500:14px"), [
+        RowWindowTimelineMeasurement { key: "completed-row", index: 0, size: 184.0 }
+    ])
+    let _ = store.prompt_anchors.insert(id.clone(), "prompt")
+    let _ = store.scroll_requests.insert(id.clone(), 1)
+}
+
+// ---- launchSlice.test.ts (4/4) ----
+
+test "clears the previous launch's segments and message id when a requeue omits them" {
+    let q = launch_queue_new()
+    q.queue("thread-1", "first", .Some(ts_text_seg("first")), .Some("hidden-row"), true)
+    q.queue("other", "other", .Some(ts_text_seg("other")), .Some("other-row"), false)
+
+    q.queue("thread-1", "typed requeue", .None, .None, false)
+
+    let t1 = q.by_thread.get("thread-1")?
+    assert t1.prompt == "typed requeue"
+    assert t1.segments.is_none()
+    assert t1.user_message_item_id.is_none()
+    assert !t1.automatic_prompt
+
+    let other = q.by_thread.get("other")?
+    assert other.segments is .Some(segs) && segs.len() == 1 && segs[0].content == "other"
+    assert other.user_message_item_id == .Some("other-row")
+}
+
+test "replaces the previous launch's segments and message id when a requeue supplies them" {
+    let q = launch_queue_new()
+    q.queue("thread-1", "first", .Some(ts_text_seg("first")), .Some("row-1"), false)
+    q.queue("thread-1", "second", .Some(ts_text_seg("second")), .Some("row-2"), false)
+
+    let t1 = q.by_thread.get("thread-1")?
+    assert t1.prompt == "second"
+    assert t1.segments is .Some(segs) && segs.len() == 1 && segs[0].content == "second"
+    assert t1.user_message_item_id == .Some("row-2")
+}
+
+test "replaces only the field a requeue supplies and clears the other" {
+    let q = launch_queue_new()
+    q.queue("thread-1", "first", .Some(ts_text_seg("first")), .Some("row-1"), false)
+
+    q.queue("thread-1", "second", .Some(ts_text_seg("second")), .None, false)
+    let after_seg = q.by_thread.get("thread-1")?
+    assert after_seg.segments is .Some(segs) && segs[0].content == "second"
+    assert after_seg.user_message_item_id.is_none()
+
+    q.queue("thread-1", "third", .None, .Some("row-3"), false)
+    let after_id = q.by_thread.get("thread-1")?
+    assert after_id.segments.is_none()
+    assert after_id.user_message_item_id == .Some("row-3")
+}
+
+test "drops every per-launch field when the launch is consumed" {
+    let q = launch_queue_new()
+    q.queue("thread-1", "first", .Some(ts_text_seg("first")), .Some("row-1"), false)
+    let consumed = q.consume("thread-1")
+    assert consumed.is_some()
+    let missing: Option<QueuedThreadLaunch> = try q.by_thread.get("thread-1")
+    assert missing.is_none()
+}
+
+// ---- threadInterruptedTurn.test.ts (3/3) ----
+
+test "keeps the marker through events that do not state it" {
+    let row = ThreadRuntimeMarker { id: "t-1", status: "idle" }
+    assert update_thread_interrupted_turn(mut row, "error", .Set("error"))
+    assert row.interrupted_turn == .Some("error")
+    assert update_thread_interrupted_turn(mut row, "idle", .Omit)
+    assert row.interrupted_turn == .Some("error")
+}
+
+test "drops the marker when a turn starts or the host clears it" {
+    let row = ThreadRuntimeMarker { id: "t-1", status: "inactive" }
+    assert update_thread_interrupted_turn(mut row, "inactive", .Set("restart"))
+    assert update_thread_interrupted_turn(mut row, "working", .Omit)
+    assert row.interrupted_turn.is_none()
+
+    assert update_thread_interrupted_turn(mut row, "idle", .Set("error"))
+    assert update_thread_interrupted_turn(mut row, "idle", .Clear)
+    assert row.interrupted_turn.is_none()
+}
+
+test "applies a marker-only change" {
+    let row = ThreadRuntimeMarker { id: "t-1", status: "idle" }
+    let before_rev = row.revision
+    assert update_thread_interrupted_turn(mut row, "idle", .Set("error"))
+    assert row.revision == before_rev + 1
+    assert row.interrupted_turn == .Some("error")
+}
+
+// ---- threadSlice.measurements.test.ts (5/5) ----
+
+test "forgets a deleted closed thread and keeps every surviving snapshot" {
+    let store = thread_measurement_store_new()
+    store.threads.push(MeasurementThreadRow { id: "removed", project_id: "project" })
+    store.threads.push(MeasurementThreadRow { id: "survivor", project_id: "project" })
+    ts_seed_cache(mut store, "removed")
+    ts_seed_cache(mut store, "survivor")
+
+    store.delete_thread("removed")
+
+    assert store.threads.len() == 1 && store.threads[0].id == "survivor"
+    assert store.cache.read("removed", .Some("500:14px")).is_empty()
+    let gone_anchor: Option<str> = try store.prompt_anchors.get("removed")
+    assert gone_anchor.is_none()
+    assert store.prompt_anchors.get("survivor")? == "prompt"
+    assert store.scroll_requests.get("survivor")? == 1
+    assert store.cache.read("survivor", .Some("500:14px")).len() == 1
+}
+
+test "makes repeated accepted deletion forget a snapshot even when the row is already absent" {
+    let store = thread_measurement_store_new()
+    ts_seed_cache(mut store, "already-removed")
+    store.threads.push(MeasurementThreadRow { id: "survivor", project_id: "project" })
+    ts_seed_cache(mut store, "survivor")
+
+    store.delete_thread("already-removed")
+    store.delete_thread("already-removed")
+
+    assert store.cache.read("already-removed", .Some("500:14px")).is_empty()
+    let gone_anchor: Option<str> = try store.prompt_anchors.get("already-removed")
+    assert gone_anchor.is_none()
+    assert store.prompt_anchors.get("survivor")? == "prompt"
+    assert store.cache.read("survivor", .Some("500:14px")).len() == 1
+}
+
+test "keeps snapshots through ordinary pane close and archive while the thread remains" {
+    let store = thread_measurement_store_new()
+    store.threads.push(MeasurementThreadRow { id: "closed", project_id: "project" })
+    store.threads.push(MeasurementThreadRow { id: "visible", project_id: "project" })
+    store.visible_panes = ["closed", "visible"]
+    ts_seed_cache(mut store, "closed")
+    ts_seed_cache(mut store, "visible")
+
+    store.close_pane("closed")
+    store.archive_thread("closed", 1000)
+
+    assert store.threads[0].archived
+    assert store.cache.read("closed", .Some("500:14px")).len() == 1
+    assert store.prompt_anchors.get("closed")? == "prompt"
+    assert store.prompt_anchors.get("visible")? == "prompt"
+    assert store.cache.read("visible", .Some("500:14px")).len() == 1
+}
+
+test "forgets only archived rows actually removed by the expiry sweep" {
+    let store = thread_measurement_store_new()
+    let now_ms = 60u64 * 24 * 60 * 60 * 1000
+    let old_ms = now_ms - 30u64 * 24 * 60 * 60 * 1000
+    store.threads = [
+        MeasurementThreadRow { id: "expired", project_id: "p", archived: true, archived_at_ms: old_ms },
+        MeasurementThreadRow { id: "recent", project_id: "p", archived: true, archived_at_ms: now_ms },
+        MeasurementThreadRow { id: "active", project_id: "p", archived: false, archived_at_ms: 0 },
+    ]
+    ts_seed_cache(mut store, "expired")
+    ts_seed_cache(mut store, "recent")
+    ts_seed_cache(mut store, "active")
+
+    let removed = store.purge_stale_archived(now_ms, 7)
+
+    assert removed == ["expired"]
+    assert store.cache.read("expired", .Some("500:14px")).is_empty()
+    assert store.prompt_anchors.get("recent")? == "prompt"
+    assert store.prompt_anchors.get("active")? == "prompt"
+    assert store.cache.read("recent", .Some("500:14px")).len() == 1
+    assert store.cache.read("active", .Some("500:14px")).len() == 1
+}
+
+test "forgets all threads deleted with their project without touching another project" {
+    let store = thread_measurement_store_new()
+    store.threads = [
+        MeasurementThreadRow { id: "removed-a", project_id: "proj-rm" },
+        MeasurementThreadRow { id: "removed-b", project_id: "proj-rm" },
+        MeasurementThreadRow { id: "survivor", project_id: "proj-ok" },
+    ]
+    ts_seed_cache(mut store, "removed-a")
+    ts_seed_cache(mut store, "removed-b")
+    ts_seed_cache(mut store, "survivor")
+    let _ = store.runtime_items.insert("removed-a", "row")
+
+    let removed = store.delete_project("proj-rm")
+
+    assert removed.len() == 2
+    assert store.threads.len() == 1 && store.threads[0].id == "survivor"
+    assert store.runtime_items.get("removed-a")? == "row"
+    assert store.cache.read("removed-a", .Some("500:14px")).is_empty()
+    assert store.cache.read("removed-b", .Some("500:14px")).is_empty()
+    assert store.prompt_anchors.get("survivor")? == "prompt"
+    assert store.cache.read("survivor", .Some("500:14px")).len() == 1
+}
+
+// ---- paneCacheSlice.test.ts (6/6) ----
+
+test "touching the first cached pane" {
+    assert touch_keep_alive_ids(["a", "b"], ["a"], []) == ["b", "a"]
+}
+
+test "removing the first cached pane" {
+    assert remove_keep_alive_id(["a", "b"], "a") == ["b"]
+}
+
+test "evicts the oldest hidden pane past the cap" {
+    let current: Vec<str> = []
+    for i in 0..MAX_KEEP_ALIVE_PANES { current.push("hidden-$i") }
+    let next = touch_keep_alive_ids(current, ["new"], [])
+    assert next.len() == MAX_KEEP_ALIVE_PANES
+    assert !next.contains("hidden-0")
+    assert next[0] == "hidden-1" && next[next.len() - 1] == "new"
+}
+
+test "keeps visible panes when enforcing the cap" {
+    let current: Vec<str> = ["visible"]
+    for i in 0..(MAX_KEEP_ALIVE_PANES - 1) { current.push("hidden-$i") }
+    let next = touch_keep_alive_ids(current, ["new"], ["visible"])
+    assert next.contains("visible")
+    assert !next.contains("hidden-0")
+}
+
+test "keeps the outgoing terminal pane when opening another thread" {
+    let threads: Vec<KeepAliveThreadInfo> = [
+        KeepAliveThreadInfo { id: "term-a", presentation_mode: "terminal" },
+        KeepAliveThreadInfo { id: "term-b", presentation_mode: "terminal" },
+    ]
+    let patched = keep_alive_patch([], "thread", ["term-a"], threads, ["term-b"])
+    assert patched == .Some(["term-a", "term-b"])
+}
+
+test "skips unknown, draft and GUI panes so they do not consume the LRU cap" {
+    let threads: Vec<KeepAliveThreadInfo> = [
+        KeepAliveThreadInfo { id: "gui-thread", presentation_mode: "gui" },
+        KeepAliveThreadInfo { id: "terminal-thread", presentation_mode: "terminal" },
+    ]
+    let patched = keep_alive_patch(
+        [],
+        "thread",
+        ["draft:project", "gui-thread"],
+        threads,
+        ["unknown-thread", "terminal-thread"],
+    )
+    assert patched == .Some(["terminal-thread"])
+}

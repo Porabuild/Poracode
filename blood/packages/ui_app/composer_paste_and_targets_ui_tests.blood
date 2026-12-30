@@ -1,0 +1,36 @@
+/// Live UI-boundary integration tests for pasted token conversion, mention
+/// popover section grouping, and composer image target dispatch mounted on
+/// `ComposerDraftsOpsUi`.
+namespace ui_app
+
+test "composer drafts ops wires paste token parsing, mention grouping, and image target dispatch" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let parsed = m.composer_parse_pasted_tokens(
+        "/goal inspect @src/app.ts",
+        state.ParsePastedTokensOptions {
+            slash_commands: [state.PasteSlashCommand { id: "goal", label: "goal" }]
+        },
+    )
+    assert parsed.pieces.len() == 4
+    assert parsed.pieces[0].kind == .SlashCommand && parsed.pieces[0].id == "goal"
+    assert parsed.pieces[2].kind == .File && parsed.pieces[2].path == "src/app.ts"
+
+    let grouped = m.composer_group_mention_results([
+        state.MentionPopoverEntry { entry_type: "plugin", path: "gh", name: "GitHub" },
+        state.MentionPopoverEntry { entry_type: "directory", path: "src", name: "src" },
+        state.MentionPopoverEntry { entry_type: "file", path: "src/main.ts", name: "main.ts" },
+    ])
+    assert grouped.len() == 2 && grouped[0].key == "plugin" && grouped[1].key == "file"
+    assert grouped[1].items.len() == 2 && grouped[1].items[1].index == 2
+
+    {
+        let hu = m.handoff_ui.view_of_mut()
+        let d = hu[0].drafts.view_of_mut()
+        let _ = d[0].image_targets.mount("composer-a", true)
+    }
+    let dispatched = m.composer_dispatch_images(
+        .Some("composer-a"),
+        [state.ComposerImageItem { name: "clip.png", prompt: "Annotate" }],
+    )
+    assert dispatched == .Some("composer-a")
+}

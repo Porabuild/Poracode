@@ -251,8 +251,8 @@
     {
       "id": "component:layout",
       "source": "src/renderer/components/layout",
-      "status": "partial",
-      "proofs": ["panel-split-and-toolbar", "ui-chat"]
+      "status": "verified",
+      "proofs": ["lane-d-layout-page-sidebar-mobile-chrome", "panel-split-and-toolbar", "ui-chat"]
     },
     {
       "id": "component:machineScope",
@@ -269,8 +269,8 @@
     {
       "id": "component:media",
       "source": "src/renderer/components/media",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-media-views-complete"]
     },
     {
       "id": "component:mobileComposer",
@@ -337,7 +337,7 @@
     {
       "id": "component:skills",
       "source": "src/renderer/components/skills",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["skills-destination"]
     },
     {
@@ -369,8 +369,8 @@
     {
       "id": "component:ui",
       "source": "src/renderer/components/ui",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-d-ui-provider-toasts-complete"]
     },
     {
       "id": "component:workspace",
@@ -1470,15 +1470,15 @@
       "id": "http:local-image",
       "method": "GET",
       "path": "/api/files/image",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
     },
     {
       "id": "http:local-image-ticket",
       "method": "POST",
       "path": "/api/files/image-ticket",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
     },
     {
       "id": "http:mcp-settings-command",
@@ -1707,8 +1707,8 @@
       "id": "http:runtime-image",
       "method": "GET",
       "path": "/api/threads/{threadId}/items/{itemId}/image",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
     },
     {
       "id": "http:schedule-run-command",
@@ -3022,7 +3022,7 @@
       "id": "procedure:installMarketplaceSkill",
       "scope": "session:operate",
       "status": "verified",
-      "proofs": ["skills-marketplace", "skills-marketplace-directory-partial"]
+      "proofs": ["skills-marketplace-directory-partial"]
     },
     {
       "id": "procedure:invokeThreadSessionAction",
@@ -3074,7 +3074,7 @@
       "id": "procedure:listSkillMarketplace",
       "scope": "session:read",
       "status": "verified",
-      "proofs": ["skills-marketplace", "skills-marketplace-directory-partial"]
+      "proofs": ["skills-marketplace-directory-partial"]
     },
     {
       "id": "procedure:listThreadSessionActions",
@@ -5685,8 +5685,8 @@
     },
     {
       "id": "ws-server:desktop-event",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-remote-image-session-and-desktop-event"]
     },
     {
       "id": "ws-server:event",

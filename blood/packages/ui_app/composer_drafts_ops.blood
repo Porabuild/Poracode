@@ -19,6 +19,7 @@ pub struct ComposerDraftsOpsUi {
     pub last_materialize_op: u64 = 0
     pub last_flush_ok: bool = true
     pub last_startup_retired: u64 = 0
+    pub image_targets: state.ComposerImageTargetsState = state.composer_image_targets_new()
 }
 
 pub fn composer_drafts_ops_new() -> ComposerDraftsOpsUi {
@@ -197,4 +198,47 @@ pub fn Model.draft_reconcile_startup_scan(
     let hu = s.handoff_ui.view_of_mut()
     let d = hu[0].drafts.view_of_mut()
     state.draft_reconcile_startup_scan(mut d[0].delivery, drafts)
+}
+
+/// Parse pasted composer text into chips and MCP server IDs to enable.
+pub fn Model.composer_parse_pasted_tokens(
+    s: Model,
+    text: str,
+    options: state.ParsePastedTokensOptions,
+) -> state.ParsePastedTokensResult {
+    let _ = s.connection.epoch
+    state.parse_pasted_tokens(text, options)
+}
+
+/// Group mention popover items into ordered sections preserving flat indices.
+pub fn Model.composer_group_mention_results(
+    s: Model,
+    entries: Vec<state.MentionPopoverEntry>,
+) -> Vec<state.MentionPopoverSection> {
+    let _ = s.connection.epoch
+    state.group_mention_results(entries)
+}
+
+/// Route edited images to the active or returning composer target.
+pub fn Model.composer_dispatch_images(
+    mut s: Model,
+    opener: Option<str>,
+    images: Vec<state.ComposerImageItem>,
+) -> Option<str> {
+    let hu = s.handoff_ui.view_of_mut()
+    let d = hu[0].drafts.view_of_mut()
+    d[0].image_targets.dispatch_current(opener, images)
+}
+
+/// Filter standalone MCP mentions and available plugin mentions for the composer.
+pub fn Model.composer_filter_plugin_mcp_mentions(
+    s: Model,
+    mcp_mentions: Vec<state.PasteMcpItem>,
+    plugin_mentions: Vec<state.PastePluginItem>,
+) -> (Vec<state.PasteMcpItem>, Vec<state.PastePluginItem>, std.OrderedMap<str, str>) {
+    let _ = s.connection.epoch
+    let filtered_mcp = state.without_plugin_backed_mcp_mentions(mcp_mentions, plugin_mentions)
+    let offered_plugins = state.plugin_mentions_for_available_mcp(plugin_mentions, mcp_mentions)
+    let labels = state.plugin_labels_for_mcp_servers(plugin_mentions)
+    (move filtered_mcp, move offered_plugins, move labels)
 }

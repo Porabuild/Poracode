@@ -1,0 +1,143 @@
+/// Exact 1:1 behavioral tests for `useKeyboardOffset.test.tsx` (11 cases) and
+/// `composeScrollLock.test.ts` (5 cases).
+namespace state
+
+test "keeps the geometry identity and avoids renders for unchanged viewport events" {
+    let t = mobile_keyboard_geometry_new(.Other, true)
+    assert t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 500.0 })
+    let rev = t.revision
+    let geom = t.geometry
+    for _ in 0..10 {
+        assert !t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 500.0 })
+    }
+    assert t.revision == rev && t.geometry == geom
+    assert t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 550.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 250, visibility_offset: 250 }
+}
+
+test "updates visibility when Android changes geometry without changing lift" {
+    let t = mobile_keyboard_geometry_new(.Android, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 800.0 })
+    assert t.observe(MobileViewportSnapshot { inner_height: 500.0, client_height: 500.0, visual_height: 500.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 300 }
+    assert t.observe(MobileViewportSnapshot { inner_height: 550.0, client_height: 550.0, visual_height: 550.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 250 }
+}
+
+test "reports the same visibility and lift offsets when the keyboard overlays the layout viewport" {
+    let t = mobile_keyboard_geometry_new(.Ios, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 800.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 0 }
+    assert t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 500.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 300, visibility_offset: 300 }
+}
+
+test "keeps manual lift at zero when the layout viewport resizes around the Android keyboard" {
+    let t = mobile_keyboard_geometry_new(.Other, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 800.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 0 }
+    assert t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 500.0, visual_height: 500.0 })
+    assert t.geometry.lift_offset == 0 && t.geometry.visibility_offset == 300
+}
+
+test "lifts the Android Chrome PWA composer when only the visual viewport shrinks" {
+    let t = mobile_keyboard_geometry_new(.Android, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 800.0 })
+    assert t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 480.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 320, visibility_offset: 320 }
+    assert t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 800.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 0 }
+}
+
+test "does not double-lift an Android browser that resizes the layout viewport" {
+    let t = mobile_keyboard_geometry_new(.Android, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 800.0 })
+    assert t.observe(MobileViewportSnapshot { inner_height: 480.0, client_height: 480.0, visual_height: 480.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 320 }
+}
+
+test "uses Android window innerHeight when documentElement keeps its pre-keyboard height" {
+    let t = mobile_keyboard_geometry_new(.Android, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 923.0, client_height: 923.0, visual_height: 923.0 })
+    assert t.observe(MobileViewportSnapshot { inner_height: 587.0, client_height: 923.0, visual_height: 587.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 336 }
+    assert t.css_baseline_height == "923px"
+    assert t.css_visibility_offset == "336px"
+}
+
+test "ignores Android visual viewport undershoot after the layout viewport has resized" {
+    let t = mobile_keyboard_geometry_new(.Android, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 923.0, client_height: 923.0, visual_height: 923.0 })
+    assert t.observe(MobileViewportSnapshot { inner_height: 587.0, client_height: 587.0, visual_height: 251.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 336 }
+}
+
+test "removes Android overlay lift when a later frame resizes the layout viewport" {
+    let t = mobile_keyboard_geometry_new(.Android, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 923.0, client_height: 923.0, visual_height: 923.0 })
+    assert t.observe(MobileViewportSnapshot { inner_height: 923.0, client_height: 923.0, visual_height: 587.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 336, visibility_offset: 336 }
+    assert t.observe(MobileViewportSnapshot { inner_height: 587.0, client_height: 587.0, visual_height: 587.0 })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 336 }
+}
+
+test "accounts for Android reveal pan without lifting by the full keyboard height" {
+    let t = mobile_keyboard_geometry_new(.Android, true)
+    let _ = t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 800.0 })
+    assert t.observe(MobileViewportSnapshot {
+        inner_height: 800.0, client_height: 800.0, visual_height: 250.0, visual_page_top: 250.0
+    })
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 300, visibility_offset: 300 }
+}
+
+test "skips visualViewport listeners and returns zero when disabled" {
+    let t = mobile_keyboard_geometry_new(.Other, false)
+    assert !t.listeners_attached
+    assert !t.observe(MobileViewportSnapshot { inner_height: 800.0, client_height: 800.0, visual_height: 480.0 })
+    assert !t.listeners_attached
+    assert t.geometry == MobileKeyboardGeometry { lift_offset: 0, visibility_offset: 0 }
+}
+
+test "resets stale root scroll before capturing the lock baseline" {
+    let s = ComposeScrollLockState { doc_scroll_top: 96, body_scroll_top: 96 }
+    s.lock()
+    assert s.doc_scroll_top == 0 && s.body_scroll_top == 0 && s.locked
+}
+
+test "reasserts the captured baseline when locking while already locked" {
+    let s = compose_scroll_lock_new()
+    s.lock()
+    s.doc_scroll_top = 44
+    s.body_scroll_top = 44
+    s.lock()
+    assert s.doc_scroll_top == 0 && s.body_scroll_top == 0
+}
+
+test "keeps reasserting the baseline during the keyboard-open settle window" {
+    let s = compose_scroll_lock_new()
+    s.lock()
+    s.doc_scroll_top = 72
+    s.body_scroll_top = 72
+    assert s.tick_settle()
+    assert s.doc_scroll_top == 0 && s.body_scroll_top == 0
+}
+
+test "ignores settle restores after the browser environment is torn down" {
+    let s = compose_scroll_lock_new()
+    s.lock()
+    s.unlock()
+    s.teardown()
+    s.doc_scroll_top = 55
+    assert !s.tick_settle()
+    assert s.doc_scroll_top == 55
+}
+
+test "preserves scrollable ancestors around the composer root" {
+    let s = ComposeScrollLockState {
+        ancestors: [ComposeScrollAncestor { id: "scroller", scroll_top: 128 }]
+    }
+    s.lock()
+    s.ancestors[0].scroll_top = 32
+    assert s.tick_settle()
+    assert s.ancestors[0].scroll_top == 128
+}

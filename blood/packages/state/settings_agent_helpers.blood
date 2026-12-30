@@ -1,0 +1,276 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum VisibilityGroupState { All, Some, None }
+
+pub struct VisibilityGroupItem {
+    pub kind: str
+    pub id: str
+    pub hidden_models_key: str = ""
+    pub model_id: str = ""
+    pub family_model_ids: Vec<str> = []
+}
+
+pub struct VisibilityGroupEntry {
+    pub hidden_models_key: str
+    pub model_ids: Vec<str>
+}
+
+/// Models under each provider and sub-provider header, in list order.
+/// Shortcut sections (`header-plain`) group nothing.
+pub fn collect_header_model_groups(items: Vec<VisibilityGroupItem>) -> std.OrderedMap<str, Vec<VisibilityGroupEntry>> {
+    let groups = std.OrderedMap.new<str, Vec<VisibilityGroupEntry>>()
+    let provider_header = ""
+    let sub_header = ""
+    for item in items {
+        if item.kind == "header-provider" {
+            provider_header = item.id.clone()
+            sub_header = ""
+            if !groups.contains(item.id) {
+                let empty: Vec<VisibilityGroupEntry> = []
+                groups.insert(item.id.clone(), move empty)
+            }
+        } else if item.kind == "header-sub" {
+            sub_header = item.id.clone()
+            if !groups.contains(item.id) {
+                let empty: Vec<VisibilityGroupEntry> = []
+                groups.insert(item.id.clone(), move empty)
+            }
+        } else if item.kind == "header-plain" {
+            sub_header = ""
+        } else if item.kind == "model" {
+            let ids: Vec<str> = if !item.family_model_ids.is_empty() {
+                item.family_model_ids.clone()
+            } else {
+                let single: Vec<str> = [item.model_id.clone()]
+                move single
+            }
+            let entry = VisibilityGroupEntry {
+                hidden_models_key: item.hidden_models_key.clone()
+                model_ids: move ids
+            }
+            if !provider_header.is_empty() {
+                let list = groups.get(provider_header) catch { std.NotFound { .. } => [] }
+                let updated = list.clone()
+                updated.push(entry.clone())
+                groups.insert(provider_header.clone(), move updated)
+            }
+            if !sub_header.is_empty() {
+                let list = groups.get(sub_header) catch { std.NotFound { .. } => [] }
+                let updated = list.clone()
+                updated.push(entry)
+                groups.insert(sub_header.clone(), move updated)
+            }
+        }
+    }
+    move groups
+}
+
+priv fn visibility_is_hidden(hidden: Vec<(str, str)>, key: str, model_id: str) -> bool {
+    for pair in hidden {
+        if pair.0 == key && pair.1 == model_id { return true }
+    }
+    false
+}
+
+/// Checkbox state for one header group: every model visible, none, or mixed.
+/// A projected family entry stays visible while any exact member stays visible.
+pub fn header_group_state(entries: Vec<VisibilityGroupEntry>, hidden: Vec<(str, str)>) -> VisibilityGroupState {
+    if entries.is_empty() { return .All }
+    let hidden_count = 0u64
+    for entry in entries {
+        let all_hidden = !entry.model_ids.is_empty()
+        for model_id in entry.model_ids {
+            if !visibility_is_hidden(hidden, entry.hidden_models_key, model_id) {
+                all_hidden = false
+                break
+            }
+        }
+        if all_hidden { hidden_count += 1 }
+    }
+    if hidden_count == 0 { .All }
+    else if hidden_count == entries.len() { .None }
+    else { .Some }
+}
+
+pub struct SurfaceLabelInput {
+    pub agent_label: str
+    pub provider_label: str
+    pub presentation_mode: str = ""
+    pub runtime_variant: str = ""
+    pub provider_runtime_label: str = ""
+    pub show_runtime_label_in_picker: bool = true
+    pub variant_runtime_label: str = ""
+    pub slot_badge: str = ""
+}
+
+priv fn presentation_mode_word(mode: str, catalog: Option<Catalog>) -> str {
+    let key = if mode == "gui" { "Chat" } else { "Terminal" }
+    if catalog is .Some(cat) { return cat.text(key).to_owned() }
+    key
+}
+
+priv fn provider_label_for_presentation(input: SurfaceLabelInput) -> str {
+    if !input.provider_runtime_label.is_empty() && input.show_runtime_label_in_picker && input.presentation_mode != "terminal" {
+        let suffix = " ${input.provider_runtime_label}"
+        if input.provider_label.ends_with(suffix) { return input.provider_label.clone() }
+        return "${input.provider_label} ${input.provider_runtime_label}"
+    }
+    input.provider_label.clone()
+}
+
+/// Title for one model-visibility row when an agent exposes several model surfaces.
+pub fn model_surface_label(input: SurfaceLabelInput, catalog: Option<Catalog> = .None) -> str {
+    let runtime_label = if !input.runtime_variant.is_empty() {
+        if !input.variant_runtime_label.is_empty() { input.variant_runtime_label.clone() }
+        else { input.slot_badge.clone() }
+    } else { "" }
+    if !runtime_label.is_empty() {
+        let suffix = " $runtime_label"
+        if input.agent_label.ends_with(suffix) { return input.agent_label.clone() }
+        return "${input.agent_label} $runtime_label"
+    }
+    let label = provider_label_for_presentation(input)
+    if !input.presentation_mode.is_empty() {
+        let mode_label = presentation_mode_word(input.presentation_mode, catalog)
+        let mode_suffix = " $mode_label"
+        if label == input.agent_label && !label.ends_with(mode_suffix) {
+            return "$label $mode_label"
+        }
+    }
+    move label
+}
+
+/// Compact surface badge (e.g. CLI, ACP, SDK, Terminal, Chat) without repeating the provider name.
+pub fn model_surface_short_label(input: SurfaceLabelInput, catalog: Option<Catalog> = .None) -> str {
+    let full = model_surface_label(input, catalog)
+    let prefix = "${input.agent_label} "
+    if full.starts_with(prefix) && full.len() > prefix.len() {
+        return full[prefix.len()..full.len()].clone()
+    }
+    if !input.presentation_mode.is_empty() {
+        return presentation_mode_word(input.presentation_mode, catalog)
+    }
+    move full
+}
+
+pub struct AgentAuthMethodInfo {
+    pub kind: str = "agent"
+    pub id: str = ""
+    pub name: str = ""
+}
+
+pub struct RuntimeVariantAuth {
+    pub id: str
+    pub presentation_mode: str = "terminal"
+    pub installed: bool = false
+    pub version: str = ""
+    pub auth_state: str = "unknown"
+    pub auth_uses_provider_login: bool = true
+    pub auth_logout_supported: bool = false
+    pub login_command: str = ""
+    pub has_methods: bool = false
+    pub auth_methods: Vec<AgentAuthMethodInfo> = []
+}
+
+pub struct AgentAuthStatus {
+    pub env_kind: str = "local"
+    pub env_id: str = ""
+    pub installed: bool = true
+    pub version: str = ""
+    pub auth_state: str = "authenticated"
+    pub acp_session_established: bool = false
+    pub auth_logout_supported: bool = false
+    pub login_command: str = ""
+    pub auth_methods: Vec<AgentAuthMethodInfo> = []
+    pub variants: Vec<RuntimeVariantAuth> = []
+}
+
+priv fn auth_methods_interactive(methods: Vec<AgentAuthMethodInfo>) -> bool {
+    for method in methods {
+        if method.kind == "agent" || method.kind == "terminal" { return true }
+    }
+    false
+}
+
+priv fn variant_has_interactive_methods(variant: RuntimeVariantAuth, status: AgentAuthStatus) -> bool {
+    if variant.has_methods { return auth_methods_interactive(variant.auth_methods) }
+    auth_methods_interactive(status.auth_methods)
+}
+
+priv fn status_has_interactive_methods(status: AgentAuthStatus) -> bool {
+    if auth_methods_interactive(status.auth_methods) { return true }
+    for variant in status.variants {
+        if variant.installed && variant.auth_uses_provider_login && variant_has_interactive_methods(variant, status) {
+            return true
+        }
+    }
+    false
+}
+
+/// Installed runtimes that still need the provider's ordinary interactive login.
+pub fn unsigned_interactive_runtimes(status: AgentAuthStatus) -> Vec<RuntimeVariantAuth> {
+    let out: Vec<RuntimeVariantAuth> = []
+    for variant in status.variants {
+        if !variant.installed || !variant.auth_uses_provider_login { continue }
+        if variant.auth_state == "authenticated" { continue }
+        if variant.auth_state == "missing" ||
+            (variant.auth_state == "unknown" && variant_has_interactive_methods(variant, status)) {
+            out.push(variant.clone())
+        }
+    }
+    move out
+}
+
+/// Whether an environment or any installed interactive runtime still needs sign-in.
+pub fn status_needs_interactive_login(status: AgentAuthStatus) -> bool {
+    if !unsigned_interactive_runtimes(status).is_empty() { return true }
+    if status.auth_state == "missing" { return true }
+    status.auth_state == "unknown" && !status.acp_session_established && status_has_interactive_methods(status)
+}
+
+/// Logout is offered only when a logout-capable runtime is signed in, or an ACP instance can sign out.
+pub fn status_has_authenticated_logout(status: AgentAuthStatus, acp_instance_id: Option<str>) -> bool {
+    let installed_count = 0u64
+    for variant in status.variants {
+        if !variant.installed { continue }
+        installed_count += 1
+        if variant.auth_state == "authenticated" && variant.auth_logout_supported {
+            return true
+        }
+    }
+    if installed_count > 0 { return false }
+    status.auth_state == "authenticated" && (status.auth_logout_supported || acp_instance_id.is_some())
+}
+
+/// Restrict a detected status to one named runtime so a Settings row owns only that runtime's auth.
+pub fn status_for_runtime_variant(status: AgentAuthStatus, runtime_id: str) -> AgentAuthStatus {
+    for variant in status.variants {
+        if variant.id != runtime_id { continue }
+        return AgentAuthStatus {
+            env_kind: status.env_kind.clone()
+            env_id: status.env_id.clone()
+            installed: variant.installed
+            version: variant.version.clone()
+            auth_state: variant.auth_state.clone()
+            acp_session_established: status.acp_session_established
+            auth_logout_supported: variant.auth_logout_supported
+            login_command: variant.login_command.clone()
+            auth_methods: if variant.has_methods { variant.auth_methods.clone() } else { [] }
+            variants: [variant.clone()]
+        }
+    }
+    AgentAuthStatus {
+        env_kind: status.env_kind.clone()
+        env_id: status.env_id.clone()
+        installed: false
+        auth_state: "missing"
+    }
+}
+
+/// Key identifying the Settings row an auth action belongs to.
+pub fn auth_row_key(status: AgentAuthStatus) -> str {
+    let env_key = if status.env_id.is_empty() { status.env_kind.clone() } else { "${status.env_kind}:${status.env_id}" }
+    if status.variants.len() == 1 { return "$env_key:${status.variants[0].id}" }
+    move env_key
+}

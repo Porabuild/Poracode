@@ -50,6 +50,37 @@ pub struct SettingsClientFlags {
     pub manage_remote_environments: bool = false
 }
 
+pub struct SettingsProfileEntry {
+    pub kind: str
+    pub installed: bool = true
+    pub shared_with: str = ""
+}
+
+/// Emit one `agents:<kind>` settings destination per shared profile, collapsing
+/// companion SDK entries whose shared owner profile is already represented.
+pub fn settings_shared_profile_destinations(entries: Vec<SettingsProfileEntry>) -> Vec<str> {
+    let owners = Set.new<str>()
+    for entry in entries {
+        if entry.installed && entry.shared_with.is_empty() {
+            let _ = owners.insert(entry.kind.clone())
+        }
+    }
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    for entry in entries {
+        if !entry.installed { continue }
+        let target = if !entry.shared_with.is_empty() && owners.contains(entry.shared_with) {
+            entry.shared_with.clone()
+        } else {
+            entry.kind.clone()
+        }
+        if seen.insert(target.clone()) {
+            out.push("agents:$target")
+        }
+    }
+    move out
+}
+
 /// Whether a settings section is reachable from the selected host surface.
 /// Machine-only sections stay hidden for remote clients; remote environments
 /// require the client capability that manages them, and Remote Access needs
@@ -126,11 +157,16 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool)
     ] {
         if !settings_section_visible(id, SettingsClientFlags { remote_session: !local, local_backend: local, manage_remote_environments: true }) {continue}
         if id=="ai" {
-            let shown=Set.new<str>()
-            for i in 0..c.providers.len() {
-                let item=c.providers[i]
-                if !item.installed || !shown.insert(item.kind.clone()) {continue}
-                d.add("agents:${item.kind}",locale.text(group).to_owned(),item.name,.Some(i))
+            let entries: Vec<SettingsProfileEntry> = []
+            for item in c.providers {
+                entries.push(SettingsProfileEntry { kind: item.kind.clone(), installed: item.installed })
+            }
+            for dest in settings_shared_profile_destinations(entries) {
+                let kind = dest[7..dest.len()].clone()
+                let found = c.providers.find_index { p => p.installed && p.kind == kind }
+                if found is .Some(i) {
+                    d.add(dest, locale.text(group).to_owned(), c.providers[i].name.clone(), .Some(i))
+                }
             }
         }
         d.add(id,locale.text(group).to_owned(),locale.text(label).to_owned(),.None)

@@ -1,0 +1,133 @@
+/// 1:1 behavioral parity tests for:
+/// - `src/renderer/components/layout/OverlayShell.test.tsx` (6/6)
+/// - `src/renderer/components/layout/panelMotion.test.tsx` (7/7)
+namespace state
+
+// OverlayShell.test.tsx (1-6)
+test "still dismisses when focus is in an inline listbox without a popup" {
+    let s = OverlayShellState {}
+    overlay_shell_sync(mut s, OverlayOpenInput { open: true, instant_enter: true, content_id: 1 })
+    assert overlay_shell_escape(mut s, false)
+    assert s.escape_closing && !s.visible
+    assert !overlay_shell_escape(mut s, true)
+}
+
+test "retains the open content until the exit transition finishes" {
+    let s = OverlayShellState {}
+    overlay_shell_sync(mut s, OverlayOpenInput { open: true, instant_enter: true, content_id: 10 })
+    overlay_shell_sync(mut s, OverlayOpenInput { open: false, instant_enter: true, content_id: 0 })
+    assert s.mounted && !s.visible && overlay_shell_rendered_content(s) == 10
+    overlay_shell_transition_end(mut s, true, "opacity")
+    assert !s.mounted && overlay_shell_rendered_content(s) == 0 && s.on_exited_count == 1
+}
+
+test "ignores transitionEnd from content that bubbles up to the surface" {
+    let s = OverlayShellState {}
+    overlay_shell_sync(mut s, OverlayOpenInput { open: true, instant_enter: true, content_id: 11 })
+    overlay_shell_sync(mut s, OverlayOpenInput { open: false, instant_enter: true, content_id: 0 })
+    overlay_shell_transition_end(mut s, false, "opacity")
+    assert s.mounted && s.on_exited_count == 0
+    overlay_shell_transition_end(mut s, true, "transform")
+    assert s.mounted && s.on_exited_count == 0
+    overlay_shell_transition_end(mut s, true, "opacity")
+    assert !s.mounted && s.on_exited_count == 1
+}
+
+test "fades in by default" {
+    let s = OverlayShellState {}
+    overlay_shell_sync(mut s, OverlayOpenInput { open: true, instant_enter: false, content_id: 12 })
+    assert s.mounted && !s.visible
+    overlay_shell_raf_enter(mut s)
+    assert s.visible
+}
+
+test "appears fully opaque with instantEnter, and still fades out" {
+    let s = OverlayShellState {}
+    overlay_shell_sync(mut s, OverlayOpenInput { open: true, instant_enter: true, content_id: 13 })
+    assert s.mounted && s.visible
+    overlay_shell_sync(mut s, OverlayOpenInput { open: false, instant_enter: true, content_id: 0 })
+    assert s.mounted && !s.visible
+    overlay_shell_transition_end(mut s, true, "opacity")
+    assert !s.mounted && s.on_exited_count == 1
+}
+
+test "finishes an exit when the browser omits transitionend" {
+    let s = OverlayShellState {}
+    overlay_shell_sync(mut s, OverlayOpenInput { open: true, instant_enter: true, content_id: 14 })
+    overlay_shell_sync(mut s, OverlayOpenInput { open: false, instant_enter: true, content_id: 0 })
+    assert s.mounted
+    overlay_shell_exit_timeout(mut s)
+    assert !s.mounted && s.on_exited_count == 1
+    overlay_shell_exit_timeout(mut s)
+    assert s.on_exited_count == 1
+}
+
+// panelMotion.test.tsx (1-7)
+test "retains input and scroll state while hidden subscriptions pause and resume current data" {
+    let p = PanelMotionState {}
+    panel_motion_set_visible(mut p, true, 1, 0)
+    assert p.visible && !p.suspended
+    panel_motion_set_visible(mut p, false, 1, 100)
+    assert p.exiting && !p.suspended
+    panel_motion_tick_suspend(mut p, 100 + PANEL_SUSPEND_DELAY_MS)
+    assert !p.exiting && p.suspended && panel_motion_rendered_view(p) == 1
+    panel_motion_set_visible(mut p, true, 1, 500)
+    assert !p.suspended && p.visible
+}
+
+test "cancels a pending suspension when a tab is reopened during its fade" {
+    let p = PanelMotionState {}
+    panel_motion_set_visible(mut p, true, 2, 0)
+    panel_motion_set_visible(mut p, false, 2, 100)
+    assert p.exiting && !p.suspended
+    panel_motion_set_visible(mut p, true, 2, 150)
+    panel_motion_tick_suspend(mut p, 300)
+    assert p.visible && !p.suspended
+}
+
+test "defers heavy bodies through opening, without deferring again for a resize" {
+    let p = PanelMotionState {}
+    panel_motion_set_visible(mut p, true, 3, 0)
+    assert p.opening && p.body_deferred
+    panel_motion_transition_end(mut p, "opacity")
+    assert !p.opening && !p.body_deferred
+    panel_motion_resize(mut p)
+    assert !p.body_deferred
+}
+
+test "releases the body when the browser omits transitionend" {
+    let p = PanelMotionState {}
+    panel_motion_set_visible(mut p, true, 4, 0)
+    assert p.body_deferred
+    panel_motion_open_timeout(mut p)
+    assert !p.opening && !p.body_deferred
+}
+
+test "keeps a new body deferred if opening is interrupted by close" {
+    let p = PanelMotionState {}
+    panel_motion_set_visible(mut p, true, 5, 0)
+    assert p.opening && p.body_deferred
+    panel_motion_set_visible(mut p, false, 5, 40)
+    assert !p.opening && p.body_deferred
+    panel_motion_open_timeout(mut p)
+    assert p.body_deferred
+}
+
+test "recognizes Tailwind's overlay translate transition" {
+    assert panel_motion_is_motion_property("translate")
+    assert panel_motion_is_motion_property("transform")
+    assert panel_motion_is_motion_property("opacity")
+    let p = PanelMotionState {}
+    panel_motion_set_visible(mut p, true, 6, 0)
+    panel_motion_transition_end(mut p, "translate")
+    assert !p.opening && !p.body_deferred
+}
+
+test "retains the last view when closing clears its context, and adopts a reopened view" {
+    let p = PanelMotionState {}
+    panel_motion_set_visible(mut p, true, 70, 0)
+    panel_motion_set_visible(mut p, false, 0, 100)
+    assert panel_motion_rendered_view(p) == 70
+    panel_motion_set_visible(mut p, true, 80, 150)
+    assert panel_motion_rendered_view(p) == 80
+}

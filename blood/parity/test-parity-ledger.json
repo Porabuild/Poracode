@@ -4932,9 +4932,15 @@
         "drains every queued batch in one flush",
         "retries failed batches before newer events"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-analytics-queue-and-view-tracker"],
+        "2": ["lane-d-analytics-queue-and-view-tracker"],
+        "3": ["lane-d-analytics-queue-and-view-tracker"],
+        "4": ["lane-d-analytics-queue-and-view-tracker"],
+        "5": ["lane-d-analytics-queue-and-view-tracker"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/analytics/posthogProperties.test.ts",
@@ -4946,9 +4952,14 @@
         "uses private entity IDs only as local view fingerprints",
         "classifies prompts from canonical segments without counting paths"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-analytics-properties-complete"],
+        "2": ["lane-d-analytics-properties-complete"],
+        "3": ["lane-d-analytics-properties-complete"],
+        "4": ["lane-d-analytics-properties-complete"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/analytics/productAnalytics.test.ts",
@@ -4958,9 +4969,12 @@
         "reads runtime config, normalizes the host, and adds app properties",
         "stays silent until the user opts in"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-analytics-properties-complete"],
+        "2": ["lane-d-analytics-properties-complete"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/analytics/productViewTracker.test.ts",
@@ -4972,9 +4986,14 @@
         "restarts the threshold when an unseen view is hidden",
         "excludes hidden time from a seen view's duration"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-analytics-queue-and-view-tracker"],
+        "2": ["lane-d-analytics-queue-and-view-tracker"],
+        "3": ["lane-d-analytics-queue-and-view-tracker"],
+        "4": ["lane-d-analytics-queue-and-view-tracker"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/analytics/telemetryConsentState.test.ts",
@@ -5134,9 +5153,15 @@
         "preserves future row and database versions without overwriting or deleting them",
         "discards a host response when its owner changes during cache persistence"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-browser-offline-window-review-recent-caches"],
+        "2": ["lane-c-browser-offline-window-review-recent-caches"],
+        "3": ["lane-c-browser-offline-window-review-recent-caches"],
+        "4": ["lane-c-browser-offline-window-review-recent-caches"],
+        "5": ["lane-c-browser-offline-window-review-recent-caches"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/offlineThreadCache.test.ts",
@@ -5174,9 +5199,17 @@
         "replaces disjoint resets and sparse-control tails instead of guessing an overlap",
         "accepts an authoritative reset after a host restarts its event sequence"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-browser-offline-window-review-recent-caches"],
+        "2": ["lane-c-browser-offline-window-review-recent-caches"],
+        "3": ["lane-c-browser-offline-window-review-recent-caches"],
+        "4": ["lane-c-browser-offline-window-review-recent-caches"],
+        "5": ["lane-c-browser-offline-window-review-recent-caches"],
+        "6": ["lane-c-browser-offline-window-review-recent-caches"],
+        "7": ["lane-c-browser-offline-window-review-recent-caches"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/recentHistoryCache.test.ts",
@@ -5198,9 +5231,24 @@
         "separates paired authorities by connection, pairing and verified host, never from a managed one",
         "never reads a tail written under an earlier pairing's authority or the pre-id paired key"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-browser-offline-window-review-recent-caches"],
+        "2": ["lane-c-browser-offline-window-review-recent-caches"],
+        "3": ["lane-c-browser-offline-window-review-recent-caches"],
+        "4": ["lane-c-browser-offline-window-review-recent-caches"],
+        "5": ["lane-c-browser-offline-window-review-recent-caches"],
+        "6": ["lane-c-browser-offline-window-review-recent-caches"],
+        "7": ["lane-c-browser-offline-window-review-recent-caches"],
+        "8": ["lane-c-browser-offline-window-review-recent-caches"],
+        "9": ["lane-c-browser-offline-window-review-recent-caches"],
+        "10": ["lane-c-browser-offline-window-review-recent-caches"],
+        "11": ["lane-c-browser-offline-window-review-recent-caches"],
+        "12": ["lane-c-browser-offline-window-review-recent-caches"],
+        "13": ["lane-c-browser-offline-window-review-recent-caches"],
+        "14": ["lane-c-browser-offline-window-review-recent-caches"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/remoteBridge.localImagePath.test.ts",
@@ -5210,9 +5258,12 @@
         "keeps the existing %s decode without requesting bytes",
         "keeps the message revision out of the host path"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-image-session-and-desktop-event"],
+        "2": ["lane-c-remote-image-session-and-desktop-event"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/remoteBridge.test.tsx",
@@ -5424,9 +5475,14 @@
         "discloses truncation at 200 when a saved-message continuation remains",
         "does not claim truncation for %s complete results"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-commands-conversation-search-complete"],
+        "2": ["lane-d-commands-conversation-search-complete"],
+        "3": ["lane-d-commands-conversation-search-complete"],
+        "4": ["lane-d-commands-conversation-search-complete"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/commandPaletteStore.test.ts",
@@ -5458,9 +5514,19 @@
         "retires a handed-off managed jump when its activation changes",
         "fences a handed-off remote jump across re-pairing even when its thread remains"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-commands-conversation-search-complete"],
+        "2": ["lane-d-commands-conversation-search-complete"],
+        "3": ["lane-d-commands-conversation-search-complete"],
+        "4": ["lane-d-commands-conversation-search-complete"],
+        "5": ["lane-d-commands-conversation-search-complete"],
+        "6": ["lane-d-commands-conversation-search-complete"],
+        "7": ["lane-d-commands-conversation-search-complete"],
+        "8": ["lane-d-commands-conversation-search-complete"],
+        "9": ["lane-d-commands-conversation-search-complete"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/defaultKeybindings.test.ts",
@@ -5532,9 +5598,12 @@
         "shows counts and a selectable expansion result without losing matches in category view",
         "puts the group with the most relevant match first"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-search-scope-and-sections"],
+        "2": ["lane-d-search-scope-and-sections"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/keybindingMatcher.test.ts",
@@ -5642,9 +5711,15 @@
         "ignores a closed stale editor and preserves the focused thread worktree",
         "preserves split-draft project scope without inventing a worktree"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-search-scope-and-sections"],
+        "2": ["lane-d-search-scope-and-sections"],
+        "3": ["lane-d-search-scope-and-sections"],
+        "4": ["lane-d-search-scope-and-sections"],
+        "5": ["lane-d-search-scope-and-sections"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/shortcutCatalog.test.ts",
@@ -5706,9 +5781,15 @@
         "keeps each host's continuation attached to its source when another host fails",
         "invalidates old results after a same-endpoint re-pair and filters excluded projects"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-commands-conversation-search-complete"],
+        "2": ["lane-d-commands-conversation-search-complete"],
+        "3": ["lane-d-commands-conversation-search-complete"],
+        "4": ["lane-d-commands-conversation-search-complete"],
+        "5": ["lane-d-commands-conversation-search-complete"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/useEverythingFileSearch.test.tsx",
@@ -5722,10 +5803,14 @@
         "does not refetch when only a project title or thread update changes"
       ],
       "mapped": {
-        "2": ["m3a-harvest-e-composer-mentions"]
+        "2": ["m3a-harvest-e-composer-mentions"],
+        "1": ["lane-d-commands-file-search-complete"],
+        "3": ["lane-d-commands-file-search-complete"],
+        "4": ["lane-d-commands-file-search-complete"],
+        "5": ["lane-d-commands-file-search-complete"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/when.test.ts",
@@ -7613,9 +7698,14 @@
         "groups directories together with files",
         "returns no sections for an empty result list"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-composer-mentions-and-image-targets"],
+        "2": ["lane-a-composer-mentions-and-image-targets"],
+        "3": ["lane-a-composer-mentions-and-image-targets"],
+        "4": ["lane-a-composer-mentions-and-image-targets"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/VoiceInputButton.test.tsx",
@@ -7709,9 +7799,15 @@
         "keeps a remounted composer when the old one unmounts later",
         "holds images for a composer that is off screen until it is back and free"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-composer-mentions-and-image-targets"],
+        "2": ["lane-a-composer-mentions-and-image-targets"],
+        "3": ["lane-a-composer-mentions-and-image-targets"],
+        "4": ["lane-a-composer-mentions-and-image-targets"],
+        "5": ["lane-a-composer-mentions-and-image-targets"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/computerUseScope.test.ts",
@@ -7893,9 +7989,19 @@
         "omits trailing space when whitespace already follows the paste point",
         "does not convert a leading @ or $ token when preceding editor text is mid-word"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-composer-paste-tokens"],
+        "2": ["lane-a-composer-paste-tokens"],
+        "3": ["lane-a-composer-paste-tokens"],
+        "4": ["lane-a-composer-paste-tokens"],
+        "5": ["lane-a-composer-paste-tokens"],
+        "6": ["lane-a-composer-paste-tokens"],
+        "7": ["lane-a-composer-paste-tokens"],
+        "8": ["lane-a-composer-paste-tokens"],
+        "9": ["lane-a-composer-paste-tokens"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/pluginBackedMcp.test.ts",
@@ -7910,9 +8016,17 @@
         "names each wrapped server after the plugin that packages it",
         "leaves servers no plugin covers to their own registry label"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-composer-plugin-backed-mcp"],
+        "2": ["lane-a-composer-plugin-backed-mcp"],
+        "3": ["lane-a-composer-plugin-backed-mcp"],
+        "4": ["lane-a-composer-plugin-backed-mcp"],
+        "5": ["lane-a-composer-plugin-backed-mcp"],
+        "6": ["lane-a-composer-plugin-backed-mcp"],
+        "7": ["lane-a-composer-plugin-backed-mcp"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/serializeMentions.test.ts",
@@ -8780,9 +8894,11 @@
       "domain": "src/renderer/components/layout",
       "digest": "45f2af9bdf5d9162d3dcb81d2b972d8f8bedb394c7d15eaea19bdb47925c31bd",
       "cases": ["keeps actions with their own page's bottom bar"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-layout-page-sidebar-mobile-chrome"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/MobilePageHeader.test.tsx",
@@ -8792,18 +8908,23 @@
         "uses the shared home geometry for the centered title and trailing actions",
         "includes a standard page title in the back button hit target"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "2": ["lane-d-layout-page-sidebar-mobile-chrome"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/MobilePageHeaderActions.test.tsx",
       "domain": "src/renderer/components/layout",
       "digest": "a8ce24d37ded56fb5cc9f6b05faf186b1b923dd795db8750acff776c8b0d4f4a",
       "cases": ["keeps actions with their own page header"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-layout-page-sidebar-mobile-chrome"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/OverlayShell.test.tsx",
@@ -8817,9 +8938,16 @@
         "appears fully opaque with instantEnter, and still fades out",
         "finishes an exit when the browser omits transitionend"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-overlay-shell-and-panel-motion"],
+        "2": ["lane-d-overlay-shell-and-panel-motion"],
+        "3": ["lane-d-overlay-shell-and-panel-motion"],
+        "4": ["lane-d-overlay-shell-and-panel-motion"],
+        "5": ["lane-d-overlay-shell-and-panel-motion"],
+        "6": ["lane-d-overlay-shell-and-panel-motion"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/PageLayout.test.tsx",
@@ -8831,9 +8959,14 @@
         "reserves traffic-light space in the Electron macOS window",
         "drops the empty contentHeader on non-macOS Electron only when reclaimContentHeader is enabled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "2": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "3": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "4": ["lane-d-layout-page-sidebar-mobile-chrome"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/PanelDock/panelHeaderOverflow.test.ts",
@@ -8938,9 +9071,14 @@
         "ignores right-click and elements with own drag, inputs, bottom docks, or menus",
         "does not dismiss OverlayShell when dragging HeroUI buttons or closed popup triggers, and closes open popups safely"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-overlay-escape-and-drag"],
+        "2": ["lane-d-overlay-escape-and-drag"],
+        "3": ["lane-d-overlay-escape-and-drag"],
+        "4": ["lane-d-overlay-escape-and-drag"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/overlayEscapeStack.test.ts",
@@ -8950,9 +9088,12 @@
         "falls through to the lower handler when the top handler returns false",
         "ignores IME composition Escape key events"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-overlay-escape-and-drag"],
+        "2": ["lane-d-overlay-escape-and-drag"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/paneInsertZone.test.ts",
@@ -9040,9 +9181,17 @@
         "recognizes Tailwind's overlay translate transition",
         "retains the last view when closing clears its context, and adopts a reopened view"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-overlay-shell-and-panel-motion"],
+        "2": ["lane-d-overlay-shell-and-panel-motion"],
+        "3": ["lane-d-overlay-shell-and-panel-motion"],
+        "4": ["lane-d-overlay-shell-and-panel-motion"],
+        "5": ["lane-d-overlay-shell-and-panel-motion"],
+        "6": ["lane-d-overlay-shell-and-panel-motion"],
+        "7": ["lane-d-overlay-shell-and-panel-motion"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/sidebarChrome.test.tsx",
@@ -9055,9 +9204,15 @@
         "pins the project picker above the scroll container and reveals workflow actions only on hover or keyboard focus-visible",
         "uses main-sidebar px-2 horizontal alignment and compact desktop row density in AutomationList and ResultsList"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "2": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "3": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "4": ["lane-d-layout-page-sidebar-mobile-chrome"],
+        "5": ["lane-d-layout-page-sidebar-mobile-chrome"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/windowChrome.test.ts",
@@ -9191,9 +9346,25 @@
         "38": ["server-page-editor"],
         "7": ["server-page-checks"],
         "8": ["server-page-checks"],
-        "12": ["server-page-checks"]
+        "12": ["server-page-checks"],
+        "2": ["server-page-mcp-parity"],
+        "6": ["server-page-mcp-parity"],
+        "10": ["server-page-mcp-parity"],
+        "11": ["server-page-mcp-parity"],
+        "13": ["server-page-mcp-parity"],
+        "16": ["server-page-mcp-parity"],
+        "17": ["server-page-mcp-parity"],
+        "22": ["server-page-mcp-parity"],
+        "25": ["server-page-mcp-parity"],
+        "28": ["server-page-mcp-parity"],
+        "34": ["server-page-mcp-parity"],
+        "35": ["server-page-mcp-parity"],
+        "37": ["server-page-mcp-parity"],
+        "39": ["server-page-mcp-parity"],
+        "40": ["server-page-mcp-parity"],
+        "41": ["server-page-mcp-parity"]
       },
-      "verifiedCases": 16,
+      "verifiedCases": 32,
       "status": "partial"
     },
     {
@@ -9213,10 +9384,11 @@
         "2": ["server-page-remote"],
         "4": ["server-page-remote"],
         "5": ["server-page-remote"],
-        "6": ["server-page-remote"]
+        "6": ["server-page-remote"],
+        "3": ["server-page-mcp-parity"]
       },
-      "verifiedCases": 5,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mcp/mcpFormUtils.test.ts",
@@ -9269,9 +9441,12 @@
         "3": ["server-page-authority"],
         "4": ["server-page-authority"],
         "5": ["server-page-authority"],
-        "6": ["server-page-authority"]
+        "6": ["server-page-authority"],
+        "7": ["server-page-mcp-parity"],
+        "8": ["server-page-mcp-parity"],
+        "11": ["server-page-mcp-parity"]
       },
-      "verifiedCases": 6,
+      "verifiedCases": 9,
       "status": "partial"
     },
     {
@@ -9286,9 +9461,16 @@
         "renders the current SVG source as an image",
         "explains when the SVG can't be rendered"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-media-views-complete"],
+        "2": ["lane-d-media-views-complete"],
+        "3": ["lane-d-media-views-complete"],
+        "4": ["lane-d-media-views-complete"],
+        "5": ["lane-d-media-views-complete"],
+        "6": ["lane-d-media-views-complete"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/media/fileMediaSource.test.ts",
@@ -9349,9 +9531,16 @@
         "retires the recovered player after a decode failure and subsequent source reload",
         "shows native audio controls and releases playback when the pane unmounts"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-media-views-complete"],
+        "2": ["lane-d-media-views-complete"],
+        "3": ["lane-d-media-views-complete"],
+        "4": ["lane-d-media-views-complete"],
+        "5": ["lane-d-media-views-complete"],
+        "6": ["lane-d-media-views-complete"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/media/ownedMediaImageReads.test.ts",
@@ -9380,18 +9569,27 @@
         "expires a session-capped preview honestly without auto-remint and recovers only after explicit Reload",
         "retires the active source during explicit reload while skipping redundant watcher catch-up"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-media-lease"],
+        "2": ["lane-d-media-lease"],
+        "3": ["lane-d-media-lease"],
+        "4": ["lane-d-media-lease"],
+        "5": ["lane-d-media-lease"],
+        "6": ["lane-d-media-lease"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/ComposerCompactSummary.test.tsx",
       "domain": "src/renderer/components/mobileComposer",
       "digest": "3e900bef518db4added1a3467a3aaa778704017cb64eacabc1976cf1285e12bb",
       "cases": ["resolves model label from runtimeVariant and sessionConfigOptions"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mobile-composer-summary"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/ComposerInfoChips.test.tsx",
@@ -9404,9 +9602,15 @@
         "publishes, hands off across thread switches, and clears the control bubble slot",
         "renders the active goal icon and elapsed time inside the goal chip"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mobile-composer-summary"],
+        "2": ["lane-a-mobile-composer-summary"],
+        "3": ["lane-a-mobile-composer-summary"],
+        "4": ["lane-a-mobile-composer-summary"],
+        "5": ["lane-a-mobile-composer-summary"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/FloatingComposerDock.chromium.test.tsx",
@@ -9468,9 +9672,15 @@
         "ignores settle restores after the browser environment is torn down",
         "preserves scrollable ancestors around the composer root"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mobile-composer-geometry"],
+        "2": ["lane-a-mobile-composer-geometry"],
+        "3": ["lane-a-mobile-composer-geometry"],
+        "4": ["lane-a-mobile-composer-geometry"],
+        "5": ["lane-a-mobile-composer-geometry"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/mobilePlatform.test.ts",
@@ -9532,9 +9742,21 @@
         "accounts for Android reveal pan without lifting by the full keyboard height",
         "skips visualViewport listeners and returns zero when disabled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-mobile-composer-geometry"],
+        "2": ["lane-a-mobile-composer-geometry"],
+        "3": ["lane-a-mobile-composer-geometry"],
+        "4": ["lane-a-mobile-composer-geometry"],
+        "5": ["lane-a-mobile-composer-geometry"],
+        "6": ["lane-a-mobile-composer-geometry"],
+        "7": ["lane-a-mobile-composer-geometry"],
+        "8": ["lane-a-mobile-composer-geometry"],
+        "9": ["lane-a-mobile-composer-geometry"],
+        "10": ["lane-a-mobile-composer-geometry"],
+        "11": ["lane-a-mobile-composer-geometry"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/newsLine/NewsLine.test.tsx",
@@ -11894,8 +12116,8 @@
         "3": ["skills-import"],
         "1": ["skills-marketplace"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/skills/SkillMarketplaceModal.test.tsx",
@@ -11907,10 +12129,10 @@
       ],
       "mapped": {
         "1": ["skills-marketplace"],
-        "2": ["skills-marketplace", "skills-marketplace-directory-partial"]
+        "2": ["skills-marketplace-directory-partial"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/skills/SkillsManager.test.tsx",
@@ -11948,8 +12170,8 @@
         "9": ["skills-destination"],
         "10": ["skills-destination"]
       },
-      "verifiedCases": 10,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/skills/skillHostBridge.test.ts",
@@ -11963,8 +12185,8 @@
         "1": ["skills-destination"],
         "2": ["skills-destination"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/skills/skillTargets.test.ts",
@@ -11999,10 +12221,20 @@
       "mapped": {
         "1": ["skills-list"],
         "4": ["skills-list"],
-        "3": ["skills-destination"]
+        "3": ["skills-destination"],
+        "2": ["skills-composer-palette"],
+        "5": ["skills-composer-palette"],
+        "6": ["skills-composer-palette"],
+        "7": ["skills-composer-palette"],
+        "8": ["skills-composer-palette"],
+        "9": ["skills-composer-palette"],
+        "10": ["skills-composer-palette"],
+        "11": ["skills-composer-palette"],
+        "12": ["skills-composer-palette"],
+        "13": ["skills-composer-palette"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/startup/StartupRecoveryScreen.test.tsx",
@@ -13244,9 +13476,11 @@
       "domain": "src/renderer/components/thread",
       "digest": "0e916074f9dca83e2eb2b172193ed2f460653bfbc9142be7348109b05ff5a732",
       "cases": ["keeps a search whose hit is a video inside the tool group"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-item-chip-workflow-group"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/loadRuntimeItemThroughHistory.test.ts",
@@ -14913,9 +15147,11 @@
       "domain": "src/renderer/components/thread",
       "digest": "56b0849d39482ac28a9ba5d5c8aced6332cc06223e4cb4972e009e5e677b3bb9",
       "cases": ["%s returns %s"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-item-chip-workflow-group"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/homeFileReferences.test.tsx",
@@ -15245,9 +15481,14 @@
         "reads a legacy stored reference: %s",
         "rejects malformed and unsupported versioned references safely"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "2": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "3": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "4": ["lane-a-thread-path-refs-and-prompt-preview"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/mcpAppBridge.test.ts",
@@ -15960,9 +16201,16 @@
         "empty array",
         "array with 1 element"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "2": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "3": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "4": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "5": ["lane-a-thread-path-refs-and-prompt-preview"],
+        "6": ["lane-a-thread-path-refs-and-prompt-preview"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/webSearchDisplay.test.ts",
@@ -15988,9 +16236,11 @@
       "domain": "src/renderer/components/thread",
       "digest": "005e02719460c9429e97d16507ee5c51cf343e4bca7b11769863670b9b8ca116",
       "cases": ["keeps canonical workflow metadata and leaves ordinary tool calls unclassified"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-item-chip-workflow-group"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/legendListMeasurements.integration.test.tsx",
@@ -19235,9 +19485,14 @@
         "splits on hard breaks and descends into nested blocks",
         "keeps adjacent blocks on separate lines"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-reverted-and-notes"],
+        "2": ["lane-a-thread-reverted-and-notes"],
+        "3": ["lane-a-thread-reverted-and-notes"],
+        "4": ["lane-a-thread-reverted-and-notes"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/promptHistory.test.ts",
@@ -19329,9 +19584,13 @@
         "resolves skills by plugin identity and cannot rebind an unavailable skill on send",
         "restores a plugin mention as the plugin, not its core skill"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-reverted-and-notes"],
+        "2": ["lane-a-thread-reverted-and-notes"],
+        "3": ["lane-a-thread-reverted-and-notes"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/slashCommandMatching.test.ts",
@@ -20094,9 +20353,13 @@
         "maintains readable contrast on frosted toast glass across all 13 themes in %s mode",
         "keeps toasts bounded and touch-friendly inside a compact 375px viewport"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-ui-provider-toasts-complete"],
+        "2": ["lane-d-ui-provider-toasts-complete"],
+        "3": ["lane-d-ui-provider-toasts-complete"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/ui/provider.test.tsx",
@@ -20122,9 +20385,28 @@
         "follows the system preference when themeMode is 'system' (dark)",
         "follows the system preference when themeMode is 'system' (light)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-d-ui-provider-toasts-complete"],
+        "2": ["lane-d-ui-provider-toasts-complete"],
+        "3": ["lane-d-ui-provider-toasts-complete"],
+        "4": ["lane-d-ui-provider-toasts-complete"],
+        "5": ["lane-d-ui-provider-toasts-complete"],
+        "6": ["lane-d-ui-provider-toasts-complete"],
+        "7": ["lane-d-ui-provider-toasts-complete"],
+        "8": ["lane-d-ui-provider-toasts-complete"],
+        "9": ["lane-d-ui-provider-toasts-complete"],
+        "10": ["lane-d-ui-provider-toasts-complete"],
+        "11": ["lane-d-ui-provider-toasts-complete"],
+        "12": ["lane-d-ui-provider-toasts-complete"],
+        "13": ["lane-d-ui-provider-toasts-complete"],
+        "14": ["lane-d-ui-provider-toasts-complete"],
+        "15": ["lane-d-ui-provider-toasts-complete"],
+        "16": ["lane-d-ui-provider-toasts-complete"],
+        "17": ["lane-d-ui-provider-toasts-complete"],
+        "18": ["lane-d-ui-provider-toasts-complete"]
+      },
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/ui/toastContent.test.ts",
@@ -26049,9 +26331,12 @@
         "returns null when no Electron host bridge is present",
         "asks main to observe the leaf fingerprint when Electron is present"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/connectionIncarnation.test.ts",
@@ -26093,9 +26378,12 @@
         "dispatches the debounced refresh for an environment connection key",
         "does not schedule when only the child host identity matches"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/connectionWatchdog.test.ts",
@@ -26108,9 +26396,15 @@
         "leaves a host that is restarting for an update to its own bounded wait",
         "treats a scheduled retry as an attempt in flight until the hard limit"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "3": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "4": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "5": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/crossHostThreadReadRelay.test.ts",
@@ -26340,9 +26634,11 @@
       "cases": [
         "reuses one client and one blob across a mounted thumbnail and later lightbox read"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-image-session-and-desktop-event"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/environmentImageConsumers.test.tsx",
@@ -26478,9 +26774,13 @@
         "passes out-of-band forge activity through untouched",
         "passes out-of-band remote-user-notification events through untouched"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "3": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/eventSocketResync.test.ts",
@@ -26574,9 +26874,13 @@
         "binds the resume cursor to its event epoch only for a resuming connection",
         "keeps an endpoint's path prefix and wss for https"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "3": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/gitState.test.ts",
@@ -26648,9 +26952,12 @@
         "keeps waiting while the host works, then records a failed download",
         "does not report the host's own failures as the user's check"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/hostWorkspacePlacement.test.ts",
@@ -26675,9 +26982,12 @@
         "stamps a connection when it comes up, then when its host was last heard from",
         "does not bring back a connection removed in the same turn"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/lifecycle.test.ts",
@@ -26868,9 +27178,16 @@
         "undefined status is unreachable",
         "local project is reachable"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "2": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "3": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "4": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "5": ["lane-c-remote-server-lifecycle-routing-and-reachability"],
+        "6": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/refreshTokens.test.ts",
@@ -27256,9 +27573,11 @@
       "domain": "src/renderer/state/remoteServers",
       "digest": "d0e1a44936a086af104032de74e4faf4dab774493e27ab34c71d2e0aa7be94ca",
       "cases": ["keeps local projects and projects on reachable servers, and follows reconnects"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-server-lifecycle-routing-and-reachability"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/useRemoteImageReadiness.test.tsx",
@@ -27269,9 +27588,13 @@
         "starts the open lightbox image in the reserved slot",
         "starts the full-resolution fetch for preview, copy, or download in the reserved slot"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-remote-image-session-and-desktop-event"],
+        "2": ["lane-c-remote-image-session-and-desktop-event"],
+        "3": ["lane-c-remote-image-session-and-desktop-event"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/workspaceFilings.test.ts",
@@ -27971,9 +28294,14 @@
         "replaces only the field a requeue supplies and clears the other",
         "drops every per-launch field when the launch is consumed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-slices-launch-and-interrupted"],
+        "2": ["lane-a-thread-slices-launch-and-interrupted"],
+        "3": ["lane-a-thread-slices-launch-and-interrupted"],
+        "4": ["lane-a-thread-slices-launch-and-interrupted"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/paneCacheSlice.test.ts",
@@ -27987,9 +28315,16 @@
         "keeps the outgoing terminal pane when opening another thread",
         "skips unknown, draft and GUI panes so they do not consume the LRU cap"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "2": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "3": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "4": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "5": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "6": ["lane-a-thread-slices-measurements-and-keepalive"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/runtimeEventReducer.notice.test.ts",
@@ -28017,9 +28352,13 @@
         "returns undefined when the type does not match",
         "preserves `undefined` payloads unchanged"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-runtime-event-slice-helpers-history"],
+        "2": ["lane-a-runtime-event-slice-helpers-history"],
+        "3": ["lane-a-runtime-event-slice-helpers-history"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/runtimeEventSlice.history.test.ts",
@@ -28029,9 +28368,12 @@
         "trims an ordinary range while preserving named controls, identity and request state",
         "keeps unmatched controls before pages, relocating canonical overlaps once without replacing live objects"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-runtime-event-slice-helpers-history"],
+        "2": ["lane-a-runtime-event-slice-helpers-history"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/runtimeEventSlice.retention.test.ts",
@@ -28240,9 +28582,13 @@
         "drops the marker when a turn starts or the host clears it",
         "applies a marker-only change"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-slices-launch-and-interrupted"],
+        "2": ["lane-a-thread-slices-launch-and-interrupted"],
+        "3": ["lane-a-thread-slices-launch-and-interrupted"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/threadSessionConfigOptions.test.ts",
@@ -28260,9 +28606,20 @@
         "retires controls when the owned runtime is absent from a full pull (%s)",
         "keeps server-owned metadata when a local runtime pull does not cover it"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-session-config-options"],
+        "2": ["lane-a-thread-session-config-options"],
+        "3": ["lane-a-thread-session-config-options"],
+        "4": ["lane-a-thread-session-config-options"],
+        "5": ["lane-a-thread-session-config-options"],
+        "6": ["lane-a-thread-session-config-options"],
+        "7": ["lane-a-thread-session-config-options"],
+        "8": ["lane-a-thread-session-config-options"],
+        "9": ["lane-a-thread-session-config-options"],
+        "10": ["lane-a-thread-session-config-options"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/threadSlice.measurements.test.ts",
@@ -28275,9 +28632,15 @@
         "forgets only archived rows actually removed by the expiry sweep",
         "forgets all threads deleted with their project without touching another project"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "2": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "3": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "4": ["lane-a-thread-slices-measurements-and-keepalive"],
+        "5": ["lane-a-thread-slices-measurements-and-keepalive"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadBackgroundTasksDockStore.test.ts",
@@ -33582,9 +33945,10 @@
       "mapped": {
         "1": ["project-options-navigation"],
         "2": ["project-options-navigation"],
-        "6": ["project-options-navigation"]
+        "6": ["project-options-navigation"],
+        "5": ["project-options-parity"]
       },
-      "verifiedCases": 3,
+      "verifiedCases": 4,
       "status": "partial"
     },
     {
@@ -33596,9 +33960,11 @@
         "switches a plugin for the project and restores the global state",
         "does not offer local plugin state for a paired host's project"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["project-options-parity"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.test.tsx",
@@ -33614,9 +33980,14 @@
         "ignores machines that are not linked, and waits for an offline one",
         "compares values structurally"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-options-parity"],
+        "2": ["project-options-parity"],
+        "3": ["project-options-parity"],
+        "5": ["project-options-parity"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.test.tsx",
@@ -33652,9 +34023,12 @@
         "3": ["project-glyph-query"],
         "4": ["project-glyph-query"],
         "12": ["project-glyph-query"],
-        "23": ["project-glyph-query"]
+        "23": ["project-glyph-query"],
+        "1": ["project-options-parity"],
+        "6": ["project-options-parity"],
+        "11": ["project-options-parity"]
       },
-      "verifiedCases": 5,
+      "verifiedCases": 8,
       "status": "partial"
     },
     {
@@ -33678,9 +34052,16 @@
       "mapped": {
         "3": ["project-options-navigation"],
         "11": ["project-options-navigation"],
-        "12": ["project-options-navigation"]
+        "12": ["project-options-navigation"],
+        "1": ["project-options-parity"],
+        "2": ["project-options-parity"],
+        "4": ["project-options-parity"],
+        "5": ["project-options-parity"],
+        "6": ["project-options-parity"],
+        "7": ["project-options-parity"],
+        "8": ["project-options-parity"]
       },
-      "verifiedCases": 3,
+      "verifiedCases": 10,
       "status": "partial"
     },
     {
@@ -33694,9 +34075,15 @@
         "loads the branch list when none is cached yet",
         "picks the default worktree base from the project's branches"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-options-parity"],
+        "2": ["project-options-parity"],
+        "3": ["project-options-parity"],
+        "4": ["project-options-parity"],
+        "5": ["project-options-parity"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.test.tsx",
@@ -36377,9 +36764,21 @@
         "keeps the plain environment key for a status that is not runtime-scoped",
         "separates sibling runtime rows that share one environment"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-agent-auth-helpers"],
+        "2": ["settings-agent-auth-helpers"],
+        "3": ["settings-agent-auth-helpers"],
+        "4": ["settings-agent-auth-helpers"],
+        "5": ["settings-agent-auth-helpers"],
+        "6": ["settings-agent-auth-helpers"],
+        "7": ["settings-agent-auth-helpers"],
+        "8": ["settings-agent-auth-helpers"],
+        "9": ["settings-agent-auth-helpers"],
+        "10": ["settings-agent-auth-helpers"],
+        "11": ["settings-agent-auth-helpers"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/modelSurfaceLabel.test.ts",
@@ -36394,9 +36793,17 @@
         "strips the owning provider prefix from runtime and presentation labels",
         "falls back to the presentation mode when the agent label already ends with the runtime word"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-model-surface-label"],
+        "2": ["settings-model-surface-label"],
+        "3": ["settings-model-surface-label"],
+        "4": ["settings-model-surface-label"],
+        "5": ["settings-model-surface-label"],
+        "6": ["settings-model-surface-label"],
+        "7": ["settings-model-surface-label"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/SshConnectionForm.test.tsx",
@@ -36718,9 +37125,13 @@
         "treats a family entry as visible while any member stays visible",
         "keeps mixed states across ordinary and family entries"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-model-visibility-groups"],
+        "2": ["settings-model-visibility-groups"],
+        "3": ["settings-model-visibility-groups"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/ollamaModelContext.test.ts",
@@ -36816,9 +37227,13 @@
         "offers one settings destination per shared profile",
         "exposes every visible PWA Settings page in the web sidebar shortcut catalog"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-navigation-shortcuts"],
+        "2": ["settings-navigation-shortcuts"],
+        "3": ["settings-navigation-shortcuts"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.test.ts",

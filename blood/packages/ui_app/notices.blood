@@ -23,11 +23,33 @@ pub fn Model.open_notice(mut s:Model,id:u64) -> bool {
     s.page==.Conversation && s.connection.timeline.thread==thread
 }
 
+pub fn Model.provider_theme_state(s:Model) -> state.AppProviderState {
+    state.resolve_app_provider(state.AppProviderInput {
+        content_ready: s.connection.phase == .Live
+        is_browser: s.surface == .Browser
+        is_remote: s.surface == .Browser
+        sidebar_translucency: s.appearance.translucent
+        theme_mode: s.appearance.mode.clone()
+        theme_preset: s.appearance.preset.clone()
+        system_dark: s.appearance_ui.system_dark
+    })
+}
+
+pub fn Model.swipe_dismiss_notice(mut s:Model,id:u64,swipe:state.ToastSwipeInput) -> bool {
+    if !state.toast_swipe_dismisses(swipe) {return false}
+    s.notices.dismiss(id)
+    true
+}
+
 fn notice_region(s:Model,mut v:ui.View<Msg>) {
     if s.notices.foreground.is_empty() || s.connection.phase!=.Live {return}
     let t=page_theme(s)
-    let w=state.toast_compact_width(v.width())
-    v.col("notices",ui.Box {h:.Fill,align:.End,justify:.End,pad:ui.Insets.all(16.0),
+    let is_compact = compact(s.surface, v.width())
+    let geom = state.toast_geometry(state.ToastGeometryInput {
+        viewport_w: v.width(), viewport_h: v.height(), compact: is_compact, coarse: is_compact
+    })
+    let w = std.f32.min(geom.width, state.toast_compact_width(v.width()))
+    v.col("notices",ui.Box {h:.Fill,align:.End,justify:.End,pad:ui.Insets.all(geom.inset_end),
         style:v.style(ui.Style {overlay:true,blocks_input:false})}) {mut v=>
         v.col("messages",ui.Box {w:.Fixed(w),h:.Fill,justify:.End,gap:8.0}) {mut v=>
             for notice in s.notices.foreground {
@@ -37,12 +59,13 @@ fn notice_region(s:Model,mut v:ui.View<Msg>) {
                     "needsAttention"=>(.Warning, "warning")
                     _=>(.Danger, "danger")
                 }
-                let parts=state.normalize_toast_content(state.ToastNormalizeInput {
+                let spec=state.resolve_toast_render(state.ToastRenderInput {
                     variant, title: notice.title.clone(), description: notice.description.clone(),
+                    opens_thread: true, has_clipboard: false,
                     fallback_error: s.catalog.text("Error").to_owned()
                 })
                 action_toast(mut v,hero.Toast {
-                    key:"alert-$id",title:parts.title,detail:parts.description,color
+                    key:"alert-$id",title:spec.title,detail:spec.description,color
                 },t,notice.announcement,.OpenNotice(id),.DismissNotice(id))
             }
         }

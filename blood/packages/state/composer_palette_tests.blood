@@ -184,3 +184,38 @@ test "a new host session drops the menu, its reads and its references" {
     assert !p.open() && p.outgoing("@a").links.is_empty() && p.follows(c,"one",1,"")
     assert p.registrations.entries.len() == 3
 }
+
+test "composer palette shares one in-flight scan across mention and slash readers, rescans on expire and scopes presentationMode" {
+    let c = provide { std.sys.Host } { palette_connection("alpha","")? }
+    let p = palette_for(c,false)
+    // Mention menu reader starts one scanSkills read; slash reader shares the same in-flight scan.
+    p.wants_skills = true
+    palette_type(mut p,mut c,"alpha","hello",2)
+    let .Some(first) = c.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "scanSkills"
+    palette_type(mut p,mut c,"alpha","/",3)
+    assert c.take().is_none()
+    assert c.accept(first,200,"{\"result\":$PALETTE_SCAN}","")
+    palette_type(mut p,mut c,"alpha","/",3)
+    assert palette_ids(p).ends_with("review") && p.skills_ready(c)
+
+    // Expiring skills (plugin state change or catalog refresh) immediately queues a fresh rescan.
+    p.expire()
+    palette_type(mut p,mut c,"alpha","/",3)
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert protocol.call_name(refresh.body)? == "scanSkills"
+    let empty_scan = r#"{"result":{"skills":[],"effectiveSkillIds":[],"invocation":"dollar","issues":[],"canLinkToGlobal":true}}"#
+    assert c.accept(refresh,200,empty_scan,"")
+    palette_type(mut p,mut c,"alpha","/",3)
+    assert !palette_ids(p).contains("review") && p.skills_ready(c)
+
+    // Switching presentation mode scopes the scanSkills request payload to the active presentation.
+    let term_wire = "{\"kind\":\"beta\",\"installed\":true,\"label\":\"Fixture\",\"capabilities\":{\"presentationMode\":\"terminal\",\"models\":[{\"id\":\"basic\"}]}}"
+    c.providers.push(agent(std.json.Cursor.new(term_wire))?)
+    c.refresh_picker()?
+    let term_choice = Selection { provider: "beta", presentation: "terminal", model: "basic" }
+    p.update(mut c, term_choice, Catalog.source(), "/", 4, 1, 1, false)
+    let .Some(term_read) = c.take() else { assert false; return }
+    let term_body = std.json.Cursor.new(term_read.body).field("payload")?
+    assert term_body.field("presentationMode")?.as_str()? == "terminal"
+}

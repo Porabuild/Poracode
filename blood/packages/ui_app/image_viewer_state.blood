@@ -55,6 +55,8 @@ pub struct ImageViewerUi {
     pub stage_width: f32 = 800.0
     pub stage_height: f32 = 600.0
     pub viewport_height: f32 = 800.0
+    pub media_lease: state.FileMediaSourceLease = state.FileMediaSourceLease {}
+    pub file_media: state.MediaPlaybackView = state.MediaPlaybackView {}
 }
 
 pub fn image_viewer_root_id() -> ui.Id {
@@ -223,6 +225,12 @@ priv fn Model.image_viewer_goto(mut s: Model, next: u64) {
 }
 
 pub fn Model.image_viewer_close(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    if s.image_viewer.media_lease.active {
+        state.file_media_lease_retire(mut s.image_viewer.media_lease)
+    }
+    if s.image_viewer.file_media.mounted {
+        state.media_view_unmount(mut s.image_viewer.file_media)
+    }
     if !s.image_viewer.open { return }
     s.image_viewer.open = false
     s.image_viewer.slides.clear()
@@ -277,6 +285,9 @@ pub fn Model.image_viewer_deadline(s: Model) -> u64 {
 }
 
 pub fn Model.image_viewer_tick(mut s: Model, now: u64) {
+    if s.image_viewer.media_lease.active {
+        let _ = state.file_media_lease_tick_expiry(mut s.image_viewer.media_lease, now)
+    }
     if !s.image_viewer.open { return }
     let now_ms = now.to_f64()
     if s.image_viewer.motion.zoom.wheel_active {

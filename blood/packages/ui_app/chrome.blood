@@ -10,6 +10,43 @@ fn has_inset_chrome(s:Model) -> bool {
     })
 }
 
+pub fn header_drag_for_surface(s: Model, target: state.HeaderDragTarget, dx: f32, dy: f32) -> state.HeaderDragOutcome {
+    if s.surface != .Desktop { return state.HeaderDragOutcome {} }
+    state.header_window_drag_evaluate(target, dx, dy)
+}
+
+pub fn overlay_escape_top(stack: state.OverlayEscapeStack, input: state.EscapeKeyInput) -> Option<u64> {
+    state.overlay_escape_dispatch(stack, input)
+}
+
+@derive(Copy, Eq)
+pub enum ContentHeaderReclaim { Keep, ReclaimEmpty }
+
+pub fn page_layout_for_surface(s: Model, header: ContentHeaderReclaim) -> state.PageLayoutPlan {
+    let empty = header == .ReclaimEmpty
+    state.page_layout_plan(state.PageLayoutInput {
+        host: state.WindowHostSpec {
+            is_electron: s.surface == .Desktop
+            is_mac: s.platform == "darwin"
+            is_windows: s.platform == "win32"
+        }
+        content_header_empty: empty
+        reclaim_content_header: empty
+    })
+}
+
+pub fn sidebar_chrome_for_surface(s: Model, surface: state.SidebarScrollSurface, in_sidebar: bool) -> state.SidebarChromeSpec {
+    state.sidebar_chrome_spec(state.SidebarChromeInput {
+        host: state.WindowHostSpec {
+            is_electron: s.surface == .Desktop
+            is_mac: s.platform == "darwin"
+            is_windows: s.platform == "win32"
+        }
+        surface
+        in_sidebar
+    })
+}
+
 /// Sidebar controls and toolbar tabs share one focusable owner. Composite
 /// each wash against the surface that will actually receive the button.
 fn chrome_row_theme(s:Model,t:hero.theme.Theme,sidebar:bool) -> hero.theme.Theme {

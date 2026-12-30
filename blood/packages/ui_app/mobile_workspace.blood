@@ -81,6 +81,30 @@ priv fn workspace_tabs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
+/// Observe a mobile visualViewport snapshot and update compact workspace
+/// keyboard lift directly from `MobileKeyboardGeometryTracker`.
+pub fn Model.mobile_workspace_observe_viewport(
+    mut s: Model,
+    snap: state.MobileViewportSnapshot,
+) -> state.MobileKeyboardGeometry {
+    let changed = s.mobile_pages.workspace.keyboard_geometry.observe(snap)
+    let geom = s.mobile_pages.workspace.keyboard_geometry.geometry
+    if changed {
+        let _ = state.mobile_workspace_keyboard_measured(mut s.mobile_pages.workspace, geom.lift_offset)
+    }
+    geom
+}
+
+/// Lock or release compose scroll on the active compact workspace.
+pub fn Model.mobile_workspace_lock_compose_scroll(mut s: Model, lock: bool) -> bool {
+    if lock {
+        s.mobile_pages.workspace.scroll_lock.lock()
+    } else {
+        s.mobile_pages.workspace.scroll_lock.unlock()
+    }
+    s.mobile_pages.workspace.scroll_lock.locked
+}
+
 /// The browser uses its own full viewport route below the breakpoint. The
 /// desktop column, panel toolbar and titlebar never participate in its layout.
 pub fn mobile_workspace(s: Model, mut v: ui.View<Msg>) {

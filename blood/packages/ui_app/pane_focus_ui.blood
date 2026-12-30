@@ -26,6 +26,8 @@ pub struct PaneFocusUi {
     pub last_plan: Vec<state.PaneFocusRenderedPane> = []
     pub last_computed: protocol.PaneFocusComputedLayout = protocol.PaneFocusComputedLayout {}
     pub last_view: Option<state.PaneFocusResponsiveLayout> = .None
+    pub overlay_shell: state.OverlayShellState = state.OverlayShellState {}
+    pub panel_motion: state.PanelMotionState = state.PanelMotionState {}
 }
 
 pub fn pane_focus_ui_new() -> PaneFocusUi {
@@ -57,6 +59,7 @@ pub fn Model.pane_focus_action(mut s: Model, action: PaneFocusAction) {
             if state.pane_focus_pane_session_set_compact(mut pf[0].session, compact) {
                 pf[0].last_view = state.pane_focus_pane_session_view(pf[0].session)
             }
+            state.panel_motion_resize(mut pf[0].panel_motion)
         }
         .SetModes { modes } => {
             let pf = s.pane_focus.view_of_mut()

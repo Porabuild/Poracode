@@ -86,6 +86,7 @@ priv struct BrowserOwnerWebHandle {
     bridge: state.BrowserOwnerBridge = state.browser_owner_bridge_new()
     last_plan: state.BrowserOwnerSyncPlan = state.BrowserOwnerSyncPlan {}
     last_warning: str = ""
+    offline_cache: state.BrowserOfflineCache = state.browser_offline_cache_new()
 }
 
 @export("poracode_browser_owner_open")
@@ -145,4 +146,15 @@ pub fn browser_owner_warning(handle: u64, mut out: [u8]) -> u32 {
     let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return 0u32 }
     defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
     bo_copy_out(h.last_warning, mut out)
+}
+
+@export("poracode_browser_owner_purge_recent")
+pub fn browser_owner_purge_recent(handle: u64, conn_bytes: [u8]) -> bool {
+    if conn_bytes.len() > 512 { return false }
+    let .Some(h) = std.hot.try_box_take<BrowserOwnerWebHandle>(handle) else { return false }
+    defer { std.hot.box_put<BrowserOwnerWebHandle>(handle, move h) }
+    let conn = std.text.from_utf8_slice(conn_bytes) ?? ""
+    if conn.is_empty() { return false }
+    h.offline_cache.recent.purge_for_connection(conn)
+    true
 }

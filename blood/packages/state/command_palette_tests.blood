@@ -93,6 +93,31 @@ test "slash skill commands expose effective skills with formatted invocations an
     }
 }
 
+test "slash skill commands localize plugin display metadata without changing invocation identity" {
+    let browser = pal_state_t_skill("project:plugin:browser-tools:browser-control", "browser-control",
+        "Navigate, inspect, and test pages with the in-app Browser MCP.",
+        "/plugins/browser-tools/skills/browser-control/SKILL.md", "Browser", "project")
+    browser.plugin_id = "browser-tools"
+    browser.folder_name = "browser-control"
+    let scan = pal_state_t_scan([browser], ["project:plugin:browser-tools:browser-control"], "dollar")
+    let msgs = Map.new<str, str>()
+    msgs.insert("Browser Control", "Control del navegador")
+    msgs.insert("Browser", "Navegador")
+    msgs.insert(
+        "Navigate, inspect, and test pages with the in-app Browser MCP.",
+        "Navega, inspecciona y prueba páginas con el MCP del navegador integrado.",
+    )
+    let es = Catalog { locale: "es", messages: move msgs }
+    let commands = command_palette_skill_commands(.Some(scan), .Some(es))
+    assert commands.len() == 1
+    assert commands[0].id == "browser-control"
+    assert commands[0].skill_name == .Some("browser-control")
+    assert commands[0].skill_invocation == .Some("$$browser-control")
+    assert commands[0].skill_provider == .Some("Navegador")
+    assert commands[0].description == "Navega, inspecciona y prueba páginas con el MCP del navegador integrado."
+    assert commands[0].label == "Control del navegador — Navega, inspecciona y prueba páginas con el MCP del navegador integrado."
+}
+
 test "slash skill commands fail closed on missing malformed and ineffective scans" {
     assert command_palette_skill_commands(.None).is_empty()
     let skill = pal_state_t_skill("s1", "review", "Review files",

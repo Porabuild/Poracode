@@ -19,6 +19,7 @@ pub struct ComposerBubbles {
     pub clock: state.TurnClock = state.TurnClock.new()
     pub git: state.RowGit = state.RowGit {}
     pub pulls: state.RowPulls = state.RowPulls {}
+    pub info_chips: state.MobileComposerInfoChipsState = state.mobile_composer_info_chips_new()
     kind: BubbleStatus = .None
     seconds: u64 = 0
     locale: str = ""
@@ -59,7 +60,11 @@ fn Model.refresh_bubbles(mut s: Model) {
         return
     }
     let .Some(thread) = s.dock_thread() else { return }
-    if s.bubbles.thread != thread.id { s.bubbles = ComposerBubbles { thread: thread.id.clone() } }
+    if s.bubbles.thread != thread.id {
+        let chips = std.mem.replace(mut s.bubbles.info_chips, state.mobile_composer_info_chips_new())
+        chips.sync_control_slot(thread.id, "control", false)
+        s.bubbles = ComposerBubbles { thread: thread.id.clone(), info_chips: move chips }
+    }
     let fresh = s.bubbles.locale != s.catalog.locale
     s.refresh_status_bubble(thread, fresh)
     s.refresh_changes_bubble(thread, fresh)
@@ -323,4 +328,34 @@ fn phone_status(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
     }
     v.describe(ui.READ_ONLY, b.spoken)
+}
+
+/// Resolve the active thread's compact composer summary model label.
+pub fn Model.compact_composer_model_label(
+    s: Model,
+    agent_json: str,
+    thread_config_json: str,
+    session_options_json: str,
+) -> str {
+    let _ = s.connection.epoch
+    state.mobile_composer_summary_model_label(agent_json, thread_config_json, session_options_json)
+}
+
+/// Toggle the compact background-tasks info chip sheet for the active thread.
+pub fn Model.compact_info_chips_toggle_tasks(
+    mut s: Model,
+    thread_id: str,
+    tasks: Vec<state.CompactTaskRow>,
+) -> bool {
+    if s.bubbles.info_chips.sheet_open {
+        s.bubbles.info_chips.close_tasks_sheet(thread_id, tasks)
+        return false
+    }
+    s.bubbles.info_chips.open_tasks_sheet(thread_id, tasks)
+}
+
+/// Format the active goal chip for the compact composer bar.
+pub fn Model.compact_goal_chip(s: Model, status: str, time_used_seconds: u64) -> state.CompactGoalChip {
+    let _ = s.connection.epoch
+    state.mobile_composer_goal_chip(status, time_used_seconds)
 }
