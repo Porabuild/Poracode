@@ -1,5 +1,28 @@
 namespace hostd_bin
 
+pub const MAX_IDLE_HTTP: u64 = 16
+pub const KEEP_ALIVE_IDLE_MS: u64 = 65000
+
+@derive(Copy)
+pub struct IdleHttpSlots {
+    pub active: u64 = 0
+    pub limit: u64 = MAX_IDLE_HTTP
+}
+
+pub fn IdleHttpSlots.try_acquire(mut slots: IdleHttpSlots) -> bool {
+    if slots.active >= slots.limit { return false }
+    slots.active += 1
+    true
+}
+
+pub fn IdleHttpSlots.release(mut slots: IdleHttpSlots) {
+    slots.active = slots.active.saturating_sub(1)
+}
+
+priv fn should_keep_alive_request(req_keep_alive: bool, count: u64, leftover_empty: bool, shutting_down: bool) -> bool {
+    req_keep_alive && (count + 1 < hostd_transport.MAX_REQUESTS_PER_CONN) && leftover_empty && !shutting_down
+}
+
 priv struct WsHandoff {
     conn: hostd_transport.Conn
     req: hostd_transport.HttpRequest
@@ -14,7 +37,7 @@ priv struct ForwardTcpHandoff {
 priv fn wait_keepalive_readable(conn: hostd_transport.Conn, shutdown: std.sync.Shared<std.sync.Mutex<bool>>) -> bool
     needs { hostd_transport.NetNative } {
     let waited: u64 = 0
-    while waited < 5000 {
+    while waited < KEEP_ALIVE_IDLE_MS {
         if (shutdown.with_mutex { mut s => s }) { return false }
         let wr = if conn.has_pending() { 1 } else { conn.wait_readable(100) }
         if wr == 1 { return true }
@@ -27,10 +50,14 @@ priv fn wait_keepalive_readable(conn: hostd_transport.Conn, shutdown: std.sync.S
 priv fn http_worker(
     ch: std.sync.Channel<hostd_transport.Conn>,
     ws_ch: std.sync.Channel<WsHandoff>,
+    move idle_slots: std.sync.Shared<std.sync.Mutex<IdleHttpSlots>>,
     move ctx: hostd_http_v3.ServerContext,
     tls_ctx: i64
 ) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    defer hostd_http_v3.ServerContext.release(move ctx)
+    defer {
+        std.sync.Shared.release_mutex(move idle_slots)
+        hostd_http_v3.ServerContext.release(move ctx)
+    }
     while true {
         let accepted = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
         let ssl: i64 = 0
@@ -47,11 +74,22 @@ priv fn http_worker(
         let leftover = std.bytes.Bytes.new()
         let count: u64 = 0
         let alive = true
+        let held_idle = false
         while alive && count < hostd_transport.MAX_REQUESTS_PER_CONN {
-            if count > 0 && leftover.is_empty() && !wait_keepalive_readable(conn, ctx.shutdown) {
-                conn.close()
-                alive = false
-                break
+            if count > 0 && leftover.is_empty() {
+                let readable = wait_keepalive_readable(conn, ctx.shutdown)
+                if held_idle {
+                    idle_slots.with_mutex { mut s => s.release() }
+                    held_idle = false
+                }
+                if !readable {
+                    conn.close()
+                    alive = false
+                    break
+                }
+            } else if held_idle {
+                idle_slots.with_mutex { mut s => s.release() }
+                held_idle = false
             }
             if hostd_transport.read_http_request(conn, mut leftover) is .Some(req) {
                 if hostd_ws.is_upgrade_request(req) {
@@ -64,14 +102,26 @@ priv fn http_worker(
                     alive = false
                     break
                 } else {
+                    let shutting_down = ctx.shutdown.with_mutex { mut s => s }
+                    if should_keep_alive_request(req.keep_alive, count, leftover.is_empty(), shutting_down) {
+                        held_idle = idle_slots.with_mutex { mut s => s.try_acquire() }
+                        if !held_idle { req.keep_alive = false }
+                    } else {
+                        req.keep_alive = false
+                    }
                     alive = hostd_http_v3.dispatch_http(ctx, conn, move req, [])
                     count += 1
+                    if (!alive || count >= hostd_transport.MAX_REQUESTS_PER_CONN) && held_idle {
+                        idle_slots.with_mutex { mut s => s.release() }
+                        held_idle = false
+                    }
                 }
             } else {
                 conn.close()
                 alive = false
             }
         }
+        if held_idle { idle_slots.with_mutex { mut s => s.release() } }
         if alive { conn.close() }
     }
 }
@@ -177,6 +227,7 @@ priv fn run_worker_scope(
     let ws_ch: std.sync.Channel<WsHandoff> = std.sync.Channel.new(64)
     let ipc_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
     let fwd_ch: std.sync.Channel<ForwardTcpHandoff> = std.sync.Channel.new(64)
+    let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots {})
     scope {
         let sig_task = fork {
             let sig_stop = shutdown.share()
@@ -198,18 +249,30 @@ priv fn run_worker_scope(
             }
         }
         let tls_ctx = params.tls_ctx
-        let h1 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h2 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h3 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h4 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h5 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h6 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h7 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h8 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h9 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h10 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h11 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
-        let h12 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h1 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h2 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h3 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h4 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h5 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h6 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h7 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h8 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h9 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h10 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h11 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h12 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h13 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h14 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h15 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h16 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h17 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h18 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h19 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h20 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h21 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h22 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h23 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
+        let h24 = fork { http_worker(http_ch, ws_ch, move idle_slots.share(), move ctx.share(), tls_ctx) }
         let w0 = fork { ws_worker(ws_ch, move ctx.share()) }
         let w1 = fork { ws_worker(ws_ch, move ctx.share()) }
         let w2 = fork { ws_worker(ws_ch, move ctx.share()) }
@@ -277,6 +340,10 @@ priv fn run_worker_scope(
         std.tasks.Task.join_ok(move h4); std.tasks.Task.join_ok(move h5); std.tasks.Task.join_ok(move h6)
         std.tasks.Task.join_ok(move h7); std.tasks.Task.join_ok(move h8); std.tasks.Task.join_ok(move h9)
         std.tasks.Task.join_ok(move h10); std.tasks.Task.join_ok(move h11); std.tasks.Task.join_ok(move h12)
+        std.tasks.Task.join_ok(move h13); std.tasks.Task.join_ok(move h14); std.tasks.Task.join_ok(move h15)
+        std.tasks.Task.join_ok(move h16); std.tasks.Task.join_ok(move h17); std.tasks.Task.join_ok(move h18)
+        std.tasks.Task.join_ok(move h19); std.tasks.Task.join_ok(move h20); std.tasks.Task.join_ok(move h21)
+        std.tasks.Task.join_ok(move h22); std.tasks.Task.join_ok(move h23); std.tasks.Task.join_ok(move h24)
         std.tasks.Task.join_ok(move w0); std.tasks.Task.join_ok(move w1); std.tasks.Task.join_ok(move w2); std.tasks.Task.join_ok(move w3)
         std.tasks.Task.join_ok(move w4); std.tasks.Task.join_ok(move w5); std.tasks.Task.join_ok(move w6); std.tasks.Task.join_ok(move w7)
         std.tasks.Task.join_ok(move w8); std.tasks.Task.join_ok(move w9); std.tasks.Task.join_ok(move w10); std.tasks.Task.join_ok(move w11)
@@ -285,5 +352,6 @@ priv fn run_worker_scope(
         std.tasks.Task.join_ok(move f1); std.tasks.Task.join_ok(move f2); std.tasks.Task.join_ok(move f3); std.tasks.Task.join_ok(move f4)
         std.tasks.Task.join_ok(move relay_task)
     }
+    std.sync.Shared.release_mutex(move idle_slots)
     std.sync.Channel.release(move http_ch); std.sync.Channel.release(move ws_ch); std.sync.Channel.release(move ipc_ch); std.sync.Channel.release(move fwd_ch)
 }

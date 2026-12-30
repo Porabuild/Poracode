@@ -167,8 +167,61 @@ test "event bus separates local and remote feeds and detects epoch mismatch" {
         _ => assert false
     }
     match b.remote_replay_after(0, "wrong-epoch") {
-        .ResyncRequired { current_seq, .. } => assert current_seq == 2,
+        .ResyncRequired { current_seq, reason, .. } => assert current_seq == 2 && reason == "epoch_mismatch",
         _ => assert false
     }
+    match b.replay_plan(false, .Some(1), .None) {
+        .ResyncRequired { reason, .. } => assert reason == "missing_epoch",
+        _ => assert false
+    }
+    match b.replay_plan(false, .Some(999), .Some(b.epoch.clone())) {
+        .ResyncRequired { reason, .. } => assert reason == "seq_ahead",
+        _ => assert false
+    }
+    // Same-process WS session epoch inference: first observe returns None, second returns current epoch.
+    assert b.claim_stream_epoch("sess-1", .None, false).is_none()
+    assert b.claim_stream_epoch("sess-1", .None, false) == .Some(b.epoch.clone())
+    assert b.claim_stream_epoch("sess-1", .None, true).is_none()
+    assert b.claim_stream_epoch("sess-1", .None, true) == .Some(b.remote_epoch.clone())
+    }
+}
+
+test "auth sessions track live WS connection latch and persist client metadata" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-auth-sess-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let client_ok = match validate_client_metadata_json("{\"client\":{\"label\":\"Studio Mac\",\"os\":\"macOS\",\"deviceType\":\"desktop\",\"extra\":1}}") {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    assert client_ok == .Some("{\"label\":\"Studio Mac\",\"deviceType\":\"desktop\",\"os\":\"macOS\"}")
+    assert validate_client_metadata_json("{\"client\":{\"deviceType\":\"toaster\"}}").is_err()
+    assert validate_client_metadata_json("{\"client\":{\"label\":\"\"}}").is_err()
+
+    let s = AuthStoreData.new(tmp.path())
+    let .Some(p1) = s.mint_pairing(operator_scopes(), .None, 1000, .None) else { assert false; return }
+    let ex1 = s.exchange_pairing_with_client(p1, .None, client_ok, 1001)?
+    // Authenticated HTTP sets lastConnectedAt, NOT connected=true.
+    assert s.verify_access(ex1.access_token, 1005).is_some()
+    let listed0 = s.list_sessions_json_at(1005)
+    assert listed0.contains("\"connected\":false")
+    assert listed0.contains("\"lastConnectedAt\":")
+    assert listed0.contains("\"client\":{\"label\":\"Studio Mac\",\"deviceType\":\"desktop\",\"os\":\"macOS\"}")
+
+    // Two concurrent WS sockets keep connected=true until the second disconnects.
+    s.ws_session_connected(ex1.session_id, 1010)
+    s.ws_session_connected(ex1.session_id, 1011)
+    assert s.list_sessions_json_at(1011).contains("\"connected\":true")
+    s.ws_session_disconnected(ex1.session_id)
+    assert s.list_sessions_json_at(1012).contains("\"connected\":true")
+    s.ws_session_disconnected(ex1.session_id)
+    assert s.list_sessions_json_at(1013).contains("\"connected\":false")
+    assert s.list_sessions_json_at(1013).contains("\"lastConnectedAt\":")
+
+    // Reload from disk preserves client metadata; revocation records both access and refresh hashes.
+    let reloaded = AuthStoreData.new(tmp.path())
+    assert reloaded.list_sessions_json_at(1013).contains("\"label\":\"Studio Mac\"")
+    assert reloaded.revoke_session(ex1.session_id, 1020)
+    assert reloaded.revoked.len() == 2
     }
 }

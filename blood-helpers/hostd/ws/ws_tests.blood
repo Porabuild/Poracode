@@ -225,3 +225,110 @@ test "cross-host relay validates pages, stages grants, completes reads, cancels,
     std.sync.Shared.release_mutex(move bus_sh)
     }
 }
+
+priv fn ws_query_req(query: str, local_events: bool) -> hostd_transport.HttpRequest {
+    let h: Map<str, str> = Map.new()
+    h.insert("upgrade", "websocket")
+    h.insert("connection", "Upgrade")
+    h.insert("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+    h.insert("sec-websocket-version", "13")
+    if local_events { h.insert("x-poracode-local-events", "v1") }
+    let target = if query.is_empty() { "/ws" } else { "/ws?$query" }
+    hostd_transport.HttpRequest { method: "GET", target, path: "/ws", query: query.clone(), version: "HTTP/1.1", headers: h, body: [], keep_alive: false }
+}
+
+priv fn run_ws_text_frames(
+    req: hostd_transport.HttpRequest,
+    scopes: Vec<str>,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
+) -> str needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock, std.tasks.Tasks } {
+    let (client, server) = ws_test_pair()
+    let relay = std.sync.Shared.new_mutex(CrossHostReadRelay.new())
+    let active = std.sync.Shared.new_mutex<u64>(0)
+    let shutdown = std.sync.Shared.new_mutex<bool>(false)
+    let received: Vec<u8> = []
+    scope {
+        let stask = fork {
+            let b = bus.share(); let a = auth.share(); let r = relay.share()
+            let ac = active.share(); let sh = shutdown.share()
+            defer {
+                std.sync.Shared.release_mutex(move b); std.sync.Shared.release_mutex(move a)
+                std.sync.Shared.release_mutex(move r); std.sync.Shared.release_mutex(move ac)
+                std.sync.Shared.release_mutex(move sh)
+            }
+            serve_ws_connection(server, req, [], "s1", scopes, b, a, r, ac, sh)
+        }
+        let _ = hostd_transport.NetNative.tcp_set_timeout(client.fd, 1000)
+        let buf = std.bytes.Bytes.new()
+        let scratch = Vec.filled<u8>(4096, 0)
+        while hostd_transport.find_header_end(buf).is_none() {
+            let n = client.read(mut scratch.items.slice_mut(0, 4096))
+            if n <= 0 { break }
+            buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+        }
+        if hostd_transport.find_header_end(buf) is .Some(hend) {
+            let tail = buf.view_range(hend + 4, buf.len())
+            for i in 0..tail.len() { received.push(tail[i]) }
+        }
+        let _ = client.write_all([136, 128, 0, 0, 0, 0])
+        loop {
+            let n = client.read(mut scratch.items.slice_mut(0, 4096))
+            if n <= 0 { break }
+            for i in 0..n.to_u64() { received.push(scratch[i]) }
+        }
+        client.close()
+        std.tasks.Task.join_ok(move stask)
+    }
+    std.sync.Shared.release_mutex(move relay); std.sync.Shared.release_mutex(move active)
+    std.sync.Shared.release_mutex(move shutdown)
+    std.text.from_utf8_lossy(received)
+}
+
+test "serve_ws_connection replays lastSeenSeq/lastSeenEpoch, emits resync reason, and enforces eventEpoch=v1" {
+    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    let op_scopes = hostd_transport.operator_scopes()
+    let auth_d = hostd_transport.AuthStoreData { path: "" }
+    auth_d.sessions.push(hostd_transport.AuthSession {
+        id: "s1", token_hash: "h", scopes: op_scopes.clone(), issued_at_ms: 0, expires_at_ms: 9999999999999,
+    })
+    let auth = std.sync.Shared.new_mutex(auth_d)
+    let bus_d = hostd_transport.EventBusData.new()
+    let local_epoch = bus_d.epoch.clone()
+    let remote_epoch = bus_d.remote_epoch.clone()
+    let bus = std.sync.Shared.new_mutex(bus_d)
+
+    // 1. First connection with lastSeenSeq=1 and no epoch -> missing_epoch resync.
+    let f1 = run_ws_text_frames(ws_query_req("lastSeenSeq=1", true), op_scopes, bus, auth)
+    assert f1.contains("\"type\":\"resync-required\"") && f1.contains("\"reason\":\"missing_epoch\"")
+    // After WS closes, live connection count returns to 0 while lastConnectedAt stays set.
+    assert (auth.with_mutex { mut a => a.ws_connection_count("s1") }) == 0
+
+    // Publish 2 local-only settings events (local seq 1, 2; remote seq stays 0).
+    bus.with_mutex { mut b => {
+        let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"v\":1}")
+        let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"v\":2}")
+    } }
+
+    // 2. Canonical lastSeenSeq + lastSeenEpoch replays seq 2.
+    let f2 = run_ws_text_frames(ws_query_req("lastSeenSeq=1&lastSeenEpoch=$local_epoch", true), op_scopes, bus, auth)
+    assert f2.contains("\"seq\":2") && f2.contains("\"settings-updated\"") && !f2.contains("resync-required")
+
+    // 3. Stale epoch -> epoch_mismatch; cursor ahead -> seq_ahead.
+    let f3 = run_ws_text_frames(ws_query_req("afterSeq=1&epoch=stale-epoch", true), op_scopes, bus, auth)
+    assert f3.contains("\"reason\":\"epoch_mismatch\"")
+    let f4 = run_ws_text_frames(ws_query_req("afterSeq=999&epoch=$local_epoch", true), op_scopes, bus, auth)
+    assert f4.contains("\"reason\":\"seq_ahead\"")
+
+    // 4. Same-process observed session omitting epoch replays seamlessly.
+    let f5 = run_ws_text_frames(ws_query_req("lastSeenSeq=1", true), op_scopes, bus, auth)
+    assert f5.contains("\"seq\":2") && !f5.contains("resync-required")
+
+    // 5. Explicit eventEpoch=v1 uses remote stream and forces missing_epoch resync when lastSeenEpoch omitted.
+    let f6 = run_ws_text_frames(ws_query_req("eventEpoch=v1&lastSeenSeq=1", true), op_scopes, bus, auth)
+    assert f6.contains(remote_epoch) && f6.contains("\"reason\":\"missing_epoch\"")
+
+    std.sync.Shared.release_mutex(move auth)
+    std.sync.Shared.release_mutex(move bus)
+    }
+}

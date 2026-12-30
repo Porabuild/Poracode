@@ -19,9 +19,12 @@ priv fn AuthStoreData.load_if_present(mut s: AuthStoreData) needs { std.sys.Fs }
             let th = if item.get("tokenHash") is .Some(v) { v.as_str() ?? "" } else { "" }
             if id.is_empty() || th.is_empty() { continue }
             let scopes = read_str_list(item, "scopes")
+            let client_json: Option<str> = if item.get("client") is .Some(cv) && cv.is_object() {
+                .Some(std.text.from_utf8_lossy(cv.raw_bytes()))
+            } else { .None }
             let rth = if item.get("refreshTokenHash") is .Some(v) { v.as_str() ?? "" } else { "" }
             s.sessions.push(AuthSession {
-                id, token_hash: th, scopes,
+                id, token_hash: th, scopes, client_json,
                 issued_at_ms: node_u64(item, "issuedAtMs") ?? 0,
                 expires_at_ms: node_u64(item, "expiresAtMs") ?? 0,
                 last_connected_at_ms: node_u64(item, "lastConnectedAtMs"),
@@ -139,6 +142,7 @@ pub fn AuthStoreData.persist(s: AuthStoreData) -> Result<(), str>
             out.push_str(hostd_core.json_escape(sess.scopes[j]))
         }
         out.push_str("],\"issuedAtMs\":${sess.issued_at_ms},\"expiresAtMs\":${sess.expires_at_ms},\"sessionTtlMs\":${sess.session_ttl_ms}")
+        if sess.client_json is .Some(cj) { out.push_str(",\"client\":$cj") }
         if sess.last_connected_at_ms is .Some(t) { out.push_str(",\"lastConnectedAtMs\":$t") }
         if sess.refresh_token_hash is .Some(r) { out.push_str(",\"refreshTokenHash\":${hostd_core.json_escape(r)}") }
         if sess.refresh_expires_at_ms is .Some(e) { out.push_str(",\"refreshExpiresAtMs\":$e") }
@@ -190,6 +194,17 @@ pub fn AuthStoreData.exchange_pairing_scoped(
     req_scopes: Option<Vec<str>>,
     now_ms: u64
 ) -> TokenExchange needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } fails { AuthError } {
+    s.exchange_pairing_with_client(raw_token, req_scopes, .None, now_ms)?
+}
+
+pub fn AuthStoreData.exchange_pairing_with_client(
+    mut s: AuthStoreData,
+    raw_token: str,
+    req_scopes: Option<Vec<str>>,
+    client_json: Option<str>,
+    now_ms: u64
+) -> TokenExchange needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } fails { AuthError } {
+    if now_ms > s.last_clock_ms { s.last_clock_ms = now_ms }
     s.prune_expired(now_ms)
     let presented_hash = sha256_hex_opt(raw_token) ?? fail auth_err(500, "crypto_error", "Hashing unavailable.")
     let found_idx: Option<u64> = .None
@@ -212,7 +227,7 @@ pub fn AuthStoreData.exchange_pairing_scoped(
     let ttl = pair.session_ttl_ms ?? ACCESS_TTL_MS
     let prev_sessions = s.sessions.clone()
     s.sessions.push(AuthSession {
-        id: session_id.clone(), token_hash: ah, scopes: final_scopes.clone(),
+        id: session_id.clone(), token_hash: ah, scopes: final_scopes.clone(), client_json: client_json.clone(),
         issued_at_ms: now_ms, expires_at_ms: now_ms + ttl,
         refresh_token_hash: .Some(rh), refresh_expires_at_ms: .Some(now_ms + REFRESH_TTL_MS),
         ephemeral: pair.ephemeral, session_ttl_ms: ttl,
@@ -327,6 +342,7 @@ pub fn AuthStoreData.rotate_refresh(mut s: AuthStoreData, raw_refresh: str, now_
 
 pub fn AuthStoreData.verify_access(mut s: AuthStoreData, raw_token: str, now_ms: u64) -> Option<(str, Vec<str>)>
     needs { oscrypto.Native } {
+    if now_ms > s.last_clock_ms { s.last_clock_ms = now_ms }
     let presented_hash = sha256_hex_opt(raw_token)?
     for rev in s.revoked {
         if constant_eq(rev.token_hash, presented_hash) { return .None }
@@ -363,6 +379,9 @@ priv fn AuthStoreData.revoke_session_impl(mut s: AuthStoreData, session_id: str,
     for sess in s.sessions {
         if sess.id == session_id {
             s.revoked.push(RevokedToken { token_hash: sess.token_hash.clone(), expires_at_ms: std.num.max(sess.expires_at_ms, now_ms + ACCESS_TTL_MS) })
+            if sess.refresh_token_hash is .Some(rth) {
+                s.revoked.push(RevokedToken { token_hash: rth.clone(), expires_at_ms: std.num.max(sess.refresh_expires_at_ms ?? now_ms, now_ms + REFRESH_TTL_MS) })
+            }
             removed = true
         } else {
             kept.push(sess.clone())

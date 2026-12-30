@@ -1,0 +1,31 @@
+namespace hostd_bin
+
+test "http keep-alive enforces 16-idle slot cap, 65s idle timeout, and 100-request limit" {
+    assert MAX_IDLE_HTTP == 16
+    assert KEEP_ALIVE_IDLE_MS == hostd_transport.HTTP_IDLE_MS.to_u64()
+    assert KEEP_ALIVE_IDLE_MS >= 6000
+
+    let slots = IdleHttpSlots {}
+    for _ in 0..16 {
+        assert slots.try_acquire()
+    }
+    // 17th concurrent idle keep-alive connection must be denied (forces Connection: close).
+    assert !slots.try_acquire()
+    assert slots.active == 16
+
+    slots.release()
+    assert slots.active == 15
+    assert slots.try_acquire()
+    assert slots.active == 16
+
+    for _ in 0..20 { slots.release() }
+    assert slots.active == 0
+
+    // 1..99th requests remain keep-alive when clean; 100th (count == 99) forces close.
+    assert should_keep_alive_request(true, 0, true, false)
+    assert should_keep_alive_request(true, 98, true, false)
+    assert !should_keep_alive_request(true, 99, true, false)
+    assert !should_keep_alive_request(false, 0, true, false)
+    assert !should_keep_alive_request(true, 0, false, false)
+    assert !should_keep_alive_request(true, 0, true, true)
+}

@@ -22,6 +22,7 @@ pub struct AuthSession {
     pub id: str
     pub token_hash: str
     pub scopes: Vec<str>
+    pub client_json: Option<str> = .None
     pub issued_at_ms: u64
     pub expires_at_ms: u64
     pub last_connected_at_ms: Option<u64> = .None
@@ -93,6 +94,8 @@ pub struct AuthStoreData {
     pub env_ws_tickets: Vec<EnvWsTicket> = []
     pub revoked_session_ids: Vec<str> = []
     pub extra_pairing_credentials: Vec<str> = []
+    pub ws_connections: Vec<(str, u64)> = []
+    pub last_clock_ms: u64 = 0
 }
 
 pub fn sha256_hex_opt(input: str) -> Option<str> needs { oscrypto.Native } {

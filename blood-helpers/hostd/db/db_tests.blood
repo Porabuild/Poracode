@@ -157,3 +157,40 @@ test "SettingsAuthority migrates legacy SQLite settings and enforces privacy gua
     db.clean_shutdown()
     }
 }
+
+test "host-root manifest validates dataRoot, profileNamespace, activation, and offline-backup" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-manifest-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ns = std.path.join(tmp.path(), "profile")
+    let root = std.path.join(tmp.path(), "profile.host-v1")
+    let other = std.path.join(tmp.path(), "other.host-v1")
+    std.sys.Fs.make_dir_all(root)?
+    let manifest_path = std.path.join(root, HOST_ROOT_MANIFEST_FILE)
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    // 1. Misplaced dataRoot must be refused with "host root manifest refused".
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":1,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(other)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"empty\",\"activation\":\"ready\"}}")?
+    match try OwnerLease.acquire(root, ns, 1735689600000, 5001) {
+        .Err(.Busy { message }) => assert message.contains("host root manifest refused"),
+        _ => assert false,
+    }
+    assert !(std.sys.Fs.exists(std.path.join(root, "state.sqlite"))?)
+
+    // 2. Unactivated offline-backup (activation: "required") must be refused.
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":1,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(root)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"offline-backup\",\"activation\":\"required\",\"receiptSha256\":\"$sha\"}}")?
+    match try OwnerLease.acquire(root, ns, 1735689600000, 5002) {
+        .Err(.Busy { message }) => assert message.contains("host root manifest refused"),
+        _ => assert false,
+    }
+
+    // 3. Mismatched profileNamespace must be refused.
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":1,\"profileNamespace\":${hostd_core.json_escape(other)},\"dataRoot\":${hostd_core.json_escape(root)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"empty\",\"activation\":\"ready\"}}")?
+    assert (try validate_host_root_manifest(root, ns)).is_err()
+
+    // 4. Activated offline-backup (layoutVersion 2, activationVersion 1, valid sha256) succeeds.
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":2,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(root)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"offline-backup\",\"activation\":\"ready\",\"activationVersion\":1,\"activatedAt\":\"2026-07-27T18:00:00.000Z\",\"receiptSha256\":\"$sha\"}}")?
+    let lease = OwnerLease.acquire(root, ns, 1735689600000, 5003)?
+    lease.release()
+    }
+}

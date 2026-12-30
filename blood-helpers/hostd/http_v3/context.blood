@@ -272,10 +272,15 @@ pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, 
     let pairing_tok = ""
     let refresh_tok = ""
     let req_scopes: Option<Vec<str>> = .None
+    let client_meta: Option<str> = .None
     let ctype = std.text.ascii_lower_str(req.header("content-type") ?? "")
     if ctype.contains("application/json") || body_text.trim().starts_with("{") {
         let doc = hostdb.parse_json(body_text) catch {
             hostdb.Unreadable { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid JSON body", req.keep_alive)
+        }
+        client_meta = match hostd_transport.validate_client_metadata_json(body_text) {
+            .Ok(v) => v,
+            .Err(err) => return hostd_transport.error_response(err.status, err.code, err.message, req.keep_alive),
         }
         grant = (doc.str_at("grantType") ?? (doc.str_at("grant_type") ?? "")).to_owned()
         pairing_tok = (doc.str_at("credential") ?? (doc.str_at("pairingToken") ?? (doc.str_at("token") ?? (doc.str_at("pairing_token") ?? "")))).to_owned()
@@ -324,7 +329,7 @@ pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, 
     }
     let exchanged: Result<hostd_transport.TokenExchange, hostd_transport.AuthError> = ctx.auth.with_mutex { mut a => {
         if grant == "pairing-token" {
-            try a.exchange_pairing_scoped(pairing_tok, req_scopes.clone(), now_ms)
+            try a.exchange_pairing_with_client(pairing_tok, req_scopes.clone(), client_meta.clone(), now_ms)
         } else if grant == "refresh_token" || grant == "refresh-token" {
             try a.rotate_refresh_scoped(refresh_tok, req_scopes.clone(), now_ms)
         } else {

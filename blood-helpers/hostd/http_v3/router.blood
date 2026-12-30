@@ -1,8 +1,22 @@
 namespace hostd_http_v3
 
-priv fn require_auth(ctx: ServerContext, req: hostd_transport.HttpRequest, scope: str, now_ms: u64) -> Result<(str, Vec<str>), hostd_transport.HttpResponse>
+priv fn is_legacy_invalid_missing_route(req: hostd_transport.HttpRequest) -> bool {
+    if req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_some() { return false }
+    if req.query_param("reads") == .Some(REMOTE_BOUNDED_READS) { return false }
+    req.path == "/api/projects"
+        || req.path == "/api/threads"
+        || req.path == "/api/snapshot"
+        || req.path == "/api/settings"
+        || req.path == "/api/v1/auth/sessions"
+        || req.path.starts_with("/api/v1/auth/sessions/")
+}
+
+priv fn require_auth_code(ctx: ServerContext, req: hostd_transport.HttpRequest, scope: str, now_ms: u64, missing_is_invalid: bool) -> Result<(str, Vec<str>), hostd_transport.HttpResponse>
     needs { oscrypto.Native } {
     let .Some(token) = req.bearer_token() else {
+        if missing_is_invalid {
+            return .Err(hostd_transport.error_response(401, "invalid_access_token", "Invalid access token.", req.keep_alive))
+        }
         return .Err(hostd_transport.error_response(401, "missing_access_token", "Missing access token.", req.keep_alive))
     }
     let found = ctx.auth.with_mutex { mut a => a.verify_access(token, now_ms) }
@@ -13,6 +27,11 @@ priv fn require_auth(ctx: ServerContext, req: hostd_transport.HttpRequest, scope
         return .Err(hostd_transport.error_response(403, "missing_scope", "Missing required scope: $scope", req.keep_alive))
     }
     .Ok((sid, scopes))
+}
+
+priv fn require_auth(ctx: ServerContext, req: hostd_transport.HttpRequest, scope: str, now_ms: u64) -> Result<(str, Vec<str>), hostd_transport.HttpResponse>
+    needs { oscrypto.Native } {
+    require_auth_code(ctx, req, scope, now_ms, is_legacy_invalid_missing_route(req))
 }
 
 priv fn bad_path_param(req: hostd_transport.HttpRequest) -> hostd_transport.HttpResponse {
@@ -39,7 +58,7 @@ priv fn handle_sessions(ctx: ServerContext, req: hostd_transport.HttpRequest, no
     needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
     if req.path == "/api/v1/auth/sessions" && req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-        let json = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+        let json = ctx.auth.with_mutex { mut a => a.list_sessions_json_at(now_ms) }
         return hostd_transport.json_response(200, json, req.keep_alive)
     }
     let prefix = "/api/v1/auth/sessions/"
@@ -403,7 +422,8 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
     }
     if path == "/api" || path.starts_with("/api/") {
         let scope = if req.method == "PUT" { "session:operate" } else { "session:read" }
-        if require_auth(ctx, req, scope, now_ms) is .Err(r) { return r }
+        let missing_invalid = req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_none()
+        if require_auth_code(ctx, req, scope, now_ms, missing_invalid) is .Err(r) { return r }
         return hostd_transport.error_response(404, "not_found", "Not found.", req.keep_alive)
     }
     handle_static_fallback(ctx, req)

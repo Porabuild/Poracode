@@ -2,6 +2,7 @@ namespace hostd_transport
 
 pub const EVENT_LOG_CAPACITY: u64 = 1024
 pub const EVENT_LOG_MAX_BYTES: u64 = 8388608
+pub const MAX_OBSERVED_WS_SESSIONS: u64 = 1024
 
 pub struct BusEvent {
     pub seq: u64
@@ -11,7 +12,7 @@ pub struct BusEvent {
 
 pub enum ReplayPlan {
     Replay(Vec<BusEvent>)
-    ResyncRequired { current_seq: u64, epoch: str }
+    ResyncRequired { current_seq: u64, epoch: str, reason: str }
 }
 
 pub fn is_remotely_consumed_event_type(event_type: str) -> bool {
@@ -48,6 +49,7 @@ pub struct EventBusData {
     pub remote_next_seq: u64 = 1
     pub remote_entries: std.VecDeque<BusEvent> = std.VecDeque.new<BusEvent>()
     pub remote_total_bytes: u64 = 0
+    pub observed_ws_sessions: Vec<str> = []
 }
 
 pub fn EventBusData.new() -> EventBusData needs { oscrypto.Native } {
@@ -92,34 +94,85 @@ pub fn EventBusData.publish(mut b: EventBusData, event_type: str, payload_json: 
     ev
 }
 
-priv fn plan_replay(entries: std.VecDeque<BusEvent>, current: u64, expected_epoch: str, after_seq: u64, epoch: str) -> ReplayPlan {
-    if epoch != expected_epoch || after_seq > current {
-        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
+priv fn observe_ws_session(mut seen: Vec<str>, key: str) -> bool {
+    let found = false
+    let next: Vec<str> = []
+    for item in seen {
+        if item == key { found = true } else { next.push(item.clone()) }
     }
-    if after_seq == current {
+    next.push(key.clone())
+    if next.len() > MAX_OBSERVED_WS_SESSIONS {
+        let trimmed: Vec<str> = []
+        let start = next.len() - MAX_OBSERVED_WS_SESSIONS
+        for i in start..next.len() { trimmed.push(next[i].clone()) }
+        seen = trimmed
+    } else {
+        seen = next
+    }
+    found
+}
+
+pub fn EventBusData.claim_stream_epoch(mut b: EventBusData, session_id: str, declared_epoch: Option<str>, paired: bool) -> Option<str> {
+    let key = if paired { "paired:$session_id" } else { session_id.clone() }
+    let observed = observe_ws_session(mut b.observed_ws_sessions, key)
+    if declared_epoch is .Some(d) { return .Some(d.clone()) }
+    if observed {
+        return .Some(if paired { b.remote_epoch.clone() } else { b.epoch.clone() })
+    }
+    .None
+}
+
+priv fn plan_replay_opt(
+    entries: std.VecDeque<BusEvent>,
+    current: u64,
+    expected_epoch: str,
+    after_seq: Option<u64>,
+    declared_epoch: Option<str>
+) -> ReplayPlan {
+    let .Some(after) = after_seq else { return .Replay([]) }
+    if after > 0 && declared_epoch.is_none() {
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone(), reason: "missing_epoch" }
+    }
+    if declared_epoch is .Some(decl) && decl != expected_epoch {
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone(), reason: "epoch_mismatch" }
+    }
+    if after > current {
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone(), reason: "seq_ahead" }
+    }
+    if after == current {
         return .Replay([])
     }
     let .Some(oldest_ev) = entries.front() else {
-        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone(), reason: "seq_evicted" }
     }
-    if after_seq + 1 < oldest_ev.seq {
-        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
+    if after + 1 < oldest_ev.seq {
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone(), reason: "seq_evicted" }
     }
     let out: Vec<BusEvent> = []
     for i in 0..entries.len() {
         if entries.get(i) is .Some(entry) {
-            if entry.seq > after_seq { out.push(entry.to_owned()) }
+            if entry.seq > after { out.push(entry.to_owned()) }
         }
     }
     .Replay(out)
 }
 
+pub fn EventBusData.replay_plan(b: EventBusData, paired: bool, after_seq: Option<u64>, declared_epoch: Option<str>) -> ReplayPlan {
+    if paired {
+        plan_replay_opt(b.remote_entries, b.remote_current_seq(), b.remote_epoch, after_seq, declared_epoch)
+    } else {
+        plan_replay_opt(b.entries, b.current_seq(), b.epoch, after_seq, declared_epoch)
+    }
+}
+
 pub fn EventBusData.replay_after(b: EventBusData, after_seq: u64, epoch: str) -> ReplayPlan {
-    plan_replay(b.entries, b.current_seq(), b.epoch, after_seq, epoch)
+    let decl: Option<str> = if epoch.is_empty() { .None } else { .Some(epoch.clone()) }
+    plan_replay_opt(b.entries, b.current_seq(), b.epoch, .Some(after_seq), decl)
 }
 
 pub fn EventBusData.remote_replay_after(b: EventBusData, after_seq: u64, epoch: str) -> ReplayPlan {
-    plan_replay(b.remote_entries, b.remote_current_seq(), b.remote_epoch, after_seq, epoch)
+    let decl: Option<str> = if epoch.is_empty() { .None } else { .Some(epoch.clone()) }
+    plan_replay_opt(b.remote_entries, b.remote_current_seq(), b.remote_epoch, .Some(after_seq), decl)
 }
 
 pub fn BusEvent.to_ws_frame_json(ev: BusEvent) -> str {

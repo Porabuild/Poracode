@@ -1,5 +1,46 @@
 namespace hostd_ws
 
+priv fn has_all_operator_scopes(scopes: Vec<str>) -> bool {
+    for req_scope in hostd_transport.operator_scopes() {
+        if !hostd_transport.has_scope(scopes, req_scope) { return false }
+    }
+    true
+}
+
+priv fn is_local_admin_ws(conn: hostd_transport.Conn, req: hostd_transport.HttpRequest, scopes: Vec<str>) -> bool
+    needs { hostd_transport.NetNative } {
+    if req.header("x-poracode-local-events") != .Some("v1") { return false }
+    if !conn.is_loopback() || req.header("origin").is_some() || req.header("x-poracode-relay-request").is_some() { return false }
+    if !has_all_operator_scopes(scopes) { return false }
+    for key in ["desktopInternal", "eventEpoch", "catalogChanges", "threadItemInterests", "notices", "crossHostReadRelay"] {
+        if req.query_param(key).is_some() { return false }
+    }
+    true
+}
+
+priv fn parse_ws_cursor(req: hostd_transport.HttpRequest) -> Option<u64> {
+    for key in ["afterSeq", "lastSeenSeq", "lastSeq", "seq"] {
+        if req.query_param(key) is .Some(raw) {
+            let trimmed = raw.trim()
+            if !trimmed.is_empty() {
+                if (try std.num.parse_u64(trimmed)).ok() is .Some(v) { return .Some(v) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn parse_ws_declared_epoch(req: hostd_transport.HttpRequest) -> Option<str> {
+    for key in ["epoch", "lastSeenEpoch"] {
+        if req.query_param(key) is .Some(raw) && !raw.is_empty() { return .Some(raw) }
+    }
+    .None
+}
+
+priv fn resync_frame_json(current_seq: u64, epoch: str, reason: str) -> str {
+    "{\"type\":\"resync-required\",\"seq\":$current_seq,\"epoch\":${hostd_core.json_escape(epoch)},\"reason\":${hostd_core.json_escape(reason)}}"
+}
+
 pub fn serve_ws_connection(
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest,
@@ -42,8 +83,11 @@ pub fn serve_ws_connection(
         conn.close()
         return
     }
+    let connected_ms = hostd_core.now_unix_ms()
+    auth.with_mutex { mut a => a.ws_session_connected(session_id, connected_ms) }
     active_ws.with_mutex { mut a => { a = a + 1 } }
     defer {
+        auth.with_mutex { mut a => a.ws_session_disconnected(session_id) }
         if registered_relay { relay.with_mutex { mut r => r.disconnect_socket(conn_id) } }
         active_ws.with_mutex { mut a => { a = a.saturating_sub(1) } }
         conn.close()
@@ -51,24 +95,24 @@ pub fn serve_ws_connection(
     let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 15000)
     let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 5000)
 
+    let paired = !is_local_admin_ws(conn, req, scopes)
+    let strict_epoch = req.query_param("eventEpoch") == .Some("v1")
+    let after_seq = parse_ws_cursor(req)
+    let raw_epoch = parse_ws_declared_epoch(req)
     let epoch = ""
     let last_seq: u64 = 0
     let replay_frames: Vec<str> = []
-    let after_raw = req.query_param("afterSeq")
-    let req_epoch = req.query_param("epoch")
     bus.with_mutex { mut b => {
-        epoch = b.remote_epoch.clone()
-        last_seq = b.remote_current_seq()
+        let declared = if strict_epoch { raw_epoch } else { b.claim_stream_epoch(session_id, raw_epoch, paired) }
+        epoch = if paired { b.remote_epoch.clone() } else { b.epoch.clone() }
+        last_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
         replay_frames.push("{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}")
-        if after_raw is .Some(raw_seq) {
-            let parsed = std.num.parse_u64(raw_seq) catch { std.Malformed { .. } | std.Overflow { .. } => u64.MAX }
-            match b.remote_replay_after(parsed, req_epoch ?? "") {
-                .Replay(events) => {
-                    for ev in events { replay_frames.push(ev.to_ws_frame_json()) }
-                },
-                .ResyncRequired { current_seq, epoch: cur_epoch } => {
-                    replay_frames.push("{\"type\":\"resync-required\",\"seq\":$current_seq,\"epoch\":${hostd_core.json_escape(cur_epoch)}}")
-                }
+        match b.replay_plan(paired, after_seq, declared) {
+            .Replay(events) => {
+                for ev in events { replay_frames.push(ev.to_ws_frame_json()) }
+            },
+            .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
+                replay_frames.push(resync_frame_json(current_seq, cur_epoch, reason))
             }
         }
     } }
@@ -90,21 +134,22 @@ pub fn serve_ws_connection(
         }
         let now_ms = hostd_core.now_unix_ms()
         if !(auth.with_mutex { mut a => a.session_exists(session_id, now_ms) }) {
-            let _ = conn.write_all(encode_close(CLOSE_POLICY_VIOLATION, "session revoked"))
+            let _ = conn.write_all(encode_close(CLOSE_POLICY_VIOLATION, ""))
             return
         }
         let pending: Vec<str> = []
         bus.with_mutex { mut b => {
-            if b.remote_current_seq() > last_seq {
-                match b.remote_replay_after(last_seq, epoch) {
+            let cur_seq = if paired { b.remote_current_seq() } else { b.current_seq() }
+            if cur_seq > last_seq {
+                match b.replay_plan(paired, .Some(last_seq), .Some(epoch.clone())) {
                     .Replay(events) => {
                         for ev in events {
                             pending.push(ev.to_ws_frame_json())
                             last_seq = ev.seq
                         }
                     },
-                    .ResyncRequired { current_seq, epoch: cur_epoch } => {
-                        pending.push("{\"type\":\"resync-required\",\"seq\":$current_seq,\"epoch\":${hostd_core.json_escape(cur_epoch)}}")
+                    .ResyncRequired { current_seq, epoch: cur_epoch, reason } => {
+                        pending.push(resync_frame_json(current_seq, cur_epoch, reason))
                         last_seq = current_seq
                         epoch = cur_epoch
                     }
