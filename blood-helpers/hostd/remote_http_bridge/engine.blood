@@ -14,6 +14,7 @@ pub struct BridgeEngine {
     pub requests: Vec<ActiveReq> = []
     pub stats: BridgeStats = BridgeStats {}
     pub pool_clear_requested: bool = false
+    pub credit_wake_extra: u64 = 0
 }
 
 pub fn BridgeEngine.new(config: BridgeConfig) -> BridgeEngine {
@@ -68,6 +69,7 @@ priv fn BridgeEngine.retire(
             if s.request_id == rid && s.generation == gen {
                 // Shutdown inside the signals lock so active_fd cannot be closed and reused first.
                 if s.active_fd >= 0 { hostd_transport.NetNative.tcp_shutdown(s.active_fd) }
+                if s.waiting_credit { e.credit_wake_extra += 1 }
                 received = s.received_bytes
                 sent = s.sent_bytes
             } else {
@@ -236,14 +238,18 @@ pub fn BridgeEngine.handle_line(
         .Credit { request_id, bytes } => {
             if e.find_idx(request_id) is .Some(idx) {
                 let gen = e.requests[idx].descriptor.generation
-                signals.with_mutex { mut list => {
+                let woke = signals.with_mutex { mut list => {
+                    let hit = false
                     for i in 0..list.len() {
                         if list[i].request_id == request_id && list[i].generation == gen && (list[i].phase == 1 || list[i].phase == 2) {
                             list[i].credit = std.num.min(list[i].credit.saturating_add(bytes), RESPONSE_CREDIT_BYTES)
+                            hit = list[i].waiting_credit
                             break
                         }
                     }
+                    hit
                 } }
+                if woke { e.credit_wake_extra += 1 }
             }
         },
         .Cancel { generation, request_id } => {

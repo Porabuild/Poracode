@@ -253,7 +253,12 @@ pub fn fmt_head(request_id: str, generation: u64, status: u64, status_text: str,
 }
 
 pub fn fmt_chunk(request_id: str, generation: u64, data: [u8]) -> str {
-    "{\"kind\":\"chunk\",\"v\":$PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(request_id)},\"generation\":$generation,\"dataBase64\":${hostd_core.json_escape(std.enc.base64_str(data, .Standard))}}"
+    let b64 = std.enc.base64_str(data, .Standard)
+    let out = std.bytes.Bytes.with_capacity(96 + b64.len())
+    out.push_str("{\"kind\":\"chunk\",\"v\":$PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(request_id)},\"generation\":$generation,\"dataBase64\":\"")
+    out.push_str(b64)
+    out.push_str("\"}")
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 pub fn fmt_end(request_id: str, generation: u64) -> str {

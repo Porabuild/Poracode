@@ -1,5 +1,8 @@
 namespace hostd_remote_http_bridge
 
+priv const READ_SCRATCH_BYTES: u64 = 262144
+priv const DECODE_OUT_BYTES: u64 = 65536
+
 priv fn stream_response_body(
     conn: hostd_transport.Conn,
     mut buf: std.bytes.Bytes,
@@ -9,6 +12,7 @@ priv fn stream_response_body(
     enc: u8,
     item: WorkItem,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
 ) -> Result<bool, BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
     let dec_opt: Option<BodyDecoder> = if enc == 1 {
@@ -30,8 +34,8 @@ priv fn stream_response_body(
     defer {
         if dec_opt is .Some(d) { d.close() }
     }
-    let scratch = Vec.filled<u8>(32768, 0)
-    let out_buf = Vec.filled<u8>(32768, 0)
+    let scratch = Vec.filled<u8>(READ_SCRATCH_BYTES, 0)
+    let out_buf = Vec.filled<u8>(if enc == 0 { 0 } else { DECODE_OUT_BYTES }, 0)
     let read_total: u64 = 0
     let wire_bytes: u64 = 0
     let rid = item.descriptor.request_id.clone()
@@ -43,7 +47,7 @@ priv fn stream_response_body(
             if signal_is_cancelled(signals, rid, gen) { return .Ok(false) }
             while std.bytes.find(buf, pos, buf.len(), "\r\n") >= buf.len() {
                 if buf.len() - pos > 1024 { return .Err(BridgeErr { code: "network", message: "Invalid chunk header." }) }
-                let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, 32768), signals, item)?
+                let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
                 if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunked response." }) }
                 buf.push_bytes(scratch.view_of()[0..n.to_u64()])
             }
@@ -59,7 +63,7 @@ priv fn stream_response_body(
                 loop {
                     while std.bytes.find(buf, pos, buf.len(), "\r\n") >= buf.len() {
                         if buf.len() - pos > 8192 { return .Err(BridgeErr { code: "network", message: "Invalid chunk trailer." }) }
-                        let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, 32768), signals, item)?
+                        let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
                         if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunk trailer." }) }
                         buf.push_bytes(scratch.view_of()[0..n.to_u64()])
                     }
@@ -76,18 +80,18 @@ priv fn stream_response_body(
                 if signal_is_cancelled(signals, rid, gen) { return .Ok(false) }
                 if pos >= buf.len() {
                     buf.clear(); pos = 0
-                    let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, 32768), signals, item)?
+                    let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
                     if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunk body." }) }
                     buf.push_bytes(scratch.view_of()[0..n.to_u64()])
                 }
                 let take = std.num.min(left, buf.len() - pos)
                 wire_bytes += take
-                emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, out_ch)?
+                emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, credit_wake, out_ch)?
                 pos += take
                 left -= take
             }
             while buf.len() - pos < 2 {
-                let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, 32768), signals, item)?
+                let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, READ_SCRATCH_BYTES), signals, item)?
                 if n <= 0 { return .Err(BridgeErr { code: "network", message: "Truncated chunk trailer." }) }
                 buf.push_bytes(scratch.view_of()[0..n.to_u64()])
             }
@@ -105,7 +109,7 @@ priv fn stream_response_body(
                 std.num.min(initial_avail, cl)
             } else { initial_avail }
             wire_bytes += take
-            emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, out_ch)?
+            emit_wire_chunk(dec_opt, buf.view_range(pos, pos + take), mut out_buf, item, signals, credit_wake, out_ch)?
             read_total += take
         }
         loop {
@@ -113,7 +117,7 @@ priv fn stream_response_body(
             if content_len is .Some(cl) {
                 if read_total >= cl { reusable = !extra_trailing; break }
             }
-            let want = if content_len is .Some(cl) { std.num.min(32768u64, cl - read_total) } else { 32768u64 }
+            let want = if content_len is .Some(cl) { std.num.min(READ_SCRATCH_BYTES, cl - read_total) } else { READ_SCRATCH_BYTES }
             let n = read_with_deadline(conn, mut scratch.items.slice_mut(0, want), signals, item)?
             if n == 0 {
                 if content_len is .Some(cl) && read_total < cl {
@@ -126,14 +130,21 @@ priv fn stream_response_body(
                 if remaining_timeout_ms(item.deadline_ms).is_none() { return .Err(timeout_err(item.timeout_ms)) }
                 return .Err(BridgeErr { code: "network", message: "Failed reading response body." })
             }
-            wire_bytes += n.to_u64()
-            emit_wire_chunk(dec_opt, scratch.view_of()[0..n.to_u64()], mut out_buf, item, signals, out_ch)?
-            read_total += n.to_u64()
+            let filled = n.to_u64()
+            // Coalesce immediately available kernel-buffered bytes without blocking SSE streams.
+            while enc == 0 && filled < want && (conn.has_pending() || conn.wait_readable(0) == 1) {
+                let m = conn.read(mut scratch.items.slice_mut(filled, want))
+                if m <= 0 { break }
+                filled += m.to_u64()
+            }
+            wire_bytes += filled
+            emit_wire_chunk(dec_opt, scratch.view_of()[0..filled], mut out_buf, item, signals, credit_wake, out_ch)?
+            read_total += filled
         }
     }
     if wire_bytes > 0 && !signal_is_cancelled(signals, rid, gen) {
         if dec_opt is .Some(d) {
-            decode_push(d, [], true, item.max_response_body_bytes, mut out_buf, signals, item.descriptor, out_ch)?
+            decode_push(d, [], true, item.max_response_body_bytes, mut out_buf, signals, credit_wake, item.descriptor, out_ch)?
         }
     }
     .Ok(reusable && !signal_is_cancelled(signals, rid, gen))
@@ -240,6 +251,7 @@ pub fn execute_http_request(
     item: WorkItem,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
     pool: std.sync.Shared<std.sync.Mutex<HttpPool>>,
+    credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
 ) -> Result<(), BridgeErr> needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
     let rid = item.descriptor.request_id.clone()
@@ -317,7 +329,7 @@ pub fn execute_http_request(
         let body_pos = head.body_pos
         if !null_body {
             signal_set_phase(signals, rid, gen, 2)
-            let body_res = stream_response_body(conn, mut buf, mut body_pos, chunked, content_len, enc, item, signals, out_ch)
+            let body_res = stream_response_body(conn, mut buf, mut body_pos, chunked, content_len, enc, item, signals, credit_wake, out_ch)
             signal_set_fd(signals, rid, gen, -1)
             match body_res {
                 .Ok(clean) => {

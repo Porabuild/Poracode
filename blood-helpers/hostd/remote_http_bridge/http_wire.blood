@@ -82,16 +82,17 @@ pub fn emit_wire_chunk(
     mut out_buf: Vec<u8>,
     item: WorkItem,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    credit_wake: std.sync.Channel<bool>,
     out_ch: std.sync.Channel<EngineMsg>
-) -> Result<(), BridgeErr> needs { hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+) -> Result<(), BridgeErr> needs { hostdb.Zlib, BrotliNative } {
     if data.is_empty() { return .Ok(()) }
     if dec_opt is .Some(dec) {
-        decode_push(dec, data, false, item.max_response_body_bytes, mut out_buf, signals, item.descriptor, out_ch)
+        decode_push(dec, data, false, item.max_response_body_bytes, mut out_buf, signals, credit_wake, item.descriptor, out_ch)
     } else {
         if signal_add_received(signals, item.descriptor.request_id, item.descriptor.generation, data.len(), item.max_response_body_bytes) {
             return .Err(BridgeErr { code: "too-large", message: "response body too large" })
         }
-        emit_credit_gated(data, item.descriptor, signals, out_ch)
+        emit_credit_gated(data, item.descriptor, signals, credit_wake, out_ch)
     }
 }
 

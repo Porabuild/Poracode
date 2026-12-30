@@ -1,7 +1,11 @@
 namespace hostd_remote_http_bridge
 
 priv fn write_line_stdout(line: str) -> bool needs { std.sys.Stdio } {
-    try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; true } catch { std.sys.IoError { .. } => false }
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(line)?
+        std.sys.Stdio.write_out_no_sigpipe("\n")?
+        true
+    } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn stdin_reader_task(event_ch: std.sync.Channel<EngineMsg>) needs { hostd_transport.NetNative } {
@@ -23,6 +27,7 @@ priv fn bridge_worker(
     work_ch: std.sync.Channel<WorkItem>,
     move signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
     move pool: std.sync.Shared<std.sync.Mutex<HttpPool>>,
+    credit_wake: std.sync.Channel<bool>,
     event_ch: std.sync.Channel<EngineMsg>
 ) needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
     defer std.sync.Shared.release_mutex(move pool)
@@ -31,7 +36,7 @@ priv fn bridge_worker(
         let item = work_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
         let rid = item.descriptor.request_id.clone()
         let gen = item.descriptor.generation
-        let res = execute_http_request(item, signals, pool, event_ch)
+        let res = execute_http_request(item, signals, pool, credit_wake, event_ch)
         let err_opt: Option<BridgeErr> = match res {
             .Ok(()) => .None,
             .Err(be) => .Some(be)
@@ -39,6 +44,18 @@ priv fn bridge_worker(
         if event_ch.send(.TaskFinished { request_id: rid, generation: gen, err: err_opt }) is .Err(_) {
             return
         }
+    }
+}
+
+priv fn flush_credit_wake(
+    mut engine: BridgeEngine,
+    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    credit_wake: std.sync.Channel<bool>
+) {
+    if engine.credit_wake_extra > 0 {
+        let extra = engine.credit_wake_extra
+        engine.credit_wake_extra = 0
+        wake_credit_waiters(signals, credit_wake, extra)
     }
 }
 
@@ -53,6 +70,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
 
     let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(512)
     let event_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(1024)
+    let credit_wake: std.sync.Channel<bool> = std.sync.Channel.new(64)
     let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
     let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
     let stop_tick = std.sync.Shared.new_mutex<bool>(false)
@@ -68,22 +86,22 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
                 let _ = event_ch.try_send(.Tick)
             }
         }
-        let w1 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w2 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w3 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w4 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w5 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w6 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w7 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w8 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w9 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w10 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w11 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w12 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w13 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w14 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w15 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
-        let w16 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), event_ch) }
+        let w1 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w2 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w3 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w4 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w5 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w6 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w7 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w8 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w9 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w10 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w11 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w12 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w13 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w14 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w15 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
+        let w16 = fork { bridge_worker(work_ch, move signals.share(), move pool.share(), credit_wake, event_ch) }
 
         loop {
             let msg = event_ch.recv() catch { std.sync.ChannelClosed { .. } => break }
@@ -93,6 +111,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
                     for line in engine.handle_line(bytes, now_ms, signals, work_ch) {
                         let _ = write_line_stdout(line)
                     }
+                    flush_credit_wake(mut engine, signals, credit_wake)
                     if engine.pool_clear_requested {
                         engine.pool_clear_requested = false
                         pool.with_mutex { mut p => p.clear_all() }
@@ -109,11 +128,13 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
                     for line in engine.handle_finished(request_id, generation, err, signals) {
                         let _ = write_line_stdout(line)
                     }
+                    flush_credit_wake(mut engine, signals, credit_wake)
                 },
                 .Tick => {
                     for line in engine.check_timeouts(now_ms, signals) {
                         let _ = write_line_stdout(line)
                     }
+                    flush_credit_wake(mut engine, signals, credit_wake)
                 }
             }
         }
@@ -122,6 +143,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
             let _ = write_line_stdout(line)
         }
         stop_tick.with_mutex { mut b => { b = true } }
+        credit_wake.close()
         work_ch.close()
         event_ch.close()
         std.tasks.Task.join_ok(move w1)
@@ -147,6 +169,7 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
     std.sync.Shared.release_mutex(move pool)
     std.sync.Shared.release_mutex(move signals)
     std.sync.Shared.release_mutex(move stop_tick)
+    std.sync.Channel.release(move credit_wake)
     std.sync.Channel.release(move work_ch)
     std.sync.Channel.release(move event_ch)
     0
