@@ -11,7 +11,7 @@ priv struct KitCapture {
     height:u64
 }
 
-// UPSTREAM(bloodheroui/capture-fonts): Register the same bundled faces before measuring a kit or host-backed capture.
+/// Register the bundled faces via poraui.capture.Face before measuring a kit or host-backed capture.
 fn capture_faces(root:str) -> Vec<poraui.capture.Face> {
     let faces:Vec<poraui.capture.Face>=[]
     for i in 0..7u64 {

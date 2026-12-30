@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 import xml.etree.ElementTree as ET
 
 import build
@@ -18,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "packages/ui_app/glyphs.blood"
 CATALOG = ROOT / "packages/protocol/project_icons_generated.blood"
 COMPILER = "bindings/blood/scripts/sync_lucide.py"
-SOURCE_SHA = "2586582d296f801d908e78b3595b09782bb0cfefee1ed40fb74acd2edf710324"
+SOURCE_SHA = "041a027e8bc2ebc47422155ef2a609cc7ed532ce7ededa4dd78958bcaa4431fc"
 # Native workflow glyph and smooth quadratic reference used by the shared icon strip.
 RETAIN = ("ShieldPlus", "Waves")
 
@@ -43,15 +42,8 @@ def load_compiler(checkout=None):
     original = pinned(checkout, COMPILER)
     if hashlib.sha256(original).hexdigest() != SOURCE_SHA:
         raise ValueError("Review the pinned PoraUI SVG compiler before regenerating")
-    # UPSTREAM(bloodheroui/smooth-quadratic): compile Flame and Waves with the reviewed T/t extension in a temporary directory.
-    patch = ROOT / "upstream/bloodheroui/018-smooth-quadratic.patch"
-    with tempfile.TemporaryDirectory(prefix="blood-lucide-") as home:
-        target = Path(home) / "scripts/sync_lucide.py"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(original)
-        subprocess.run(["git", "apply", "--whitespace=error", str(patch)], cwd=home, check=True)
-        functions = {"__file__": str(target), "__name__": "lucide"}
-        exec(compile(target.read_bytes(), str(target), "exec"), functions)
+    functions = {"__file__": COMPILER, "__name__": "lucide"}
+    exec(compile(original, f"PoraUI/{COMPILER}", "exec"), functions)
     return functions
 
 
@@ -78,7 +70,8 @@ def compile_path(compiler, svg):
     return "".join(parts)
 
 
-# UPSTREAM(bloodheroui/lucide-controls): Supply missing renderer geometries by their installed identity.
+# Emit only local project-picker icons, explicit RETAIN glyphs, and Lucide 1.94.0
+# geometry revisions that differ from PoraUI v0.4.0's 368 built-in control icons.
 def index_table(checkout=None):
     hero, data = inventory(checkout)
     compiler = load_compiler(checkout)

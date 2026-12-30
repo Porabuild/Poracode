@@ -6,7 +6,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, _electron as electron } from "playwright";
 import { isolated } from "../host.mjs";
-import { encodeMetalCapture } from "../metal-capture.mjs";
 import { captureControls } from "../visual-controls.mjs";
 import { buildDir } from "./server.mjs";
 
@@ -30,7 +29,7 @@ export async function native(jobs, dir) {
       width,
       height,
       spec: { scene, variant, dark: theme === "dark", disabled: !!disabled },
-      file: join(dir, "raw-" + i + ".png"),
+      file: after,
       tree: after.replace(/\.png$/u, ".json"),
       script: script ?? "",
       frames: frames ?? 0,
@@ -42,8 +41,6 @@ export async function native(jobs, dir) {
     env: { ...isolated(dir), BLOOD_KIT_PLAN: plan },
     maxBuffer: 1024 * 1024,
   });
-  for (const [index, shot] of shots.entries())
-    await encodeMetalCapture(shot.file, jobs[index].after);
 }
 
 export async function windowFor(job, address, dir) {

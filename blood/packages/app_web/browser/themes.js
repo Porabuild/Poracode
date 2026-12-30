@@ -94,12 +94,24 @@ export function jsonFiles(port, redraw, filename) {
 const boot = "poracode.web-blood.boot.v1";
 let tty = "GeistMono,ui-monospace,monospace",
   ui = "Geist,system-ui,sans-serif",
-  mono = "GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace";
+  mono = "GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace",
+  generation = 0;
+const weights = { 0: "400", 1: "500", 2: "600", 3: "700", 4: "400", 5: "300", 6: "400" };
 // Blood reserves FACE_USER + 7 (23) for terminal runs.
-// UPSTREAM(bloodheroui/font-generation): faceStack resolves dynamic CSS families for the pinned face ids.
 export function faceStack(code, face = 0, tabular = false) {
   if (face === 23) return tty;
   return code ? mono : tabular ? tabularStack(ui) : ui;
+}
+
+export function resolveFont(face, size, run) {
+  const weight = weights[face] ?? "400";
+  return (
+    weight + " " + size + "px " + faceStack(face === 4 || face === 6, face, !!run?.tabularDigits)
+  );
+}
+
+export function fontGeneration() {
+  return generation;
 }
 
 // UPSTREAM(blood/web-tracking): tabularStack uses the same feature for browser measurements, atlas and Canvas.
@@ -183,9 +195,11 @@ export function applyTheme(port, ink, measures) {
   root.style.setProperty("--blood-ink", fg);
   root.style.setProperty("--blood-ui", next);
   root.style.setProperty("--blood-mono", code);
+  const nextTty = resolved.terminal || "GeistMono,ui-monospace,monospace";
+  if (next !== ui || code !== mono || nextTty !== tty) generation += 1;
   ui = next;
   mono = code;
-  tty = resolved.terminal || "GeistMono,ui-monospace,monospace";
+  tty = nextTty;
   root.style.setProperty("--blood-terminal", tty);
   if (!ink) return false;
   void measures?.select(resolved);

@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -42,7 +41,7 @@ def inputs():
                 raise RuntimeError(f"Unexpected symlink in {path}")
             if path.is_file() and (tree != KIT or path.relative_to(tree).parts[0] in ("web", "ui_app", "desktop")):
                 yield path
-    for name in ("upstream/bloodheroui/010-capture-fonts.patch", "scripts/desktop_fonts.py",
+    for name in ("scripts/desktop_fonts.py",
                  "package.lock", "workspace.blood", "scripts/kit_build.py", "scripts/build.py",
                  "scripts/hero_runtime.py", "scripts/web_controls.py", "scripts/blood-cc"):
         yield ROOT / name
@@ -56,29 +55,8 @@ def fingerprint():
     return digest.hexdigest()
 
 
-# UPSTREAM(bloodheroui/capture-fonts): capture_fonts adds window face registration to an isolated capture build only.
-def capture_fonts(root):
-    """Apply the proposed optional font binding only to a private fixture."""
-    # Blood owns the whole poraui.* namespace at one source origin. Use one
-    # disposable, lock-pinned source family rather than mixing origins.
-    for name in ("poraui", "poraui.core", "poraui.theme", "poraui.scene", "poraui.capture"):
-        module = build.package(name)
-        target = root / "packages" / ("headless" if name == "poraui.capture" else name)
-        shutil.copytree(module, target, copy_function=shutil.copyfile)
-    source = ROOT / "upstream/bloodheroui/010-capture-fonts.patch"
-    subprocess.run(["git", "apply", "--whitespace=error", "--directory", str(root.relative_to(REPO)),
-                    str(source)], cwd=REPO, check=True)
-    for manifest in root.rglob("package.blood"):
-        data = manifest.read_text()
-        local = re.sub(r'(Dep \{ name: "poraui(?:\.\w+)?"), source: \.Git \{[^}]*\}', r'\1', data)
-        if local != data:
-            manifest.write_text(local)
-    lock = root / "package.lock"
-    raw = lock.read_text()
-    local, count = re.subn(r'    LockedDep \{\n      name: "poraui(?:\.\w+)?"\n[^}]+    \}\n', "", raw)
-    if count != 5:
-        raise RuntimeError("Review updated PoraUI package membership")
-    lock.write_text(local)
+def bind_kit_fonts(root):
+    """Bind the bundled Geist faces in the isolated kit capture and control-tree helpers."""
     shell = root / "packages/shell_desktop"
     controls = shell / "control_tree.blood"
     content = build.replace(controls.read_text(), "needs { ui.WindowHost, std.sys.Fs } fails",
@@ -99,7 +77,7 @@ def fixture(root):
         shutil.copyfile(ROOT / name, root / name)
     for name in ("packages", "libs", "tests/live"):
         shutil.copytree(ROOT / name, root / name)
-    capture_fonts(root)
+    bind_kit_fonts(root)
     ui = root / "packages/ui_app"
     for src in (KIT / "ui_app").glob("*.blood"):
         shutil.copyfile(src, ui / ("kit_" + src.name))

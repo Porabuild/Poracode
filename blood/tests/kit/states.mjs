@@ -540,7 +540,7 @@ export async function browserStates(page, host, job, source) {
     await paint(page, row.files["click-after"]);
     if (row.files.hint && row.which === "blood") {
       assert.equal(
-        await page.locator("#surface > .local-frost").count(),
+        await page.locator('#surface > div[aria-hidden="true"]:not([id])').count(),
         0,
         "Tooltip backdrop outlived its trigger",
       );

@@ -7,7 +7,6 @@ import { spawnSync } from "node:child_process";
 import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
 import { managedExchangeBudget } from "./capture-budget.mjs";
-import { encodeMetalCapture } from "./metal-capture.mjs";
 import { captureControls } from "./visual-controls.mjs";
 import { inspectCapture } from "./ui-diff.mjs";
 
@@ -33,7 +32,7 @@ try {
     assert.ok(["dark", "light"].includes(theme));
     const folder = join(root, theme, "560x470");
     await mkdir(folder, { recursive: true });
-    const file = join(folder, process.platform === "darwin" ? "desktop.metal.png" : "desktop.png");
+    const file = join(folder, "desktop.png");
     plans.push({
       scene: "quick-composer",
       width,
@@ -108,8 +107,6 @@ try {
       after = join(dir, "desktop.png");
     await panel.screenshot({ path: ref, omitBackground: true });
     await captureControls(panel, ref, true);
-    // UPSTREAM(bloodheroui/metal-png): Quick Composer normalizes a translucent capture before inspecting it.
-    if (process.platform === "darwin") await encodeMetalCapture(plan.file, after);
     const result = await inspectCapture([ref, after], join(dir, "electron-native"), 2);
     console.log(
       "Quick Composer",

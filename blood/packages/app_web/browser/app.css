@@ -198,17 +198,13 @@ body {
   }
 }
 
-#surface > .local-frost {
-  position: absolute;
-  pointer-events: none;
-  user-select: none;
-  backdrop-filter: var(--popover-filter);
-  -webkit-backdrop-filter: var(--popover-filter);
+:root {
+  --blood-local-frost: var(--popover-filter);
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  #surface > .local-frost {
-    display: none;
+  :root {
+    --blood-local-frost: none;
   }
 }
 

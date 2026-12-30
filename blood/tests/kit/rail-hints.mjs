@@ -51,7 +51,7 @@ export async function captureRailHover(page, row) {
     await page.mouse.move(row.x, row.y);
     await timedPaint(page, row.files.hover, 80);
     const reference = row.which === "ref";
-    const view = page.locator(reference ? ".tooltip" : "#surface > .local-frost");
+    const view = page.locator(reference ? ".tooltip" : '#surface > div[aria-hidden="true"]:not([id])');
     const before = await view.count();
     assert.equal(before, 0, "Early tooltip on " + row.name);
     await timedPaint(page, row.files.hint, 320);

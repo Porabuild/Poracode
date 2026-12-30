@@ -1,6 +1,6 @@
 import { documentTarget } from "./thread-path.js";
 import { observeViewport } from "./viewport.js";
-import { paintBoot } from "./themes.js";
+import { paintBoot, resolveFont, fontGeneration } from "./themes.js";
 import { start } from "./host.js";
 import { installPwaBootRecovery } from "./boot-screen.js";
 import { registerCanonicalServiceWorker } from "./worker-registration.js";
@@ -61,6 +61,9 @@ try {
     system,
     target,
     version: Number("__PROTOCOL_VERSION__"),
+    displayScrim: true,
+    resolveFont,
+    fontGeneration,
   });
   link = "";
   window.addEventListener("pagehide", (event) => {

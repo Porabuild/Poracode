@@ -44,14 +44,14 @@ def web_shader():
     return (package("ui") / "linux/shaders.wgsl.inc").read_text()
 
 
-# UPSTREAM(bloodheroui/gallery-runtime): runtime wires the application port and teardown into the adapted web host.
+# Wire Poracode's port bridge, transport, and font/scrim defaults into PoraUI's reusable web runtime.
 def runtime(name):
     """Adapt only the browser host, keeping the pinned frame and editor ABI."""
     src = (package("ui.web") / "js" / name).read_text()
     if name == "render.js":
-        src = hero_runtime.render(CACHE, src, replace)
+        src = hero_runtime.render(CACHE, src)
     if name == "window.js":
-        src = web_controls.window(hero_runtime.window(CACHE, src, replace), replace)
+        src = web_controls.window(hero_runtime.window(CACHE, src), replace)
         src = 'import { bridge } from "./transport.js";\n' + src
         src = replace(src, "  return {\n    editMenu:", """  const portExports = { get memory() { return e.memory } }
   for (const [k, v] of Object.entries(e)) {
@@ -65,8 +65,10 @@ def runtime(name):
     }),
     get dead() { return dead },""")
     if name == "host.js":
-        src = web_controls.host(hero_runtime.host(CACHE, src, replace), replace)
-        src = 'import { transport } from "./transport.js";\n' + src
+        src = web_controls.host(hero_runtime.host(CACHE, src), replace)
+        src = 'import { transport } from "./transport.js";\nimport { resolveFont, fontGeneration } from "./themes.js";\n' + src
+        src = replace(src, "export async function start(opts = {}) {",
+                      "export async function start(opts = {}) {\n  opts = { displayScrim: true, resolveFont, fontGeneration, ...opts }")
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
         # No-change frames reuse the rendering and accessible tree. The
         # transport must still drain due reads and pending input.

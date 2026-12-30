@@ -1,11 +1,35 @@
 import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { openWeb, waitForSurface } from "./web.mjs";
 import { session } from "./settings-session.mjs";
-import { paintParagraph } from "../packages/app_web/browser/text.js";
-import { measureFaces } from "../packages/app_web/browser/themes.js";
+import { measureFaces, resolveFont, fontGeneration } from "../packages/app_web/browser/themes.js";
 
-await test("centered and RTL multiline text wraps while cap-trimmed controls stay on one baseline", () => {
+const bloodRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+async function loadUpstreamAtlas() {
+  const dir = await mkdtemp(join(tmpdir(), "poraui-atlas-"));
+  execFileSync(
+    "python3",
+    [
+      "-c",
+      `import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import build, hero_runtime; (Path(sys.argv[2]) / "atlas.js").write_bytes(hero_runtime.read(build.CACHE, "bindings/blood/gallery/browser/atlas.js"))`,
+      join(bloodRoot, "scripts"),
+      dir,
+    ],
+    { encoding: "utf8" },
+  );
+  const mod = await import(pathToFileURL(join(dir, "atlas.js")).href);
+  return { ...mod, cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+await test("centered and RTL multiline text wraps while cap-trimmed controls stay on one baseline", async (t) => {
+  const { paintLines, withFonts, cleanup } = await loadUpstreamAtlas();
+  t.after(cleanup);
   const render = (text, align, trimCap = false) => {
     const lines = [];
     const ink = {
@@ -20,7 +44,7 @@ await test("centered and RTL multiline text wraps while cap-trimmed controls sta
         lines.push(args);
       },
     };
-    paintParagraph(ink, { text, w: 48, h: 48, size: 13, align, trimCap }, 24, 32, 2);
+    paintLines(ink, { text, w: 48, h: 48, size: 13, align, trimCap }, 24, 32, 2);
     return lines;
   };
   for (const align of [0, 1, 2]) {
@@ -32,13 +56,28 @@ await test("centered and RTL multiline text wraps while cap-trimmed controls sta
       ["مرحبا", 24, 24],
       ["بكم", 24, 40],
     ]);
-    assert.deepEqual(render("Alpha beta", align, true), [["Alpha…", 24, 32]]);
-    assert.deepEqual(render("Alpha\nbeta", align, true), [
+    assert.deepEqual(render("Alpha\nbeta", align), [
       ["Alpha", 24, 24],
       ["beta", 24, 40],
     ]);
+    assert.deepEqual(render("Alpha beta", align, true), [["Alpha…", 24, 32]]);
+    assert.deepEqual(render("Alpha\nbeta", align, true), [["Alpha…", 24, 32]]);
     assert.deepEqual(render("a👩🏾‍💻bcd efgh", align, true), [["a👩🏾‍💻bcd…", 24, 32]]);
   }
+  const resolved = withFonts(
+    [
+      { face: 1, size: 14, tabularDigits: false },
+      { face: 1, size: 14, tabularDigits: true },
+      { face: 4, size: 13, tabularDigits: false },
+      { face: 23, size: 12, tabularDigits: false },
+    ],
+    resolveFont,
+    fontGeneration(),
+  );
+  assert.equal(resolved[0].cssFont, "500 14px Geist,system-ui,sans-serif");
+  assert.equal(resolved[1].cssFont, "500 14px GeistTabular,system-ui,sans-serif");
+  assert.equal(resolved[2].cssFont, "400 13px GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace");
+  assert.equal(resolved[3].cssFont, "400 12px GeistMono,ui-monospace,monospace");
 });
 
 await test("the width table follows the active browser font per surface, including live face changes", () => {
