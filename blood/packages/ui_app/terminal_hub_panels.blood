@@ -1,0 +1,289 @@
+namespace ui_app
+
+/// Desktop bottom dock: raised tab-list surface + resizable sidebar + split
+/// terminal area with floating opaque collapse control.
+pub fn terminal_hub_bottom(s: Model, mut v: ui.View<Msg>, layout: state.TerminalTabsLayoutKind) {
+    let t = s.theme
+    let model = terminal_hub_panel_model_for(s, layout)
+    let plan = terminal_hub_plan_for(s, layout)
+    let labels = s.terminal_hub.labels
+    let ids: Vec<str> = []
+    for row in model.rows { ids.push(row.id.clone()) }
+    let current = model.selected_tab_id ?? "__add__"
+    let sep_label = if model.sidebar_separator_label is .Some(label) { label.clone() } else { labels.resize_sidebar.clone() }
+    v.row("bottom", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets { left: 8.0, top: 8.0, bottom: 8.0 },
+        style: v.style(ui.Style { bg: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.content_background))) }) }) { mut v =>
+        v.col("sidebar", ui.Box {
+            w: .Fixed(s.terminal_hub.sidebar_width.to_f32()), h: .Fill, gap: 2.0,
+            pad: ui.Insets { left: 6.0, right: 6.0, top: 6.0, bottom: 6.0 }, style: v.style(scoped_surface(s, t))
+        }) { mut v =>
+            if model.scope_visible && model.scope_label is .Some(label) {
+                v.row("header", ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets { left: 6.0, right: 4.0 } }) { mut v =>
+                    hero.text(mut v, "scope", label, t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                }
+            }
+            v.scroll("tabs", ui.Box { h: .Fill, w: .Fill, gap: 2.0 }) { mut v =>
+                for i in 0..model.rows.len() {
+                    let row = model.rows[i]
+                    let close_msg = if row.is_split { Msg.TerminalHub(.CloseSplit { id: row.tab_id.clone() }) }
+                        else { Msg.TerminalHub(.CloseTab { id: row.tab_id.clone() }) }
+                    terminal_hub_row_view(s, mut v, row, i, ids.clone(), model.tablist_orientation, current.clone(), move close_msg, 8.0, 28.0)
+                }
+                terminal_hub_add_row(s, mut v, model.add, "bottom", .Fill, 28.0, 8.0)
+            }
+            v.describe(0u8, model.tablist_label)
+        }
+        v.stack("separator", ui.Box { w: .Fixed(6.0), h: .Fill }) { mut v =>
+            let style = ui.Style {
+                color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(hero.ink(t.border)), pressed_bg: .Some(hero.ink(t.border)), pad: ui.Insets.zero()
+            }
+            v.button_box("handle", sep_label, .Fill, .Fill, v.style(style), .TerminalHub(.Noop))
+            v.describe(ui.READ_ONLY, sep_label)
+            v.on_key(.Left, ui.Mods {}, .TerminalHub(.SidebarKey { key: "ArrowLeft" }))
+            v.on_key(.Right, ui.Mods {}, .TerminalHub(.SidebarKey { key: "ArrowRight" }))
+            v.on_key(.Home, ui.Mods {}, .TerminalHub(.SidebarKey { key: "Home" }))
+            v.on_key(.End, ui.Mods {}, .TerminalHub(.SidebarKey { key: "End" }))
+            v.on_drag { drag =>
+                let phase: u8 = match drag.kind { .Start => 0u8, .Move => 1u8, _ => 2u8 }
+                .Some(.TerminalHub(.SidebarDrag { phase, x: drag.x }))
+            }
+        }
+        terminal_hub_surfaces(s, mut v, plan, labels, layout)
+    }
+}
+
+/// Desktop right-panel layout: optional header row plus horizontal pill tabs.
+pub fn terminal_hub_right(s: Model, mut v: ui.View<Msg>, layout: state.TerminalTabsLayoutKind) {
+    let t = s.theme
+    let model = terminal_hub_panel_model_for(s, layout)
+    let plan = terminal_hub_plan_for(s, layout)
+    let labels = s.terminal_hub.labels
+    let ids: Vec<str> = []
+    for row in model.rows { ids.push(row.id.clone()) }
+    let current = model.selected_tab_id ?? "__add__"
+    v.col("right", ui.Box { w: .Fill, h: .Fill, gap: 0.0,
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+        if !model.hide_header && model.scope_visible && model.scope_label is .Some(label) {
+            v.row("header", ui.Box { h: .Fixed(36.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                hero.text(mut v, "scope", label, t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                if model.close_terminal_label is .Some(close_label) {
+                    app_button(s,mut v, "close", close_label, t,
+                        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
+                        .TerminalHub(.Collapse))
+                }
+            }
+        }
+        v.row("tabs", ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, gap: 4.0,
+            pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0, bottom: 4.0 } }) { mut v =>
+            for i in 0..model.rows.len() {
+                let row = model.rows[i]
+                let close_msg = Msg.TerminalHub(.CloseTab { id: row.tab_id.clone() })
+                v.row_at("row", i, ui.Box { h: .Fixed(30.0), w: .Fixed(144.0), align: .Center, gap: 2.0 }) { mut v =>
+                    let bg = if row.selected { hero.ink(t.default) } else { ui.Color.clear() }
+                    let style = ui.Style {
+                        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.default)),
+                        pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 15.0
+                    }
+                    let aria = if row.aria_label is .Some(label) { label.clone() } else { row.title.clone() }
+                    v.stack("select", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+                        v.button_box("action", row.title, .Fill, .Fill, v.style(style), .TerminalHub(.SelectTab { id: row.id.clone() }))
+                        v.describe(ui.SELECTABLE | (if row.selected { ui.SELECTED } else { 0u8 }), aria)
+                        terminal_hub_nav_all(mut v, ids.clone(), model.tablist_orientation, current.clone())
+                        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 4.0 } }) { mut v =>
+                            v.decorative()
+                            terminal_hub_row_icon(s, mut v, "icon", row, t)
+                            hero.text(mut v, "label", row.title, t, hero.Text { size: 12.0, width: .Fill, muted: !row.selected })
+                        }
+                    }
+                    v.stack("close", ui.Box { w: .Fixed(22.0), h: .Fill }) { mut v =>
+                        v.button_box("action", "", .Fill, .Fill,
+                            v.style(ui.Style {
+                                color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()),
+                                hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.default)),
+                                pad: ui.Insets.zero(), radius: 11.0
+                            }), move close_msg)
+                        v.describe(0u8, row.close_label.clone())
+                        v.row("mark", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            draw_icon(mut v, "icon", .X, 12.0, t.muted, "")
+                        }
+                    }
+                }
+            }
+            v.stack("new", ui.Box { h: .Fixed(30.0), w: .Fixed(72.0) }) { mut v =>
+                let style = ui.Style {
+                    color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)),
+                    pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 15.0
+                }
+                v.button_box("action", model.add.label, .Fill, .Fill, v.style(style), .TerminalHub(.AddTab))
+                v.describe(ui.SELECTABLE, model.add.aria_label)
+                v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v, "icon", .Plus, 14.0, t.muted, "")
+                    hero.text(mut v, "label", model.add.label, t, hero.Text { size: 12.0, muted: true })
+                }
+            }
+        }
+        v.col("surfaces-wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            terminal_hub_surfaces(s, mut v, plan, labels, layout)
+        }
+    }
+}
+
+fn terminal_hub_accessory_button(s: Model, mut v: ui.View<Msg>, control: state.TerminalTabsAccessoryControl, t: hero.theme.Theme) {
+    let active = control.pressed
+    let p = s.appearance_ui.css.view().paint
+    let key_bg = hero.core.rgba32(p.m_list_row_surface)
+    let bg = if active { hero.ink(t.accent) } else { hero.ink(key_bg) }
+    let pressed = if active { bg } else { hero.ink(css_over(key_bg, hero.core.rgba32(p.row_active))) }
+    let tint = if active { t.accent_foreground } else { t.foreground }
+    let edge = if active { ui.Color.clear() } else { hero.ink(control_tint(key_bg, t.foreground, 0.07)) }
+    let font = ui.Font { size_pt: 13.0 }
+    let key_w = if control.kind == .Key { std.f32.max(40.0, v.measure_text(control.label, font) + 20.0) } else { 40.0 }
+    let style = ui.Style {
+        color: .Some(hero.ink(tint)), bg: .Some(bg), hover_bg: .Some(pressed),
+        pressed_bg: .Some(pressed), pad: ui.Insets.zero(), radius: 10.0,
+        border: .Some(edge), border_w: if active { 0.0 } else { 1.0 },
+        font, text_align: .Some(.Center)
+    }
+    let msg = if control.kind == .Modifier {
+        Msg.TerminalHub(.Modifier { modifier: control.modifier })
+    } else if control.kind == .Keyboard {
+        Msg.TerminalHub(.ToggleKeyboard)
+    } else {
+        Msg.TerminalHub(.AccessoryKey { code: control.code.clone() })
+    }
+    let label = if control.kind == .Keyboard { "" } else { control.label.clone() }
+    v.button_box(control.id.clone(), label, .Fixed(key_w), .Fixed(40.0), v.style(style), msg)
+    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), control.aria_label.clone())
+}
+
+fn terminal_hub_accessory(s: Model, mut v: ui.View<Msg>, terminal_id: str, labels: state.TerminalTabsLabels) {
+    let t = s.theme
+    let p = s.appearance_ui.css.view().paint
+    let key_bg = hero.core.rgba32(p.m_list_row_surface)
+    let controls = state.terminal_tabs_accessory_controls(s.terminal_hub.accessory, labels)
+    let mod_count = 0u64
+    for i in 0..controls.len() { if controls[i].kind == .Modifier { mod_count += 1u64 } }
+    let mods_w = if mod_count == 0u64 { 0.0 } else { mod_count.to_f32() * 40.0 + (mod_count - 1u64).to_f32() * 4.0 }
+    v.row("accessory", ui.Box { w: .Fill, h: .Fixed(40.0), gap: 6.0, align: .Center }) { mut v =>
+        v.row("mods", ui.Box { w: .Fixed(mods_w), h: .Fixed(40.0), gap: 4.0, align: .Center }) { mut v =>
+            for i in 0..controls.len() {
+                if controls[i].kind == .Modifier { terminal_hub_accessory_button(s, mut v, controls[i], t) }
+            }
+        }
+        v.row("keys", ui.Box { w: .Fill, h: .Fixed(40.0), gap: 4.0, align: .Center,
+            style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            for i in 0..controls.len() {
+                if controls[i].kind == .Key { terminal_hub_accessory_button(s, mut v, controls[i], t) }
+            }
+        }
+        for control in controls {
+            if control.kind == .Keyboard {
+                v.stack("keyboard", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v =>
+                    let active = control.pressed
+                    let bg = if active { hero.ink(t.accent) } else { hero.ink(key_bg) }
+                    let pressed = if active { bg } else { hero.ink(css_over(key_bg, hero.core.rgba32(p.row_active))) }
+                    let tint = if active { t.accent_foreground } else { t.muted }
+                    let edge = if active { ui.Color.clear() } else { hero.ink(control_tint(key_bg, t.foreground, 0.07)) }
+                    let style = ui.Style {
+                        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(pressed),
+                        pressed_bg: .Some(pressed), pad: ui.Insets.zero(), radius: 10.0,
+                        border: .Some(edge), border_w: if active { 0.0 } else { 1.0 }
+                    }
+                    v.button_box("action", "", .Fill, .Fill, v.style(style), .TerminalHub(.ToggleKeyboard))
+                    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), control.aria_label.clone())
+                    v.row("mark", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        draw_icon(mut v, "icon", .Keyboard, 16.0, tint, "")
+                    }
+                }
+            }
+        }
+    }
+    let _ = terminal_id
+}
+
+/// Compact terminal page: terminal surface fills the page, with the touch
+/// accessory and pill tab bar pinned in the bottom dock.
+pub fn terminal_hub_mobile(s: Model, mut v: ui.View<Msg>, layout: state.TerminalTabsLayoutKind) {
+    let t = s.theme
+    let p = s.appearance_ui.css.view().paint
+    let dock_bg = css_over(t.background, hero.core.rgba32(p.m_glass_surface))
+    let dock_edge = css_over(dock_bg, hero.core.rgba32(p.m_glass_border))
+    let pill_fill = hero.core.rgba32(p.m_list_row_surface)
+    let pill_edge = css_over(pill_fill, hero.core.rgba32(p.m_glass_border))
+    let pill_idle = control_tint(dock_bg, t.foreground, 0.045)
+    let model = terminal_hub_panel_model_for(s, layout)
+    let plan = terminal_hub_plan_for(s, layout)
+    let labels = s.terminal_hub.labels
+    let ids: Vec<str> = []
+    for row in model.rows { ids.push(row.id.clone()) }
+    let current = model.selected_tab_id ?? "__add__"
+    let tab_font = ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
+    let clear = ui.Color.clear()
+    let hit = ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero() }
+    v.col("mobile", ui.Box { w: .Fill, h: .Fill, gap: 0.0,
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+        terminal_hub_surfaces(s, mut v, plan, labels, layout)
+        v.rect("dock-edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(dock_edge)) }) })
+        v.col("dock", ui.Box { w: .Fill, gap: 7.0, pad: ui.Insets.xy(11.2, 8.0),
+            style: v.style(ui.Style { bg: .Some(hero.ink(dock_bg)) }) }) { mut v =>
+            if model.accessory_terminal_id is .Some(id) {
+                terminal_hub_accessory(s, mut v, id, labels)
+            }
+            v.row("tabbar", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.scroll("tabs", ui.Box { h: .Fixed(44.0), w: .Fill }) { mut v =>
+                    v.row("list", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        for i in 0..model.rows.len() {
+                            let row = model.rows[i]
+                            let pill_style = ui.Style {
+                                bg: .Some(hero.ink(if row.selected { pill_fill } else { pill_idle })),
+                                border: .Some(if row.selected { hero.ink(pill_edge) } else { clear }),
+                                border_w: 1.0, radius: 12.0
+                            }
+                            let icon_w = if row.icon != .Terminal { 16.0 } else { 0.0 }
+                            let select_w = std.f32.clamp(v.measure_text(row.title, tab_font) + icon_w + 15.0, 72.0, 164.0)
+                            v.row_at("row", i, ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center, gap: 0.0, style: v.style(pill_style) }) { mut v =>
+                                let aria = if row.aria_label is .Some(label) { label.clone() } else { row.title.clone() }
+                                v.stack("select", ui.Box { h: .Fill, w: .Fixed(select_w) }) { mut v =>
+                                    v.button_box("action", "", .Fill, .Fill, v.style(hit), .TerminalHub(.SelectTab { id: row.id.clone() }))
+                                    v.describe(ui.SELECTABLE | (if row.selected { ui.SELECTED } else { 0u8 }), aria)
+                                    terminal_hub_nav_all(mut v, ids.clone(), model.tablist_orientation, current.clone())
+                                    v.row("content", ui.Box { h: .Fill, w: .Fill, align: .Center, gap: 4.0, pad: ui.Insets { left: 11.0, right: 4.0 } }) { mut v =>
+                                        v.decorative()
+                                        hero.text(mut v, "label", row.title, t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill, muted: !row.selected })
+                                        if row.icon != .Terminal { terminal_hub_row_icon(s, mut v, "icon", row, t) }
+                                    }
+                                }
+                                v.stack("close", ui.Box { w: .Fixed(36.0), h: .Fill }) { mut v =>
+                                    v.button_box("action", "", .Fill, .Fill, v.style(hit), .TerminalHub(.CloseTab { id: row.tab_id.clone() }))
+                                    v.describe(0u8, row.close_label.clone())
+                                    v.row("mark", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        v.decorative()
+                                        draw_icon(mut v, "icon", .X, 14.0, t.muted, "")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let add_pressed = hero.ink(css_over(pill_fill, hero.core.rgba32(p.row_active)))
+                let add_style = ui.Style {
+                    color: .Some(clear), bg: .Some(hero.ink(pill_fill)), hover_bg: .Some(add_pressed),
+                    pressed_bg: .Some(add_pressed), pad: ui.Insets.zero(), radius: 12.0,
+                    border: .Some(hero.ink(pill_edge)), border_w: 1.0
+                }
+                v.stack("add", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+                    v.button_box("action", "", .Fill, .Fill, v.style(add_style), .TerminalHub(.AddTab))
+                    v.describe(0u8, model.add.aria_label.clone())
+                    v.row("mark", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        draw_icon(mut v, "icon", .Plus, 16.0, t.foreground, "")
+                    }
+                }
+            }
+        }
+    }
+}

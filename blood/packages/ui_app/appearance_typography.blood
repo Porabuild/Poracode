@@ -15,7 +15,7 @@ priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.Pic
                 .Appearance(.Picker {kind:kind.clone(),event:picker_event(field,picker,move event)})
             }
         } else {
-            app_select(s,mut v,key,label,picker,settings_field(s.theme,false),hero.Picker {width,rows:6,disabled:busy}) {move event=>
+            app_select(s,mut v,key,label,picker,settings_field(page_theme(s),false),hero.Picker {width,rows:6,disabled:busy}) {move event=>
                 .Appearance(.Picker {kind:kind.clone(),event:picker_event(field,picker,move event)})
             }
         }
@@ -25,7 +25,7 @@ priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.Pic
         invalid:!protocol.valid_font_family(picker.data.query().to_owned())}
     v.row("family",ui.Box {w:.Fixed(width),h:.Fixed(36.0),align:.Center}) {mut v=>
         let field=v.scope_id().child(key)
-        hero.combo_box(mut v,key,label,picker,settings_field(s.theme,false),spec) {move event=>
+        hero.combo_box(mut v,key,label,picker,settings_field(page_theme(s),false),spec) {move event=>
             .Appearance(.Picker {kind:kind.clone(),event:picker_event(field,picker,move event)})
         }
         name_font_button(mut v,field,s.catalog.text("Show font suggestions"))

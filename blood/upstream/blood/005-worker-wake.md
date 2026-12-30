@@ -23,7 +23,7 @@ Provide a portable shareable event poster in `pkg/ui`. Give it only a live wake 
 <!-- sites -->
 
 - [`packages/shell_desktop/package.blood`](../../packages/shell_desktop/package.blood) — shell_desktop allows the wake symbol needed by Wake.post.
-- [`packages/shell_desktop/worker.blood`](../../packages/shell_desktop/worker.blood) — Wake.post bridges pool tasks to the native main loop.
+- [`packages/shell_desktop/worker_relay.blood`](../../packages/shell_desktop/worker_relay.blood) — Wake.post bridges pool tasks to the native main loop.
 
 <!-- /sites -->
 

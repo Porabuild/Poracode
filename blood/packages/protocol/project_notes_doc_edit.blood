@@ -1,0 +1,315 @@
+namespace protocol
+
+priv fn pn_node_set_text(mut node: ProjectNotesDocNode, text: str) -> bool {
+    let owners: Vec<u32> = []
+    let old = ""
+    for i in 0..node.content.len() {
+        let child = node.content[i]
+        if child.kind == "hardBreak" {
+            old.push("\n")
+            owners.push(0u32)
+        } else if child.kind == "text" && child.has_text {
+            let id = (i + 1u64).to_u32()
+            for _ in 0..child.text.len() {
+                owners.push(id)
+            }
+            old.push(child.text)
+        } else if child.kind == "text" {
+        } else {
+            return false
+        }
+    }
+    if old == text { return true }
+    let built = ProjectNotesDocNode {
+        kind: "doc", has_content: true
+    }
+    let max_prefix = std.num.min(old.len(), text.len())
+    let prefix = 0u64
+    while prefix < max_prefix && old.byte(prefix) == text.byte(prefix) { prefix += 1u64 }
+    while prefix > 0u64 && (!old.is_char_boundary(prefix) || !text.is_char_boundary(prefix)) {
+        prefix -= 1u64
+    }
+    let max_suffix = std.num.min(old.len() - prefix, text.len() - prefix)
+    let suffix = 0u64
+    while suffix < max_suffix &&
+        old.byte(old.len() - 1u64 - suffix) == text.byte(text.len() - 1u64 - suffix) { suffix += 1u64 }
+    while suffix > 0u64 &&
+        (!old.is_char_boundary(old.len() - suffix) || !text.is_char_boundary(text.len() - suffix)) {
+        suffix -= 1u64
+    }
+    let tail_start = text.len() - suffix
+    let owner_at = 0u32
+    let index = 0u64
+    while index < text.len() {
+        let byte = text.byte(index)
+        if byte == 10u8 {
+            built.content.push(ProjectNotesDocNode { kind: "hardBreak" })
+            index += 1u64
+            continue
+        }
+        let owner = if index < prefix {
+            if index < owners.len() { owners[index] } else { 0u32 }
+        } else if index >= tail_start {
+            let old_pos = old.len() - (text.len() - index)
+            if old_pos < owners.len() { owners[old_pos] } else { 0u32 }
+        } else if prefix > 0u64 {
+            if prefix - 1u64 < owners.len() { owners[prefix - 1u64] } else { 0u32 }
+        } else if prefix < owners.len() {
+            owners[prefix]
+        } else { 0u32 }
+        owner_at = owner
+        let start = index
+        index += 1u64
+        while index < text.len() && text.byte(index) != 10u8 {
+            let next_owner = if index < prefix {
+                if index < owners.len() { owners[index] } else { 0u32 }
+            } else if index >= tail_start {
+                let old_pos = old.len() - (text.len() - index)
+                if old_pos < owners.len() { owners[old_pos] } else { 0u32 }
+            } else { owner_at }
+            if next_owner != owner_at { break }
+            index += 1u64
+        }
+        let piece = ProjectNotesDocNode {
+            kind: "text", has_text: true,
+            text: text[start..index].clone()
+        }
+        if owner_at > 0u32 && owner_at.to_u64() <= node.content.len() {
+            let source = node.content[owner_at.to_u64() - 1u64]
+            if !source.marks.is_empty() {
+                piece.marks = source.marks.clone()
+                piece.has_marks = true
+            }
+        }
+        built.content.push(piece)
+    }
+    node.content = move built.content
+    node.has_content = !node.content.is_empty()
+    true
+}
+
+priv fn pn_set_path_text_at(mut node: ProjectNotesDocNode, path: Vec<u64>, index: u64, text: str) -> bool {
+    if index + 1u64 == path.len() {
+        let slot = path[index]
+        if slot >= node.content.len() { return false }
+        let child = node.content[slot].clone()
+        if !pn_node_set_text(mut child, text) { return false }
+        node.content[slot] = move child
+        return true
+    }
+    let slot = path[index]
+    if slot >= node.content.len() { return false }
+    let child = node.content[slot].clone()
+    if !pn_set_path_text_at(mut child, path, index + 1u64, text) { return false }
+    node.content[slot] = move child
+    true
+}
+
+/// Replace a leaf block's plain text while preserving adjacent inline marks
+/// and all unrelated document nodes.
+pub fn project_notes_doc_set_path_text(mut root: ProjectNotesDocNode, path: Vec<u64>, text: str) -> bool {
+    if path.is_empty() { return false }
+    pn_set_path_text_at(mut root, path, 0u64, text)
+}
+
+pub fn project_notes_doc_path_text(root: ProjectNotesDocNode, path: Vec<u64>) -> Option<str> {
+    let blocks = project_notes_doc_blocks(root)
+    for i in 0..blocks.len() {
+        if blocks[i].path == path { return .Some(blocks[i].text.clone()) }
+    }
+    .None
+}
+
+priv fn pn_mark_raw(kind: str) -> str {
+    "{\"type\":${std.json.encode(kind)}}"
+}
+
+priv fn pn_marks_have(marks: Vec<ProjectNotesDocMark>, kind: str) -> bool {
+    for mark in marks {
+        if mark.kind == kind { return true }
+    }
+    false
+}
+
+priv fn pn_marks_remove(marks: Vec<ProjectNotesDocMark>, kind: str) -> Vec<ProjectNotesDocMark> {
+    let out: Vec<ProjectNotesDocMark> = []
+    for mark in marks {
+        if mark.kind == kind { continue }
+        out.push(mark.clone())
+    }
+    move out
+}
+
+priv fn pn_text_child(source: ProjectNotesDocNode, move text: str, move marks: Vec<ProjectNotesDocMark>) -> ProjectNotesDocNode {
+    let node = ProjectNotesDocNode {
+        kind: "text", has_text: true, text, extras: source.extras.clone()
+    }
+    if !marks.is_empty() {
+        node.marks = move marks
+        node.has_marks = true
+    }
+    move node
+}
+
+priv fn pn_toggle_mark_at(mut node: ProjectNotesDocNode, start: u64, end: u64, kind: str) -> bool {
+    if start >= end { return false }
+    let old = ""
+    let editable = true
+    for i in 0..node.content.len() {
+        let child = node.content[i]
+        if child.kind == "hardBreak" { old.push("\n"); continue }
+        if child.kind == "text" && child.has_text { old.push(child.text); continue }
+        if child.kind == "text" { continue }
+        editable = false
+    }
+    if !editable || end > old.len() { return false }
+    if !old.is_char_boundary(start) || !old.is_char_boundary(end) { return false }
+    let removing = true
+    let text_hits = 0u64
+    let pos = 0u64
+    for i in 0..node.content.len() {
+        let child = node.content[i]
+        if child.kind == "text" && child.has_text {
+            let child_end = pos + child.text.len()
+            if pos < end && child_end > start {
+                text_hits += 1
+                if !pn_marks_have(child.marks, kind) { removing = false }
+            }
+            pos = child_end
+        } else if child.kind == "hardBreak" {
+            pos += 1u64
+        }
+    }
+    if text_hits == 0 { return false }
+    let rebuilt: Vec<ProjectNotesDocNode> = []
+    let cursor = 0u64
+    for i in 0..node.content.len() {
+        let child = node.content[i]
+        if child.kind == "hardBreak" {
+            rebuilt.push(child.clone())
+            cursor += 1u64
+            continue
+        }
+        if child.kind != "text" || !child.has_text {
+            rebuilt.push(child.clone())
+            continue
+        }
+        let child_start = cursor
+        let child_end = cursor + child.text.len()
+        cursor = child_end
+        if child_end <= start || child_start >= end {
+            rebuilt.push(child.clone())
+            continue
+        }
+        let local_start = if start > child_start { start - child_start } else { 0u64 }
+        let local_end = if end < child_end { end - child_start } else { child.text.len() }
+        let before = if local_start > 0u64 { child.text[0..local_start].clone() } else { "" }
+        let middle = if local_end > local_start { child.text[local_start..local_end].clone() } else { "" }
+        let after = if local_end < child.text.len() { child.text[local_end..].clone() } else { "" }
+        if !before.is_empty() {
+            rebuilt.push(pn_text_child(child, move before, child.marks.clone()))
+        }
+        if !middle.is_empty() {
+            let marks = if removing {
+                pn_marks_remove(child.marks, kind)
+            } else {
+                let next = child.marks.clone()
+                if !pn_marks_have(next, kind) {
+                    next.push(ProjectNotesDocMark { kind: kind.clone(), raw: pn_mark_raw(kind) })
+                }
+                next
+            }
+            rebuilt.push(pn_text_child(child, move middle, move marks))
+        }
+        if !after.is_empty() {
+            rebuilt.push(pn_text_child(child, move after, child.marks.clone()))
+        }
+    }
+    node.content = move rebuilt
+    node.has_content = !node.content.is_empty()
+    true
+}
+
+priv fn pn_toggle_mark_inner(mut node: ProjectNotesDocNode, path: Vec<u64>, index: u64,
+    start: u64, end: u64, kind: str) -> bool {
+    if index + 1u64 == path.len() {
+        let slot = path[index]
+        if slot >= node.content.len() { return false }
+        let child = node.content[slot].clone()
+        if !pn_toggle_mark_at(mut child, start, end, kind) { return false }
+        node.content[slot] = move child
+        return true
+    }
+    let slot = path[index]
+    if slot >= node.content.len() { return false }
+    let child = node.content[slot].clone()
+    if !pn_toggle_mark_inner(mut child, path, index + 1u64, start, end, kind) { return false }
+    node.content[slot] = move child
+    true
+}
+
+/// Toggle an inline mark over a byte range of one leaf block's plain text.
+pub fn project_notes_doc_toggle_mark(mut root: ProjectNotesDocNode, path: Vec<u64>,
+    start: u64, end: u64, kind: str) -> bool {
+    if path.is_empty() || (kind != "bold" && kind != "italic") { return false }
+    pn_toggle_mark_inner(mut root, path, 0u64, start, end, kind)
+}
+
+priv fn pn_convert_at(mut node: ProjectNotesDocNode, path: Vec<u64>, index: u64,
+    kind: str, attrs: str, text: str) -> bool {
+    let slot = path[index]
+    if slot >= node.content.len() { return false }
+    if index + 1u64 == path.len() {
+        let original = node.content[slot].clone()
+        let converted = ProjectNotesDocNode {
+            kind: kind.clone(), attrs: attrs.clone(), extras: original.extras.clone()
+        }
+        if kind != "horizontalRule" {
+            if !pn_node_set_text(mut converted, text) { return false }
+        }
+        node.content[slot] = move converted
+        return true
+    }
+    let child = node.content[slot].clone()
+    if !pn_convert_at(mut child, path, index + 1u64, kind, attrs, text) { return false }
+    node.content[slot] = move child
+    true
+}
+
+/// Replace a leaf block's node type and attrs, dropping inline marks while
+/// keeping unknown fields on that node.
+pub fn project_notes_doc_convert_block(mut root: ProjectNotesDocNode, path: Vec<u64>,
+    kind: str, attrs: str, text: str) -> bool {
+    if path.is_empty() { return false }
+    pn_convert_at(mut root, path, 0u64, kind, attrs, text)
+}
+
+/// Wrap a top-level block in a blockquote or a bullet/ordered list item.
+/// The original node is preserved unchanged inside the wrapper.
+pub fn project_notes_doc_wrap_in(mut root: ProjectNotesDocNode, index: u64, wrapper: str) -> bool {
+    if index >= root.content.len() { return false }
+    if wrapper != "blockquote" && wrapper != "bulletList" && wrapper != "orderedList" { return false }
+    let original = root.content[index].clone()
+    if wrapper == "blockquote" {
+        root.content[index] = ProjectNotesDocNode {
+            kind: "blockquote", has_content: true, content: [original]
+        }
+        return true
+    }
+    if original.kind != "paragraph" && original.kind != "heading" && original.kind != "codeBlock" {
+        return false
+    }
+    let item = ProjectNotesDocNode {
+        kind: "listItem", has_content: true, content: [original]
+    }
+    root.content[index] = ProjectNotesDocNode {
+        kind: wrapper.clone(), has_content: true, content: [item]
+    }
+    true
+}
+
+/// Wrap a leaf addressed by path in a blockquote or list wrapper.
+pub fn project_notes_doc_wrap_path(mut root: ProjectNotesDocNode, path: Vec<u64>, wrapper: str) -> bool {
+    if path.len() != 1u64 { return false }
+    project_notes_doc_wrap_in(mut root, path[0], wrapper)
+}

@@ -1,0 +1,188 @@
+namespace poradiff
+
+/// One stored active or inactive session owned exclusively by a manager.
+priv struct EditStateStoreEntry {
+    kind: EditStateKind = .File
+    key: str = ""
+    owner: u64 = 0
+    source_revision: u64 = 0
+    name: str = ""
+    language: str = ""
+    baseline: str = ""
+    doc: str = ""
+    document_revision: u64 = 0
+    selections: Vec<EditStateSelection> = []
+    view: EditStateView = EditStateView {}
+    owns_vertical: bool = false
+    history: EditStateHistoryState = EditStateHistoryState {}
+}
+
+priv fn edit_state_find_key(entries: [EditStateStoreEntry], key: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn edit_state_active_key_index(
+    manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> Option<u64> {
+    for i in 0..manager.active.len() {
+        if manager.active[i].kind == kind && manager.active[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn edit_state_active_owner_index(
+    manager: EditStateManager,
+    owner: EditStateOwner,
+) -> Option<u64> {
+    if owner.token == 0 { return .None }
+    for i in 0..manager.active.len() {
+        if manager.active[i].owner == owner.token { return .Some(i) }
+    }
+    .None
+}
+
+priv fn edit_state_source_matches(entry: EditStateStoreEntry, open: EditStateOpen) -> bool {
+    entry.source_revision == open.revision &&
+        entry.name == open.name &&
+        entry.language == open.language &&
+        entry.baseline == open.baseline
+}
+
+priv fn edit_state_inactive_compatible(
+    manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+    open: EditStateOpen,
+) -> bool {
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        if index_opt is .Some(index) {
+            return edit_state_source_matches(manager.file_inactive[index], open)
+        }
+        return false
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    if index_opt is .Some(index) {
+        return edit_state_source_matches(manager.diff_inactive[index], open)
+    }
+    false
+}
+
+priv fn edit_state_take_inactive(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> Option<EditStateStoreEntry> {
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        if index_opt is .Some(index) {
+            return manager.file_inactive.try_remove(index)
+        }
+        return .None
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    if index_opt is .Some(index) {
+        return manager.diff_inactive.try_remove(index)
+    }
+    .None
+}
+
+priv fn edit_state_remove_inactive_key(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> bool {
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        let .Some(index) = index_opt else { return false }
+        let _ = manager.file_inactive.try_remove(index)
+        return true
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    let .Some(index) = index_opt else { return false }
+    let _ = manager.diff_inactive.try_remove(index)
+    true
+}
+
+priv fn edit_state_trim_inactive(mut manager: EditStateManager) {
+    let cap = manager.capacity
+    while manager.file_inactive.len() > cap {
+        if manager.file_inactive.try_remove(0) is .None { break }
+    }
+    while manager.diff_inactive.len() > cap {
+        if manager.diff_inactive.try_remove(0) is .None { break }
+    }
+}
+
+priv fn edit_state_make_entry(
+    kind: EditStateKind,
+    key: str,
+    open: EditStateOpen,
+    move selections: Vec<EditStateSelection>,
+    max_entries: u64,
+    max_bytes: u64,
+) -> EditStateStoreEntry {
+    let scroll_top: u64 = if open.owns_vertical { open.view.scroll_top } else { 0u64 }
+    EditStateStoreEntry {
+        kind
+        key: key.clone()
+        owner: 0
+        source_revision: open.revision
+        name: open.name.clone()
+        language: open.language.clone()
+        baseline: open.baseline.clone()
+        doc: open.contents.clone()
+        document_revision: 0
+        selections
+        view: EditStateView {
+            scroll_left: open.view.scroll_left
+            scroll_top
+        }
+        owns_vertical: open.owns_vertical
+        history: edit_state_new_history(max_entries, max_bytes)
+    }
+}
+
+priv fn edit_state_snapshot(entry: EditStateStoreEntry, active: bool) -> EditStateSnapshot {
+    let owner: Option<EditStateOwner> = if active && entry.owner != 0 {
+        .Some(EditStateOwner { token: entry.owner })
+    } else {
+        .None
+    }
+    let history = EditStateHistoryStats {
+        undo_entries: entry.history.undo.len()
+        redo_entries: entry.history.redo.len()
+        bytes: entry.history.bytes
+        max_entries: entry.history.max_entries
+        max_bytes: entry.history.max_bytes
+    }
+    EditStateSnapshot {
+        kind: entry.kind
+        key: entry.key.clone()
+        active
+        owner
+        source_revision: entry.source_revision
+        document_revision: entry.document_revision
+        name: entry.name.clone()
+        language: entry.language.clone()
+        baseline: entry.baseline.clone()
+        contents: entry.doc.clone()
+        selections: entry.selections.clone()
+        view: entry.view
+        owns_vertical: entry.owns_vertical
+        history
+    }
+}
+
+priv fn edit_state_noop_apply(manager: EditStateManager, index: u64) -> EditStateApply {
+    EditStateApply {
+        document_revision: manager.active[index].document_revision
+        source_revision: manager.active[index].source_revision
+        changed: false
+    }
+}

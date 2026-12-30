@@ -1,0 +1,109 @@
+namespace ui_app
+
+priv fn rgb_alpha(c:protocol.Rgb,a:u8) -> hero.core.RgbaColor {
+    hero.core.rgba32((c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|a.to_u32())
+}
+
+/// Authored themes share colorMath.ts's encoded RGB contrast derivations.
+/// CSS two-color mixtures use OKLab. Alpha washes are composited separately.
+priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bool,context:protocol.ThemeSurface) {
+    let tokens=protocol.theme_tokens(source,dark)
+    let fg=rgb_color(tokens.foreground)
+    let base=rgb_color(tokens.surface)
+    p.background=tokens.background.rgba()
+    p.content_background=tokens.content.rgba()
+    p.foreground=tokens.foreground.rgba()
+    p.surface=tokens.surface.rgba()
+    p.content_surface_fill=tokens.panel.rgba()
+    p.composer_surface=tokens.composer.rgba()
+    let phone=context==.MobilePwa
+    p.composer_outer_fill=if phone && !dark {tokens.surface.rgba()} else {p.composer_surface}
+    p.composer_editor_fill=if phone {hero.core.with_alpha(fg,hero.core.rgba32(p.composer_editor_fill).a).packed()} else {p.composer_surface}
+    p.composer_reply_fill=p.composer_surface
+    p.composer_reply_edge=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_reply_edge).a).packed()
+    p.composer_outer_edge=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_outer_edge).a).packed()
+    p.composer_editor_edge=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_editor_edge).a).packed()
+    p.composer_add_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_add_bg).a).packed()
+    p.composer_add_fg=p.foreground
+    p.composer_collapsed_add_bg=p.composer_add_bg
+    p.composer_collapsed_add_fg=p.foreground
+    p.composer_collapsed_voice_fg=hero.core.mix_oklab(fg,rgb_color(tokens.muted),0.22).packed()
+    p.composer_disabled_fg=tokens.muted.rgba()
+    p.composer_disabled_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_disabled_bg).a).packed()
+    p.composer_submit_bg=tokens.accent.rgba()
+    p.composer_submit_fg=tokens.accent_foreground.rgba()
+    p.composer_submit_hovered=hero.core.mix_oklab(rgb_color(tokens.accent),fg,0.12).packed()
+    p.composer_submit_pressed=p.composer_submit_bg
+    p.composer_mode_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_mode_bg).a).packed()
+    p.composer_mode_fg=p.foreground
+    p.surface_secondary=hero.core.mix_oklab(base,fg,0.08).packed()
+    p.surface_tertiary=hero.core.mix_oklab(base,fg,0.15).packed()
+    let overlay=hero.core.mix_oklab(base,fg,if dark {0.02} else {0.07})
+    p.overlay=overlay.packed()
+    p.overlay_foreground=p.foreground
+    p.popover_surface=hero.core.with_alpha(overlay,hero.core.rgba32(p.popover_surface).a).packed()
+    p.muted=tokens.muted.rgba()
+    p.thread_row_text=if dark {p.muted} else {hero.core.mix_oklab(fg,hero.core.rgba32(p.white),0.10).packed()}
+    p.thread_row_active_text=if dark {p.foreground} else {p.thread_row_text}
+    p.thread_row_muted=if dark {p.muted} else {hero.core.mix_oklab(fg,hero.core.rgba32(p.white),0.30).packed()}
+    p.overlay_muted=protocol.mix_rgb(tokens.muted,tokens.foreground,0.75).rgba()
+    p.modal_muted=p.overlay_muted
+    p.scrollbar=hero.core.with_alpha(rgb_color(tokens.muted),0.60).packed()
+    p.default=hero.core.mix_oklab(base,fg,if dark {0.14} else {0.18}).packed()
+    p.default_hover=hero.core.mix_oklab(hero.core.rgba32(p.default),fg,0.04).packed()
+    p.default_foreground=p.foreground
+    p.accent=tokens.accent.rgba()
+    p.accent_foreground=tokens.accent_foreground.rgba()
+    p.info=p.accent
+    p.link=p.accent
+    p.field_background=hero.core.with_alpha(fg,hero.core.rgba32(p.field_background).a).packed()
+    p.field_foreground=p.foreground
+    p.field_placeholder=tokens.field_placeholder.rgba()
+    p.search_placeholder=hero.core.with_alpha(fg,hero.core.rgba32(p.search_placeholder).a).packed()
+    p.search_glyph=p.field_placeholder
+    p.trigger_glyph=p.field_placeholder
+    p.checkbox_fill=p.surface_secondary
+    p.checkbox_edge=p.hairline_strong
+    p.field_edge_hover=hero.core.mix_oklab(rgb_color(tokens.border),fg,0.12).packed()
+    p.field_edge_active=hero.core.mix_oklab(rgb_color(tokens.border),fg,0.24).packed()
+    p.field_fill_hover=p.field_background
+    p.field_fill_active=p.field_background
+    p.field_border=rgb_alpha(tokens.border,179).packed()
+    p.segment=p.surface
+    p.border=tokens.border.rgba()
+    p.separator=rgb_alpha(tokens.border,191).packed()
+    p.sidebar_background=tokens.sidebar.rgba()
+    p.sidebar_bg=p.sidebar_background
+    p.window_header_background=p.sidebar_bg
+    p.sidebar_panel_background=tokens.sidebar_base.rgba()
+    p.sidebar_row_active=tokens.active.rgba()
+    p.sidebar_row_active_glass=if !source.active.is_empty() {tokens.active.rgba()}
+        else {hero.core.with_alpha(fg,hero.core.rgba32(p.sidebar_row_active_glass).a).packed()}
+    let sidebar_bg=rgb_color(tokens.sidebar)
+    p.sidebar_fallback_top=hero.core.with_alpha(sidebar_bg,hero.core.rgba32(p.sidebar_fallback_top).a).packed()
+    p.sidebar_fallback_bottom=hero.core.with_alpha(sidebar_bg,hero.core.rgba32(p.sidebar_fallback_bottom).a).packed()
+    p.right_panel=if dark {hero.core.mix_oklab(rgb_color(tokens.sidebar),rgb_color(tokens.panel),0.32).packed()} else {p.sidebar_bg}
+    p.focus_ring=hero.core.with_alpha(fg,hero.core.rgba32(p.focus_ring).a).packed()
+    p.row_hover=hero.core.with_alpha(fg,hero.core.rgba32(p.row_hover).a).packed()
+    p.row_active=hero.core.with_alpha(fg,hero.core.rgba32(p.row_active).a).packed()
+    p.sidebar_row_hover=hero.core.with_alpha(fg,hero.core.rgba32(p.sidebar_row_hover).a).packed()
+    p.switch_track=if dark {hero.core.mix_oklab(base,fg,0.30).packed()}
+        else {protocol.mix_rgb(tokens.surface,tokens.foreground,0.40).rgba()}
+    p.dialog_icon_default_bg=p.default
+    p.dialog_icon_default_fg=p.foreground
+    p.dialog_icon_accent_bg=hero.core.with_alpha(hero.core.rgba32(p.accent),hero.core.rgba32(p.dialog_icon_accent_bg).a).packed()
+    p.dialog_icon_accent_fg=hero.core.mix_oklab(hero.core.rgba32(p.accent),fg,0.35).packed()
+    p.button_fg=p.foreground
+    if dark {
+        p.button_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.button_bg).a).packed()
+        p.button_bg_hover=hero.core.with_alpha(fg,hero.core.rgba32(p.button_bg_hover).a).packed()
+        p.button_bg_pressed=hero.core.with_alpha(fg,hero.core.rgba32(p.button_bg_pressed).a).packed()
+    }
+    p.inline_alert_danger_fg=hero.core.mix_oklab(hero.core.rgba32(p.danger),fg,0.30).packed()
+    p.inline_alert_success_fg=hero.core.mix_oklab(hero.core.rgba32(p.success),fg,0.30).packed()
+    p.inline_alert_warning_fg=hero.core.mix_oklab(hero.core.rgba32(p.warning),fg,0.30).packed()
+    let info=hero.core.rgba32(p.info)
+    p.inline_alert_info_fg=hero.core.mix_oklab(info,fg,0.45).packed()
+    p.inline_alert_info_bg=hero.core.with_alpha(info,hero.core.rgba32(p.inline_alert_info_bg).a).packed()
+    p.inline_alert_info_border=hero.core.with_alpha(info,hero.core.rgba32(p.inline_alert_info_border).a).packed()
+}

@@ -44,7 +44,7 @@ priv fn picker_key(mut state:hero.PickerState, event:hero.PickerEvent, mut cmds:
 priv fn settings_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.PickerState,
     spec:hero.Picker,send:(move hero.PickerEvent)->Msg) {
     if !compact(s.surface,v.width()) {
-        app_select(s,mut v,key,label,picker,settings_field(s.theme,false),spec,send)
+        app_select(s,mut v,key,label,picker,settings_field(page_theme(s),false),spec,send)
         return
     }
     let trigger=v.scope_id().child(key).child("field").child("control").child("action")

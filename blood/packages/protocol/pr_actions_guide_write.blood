@@ -1,0 +1,249 @@
+namespace protocol
+
+priv fn pr_actions_guide_parse_binding(value: std.json.Cursor) -> str
+    fails { std.json.Bad, Rejection } {
+    if !(value.kind()? is .Object) { fail .Invalid }
+    let version_ok = false
+    let kind_ok = false
+    let owner_ok = false
+    let model_ok = false
+    let inert_ok = false
+    let fields = std.json.Cursor.new(value.raw()?)
+    while fields.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        let item = entry.value
+        if key == "version" {
+            if item.as_u64()? == 1 { version_ok = true }
+        } else if key == "kind" {
+            if item.as_str()? == "family-member" { kind_ok = true }
+        } else if key == "owner" {
+            if !(item.kind()? is .Object) { fail .Invalid }
+            let agent_kind = false
+            let mode = ""
+            let owner_fields = std.json.Cursor.new(item.raw()?)
+            while owner_fields.next_field()? is .Some(field) {
+                let name = field.key_str()?
+                if name == "agentKind" {
+                    let text = field.value.as_str()?
+                    if text.is_empty() { fail .Invalid }
+                    agent_kind = true
+                } else if name == "agentInstanceId" {
+                    let text = field.value.as_str()?
+                    if text.is_empty() { fail .Invalid }
+                } else if name == "presentationMode" {
+                    mode = field.value.as_str()?
+                } else { fail .Invalid }
+            }
+            if agent_kind && (mode == "terminal" || mode == "gui") { owner_ok = true }
+        } else if key == "model" {
+            let text = item.as_str()?
+            if text.is_empty() { fail .Invalid }
+            model_ok = true
+        } else if key == "inertValues" {
+            if !(item.kind()? is .Object) { fail .Invalid }
+            let any = false
+            let inert_fields = std.json.Cursor.new(item.raw()?)
+            while inert_fields.next_field()? is .Some(field) {
+                let name = field.key_str()?
+                if name == "effort" {
+                    let _ = field.value.as_str()?
+                    any = true
+                } else if name == "fast" || name == "thinking" {
+                    let _ = field.value.as_bool()?
+                    any = true
+                } else if name == "contextSize" {
+                    let _ = field.value.as_str()?
+                    any = true
+                } else { fail .Invalid }
+            }
+            if any { inert_ok = true }
+        } else { fail .Invalid }
+    }
+    if !version_ok || !kind_ok || !owner_ok || !model_ok || !inert_ok { fail .Invalid }
+    std.text.from_utf8_slice(value.raw()?) ?? ""
+}
+
+priv fn pr_actions_guide_parse_canonical(json: str) -> PrActionsGuideCanonical
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(json)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let has_model = false
+    let model = ""
+    let effort: Option<str> = .None
+    let fast: Option<bool> = .None
+    let thinking: Option<bool> = .None
+    let context_size: Option<str> = .None
+    let binding: Option<str> = .None
+    let fields = std.json.Cursor.new(json)
+    while fields.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        let value = entry.value
+        if key == "model" {
+            model = value.as_str()?
+            has_model = true
+        } else if key == "effort" {
+            effort = .Some(value.as_str()?)
+        } else if key == "fast" {
+            fast = .Some(value.as_bool()?)
+        } else if key == "thinking" {
+            thinking = .Some(value.as_bool()?)
+        } else if key == "contextSize" {
+            context_size = .Some(value.as_str()?)
+        } else if key == "selectionBinding" {
+            binding = .Some(pr_actions_guide_parse_binding(value)?)
+        } else { fail .Invalid }
+    }
+    if !has_model { fail .Invalid }
+    PrActionsGuideCanonical { model, effort, fast, thinking, context_size, binding }
+}
+
+/// Resolve the complete writer selection tuple. A valid canonical selection is
+/// preserved verbatim and only an empty model falls back to the writer's
+/// default; otherwise the legacy scalar preset resolves through the writer's
+/// declared models, efforts and fast capability.
+pub fn pr_actions_guide_selection_json(writer: PrActionsGuideWriter, canonical_json: str,
+    model_seed: str, effort_seed: str, fast_seed: bool) -> str {
+    if !canonical_json.is_empty() {
+        let parsed: Option<PrActionsGuideCanonical> = try pr_actions_guide_parse_canonical(canonical_json)
+        if parsed is .Some(canon) {
+            let model = if canon.model.is_empty() {
+                pr_actions_guide_config(writer, "", "").model
+            } else {
+                canon.model.clone()
+            }
+            let out = "{\"model\":${std.json.encode(model)}"
+            if canon.effort is .Some(value) { out.push(",\"effort\":${std.json.encode(value)}") }
+            if canon.fast is .Some(value) { out.push(",\"fast\":${std.json.encode(value)}") }
+            if canon.thinking is .Some(value) { out.push(",\"thinking\":${std.json.encode(value)}") }
+            if canon.context_size is .Some(value) { out.push(",\"contextSize\":${std.json.encode(value)}") }
+            if canon.binding is .Some(value) { out.push(",\"selectionBinding\":$value") }
+            out.push("}")
+            return move out
+        }
+    }
+    let config = pr_actions_guide_config(writer, model_seed, effort_seed)
+    let fast = fast_seed && pr_actions_guide_fast_allowed(writer, config.model)
+    "{\"model\":${std.json.encode(config.model)},\"effort\":${std.json.encode(config.effort)},\"fast\":${std.json.encode(fast)}}"
+}
+
+/// Complete write payload for one scoped review guide. `writer_override` and
+/// `model_override` are explicit UI choices; preset seeding only applies when
+/// neither overrides the writer and the provider setting matches it.
+pub fn pr_actions_guide_write_payload(scope: PrActionsScope, writer: PrActionsGuideWriter,
+    provider: str, writer_override: Option<str>, model_override: Option<str>,
+    saved_selection: str, saved_model: str, saved_effort: str, saved_fast: bool,
+    instructions: str, language: str) -> str fails { Rejection } {
+    if writer.kind.is_empty() { fail .Invalid }
+    if instructions.len() > 16000 { fail .Invalid }
+    let uses_preset = writer_override is .None && model_override is .None &&
+        (provider == "auto" || provider == writer.kind)
+    let canonical_valid: Option<PrActionsGuideCanonical> =
+        if uses_preset && !saved_selection.is_empty() {
+            try pr_actions_guide_parse_canonical(saved_selection)
+        } else { Option.None }
+    let model_seed = if model_override is .Some(value) {
+        value.clone()
+    } else if uses_preset {
+        if canonical_valid is .Some(canon) { canon.model.clone() } else { saved_model.clone() }
+    } else { "" }
+    let selection = if uses_preset {
+        pr_actions_guide_selection_json(writer, saved_selection, model_seed, saved_effort, saved_fast)
+    } else {
+        pr_actions_guide_selection_json(writer, "", model_seed, "", false)
+    }
+    let location = scope.location.clone()
+    let number = scope.number
+    let fields = pr_actions_scoped_fields(scope.source)?
+    if location.is_empty() || number == 0 { fail .Invalid }
+    let out = "{\"projectLocation\":$location,\"prNumber\":$number$fields,\"agentKind\":${std.json.encode(writer.kind)},\"selection\":$selection"
+    if !trim_js(instructions).is_empty() {
+        out.push(",\"instructions\":${std.json.encode(instructions)}")
+    }
+    if !language.is_empty() {
+        out.push(",\"language\":${std.json.encode(language)}")
+    }
+    out.push("}")
+    move out
+}
+
+/// A guide is hidden (excerpts) when the host marks it stale, when it carries
+/// no diff hash, or when the displayed diff's hash differs.
+pub fn pr_actions_guide_stale(result: PrActionsGuideResult, raw_diff: Option<str>) -> bool {
+    if result.stale { return true }
+    let .Some(expected) = result.diff_hash else { return true }
+    let .Some(diff) = raw_diff else { return true }
+    pr_actions_guide_sha256_hex(diff) != expected
+}
+
+pub fn pr_actions_guide_effective_index(index: u64, stops: u64) -> u64 {
+    let last = if stops == 0 { 0 } else { stops - 1 }
+    std.num.min(index, last)
+}
+
+pub fn pr_actions_guide_excerpts_visible(result: Option<PrActionsGuideResult>,
+    raw_diff: Option<str>) -> bool {
+    let .Some(value) = result else { return false }
+    if value.guide is .None { return false }
+    !pr_actions_guide_stale(value, raw_diff)
+}
+
+/// Surface availability flags for guide controls.
+@derive(Copy)
+pub struct PrActionsGuideSurface {
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
+/// Flags controlling whether the guide write/rewrite button is enabled.
+@derive(Copy)
+pub struct PrActionsGuideRewriteFlags {
+    pub disabled: bool = false
+    pub read_only: bool = false
+    pub loading: bool = false
+    pub writer_present: bool = false
+}
+
+pub fn pr_actions_guide_rewrite_enabled(result: Option<PrActionsGuideResult>,
+    flags: PrActionsGuideRewriteFlags) -> bool {
+    if flags.read_only || flags.disabled || flags.loading || !flags.writer_present { return false }
+    let .Some(value) = result else { return true }
+    value.status != .Generating
+}
+
+pub fn pr_actions_guide_poll_active(result: Option<PrActionsGuideResult>,
+    surface: PrActionsGuideSurface) -> bool {
+    if surface.disabled || surface.read_only { return false }
+    let .Some(value) = result else { return false }
+    value.status == .Generating
+}
+
+priv fn pr_actions_json_string_array(values: Vec<str>) -> str {
+    let out = "["
+    let first = true
+    for value in values {
+        if !first { out.push(",") }
+        first = false
+        out.push(std.json.encode(value))
+    }
+    out.push("]")
+    move out
+}
+
+/// JSON context for asking about the current guide stop.
+pub fn pr_actions_guide_ask_stop(stop: PrActionsGuideStop) -> str {
+    let files = pr_actions_json_string_array(stop.files)
+    "{\"title\":${std.json.encode(stop.title)},\"body\":${std.json.encode(stop.body)},\"files\":$files}"
+}
+
+/// JSON context for asking one suggested question about the current stop.
+pub fn pr_actions_guide_ask_question(stop: PrActionsGuideStop, question: str) -> str {
+    let files = pr_actions_json_string_array(stop.files)
+    "{\"question\":${std.json.encode(question)},\"title\":${std.json.encode(stop.title)},\"body\":${std.json.encode(stop.body)},\"files\":$files}"
+}
+
+/// JSON context for asking about one exact guide excerpt.
+pub fn pr_actions_guide_ask_excerpt(stop: PrActionsGuideStop,
+    excerpt: PrActionsGuideExcerpt) -> str {
+    let excerpt_json = "{\"path\":${std.json.encode(excerpt.path)},\"side\":\"${excerpt.side.wire()}\",\"startLine\":${excerpt.start_line},\"endLine\":${excerpt.end_line},\"text\":${std.json.encode(excerpt.text)}}"
+    "{\"title\":${std.json.encode(stop.title)},\"body\":${std.json.encode(stop.body)},\"excerpt\":$excerpt_json}"
+}

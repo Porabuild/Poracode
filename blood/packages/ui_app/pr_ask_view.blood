@@ -161,8 +161,11 @@ pub fn pr_ask_floating_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
         h: .Fill, w: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 16.0 }
         style: v.style(ui.Style { blocks_input: false })
     }) { mut v =>
+        let p = s.appearance_ui.css.view().paint
+        let bg = css_over(t.surface, hero.core.rgba32(p.button_bg))
+        let hover = css_over(t.surface, hero.core.rgba32(p.button_bg_hover))
         let style = ui.Style {
-            bg: .Some(hero.ink(t.surface)), radius: 18.0
+            bg: .Some(hero.ink(bg)), radius: 18.0
             border: .Some(hero.ink(t.border)), border_w: 1.0
             shadow_alpha: 0.16, shadow_blur: 8.0, shadow_dy: 2.0
         }
@@ -170,7 +173,7 @@ pub fn pr_ask_floating_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
             let clear = ui.Color.clear()
             v.button_box("action", s.catalog.text("Ask about this pull request"), .Fill, .Fill, v.style(ui.Style {
                 color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 18.0
-                hover_bg: .Some(hero.ink(t.default))
+                hover_bg: .Some(hero.ink(hover))
             }), .PrAsk(.Open))
             v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()

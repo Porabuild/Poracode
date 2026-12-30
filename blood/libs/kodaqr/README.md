@@ -21,8 +21,9 @@ blood test --guard libs/kodaqr/core/*_tests.blood libs/kodaqr/ui/*_tests.blood
 blood build kodaqr --emit cdylib --emit-header /tmp/kodaqr.h -o /tmp/libkodaqr.dylib
 blood build kodaqr --emit staticlib --emit-header /tmp/kodaqr-static.h -o /tmp/libkodaqr.a
 blood build kodaqr --target wasm32-unknown-unknown --emit cdylib -o /tmp/kodaqr.wasm
+node libs/kodaqr/abi.mjs /tmp
 ```
 
 ABI version 1 uses caller-owned, non-overlapping byte buffers. `kodaqr_encode` returns the side in modules, or zero on failure. Levels 0 through 3 select L, M, Q and H. Allocate side squared bytes. `kodaqr_decode` and `kodaqr_scan` return a UTF-8 byte count or `UINT32_MAX` on failure. A short destination is untouched, so it can be used to query the size. No call retains a buffer or appends a terminator.
 
-The C smoke test in `tests/interop.c` uses the generated header. On macOS, compile it with `cc -I/tmp libs/kodaqr/tests/interop.c /tmp/libkodaqr.a -o /tmp/kodaqr-test` and run `/tmp/kodaqr-test`. The test checks caller ownership, output lengths and decoding at each error correction level.
+`abi.mjs` checks zero-import WebAssembly parity and compiles `abi.c` against both the static and dynamic libraries (`kodaqr_encode`, `kodaqr_decode`, and `kodaqr_scan` at every error correction level). The minimal C smoke test in `tests/interop.c` remains available for standalone static builds.

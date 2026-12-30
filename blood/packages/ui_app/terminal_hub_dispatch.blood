@@ -1,0 +1,320 @@
+namespace ui_app
+
+pub fn Model.terminal_hub_action(mut s: Model, action: TerminalHubAction, mut cmds: ui.Cmds<Msg>) {
+    if s.terminal_hub.tabs.dev.source == .Global &&
+        !(action is .Toggle | .ToggleGlobal | .OpenNewTab { .. } | .RunProjectAction { .. } |
+          .StopProjectAction { .. } | .CycleTab { .. }) {
+        s.terminal_hub_global_action(action, mut cmds)
+        return
+    }
+    let effects: Vec<state.TerminalTabsEffect> = []
+    let projects = terminal_hub_projects(s)
+    let env = terminal_hub_env(s)
+    let saved = terminal_hub_saved_position(s)
+    let layout = terminal_hub_layout_kind(s)
+    let override_layout: Option<state.TerminalTabsLayoutKind> = if layout == .Mobile { .Some(.Mobile) } else { .None }
+    match action {
+        .Noop => ()
+        .Toggle => s.terminal_hub_toggle()
+        .ToggleGlobal => s.terminal_hub_toggle_global()
+        .OpenNewTab { project_id, worktree_path } => {
+            s.terminal_hub_open_new_tab(project_id, worktree_path)
+            return
+        }
+        .RunProjectAction { project_id, action_id, worktree_path } => {
+            s.terminal_hub_run_project_action(project_id, action_id, worktree_path)
+            return
+        }
+        .StopProjectAction { project_id, action_id, worktree_path } => {
+            s.terminal_hub_stop_project_action(project_id, action_id, worktree_path)
+            return
+        }
+        .CycleTab { direction, global } => s.terminal_hub_cycle_tab(direction, global, mut cmds)
+        .AddTab => {
+            let _ = state.terminal_tabs_dev_panel_select(mut s.terminal_hub.tabs.dev, projects, "__add__")
+        }
+        .SelectTab { id } => {
+            let _ = state.terminal_tabs_dev_panel_select(mut s.terminal_hub.tabs.dev, projects, id)
+            s.terminal_hub.menu_tab = ""
+        }
+        .KeyNav { target_id, row_index } => {
+            let _ = state.terminal_tabs_dev_panel_select(mut s.terminal_hub.tabs.dev, projects, target_id)
+            cmds.focus(terminal_hub_row_focus_id(s, row_index))
+        }
+        .CloseTab { id } => {
+            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                let result = state.terminal_tabs_dev_panel_close_tab(mut s.terminal_hub.tabs.dev,
+                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                    mut s.terminal_hub.panel, env, tab, saved, override_layout, mut effects)
+                if result.hidden { terminal_hub_compact_close_panel(mut s) }
+            }
+        }
+        .SplitTab { id } => {
+            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
+                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                    mut s.terminal_hub.panel, env, projects, tab, "split-terminal", saved,
+                    override_layout, mut effects)
+            }
+        }
+        .CloseSplit { id } => {
+            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                let result = state.terminal_tabs_dev_panel_close_split(mut s.terminal_hub.tabs.dev,
+                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                    mut s.terminal_hub.panel, env, tab, saved, override_layout, mut effects)
+                if result.hidden { terminal_hub_compact_close_panel(mut s) }
+            }
+        }
+        .Collapse => {
+            state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)
+            terminal_hub_compact_close_panel(mut s)
+            s.terminal_hub.menu_tab = ""
+        }
+        .ContextMenu { id, x, y } => {
+            s.terminal_hub.menu_tab = id.clone()
+            s.terminal_hub.menu_x = x
+            s.terminal_hub.menu_y = y
+        }
+        .ContextDismiss => s.terminal_hub.menu_tab = "",
+        .ContextAction { id, key } => {
+            s.terminal_hub.menu_tab = ""
+            let scoped = terminal_hub_scoped_tabs(s.terminal_hub.tabs.dev)
+            if terminal_hub_find_tab(scoped, id) is .Some(tab) {
+                let _ = state.terminal_tabs_dev_panel_context_action(mut s.terminal_hub.tabs.dev,
+                    mut s.terminal_hub.tabs.launches, mut s.terminal_hub.tabs.actions,
+                    mut s.terminal_hub.panel, env, projects, tab, key, saved, override_layout, mut effects)
+            }
+        }
+        .SidebarKey { key } => {
+            if state.terminal_tabs_sidebar_key_width(s.terminal_hub.sidebar_width, key) is .Some(width) {
+                s.terminal_hub.set_sidebar_width(width)
+            }
+        }
+        .SidebarDrag { phase, x } => {
+            if phase == 0 {
+                s.terminal_hub.sidebar_drag = .Some(state.terminal_tabs_sidebar_drag_begin(s.terminal_hub.sidebar_width, x.to_f64()))
+            } else if phase == 1 {
+                if s.terminal_hub.sidebar_drag is .Some(drag) {
+                    let moved = drag
+                    let next = state.terminal_tabs_sidebar_drag_move(mut moved, x.to_f64())
+                    s.terminal_hub.sidebar_drag = .Some(moved)
+                    s.terminal_hub.set_sidebar_width(next)
+                }
+            } else if phase == 2 {
+                if s.terminal_hub.sidebar_drag is .Some(drag) {
+                    s.terminal_hub.set_sidebar_width(state.terminal_tabs_sidebar_drag_end(drag))
+                }
+                s.terminal_hub.sidebar_drag = .None
+            } else { s.terminal_hub.sidebar_drag = .None }
+        }
+        .SplitKey { key } => {
+            if state.terminal_tabs_split_key(s.terminal_hub.split_percent, key) is .Some(percent) {
+                s.terminal_hub.set_split_percent(percent)
+            }
+        }
+        .SplitDrag { phase, x, total } => {
+            if phase == 0 {
+                s.terminal_hub.split_drag = .Some(state.terminal_tabs_split_drag_begin(total.to_f64(), s.terminal_hub.split_percent, x.to_f64()))
+            } else if phase == 1 {
+                if s.terminal_hub.split_drag is .Some(drag) {
+                    let moved = drag
+                    let next = state.terminal_tabs_split_drag_move(mut moved, x.to_f64())
+                    s.terminal_hub.split_drag = .Some(moved)
+                    s.terminal_hub.set_split_percent(next)
+                }
+            } else if phase == 2 {
+                if s.terminal_hub.split_drag is .Some(drag) {
+                    s.terminal_hub.set_split_percent(state.terminal_tabs_split_drag_end(drag))
+                }
+                s.terminal_hub.split_drag = .None
+            } else { s.terminal_hub.split_drag = .None }
+        }
+        .Input { id, data } => {
+            let id2 = id.clone()
+            if s.terminal_hub_write(id, data) {
+                cmds.focus(terminal_hub_grid_focus_id(s, id2))
+            }
+        }
+        .Scroll { id, delta } => {
+            for pane in mut s.connection.terminals {
+                if pane.id == id { pane.tape.scroll(delta); break }
+            }
+        }
+        .Modifier { modifier } => s.terminal_hub.toggle_accessory_modifier(modifier),
+        .AccessoryKey { code } => {
+            let id = s.terminal_hub.accessory.terminal_id.clone()
+            if !id.is_empty() {
+                let ok = s.connection.terminal_write_ready(id)
+                let message = s.terminal_hub.labels.input_failed.clone()
+                let send = state.terminal_tabs_accessory_send(mut s.terminal_hub.accessory, code,
+                    if ok { .Delivered } else { .MissingQueue }, message)
+                if send.toast is .Some(text) { s.terminal_hub.push_toast(text) }
+                else if !send.data.is_empty() {
+                    let data = send.data.clone()
+                    if !s.terminal_hub_write(id, data) { s.terminal_hub.push_toast(message) }
+                }
+            }
+        }
+        .ToggleKeyboard => s.terminal_hub_toggle_keyboard(mut cmds)
+        .DismissToast => s.terminal_hub.toast = "",
+        .Retry {id}=>s.retry_shell(id)
+        .StatusTick => {
+            let clock = s.connection.clock()
+            s.terminal_hub.tick_statuses(clock)
+        }
+    }
+    s.terminal_hub_apply_effects(effects)
+    s.terminal_hub_refresh()
+}
+
+fn Model.terminal_hub_global_action(mut s: Model, action: TerminalHubAction, mut cmds: ui.Cmds<Msg>) {
+    let effects: Vec<state.TerminalTabsEffect> = []
+    let env = terminal_hub_env(s)
+    let layout = terminal_hub_layout_kind(s)
+    match action {
+        .Noop => ()
+        .Toggle => s.terminal_hub_toggle()
+        .ToggleGlobal => s.terminal_hub_toggle_global()
+        .OpenNewTab { .. } | .RunProjectAction { .. } | .StopProjectAction { .. } | .CycleTab { .. } => ()
+        .AddTab => { let _ = state.terminal_tabs_global_panel_select(mut s.terminal_hub.tabs.global, "__add__") }
+        .SelectTab { id } => {
+            let _ = state.terminal_tabs_global_panel_select(mut s.terminal_hub.tabs.global, id)
+            s.terminal_hub.menu_tab = ""
+        }
+        .KeyNav { target_id, row_index } => {
+            let _ = state.terminal_tabs_global_panel_select(mut s.terminal_hub.tabs.global, target_id)
+            cmds.focus(terminal_hub_row_focus_id(s, row_index))
+        }
+        .CloseTab { id } => {
+            let _ = state.terminal_tabs_close_global_terminal_tab(mut s.terminal_hub.tabs.dev,
+                mut s.terminal_hub.tabs.global, mut s.terminal_hub.tabs.launches,
+                mut s.terminal_hub.panel, env, id, mut effects)
+            if layout == .Mobile { terminal_hub_compact_close_panel(mut s) }
+        }
+        .SplitTab | .CloseSplit => ()
+        .Collapse => {
+            state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)
+            terminal_hub_compact_close_panel(mut s)
+        }
+        .ContextDismiss => s.terminal_hub.menu_tab = "",
+        .ContextMenu { .. } => ()
+        .ContextAction { .. } => s.terminal_hub.menu_tab = "",
+        .SidebarKey { key } => {
+            if state.terminal_tabs_sidebar_key_width(s.terminal_hub.sidebar_width, key) is .Some(width) {
+                s.terminal_hub.set_sidebar_width(width)
+            }
+        }
+        .SidebarDrag { phase, x } => {
+            if phase == 0 {
+                s.terminal_hub.sidebar_drag = .Some(state.terminal_tabs_sidebar_drag_begin(s.terminal_hub.sidebar_width, x.to_f64()))
+            } else if phase == 1 {
+                if s.terminal_hub.sidebar_drag is .Some(drag) {
+                    let moved = drag
+                    let next = state.terminal_tabs_sidebar_drag_move(mut moved, x.to_f64())
+                    s.terminal_hub.sidebar_drag = .Some(moved)
+                    s.terminal_hub.set_sidebar_width(next)
+                }
+            } else if phase == 2 {
+                if s.terminal_hub.sidebar_drag is .Some(drag) {
+                    s.terminal_hub.set_sidebar_width(state.terminal_tabs_sidebar_drag_end(drag))
+                }
+                s.terminal_hub.sidebar_drag = .None
+            }
+        }
+        .SplitKey { key } => {
+            if state.terminal_tabs_split_key(s.terminal_hub.split_percent, key) is .Some(percent) {
+                s.terminal_hub.set_split_percent(percent)
+            }
+        }
+        .SplitDrag { .. } => ()
+        .Input { id, data } => {
+            let id2 = id.clone()
+            if s.terminal_hub_write(id, data) { cmds.focus(terminal_hub_grid_focus_id(s, id2)) }
+        }
+        .Scroll { id, delta } => {
+            for pane in mut s.connection.terminals {
+                if pane.id == id { pane.tape.scroll(delta); break }
+            }
+        }
+        .Modifier { modifier } => s.terminal_hub.toggle_accessory_modifier(modifier),
+        .AccessoryKey { code } => {
+            let id = s.terminal_hub.accessory.terminal_id.clone()
+            if !id.is_empty() {
+                let ok = s.connection.terminal_write_ready(id)
+                let message = s.terminal_hub.labels.input_failed.clone()
+                let send = state.terminal_tabs_accessory_send(mut s.terminal_hub.accessory, code,
+                    if ok { .Delivered } else { .MissingQueue }, message)
+                if send.toast is .Some(text) { s.terminal_hub.push_toast(text) }
+                else if !send.data.is_empty() {
+                    let data = send.data.clone()
+                    if !s.terminal_hub_write(id, data) { s.terminal_hub.push_toast(message) }
+                }
+            }
+        }
+        .ToggleKeyboard => s.terminal_hub_toggle_keyboard(mut cmds)
+        .DismissToast => s.terminal_hub.toast = "",
+        .Retry {id}=>s.retry_shell(id)
+        .StatusTick => {
+            let clock = s.connection.clock()
+            s.terminal_hub.tick_statuses(clock)
+        }
+    }
+    s.terminal_hub_apply_effects(effects)
+    s.terminal_hub_refresh()
+}
+
+/// Track the live viewport width, measure visible terminal surfaces and start
+/// deferred panel/global shells only after real layout exists. Focus/refit is
+/// driven by the shared focus scheduler state and tab selection actions.
+pub fn Model.terminal_hub_track(mut s: Model, scene: ui.Scene<Msg>) {
+    let width = scene.slab.v.vw
+    s.terminal_hub.viewport_width = width
+    s.terminal_hub.compact_layout = compact(s.surface, width)
+    s.terminal_hub.panel.compact_layout = s.terminal_hub.compact_layout
+    s.terminal_hub.refresh_labels(s.catalog)
+    if !s.terminal_hub.tabs.dev.is_open || s.connection.phase!=.Live || s.connection.awaiting_baseline() { return }
+    let layout = terminal_hub_layout_kind(s)
+    let plan = terminal_hub_plan(s)
+    let projects = terminal_hub_projects(s)
+    let effects: Vec<state.TerminalTabsEffect> = []
+    for i in 0..plan.entries.len() {
+        let entry = plan.entries[i]
+        if !entry.visible { continue }
+        let id = terminal_hub_surface_scene_id(layout, plan.split_layout, entry.is_split, i).child("grid")
+        let .Some(bounds) = scene.rect_of(id) else { continue }
+        if bounds.w <= 0.0 || bounds.h <= 0.0 { continue }
+        let cell=terminal_cell(s,entry.terminal_id)
+        if !cell.advance.is_finite() || cell.advance<=0.0 || !cell.height.is_finite() || cell.height<=0.0 {continue}
+        let cols = std.f32.clamp(bounds.w / cell.advance, 20.0, 400.0).to_u64()
+        let rows = std.f32.clamp(bounds.h / cell.height, 5.0, 200.0).to_u64()
+        if !protocol.valid_size(cols, rows) { continue }
+        let size = state.TerminalTabsSize { cols, rows }
+        let found = for pane in s.connection.terminals {
+            if pane.id == entry.terminal_id { break true }
+        } else { false }
+        if found {
+            if s.connection.phase == .Live {
+                let mismatch = for pane in s.connection.terminals {
+                    if pane.id == entry.terminal_id { break pane.tape.ready && (pane.tape.size_cols != cols || pane.tape.size_rows != rows) }
+                } else { false }
+                if mismatch {
+                    let id2 = entry.terminal_id.clone()
+                    let _ = (try s.connection.terminal_resize(id2, cols, rows)).is_ok()
+                }
+            }
+            continue
+        }
+        if s.terminal_hub.start_blocked(entry.terminal_id) {continue}
+        if s.terminal_hub.tabs.dev.source == .Global {
+            let _ = state.terminal_tabs_global_ensure_started(mut s.terminal_hub.tabs.global,
+                mut s.terminal_hub.tabs.launches, entry.terminal_id, size, mut effects)
+        } else {
+            let _ = state.terminal_tabs_dev_panel_resize(mut s.terminal_hub.tabs.dev,
+                mut s.terminal_hub.tabs.launches, projects, entry.terminal_id, size, mut effects)
+        }
+    }
+    if !effects.is_empty() { s.terminal_hub_apply_effects(effects) }
+}

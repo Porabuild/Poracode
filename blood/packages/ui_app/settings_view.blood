@@ -175,8 +175,8 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
     let t=settings_controls(s)
     let expanded=small || (d.expanded && !(s.surface==.Desktop && v.width()<890.0))
     if expanded {
-        let field=if s.surface==.Desktop {hero.theme.Theme {field:hero.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,..t}}
-            else {hero.theme.Theme {field:hero.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,..t}}
+        let field=if s.surface==.Desktop {hero.theme.Theme {field:hero.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
+            else {hero.theme.Theme {field:hero.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
         sidebar_search(s,mut v,"search",s.catalog.text("Search settings"),d.filter_text,field) {move edit=>
             .QueryField {field:.Options,edit:move edit}
         }
