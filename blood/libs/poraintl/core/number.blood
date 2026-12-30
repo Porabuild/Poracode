@@ -1,0 +1,442 @@
+namespace poraintl
+
+priv const LOC_EN: u8 = 0
+priv const LOC_DE: u8 = 1
+priv const LOC_ES: u8 = 2
+priv const LOC_FR: u8 = 3
+priv const LOC_JA: u8 = 4
+priv const LOC_KO: u8 = 5
+priv const LOC_PL: u8 = 6
+priv const LOC_PT: u8 = 7
+priv const LOC_RU: u8 = 8
+priv const LOC_TR: u8 = 9
+priv const LOC_UK: u8 = 10
+priv const LOC_VI: u8 = 11
+priv const LOC_ZH_CN: u8 = 12
+priv const LOC_ZH_TW: u8 = 13
+
+@derive(Copy)
+priv struct CompactRule {
+    divisor: f64
+    suffix: [u8]
+    use_grouping: bool
+    min_group: u8
+}
+
+@derive(Copy)
+priv struct DecParts {
+    neg: bool
+    int_part: u64
+    frac: [u8; 16]
+    frac_len: u8
+}
+
+priv fn num_is_sep(b: u8) -> bool { b == '-' || b == '_' }
+
+priv fn tag_starts(locale: [u8], code: [u8]) -> bool {
+    if locale.len() < code.len() { return false }
+    let i = 0u64
+    while i < code.len() {
+        if ascii_lower(locale[i]) != code[i] { return false }
+        i += 1
+    }
+    locale.len() == code.len() || num_is_sep(locale[code.len()])
+}
+
+priv fn tag_has_subtag(locale: [u8], sub: [u8]) -> bool {
+    let i = 0u64
+    while i < locale.len() {
+        let start = i
+        while i < locale.len() && !num_is_sep(locale[i]) { i += 1 }
+        if i - start == sub.len() {
+            let ok = true
+            let j = 0u64
+            while j < sub.len() {
+                if ascii_lower(locale[start + j]) != sub[j] { ok = false; break }
+                j += 1
+            }
+            if ok { return true }
+        }
+        if i < locale.len() { i += 1 }
+    }
+    false
+}
+
+priv fn classify_locale(locale: [u8]) -> u8 {
+    if tag_starts(locale, b"de") { return LOC_DE }
+    if tag_starts(locale, b"es") { return LOC_ES }
+    if tag_starts(locale, b"fr") { return LOC_FR }
+    if tag_starts(locale, b"ja") { return LOC_JA }
+    if tag_starts(locale, b"ko") { return LOC_KO }
+    if tag_starts(locale, b"pl") { return LOC_PL }
+    if tag_starts(locale, b"pt") { return LOC_PT }
+    if tag_starts(locale, b"ru") { return LOC_RU }
+    if tag_starts(locale, b"tr") { return LOC_TR }
+    if tag_starts(locale, b"uk") { return LOC_UK }
+    if tag_starts(locale, b"vi") { return LOC_VI }
+    if tag_starts(locale, b"zh") {
+        if tag_has_subtag(locale, b"tw") || tag_has_subtag(locale, b"hk") ||
+            tag_has_subtag(locale, b"mo") || tag_has_subtag(locale, b"hant") {
+            return LOC_ZH_TW
+        }
+        return LOC_ZH_CN
+    }
+    LOC_EN
+}
+
+priv fn num_pow10_f64(n: u8) -> f64 {
+    let v = 1.0f64
+    let i = 0u8
+    while i < n { v *= 10.0; i += 1 }
+    v
+}
+
+priv fn u64_digits(v: u64, mut buf: [u8; 24]) -> u64 {
+    if v == 0 {
+        buf[0] = '0'
+        return 1
+    }
+    let tmp: [u8; 24] = [0; 24]
+    let n = 0u64
+    let x = v
+    while x > 0 {
+        tmp[n] = (48u64 + (x % 10)).to_u8()
+        x /= 10
+        n += 1
+    }
+    let i = 0u64
+    while i < n {
+        buf[i] = tmp[n - 1 - i]
+        i += 1
+    }
+    n
+}
+
+priv fn put_byte(mut out: [u8], pos: u64, b: u8, write: bool) -> u64 {
+    if write && pos < out.len() { out[pos] = b }
+    pos + 1
+}
+
+priv fn put_slice(mut out: [u8], pos: u64, src: [u8], write: bool) -> u64 {
+    if write && pos + src.len() <= out.len() {
+        let i = 0u64
+        while i < src.len() {
+            out[pos + i] = src[i]
+            i += 1
+        }
+    }
+    pos + src.len()
+}
+
+priv fn write_raw_u64(v: u64, mut out: [u8], pos: u64, write: bool) -> u64 {
+    let digits: [u8; 24] = [0; 24]
+    let n = u64_digits(v, mut digits)
+    let p = pos
+    let i = 0u64
+    while i < n {
+        p = put_byte(mut out, p, digits[i], write)
+        i += 1
+    }
+    p
+}
+
+priv fn write_raw_i64(value: i64, mut out: [u8], pos: u64, write: bool) -> u64 {
+    let p = pos
+    let mag = if value < 0 {
+        p = put_byte(mut out, p, '-', write)
+        (0i64 - (value + 1)).to_u64() + 1
+    } else {
+        value.to_u64()
+    }
+    write_raw_u64(mag, mut out, p, write)
+}
+
+priv fn split_f64(value: f64, min_frac: u8, max_frac: u8) -> Option<DecParts> {
+    if !value.is_finite() { return .None }
+    let neg = value < 0.0
+    let abs_v = if neg { -value } else { value }
+    let max_f = if max_frac > 15 { 15u8 } else { max_frac }
+    let min_f = if min_frac > max_f { max_f } else { min_frac }
+    let frac: [u8; 16] = [0; 16]
+    if abs_v >= 9_007_199_254_740_992.0 {
+        if abs_v >= 18_446_744_073_709_551_616.0 { return .None }
+        let ip = abs_v.to_u64()
+        let i = 0u8
+        while i < min_f { frac[i.to_u64()] = '0'; i += 1 }
+        return .Some(DecParts { neg: neg && ip > 0, int_part: ip, frac, frac_len: min_f })
+    }
+    let eff_max = max_f
+    while eff_max > 0 && abs_v * num_pow10_f64(eff_max) >= 9_007_199_254_740_991.0 {
+        eff_max -= 1
+    }
+    let scale_f = num_pow10_f64(eff_max)
+    let scale_u = pow10_u64(eff_max)
+    let scaled = (abs_v * scale_f + 0.5 + 1.0e-11).to_u64()
+    let ip = scaled / scale_u
+    let fp = scaled % scale_u
+    let tmp = fp
+    let k = eff_max
+    while k > 0 {
+        k -= 1
+        frac[k.to_u64()] = (48u64 + (tmp % 10)).to_u8()
+        tmp /= 10
+    }
+    let flen = eff_max
+    while flen > min_f && flen > 0 && frac[(flen - 1).to_u64()] == '0' {
+        flen -= 1
+    }
+    let nonzero = ip > 0 || fp > 0
+    .Some(DecParts { neg: neg && nonzero, int_part: ip, frac, frac_len: flen })
+}
+
+priv fn write_raw_f64(value: f64, mut out: [u8], pos: u64, write: bool) -> Option<u64> {
+    let .Some(parts) = split_f64(value, 0, 10) else { return .None }
+    let p = pos
+    if parts.neg { p = put_byte(mut out, p, '-', write) }
+    p = write_raw_u64(parts.int_part, mut out, p, write)
+    if parts.frac_len > 0 {
+        p = put_byte(mut out, p, '.', write)
+        let i = 0u64
+        while i < parts.frac_len.to_u64() {
+            p = put_byte(mut out, p, parts.frac[i], write)
+            i += 1
+        }
+    }
+    .Some(p)
+}
+
+priv fn write_grouped_parts(
+    prof: LocaleProfile,
+    parts: DecParts,
+    use_grouping: bool,
+    min_group_override: u8,
+    prefix: [u8],
+    suffix: [u8],
+    mut out: [u8],
+    pos: u64,
+    write: bool,
+) -> u64 {
+    let p = pos
+    if parts.neg { p = put_byte(mut out, p, '-', write) }
+    if prefix.len() > 0 { p = put_slice(mut out, p, prefix, write) }
+    let digits: [u8; 24] = [0; 24]
+    let dlen = u64_digits(parts.int_part, mut digits)
+    let gsize = prof.group_size.to_u64()
+    let mgroup = if min_group_override > 0 { min_group_override.to_u64() } else { prof.min_group_digits.to_u64() }
+    let do_group = use_grouping && prof.group_sep_len > 0 && gsize > 0 && dlen >= gsize + mgroup
+    let sep_len = prof.group_sep_len.to_u64()
+    let i = 0u64
+    while i < dlen {
+        if do_group && i > 0 && (dlen - i) % gsize == 0 {
+            let s = 0u64
+            while s < sep_len && s < 4 {
+                p = put_byte(mut out, p, prof.group_sep_byte(s), write)
+                s += 1
+            }
+        }
+        p = put_byte(mut out, p, digits[i], write)
+        i += 1
+    }
+    if parts.frac_len > 0 {
+        p = put_byte(mut out, p, prof.dec_sep, write)
+        let f = 0u64
+        while f < parts.frac_len.to_u64() {
+            p = put_byte(mut out, p, parts.frac[f], write)
+            f += 1
+        }
+    }
+    if suffix.len() > 0 { p = put_slice(mut out, p, suffix, write) }
+    p
+}
+
+priv fn compact_rule(loc: u8, abs_v: f64) -> CompactRule {
+    let none = CompactRule { divisor: 1.0, suffix: b"", use_grouping: true, min_group: 0 }
+    if loc == LOC_JA || loc == LOC_ZH_CN || loc == LOC_ZH_TW {
+        if abs_v < 10_000.0 {
+            return CompactRule { divisor: 1.0, suffix: b"", use_grouping: false, min_group: 0 }
+        }
+        if abs_v < 100_000_000.0 {
+            let suf: [u8] = if loc == LOC_ZH_TW { "萬" } else { "万" }
+            return CompactRule { divisor: 10_000.0, suffix: suf, use_grouping: false, min_group: 0 }
+        }
+        if abs_v < 1_000_000_000_000.0 {
+            let suf: [u8] = if loc == LOC_ZH_CN { "亿" } else { "億" }
+            return CompactRule { divisor: 100_000_000.0, suffix: suf, use_grouping: false, min_group: 0 }
+        }
+        let suf: [u8] = if loc == LOC_ZH_CN { "万亿" } else { "兆" }
+        return CompactRule { divisor: 1_000_000_000_000.0, suffix: suf, use_grouping: false, min_group: 0 }
+    }
+    if loc == LOC_KO {
+        if abs_v < 1_000.0 { return none }
+        if abs_v < 10_000.0 { return CompactRule { divisor: 1_000.0, suffix: "천", use_grouping: false, min_group: 0 } }
+        if abs_v < 100_000_000.0 { return CompactRule { divisor: 10_000.0, suffix: "만", use_grouping: false, min_group: 0 } }
+        if abs_v < 1_000_000_000_000.0 { return CompactRule { divisor: 100_000_000.0, suffix: "억", use_grouping: false, min_group: 0 } }
+        return CompactRule { divisor: 1_000_000_000_000.0, suffix: "조", use_grouping: false, min_group: 0 }
+    }
+    if loc == LOC_DE {
+        if abs_v < 1_000_000.0 {
+            return CompactRule { divisor: 1.0, suffix: b"", use_grouping: true, min_group: 2 }
+        }
+        if abs_v < 1_000_000_000.0 { return CompactRule { divisor: 1_000_000.0, suffix: "\u{00A0}Mio.", use_grouping: false, min_group: 0 } }
+        if abs_v < 1_000_000_000_000.0 { return CompactRule { divisor: 1_000_000_000.0, suffix: "\u{00A0}Mrd.", use_grouping: false, min_group: 0 } }
+        return CompactRule { divisor: 1_000_000_000_000.0, suffix: "\u{00A0}Bio.", use_grouping: false, min_group: 0 }
+    }
+    if abs_v < 1_000.0 { return none }
+    if loc == LOC_ES {
+        if abs_v < 1_000_000.0 { return CompactRule { divisor: 1_000.0, suffix: "\u{00A0}mil", use_grouping: false, min_group: 0 } }
+        if abs_v < 1_000_000_000_000.0 { return CompactRule { divisor: 1_000_000.0, suffix: "\u{00A0}M", use_grouping: false, min_group: 0 } }
+        return CompactRule { divisor: 1_000_000_000_000.0, suffix: "\u{00A0}B", use_grouping: false, min_group: 0 }
+    }
+    if abs_v < 1_000_000.0 {
+        let s: [u8] = if loc == LOC_FR { "\u{00A0}k" }
+            else if loc == LOC_PL { "\u{00A0}tys." }
+            else if loc == LOC_PT { "\u{00A0}mil" }
+            else if loc == LOC_RU { "\u{00A0}тыс." }
+            else if loc == LOC_TR { "\u{00A0}B" }
+            else if loc == LOC_UK { "\u{00A0}тис." }
+            else if loc == LOC_VI { "\u{00A0}N" }
+            else { b"K" }
+        return CompactRule { divisor: 1_000.0, suffix: s, use_grouping: false, min_group: 0 }
+    }
+    if abs_v < 1_000_000_000.0 {
+        let s: [u8] = if loc == LOC_FR { "\u{00A0}M" }
+            else if loc == LOC_PL { "\u{00A0}mln" }
+            else if loc == LOC_PT { "\u{00A0}mi" }
+            else if loc == LOC_RU { "\u{00A0}млн" }
+            else if loc == LOC_TR { "\u{00A0}Mn" }
+            else if loc == LOC_UK { "\u{00A0}млн" }
+            else if loc == LOC_VI { "\u{00A0}Tr" }
+            else { b"M" }
+        return CompactRule { divisor: 1_000_000.0, suffix: s, use_grouping: false, min_group: 0 }
+    }
+    if abs_v < 1_000_000_000_000.0 {
+        let s: [u8] = if loc == LOC_FR { "\u{00A0}Md" }
+            else if loc == LOC_PL { "\u{00A0}mld" }
+            else if loc == LOC_PT { "\u{00A0}bi" }
+            else if loc == LOC_RU { "\u{00A0}млрд" }
+            else if loc == LOC_TR { "\u{00A0}Mr" }
+            else if loc == LOC_UK { "\u{00A0}млрд" }
+            else if loc == LOC_VI { "\u{00A0}T" }
+            else { b"B" }
+        return CompactRule { divisor: 1_000_000_000.0, suffix: s, use_grouping: false, min_group: 0 }
+    }
+    let s: [u8] = if loc == LOC_FR { "\u{00A0}Bn" }
+        else if loc == LOC_PL { "\u{00A0}bln" }
+        else if loc == LOC_PT { "\u{00A0}tri" }
+        else if loc == LOC_RU { "\u{00A0}трлн" }
+        else if loc == LOC_TR { "\u{00A0}Tn" }
+        else if loc == LOC_UK { "\u{00A0}трлн" }
+        else if loc == LOC_VI { "\u{00A0}NT" }
+        else { b"T" }
+    CompactRule { divisor: 1_000_000_000_000.0, suffix: s, use_grouping: false, min_group: 0 }
+}
+
+priv fn format_number_at(
+    locale: [u8],
+    value: f64,
+    style: NumberStyle,
+    mut out: [u8],
+    pos: u64,
+    write: bool,
+) -> Option<u64> {
+    if !value.is_finite() || style.kind > NUM_COMPACT_SHORT { return .None }
+    let prof = locale_profile(locale)
+    let loc = classify_locale(locale)
+    if style.kind == NUM_COMPACT_SHORT {
+        let abs_v = if value < 0.0 { -value } else { value }
+        let rule = compact_rule(loc, abs_v)
+        let scaled = value / rule.divisor
+        let sabs = if scaled < 0.0 { -scaled } else { scaled }
+        let max_f = if rule.divisor > 1.0 {
+            if style.max_frac == 0 { 0u8 }
+            else if sabs >= 10.0 && style.min_frac == 0 { 0u8 }
+            else if style.min_frac > 0 { style.max_frac }
+            else { 1u8 }
+        } else {
+            style.max_frac
+        }
+        let .Some(parts) = split_f64(scaled, style.min_frac, max_f) else { return .None }
+        let rounded_abs = parts.int_part.to_f64() * rule.divisor
+        let next_rule = compact_rule(loc, rounded_abs)
+        if next_rule.divisor > rule.divisor {
+            rule = next_rule
+            let s2 = value / rule.divisor
+            let sabs2 = if s2 < 0.0 { -s2 } else { s2 }
+            let mf2 = if style.max_frac == 0 { 0u8 }
+                else if sabs2 >= 10.0 && style.min_frac == 0 { 0u8 }
+                else if style.min_frac > 0 { style.max_frac }
+                else { 1u8 }
+            let .Some(p2) = split_f64(s2, style.min_frac, mf2) else { return .None }
+            parts = p2
+        }
+        let grp = style.use_grouping && rule.use_grouping
+        let end = write_grouped_parts(prof, parts, grp, rule.min_group, b"", rule.suffix, mut out, pos, write)
+        return .Some(end)
+    }
+    let eff_val = if style.kind == NUM_PERCENT { value * 100.0 } else { value }
+    if !eff_val.is_finite() { return .None }
+    let min_f = if style.kind == NUM_INTEGER { 0u8 } else { style.min_frac }
+    let max_f = if style.kind == NUM_INTEGER { 0u8 } else { style.max_frac }
+    let .Some(parts) = split_f64(eff_val, min_f, max_f) else { return .None }
+    let prefix: [u8] = if style.kind == NUM_PERCENT && prof.percent_prefix { b"%" } else { b"" }
+    let suffix: [u8] = if style.kind == NUM_PERCENT && !prof.percent_prefix {
+        if prof.percent_space { "\u{00A0}%" } else { b"%" }
+    } else {
+        b""
+    }
+    let end = write_grouped_parts(prof, parts, style.use_grouping, 0, prefix, suffix, mut out, pos, write)
+    .Some(end)
+}
+
+priv fn format_int_at(
+    locale: [u8],
+    value: i64,
+    style: NumberStyle,
+    mut out: [u8],
+    pos: u64,
+    write: bool,
+) -> Option<u64> {
+    if style.kind > NUM_COMPACT_SHORT { return .None }
+    if style.kind == NUM_COMPACT_SHORT {
+        return format_number_at(locale, value.to_f64(), style, mut out, pos, write)
+    }
+    let prof = locale_profile(locale)
+    let neg = value < 0
+    let mag = if neg { (0i64 - (value + 1)).to_u64() + 1 } else { value.to_u64() }
+    let scaled_mag = if style.kind == NUM_PERCENT {
+        if mag > 184_467_440_737_095_516u64 { return .None }
+        mag * 100
+    } else {
+        mag
+    }
+    let min_f = if style.kind == NUM_INTEGER { 0u8 }
+        else if style.min_frac > 15 { 15u8 }
+        else { style.min_frac }
+    let frac: [u8; 16] = [0; 16]
+    let i = 0u8
+    while i < min_f { frac[i.to_u64()] = '0'; i += 1 }
+    let parts = DecParts { neg: neg && scaled_mag > 0, int_part: scaled_mag, frac, frac_len: min_f }
+    let prefix: [u8] = if style.kind == NUM_PERCENT && prof.percent_prefix { b"%" } else { b"" }
+    let suffix: [u8] = if style.kind == NUM_PERCENT && !prof.percent_prefix {
+        if prof.percent_space { "\u{00A0}%" } else { b"%" }
+    } else {
+        b""
+    }
+    .Some(write_grouped_parts(prof, parts, style.use_grouping, 0, prefix, suffix, mut out, pos, write))
+}
+
+pub fn format_number_into(locale: [u8], value: f64, style: NumberStyle, mut out: [u8]) -> Option<u64> {
+    let .Some(needed) = format_number_at(locale, value, style, mut out, 0, false) else { return .None }
+    if out.len() >= needed {
+        let _ = format_number_at(locale, value, style, mut out, 0, true)
+    }
+    .Some(needed)
+}
+
+pub fn format_int_into(locale: [u8], value: i64, style: NumberStyle, mut out: [u8]) -> Option<u64> {
+    let .Some(needed) = format_int_at(locale, value, style, mut out, 0, false) else { return .None }
+    if out.len() >= needed {
+        let _ = format_int_at(locale, value, style, mut out, 0, true)
+    }
+    .Some(needed)
+}

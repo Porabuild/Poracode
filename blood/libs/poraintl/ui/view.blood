@@ -1,0 +1,104 @@
+namespace poraintl.ui
+
+/// Descriptor passed to custom and self-closing inline slot callbacks (for example `<0/>`).
+@derive(Copy)
+pub struct Slot {
+    pub index: u64
+    pub tag_id: u32
+}
+
+/// Renders a plain localized string using the theme's body ink and font.
+pub fn plain<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: Theme) {
+    let style = v.style(ui.Style {
+        color: .Some(theme.ink),
+        font: ui.Font.sized(theme.body, theme.regular),
+    })
+    v.text(key, text, style)
+}
+
+/// Replays a `PreparedMessage` into a Blood UI view with zero heap allocations.
+/// Links invoke `on_link(link_id)` on click and Enter; self-closing tags (`<0/>`)
+/// and `.Custom(id)` spans invoke `on_slot(mut v, slot)`. If `on_slot` returns
+/// false for a `.Custom` span with text, the adapter renders plain text fallback.
+pub fn message<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    msg: PreparedMessage,
+    on_link: u64 -> Msg,
+    on_slot: (mut ui.View<Msg>, move Slot) -> bool,
+) {
+    let theme = msg.theme
+    let row = v.open_row(key, ui.Box { h: .Hug, align: .Center })
+    let regular_font = ui.Font.sized(theme.body, theme.regular)
+    let bold_font = ui.Font.sized(theme.body, theme.bold)
+    let italic_font = ui.Font.sized(theme.body, theme.italic)
+    let mono_font = ui.Font.sized(theme.body, theme.mono)
+    let plain_style = v.style(ui.Style { color: .Some(theme.ink), font: regular_font })
+    let bold_style = v.style(ui.Style { color: .Some(theme.ink), font: bold_font })
+    let italic_style = v.style(ui.Style { color: .Some(theme.ink), font: italic_font })
+    let code_text_style = v.style(ui.Style { color: .Some(theme.ink), font: mono_font })
+    let code_box_style = v.style(ui.Style {
+        bg: .Some(theme.code_bg),
+        radius: theme.code_radius,
+        pad: ui.Insets {
+            left: theme.code_pad_x,
+            top: theme.code_pad_y,
+            right: theme.code_pad_x,
+            bottom: theme.code_pad_y,
+            specified: true,
+        },
+    })
+    let link_style = v.style(ui.Style { color: .Some(theme.link), font: regular_font })
+    let text_len = msg.text.len()
+    for i in 0..msg.spans.len() {
+        let span = msg.spans[i]
+        if span.self_closing {
+            let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
+            let _ = on_slot(mut v, Slot { index: i, tag_id: span.tag_id })
+            v.end(move item)
+            continue
+        }
+        let s = span.start.to_u64()
+        let e = span.end.to_u64()
+        if s >= e || e > text_len { continue }
+        let piece = msg.text[s..e]
+        match span.style {
+            .Plain => {
+                let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
+                v.text("text", piece, plain_style)
+                v.end(move item)
+            }
+            .Bold => {
+                let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
+                v.text("text", piece, bold_style)
+                v.end(move item)
+            }
+            .Italic => {
+                let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
+                v.text("text", piece, italic_style)
+                v.end(move item)
+            }
+            .Code => {
+                let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug, style: code_box_style })
+                v.text("text", piece, code_text_style)
+                v.end(move item)
+            }
+            .Link(link_id) => {
+                let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
+                v.text("text", piece, link_style)
+                v.end(move item)
+                v.on_click(on_link(link_id))
+                v.on_key(.Enter, ui.Mods {}, on_link(link_id))
+            }
+            .Custom(custom_id) => {
+                let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
+                let painted = on_slot(mut v, Slot { index: i, tag_id: custom_id })
+                if !painted {
+                    v.text("text", piece, plain_style)
+                }
+                v.end(move item)
+            }
+        }
+    }
+    v.end(move row)
+}

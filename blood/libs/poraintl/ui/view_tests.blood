@@ -1,0 +1,86 @@
+namespace poraintl.ui
+
+priv fn map_tag(id: u32) -> TagStyle {
+    if id == 0 { return .Bold }
+    if id == 1 { return .Code }
+    if id == 2 { return .Link(42) }
+    if id == 3 { return .Italic }
+    .Custom(id)
+}
+
+priv fn draw_msg(msg: PreparedMessage, mut v: ui.View<u64>) {
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        message(mut v, "intl", msg, { link_id => link_id }) { mut v, move slot =>
+            if slot.tag_id == 4 || slot.tag_id == 9 {
+                v.text("badge", "ICON", v.style(ui.Style {}))
+                return true
+            }
+            false
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paint_frame(mut scene: ui.Scene<u64>, msg: PreparedMessage, mut shell: ui.FakeShell) {
+    scene.invalidate()
+    let _ = scene.step_with(msg, mut shell, ui.TestText {}, draw_msg)
+}
+
+test "plain prepared message mounts and replays without heap allocation" {
+    let msg = prepare_plain("Hello Poracode", Theme {})
+    assert msg.span_count() == 1
+    let scene = ui.Scene.open<u64>(128, 320.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(msg, mut shell, ui.TestText {}, draw_msg)
+    let root = ui.Id.root().child("page").child("intl")
+    assert scene.rect_of(root.index(0).child("text")).is_some()
+    paint_frame(mut scene, msg, mut shell)
+    paint_frame(mut scene, msg, mut shell)
+}
+
+test "rich ICU message renders bold, code, link, and self-closing slot with zero alloc replay" {
+    let args = [
+        poraintl.Arg { name: "branch", value: .Str("main") },
+        poraintl.Arg { name: "count", value: .Int(3) },
+    ]
+    let pattern = "<4/> Switch to <0>{branch}</0> (<1>{count, plural, one {# commit} other {# commits}}</1>) or <2>docs</2>"
+    let .Some(msg) = prepare_rich("en", pattern, args, Theme {}, map_tag) else {
+        assert false
+        return
+    }
+    assert msg.text == " Switch to main (3 commits) or docs"
+    assert msg.span_count() >= 6
+    let has_slot = false
+    let has_bold = false
+    let has_code = false
+    let has_link = false
+    for i in 0..msg.spans.len() {
+        let s = msg.spans[i]
+        if s.self_closing && s.tag_id == 4 { has_slot = true }
+        if s.style == .Bold { has_bold = true }
+        if s.style == .Code { has_code = true }
+        if s.style == .Link(42) { has_link = true }
+    }
+    assert has_slot && has_bold && has_code && has_link
+    let scene = ui.Scene.open<u64>(128, 480.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(msg, mut shell, ui.TestText {}, draw_msg)
+    let root = ui.Id.root().child("page").child("intl")
+    assert scene.rect_of(root.index(0).child("badge")).is_some()
+    assert scene.rect_of(root.index(1).child("text")).is_some()
+    paint_frame(mut scene, msg, mut shell)
+    paint_frame(mut scene, msg, mut shell)
+}
+
+test "custom tag falls back to plain text when slot callback returns false" {
+    let .Some(msg) = prepare_rich("en", "Keep <7>visible</7>", [], Theme {}, map_tag) else {
+        assert false
+        return
+    }
+    assert msg.text == "Keep visible"
+    let scene = ui.Scene.open<u64>(128, 320.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(msg, mut shell, ui.TestText {}, draw_msg)
+    let root = ui.Id.root().child("page").child("intl")
+    assert scene.rect_of(root.index(1).child("text")).is_some()
+}

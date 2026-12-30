@@ -1,0 +1,97 @@
+namespace poraintl
+
+test "po parser handles header metadata, BOM, CRLF, comments, and obsolete entries" {
+    let raw = std.bytes.Bytes.new()
+    // UTF-8 BOM
+    raw.push_byte(0xEF)
+    raw.push_byte(0xBB)
+    raw.push_byte(0xBF)
+    raw.push_str("# translator comment\r\n")
+    raw.push_str("msgid \"\"\r\n")
+    raw.push_str("msgstr \"\"\r\n")
+    raw.push_str("\"Content-Type: text/plain; charset=utf-8\\n\"\r\n")
+    raw.push_str("\"Language: pt_br\\n\"\r\n")
+    raw.push_str("\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\r\n")
+    raw.push_str("\r\n")
+    raw.push_str("#. extracted comment\r\n")
+    raw.push_str("#: src/app.tsx:12\r\n")
+    raw.push_str("msgid \"Hello\"\r\n")
+    raw.push_str("msgstr \"Olá\"\r\n")
+    raw.push_str("\r\n")
+    raw.push_str("#, fuzzy\r\n")
+    raw.push_str("msgid \"Stale\"\r\n")
+    raw.push_str("msgstr \"Antigo\"\r\n")
+    raw.push_str("\r\n")
+    raw.push_str("msgid \"Untranslated\"\r\n")
+    raw.push_str("msgstr \"\"\r\n")
+    raw.push_str("\r\n")
+    raw.push_str("#~ msgid \"Old\"\r\n")
+    raw.push_str("#~ msgstr \"Velho\"\r\n")
+    let .Some(po) = parse_po(raw.view_of()) else { assert false; return }
+    assert po.locale == "pt-BR"
+    assert po.plural_forms == "nplurals=2; plural=(n > 1);"
+    // Only "Hello" is active (header, fuzzy, untranslated, and obsolete are excluded)
+    assert po.entries.len() == 1
+    assert po.entries[0].ctx == ""
+    assert po.entries[0].id == "Hello"
+    assert po.entries[0].val == "Olá"
+}
+
+test "po parser handles multiline strings, msgctxt, and C/gettext escapes" {
+    let po_src = std.bytes.Bytes.new()
+    po_src.push_str("msgid \"\"\nmsgstr \"Language: uk\\n\"\n\n")
+    po_src.push_str("msgctxt \"modelVisibilityFilter\"\nmsgid \"All\"\nmsgstr \"Усі\"\n\n")
+    po_src.push_str("msgid \"All\"\nmsgstr \"Все\"\n\n")
+    po_src.push_str("msgid \"\"\n\"Line 1\\n\"\n\"Line \\\"2\\\"\\t\\\\end\"\n")
+    po_src.push_str("msgstr \"\"\n\"Рядок 1\\n\"\n\"Рядок \\\"2\\\"\\t\\\\кінець\"\n\n")
+    po_src.push_str("msgid \"octhex\"\nmsgstr \"\\101\\x42\\r\"\n")
+    let .Some(po) = parse_po(po_src.view_of()) else { assert false; return }
+    assert po.locale == "uk"
+    assert po.entries.len() == 4
+    assert po.entries[0].ctx == "modelVisibilityFilter" && po.entries[0].id == "All" && po.entries[0].val == "Усі"
+    assert po.entries[1].ctx == "" && po.entries[1].id == "All" && po.entries[1].val == "Все"
+    assert po.entries[2].id == "Line 1\nLine \"2\"\t\\end"
+    assert po.entries[2].val == "Рядок 1\nРядок \"2\"\t\\кінець"
+    assert po.entries[3].val == "AB\r"
+}
+
+test "po parser synthesizes ICU plural for classic gettext msgid_plural entries" {
+    let en_src = std.bytes.Bytes.new()
+    en_src.push_str("msgid \"\"\nmsgstr \"Language: en\\n\"\n\n")
+    en_src.push_str("msgid \"{0} file\"\nmsgid_plural \"{0} files\"\n")
+    en_src.push_str("msgstr[0] \"# file\"\nmsgstr[1] \"# files\"\n")
+    let .Some(en_po) = parse_po(en_src.view_of()) else { assert false; return }
+    assert en_po.entries.len() == 1
+    assert en_po.entries[0].id == "{0} file"
+    assert en_po.entries[0].val == "{0, plural, one {# file} other {# files}}"
+
+    let uk_src = std.bytes.Bytes.new()
+    uk_src.push_str("msgid \"\"\nmsgstr \"Language: uk\\n\"\n\n")
+    uk_src.push_str("msgid \"{0} file\"\nmsgid_plural \"{0} files\"\n")
+    uk_src.push_str("msgstr[0] \"# файл\"\nmsgstr[1] \"# файли\"\nmsgstr[2] \"# файлів\"\n")
+    let .Some(uk_po) = parse_po(uk_src.view_of()) else { assert false; return }
+    assert uk_po.entries.len() == 1
+    assert uk_po.entries[0].val == "{0, plural, one {# файл} few {# файли} many {# файлів} other {# файлів}}"
+}
+
+test "po parser rejects malformed inputs cleanly without trapping" {
+    // Invalid UTF-8
+    assert parse_po([0xFFu8, 0xFEu8]).is_none()
+    // Unterminated quote
+    assert parse_po(b"msgid \"hello\nmsgstr \"hi\"\n").is_none()
+    // Trailing garbage after closing quote
+    assert parse_po(b"msgid \"hello\" extra\nmsgstr \"hi\"\n").is_none()
+    // Stray continuation string
+    assert parse_po(b"\"orphan\"\n").is_none()
+    // Unknown keyword
+    assert parse_po(b"bogus \"foo\"\n").is_none()
+    // msgstr without msgid
+    assert parse_po(b"msgstr \"orphan\"\n").is_none()
+    // Bad hex escape
+    assert parse_po(b"msgid \"\\xZZ\"\nmsgstr \"ok\"\n").is_none()
+    // Dangling backslash
+    assert parse_po(b"msgid \"abc\\").is_none()
+    // Empty file is valid (0 entries)
+    let .Some(empty) = parse_po(b"") else { assert false; return }
+    assert empty.entries.len() == 0
+}

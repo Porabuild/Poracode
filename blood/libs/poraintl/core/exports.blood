@@ -1,0 +1,148 @@
+namespace poraintl
+
+@export("poraintl_abi_version")
+pub fn abi_version() -> u32 { ABI_VERSION }
+
+@export("poraintl_allocs")
+pub fn allocations() -> u64 { std.perf.heap_allocs() }
+
+@export("poraintl_arg_bytes")
+pub fn arg_bytes() -> u32 { std.mem.size_of<FfiArg>().to_u32() }
+
+@export("poraintl_run_bytes")
+pub fn run_bytes() -> u32 { std.mem.size_of<RichRun>().to_u32() }
+
+/// Compiles a UTF-8 `.po` file into a compact PINT v1 binary catalog.
+/// Returns 0 on error, or the exact required output byte length.
+/// Never writes to `out` when `out.len()` is smaller than required.
+@export("poraintl_compile_po")
+pub fn ffi_compile_po(po: [u8], mut out: [u8]) -> u64 {
+    compile_po_into(po, mut out)
+}
+
+/// Returns the entry count in a validated PINT v1 binary catalog, or 0 if invalid.
+@export("poraintl_catalog_count")
+pub fn ffi_catalog_count(catalog: [u8]) -> u32 {
+    catalog_count(catalog)
+}
+
+/// Looks up `(ctx, id)` in a validated PINT v1 binary catalog.
+/// Returns 0 if the catalog is invalid or the key is missing.
+/// Otherwise returns `required_bytes + 1` and copies into `out` only if `out.len() >= required_bytes`.
+@export("poraintl_lookup")
+pub fn ffi_lookup(catalog: [u8], ctx: [u8], id: [u8], mut out: [u8]) -> u64 {
+    if !std.bytes.is_valid_utf8(ctx) || !std.bytes.is_valid_utf8(id) { return 0 }
+    let .Some(val) = catalog_lookup(catalog, ctx, id) else { return 0 }
+    if !std.bytes.is_valid_utf8(val) { return 0 }
+    let need = val.len()
+    if out.len() >= need && need > 0 {
+        let _ = std.slice.copy_bytes(mut out[0..need], val)
+    }
+    need + 1
+}
+
+/// Evaluates the CLDR cardinal (`ordinal == 0`) or ordinal (`ordinal == 1`) plural category.
+/// Returns `0..=5` (Zero, One, Two, Few, Many, Other) or `0xFFFFFFFF` on refusal.
+@export("poraintl_plural")
+pub fn ffi_plural(locale: [u8], ordinal: u32, n: f64, frac_digits: u32) -> u32 {
+    if ordinal > 1 || !n.is_finite() || frac_digits > 18 { return 0xFFFFFFFF }
+    if locale.len() == 0 || locale.len() > 128 || !std.bytes.is_valid_utf8(locale) {
+        return 0xFFFFFFFF
+    }
+    let kind: PluralType = if ordinal == 1 { .Ordinal } else { .Cardinal }
+    plural_category(locale, kind, n, frac_digits.to_u8()).to_u8().to_u32()
+}
+
+/// Formats an ICU MessageFormat pattern in plain mode into `out`.
+/// Returns 0 on refusal, or `required_bytes + 1`. Never writes on a short buffer.
+@export("poraintl_format")
+pub fn ffi_format(locale: [u8], pattern: [u8], args: [FfiArg], arg_pool: [u8], mut out: [u8]) -> u64 {
+    if !std.bytes.is_valid_utf8(locale) { return 0 }
+    let .Some(need) = format_icu_ffi_into(locale, pattern, args, arg_pool, mut out) else {
+        return 0
+    }
+    need + 1
+}
+
+/// Formats an ICU MessageFormat pattern in rich-tag mode, stripping inline tag delimiters.
+/// Returns 0 on refusal, or `((run_count + 1) << 32) | text_bytes`.
+/// Never writes to either output buffer when either buffer is short.
+@export("poraintl_format_rich")
+pub fn ffi_format_rich(
+    locale: [u8],
+    pattern: [u8],
+    args: [FfiArg],
+    arg_pool: [u8],
+    mut text_out: [u8],
+    mut runs_out: [RichRun],
+) -> u64 {
+    if !std.bytes.is_valid_utf8(locale) { return 0 }
+    let .Some(res) = format_icu_rich_ffi_into(
+        locale,
+        pattern,
+        args,
+        arg_pool,
+        mut text_out,
+        mut runs_out,
+    ) else { return 0 }
+    if res.text_len > 0xFFFFFFFF || res.run_count >= 0xFFFFFFFF { return 0 }
+    ((res.run_count + 1) << 32) | res.text_len
+}
+
+/// Resolves `(ctx, id)` across `primary_cat -> fallback_cat -> id`, then formats the message.
+/// Pass an empty slice for an unused catalog. Returns 0 on refusal, else `required_bytes + 1`.
+@export("poraintl_resolve_format")
+pub fn ffi_resolve_format(
+    primary_cat: [u8],
+    fallback_cat: [u8],
+    locale: [u8],
+    ctx: [u8],
+    id: [u8],
+    args: [FfiArg],
+    arg_pool: [u8],
+    mut out: [u8],
+) -> u64 {
+    if !std.bytes.is_valid_utf8(locale) || !std.bytes.is_valid_utf8(ctx) || !std.bytes.is_valid_utf8(id) {
+        return 0
+    }
+    if primary_cat.len() > 0 && catalog_locale(primary_cat).is_none() { return 0 }
+    if fallback_cat.len() > 0 && catalog_locale(fallback_cat).is_none() { return 0 }
+    let pattern = resolve_message(primary_cat, fallback_cat, ctx, id)
+    let .Some(need) = format_icu_ffi_into(locale, pattern, args, arg_pool, mut out) else {
+        return 0
+    }
+    need + 1
+}
+
+/// Formats a locale-aware number (`style`: 0=decimal, 1=integer, 2=percent, 3=compact_short).
+/// Returns 0 on refusal, else `required_bytes + 1`. Never writes on a short buffer.
+@export("poraintl_format_number")
+pub fn ffi_format_number(
+    locale: [u8],
+    value: f64,
+    style: u32,
+    min_frac: u32,
+    max_frac: u32,
+    mut out: [u8],
+) -> u64 {
+    if style > NUM_COMPACT_SHORT || !value.is_finite() { return 0 }
+    if min_frac > 18 || max_frac > 18 || min_frac > max_frac { return 0 }
+    if !std.bytes.is_valid_utf8(locale) { return 0 }
+    let ns = NumberStyle {
+        kind: style,
+        min_frac: min_frac.to_u8(),
+        max_frac: max_frac.to_u8(),
+        use_grouping: true,
+    }
+    let .Some(need) = format_number_into(locale, value, ns, mut out) else { return 0 }
+    need + 1
+}
+
+/// Canonicalizes a BCP-47 locale tag into `out`.
+/// Returns 0 on refusal, else `required_bytes + 1`. Never writes on a short buffer.
+@export("poraintl_canonical_locale")
+pub fn ffi_canonical_locale(raw: [u8], mut out: [u8]) -> u64 {
+    if raw.len() == 0 || !std.bytes.is_valid_utf8(raw) { return 0 }
+    let .Some(need) = canonicalize_locale_into(raw, mut out) else { return 0 }
+    need + 1
+}

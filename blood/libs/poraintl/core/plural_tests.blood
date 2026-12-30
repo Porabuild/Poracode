@@ -1,0 +1,239 @@
+namespace poraintl
+
+test "bcp47 canonicalization and short-buffer non-mutation" {
+    assert canonicalize_locale("zh_hant_tw") == .Some("zh-Hant-TW")
+    assert canonicalize_locale("pt_br") == .Some("pt-BR")
+    assert canonicalize_locale("en-us") == .Some("en-US")
+    assert canonicalize_locale("UK") == .Some("uk")
+    assert canonicalize_locale("sr_cyrl_rs_1901") == .Some("sr-Cyrl-RS-1901")
+    assert canonicalize_locale("en_us_u_ca_gregory") == .Some("en-US-u-ca-gregory")
+    assert canonicalize_locale("es-419") == .Some("es-419")
+    assert canonicalize_locale("en-x-custom-1") == .Some("en-x-custom-1")
+    // Invalid tags
+    assert canonicalize_locale("").is_none()
+    assert canonicalize_locale("a").is_none()
+    assert canonicalize_locale("123").is_none()
+    assert canonicalize_locale("en-").is_none()
+    assert canonicalize_locale("-en").is_none()
+    assert canonicalize_locale("en--US").is_none()
+    assert canonicalize_locale("en-u").is_none()
+    assert canonicalize_locale("en-12").is_none()
+    assert canonicalize_locale("en-waytoolongsubtag").is_none()
+    // Short buffer must not mutate caller buffer
+    let short = Vec.filled(4, 0xAAu8)
+    assert canonicalize_locale_into(b"zh_hant_tw", mut short) == .Some(10)
+    assert short[0] == 0xAA && short[1] == 0xAA && short[2] == 0xAA && short[3] == 0xAA
+    let exact = Vec.filled(10, 0u8)
+    assert canonicalize_locale_into(b"zh_hant_tw", mut exact) == .Some(10)
+    assert std.text.from_utf8(exact)? == "zh-Hant-TW"
+}
+
+test "bcp47 fallback chains deduplicate and preserve order" {
+    let zh = fallback_chain("zh_hant_tw")
+    assert zh.len() == 5
+    assert zh[0] == "zh-Hant-TW" && zh[1] == "zh-TW" && zh[2] == "zh-Hant" &&
+        zh[3] == "zh" && zh[4] == "en"
+    let pt = fallback_chain("pt_br")
+    assert pt.len() == 3 && pt[0] == "pt-BR" && pt[1] == "pt" && pt[2] == "en"
+    let en = fallback_chain("en-US")
+    assert en.len() == 2 && en[0] == "en-US" && en[1] == "en"
+    let custom = fallback_chain_with_default("fr_CA", "de")
+    assert custom.len() == 3 && custom[0] == "fr-CA" && custom[1] == "fr" && custom[2] == "de"
+    let invalid = fallback_chain("123")
+    assert invalid.len() == 1 && invalid[0] == "en"
+}
+
+test "locale_profile matches ICU 79.1 Intl.NumberFormat for all 14 locales" {
+    let en = locale_profile(b"en-US")
+    assert en.group_sep_len == 1 && en.group_sep0 == ',' && en.dec_sep == '.' &&
+        en.min_group_digits == 1 && !en.percent_space && !en.percent_prefix
+    let de = locale_profile(b"de")
+    assert de.group_sep0 == '.' && de.dec_sep == ',' && de.min_group_digits == 1 && de.percent_space
+    let es = locale_profile(b"es")
+    assert es.group_sep0 == '.' && es.dec_sep == ',' && es.min_group_digits == 2 && es.percent_space
+    let fr = locale_profile(b"fr")
+    assert fr.group_sep_len == 3 && fr.group_sep0 == 0xE2 && fr.group_sep1 == 0x80 &&
+        fr.group_sep2 == 0xAF && fr.dec_sep == ',' && fr.percent_space
+    let pl = locale_profile(b"pl")
+    assert pl.group_sep_len == 2 && pl.group_sep0 == 0xC2 && pl.group_sep1 == 0xA0 &&
+        pl.dec_sep == ',' && pl.min_group_digits == 2 && !pl.percent_space
+    let ru = locale_profile(b"ru")
+    assert ru.group_sep_len == 2 && ru.group_sep0 == 0xC2 && ru.group_sep1 == 0xA0 &&
+        ru.dec_sep == ',' && ru.min_group_digits == 1 && ru.percent_space
+    let uk = locale_profile(b"uk")
+    assert uk.group_sep_len == 2 && uk.group_sep0 == 0xC2 && uk.group_sep1 == 0xA0 &&
+        uk.dec_sep == ',' && uk.min_group_digits == 1 && !uk.percent_space
+    let tr = locale_profile(b"tr")
+    assert tr.group_sep0 == '.' && tr.dec_sep == ',' && tr.percent_prefix && !tr.percent_space
+    let pt = locale_profile(b"pt-BR")
+    assert pt.group_sep0 == '.' && pt.dec_sep == ',' && !pt.percent_space
+    let vi = locale_profile(b"vi")
+    assert vi.group_sep0 == '.' && vi.dec_sep == ',' && !vi.percent_space
+    let zh = locale_profile(b"zh-Hant-TW")
+    assert zh.script_id == SCRIPT_HANT && zh.group_sep0 == ',' && zh.dec_sep == '.'
+    let ja = locale_profile(b"ja")
+    assert ja.group_sep0 == ',' && ja.dec_sep == '.'
+    let ko = locale_profile(b"ko")
+    assert ko.group_sep0 == ',' && ko.dec_sep == '.'
+    // 3-letter language must not collide with 2-letter prefix (fil != fi)
+    let fil = locale_profile(b"fil-PH")
+    assert fil.group_sep_len == 1 && fil.group_sep0 == ',' && fil.dec_sep == '.'
+}
+
+test "cardinal plural rules match ICU 79.1 across 0..200 and large values for all 14 locales" {
+    for n in 0i64..201 {
+        let m10 = n % 10
+        let m100 = n % 100
+        // en, de, tr
+        let exp_one = if n == 1 { PluralCategory.One } else { PluralCategory.Other }
+        assert plural_cardinal_int(b"en", n) == exp_one
+        assert plural_cardinal_int(b"de", n) == exp_one
+        assert plural_cardinal_int(b"tr", n) == exp_one
+        assert plural_cardinal_int(b"es", n) == exp_one
+        // fr, pt-BR, vi (0 and 1 are one)
+        let exp_01 = if n == 0 || n == 1 { PluralCategory.One } else { PluralCategory.Other }
+        assert plural_cardinal_int(b"fr", n) == exp_01
+        assert plural_cardinal_int(b"pt-BR", n) == exp_01
+        assert plural_cardinal_int(b"vi", n) == exp_01
+        // ja, ko, zh-CN, zh-TW
+        assert plural_cardinal_int(b"ja", n) == .Other
+        assert plural_cardinal_int(b"ko", n) == .Other
+        assert plural_cardinal_int(b"zh-CN", n) == .Other
+        assert plural_cardinal_int(b"zh-TW", n) == .Other
+        // ru, uk
+        let exp_slavic = if m10 == 1 && m100 != 11 {
+            PluralCategory.One
+        } else if m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) {
+            PluralCategory.Few
+        } else {
+            PluralCategory.Many
+        }
+        assert plural_cardinal_int(b"ru", n) == exp_slavic
+        assert plural_cardinal_int(b"uk", n) == exp_slavic
+        // pl
+        let exp_pl = if n == 1 {
+            PluralCategory.One
+        } else if m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) {
+            PluralCategory.Few
+        } else {
+            PluralCategory.Many
+        }
+        assert plural_cardinal_int(b"pl", n) == exp_pl
+    }
+    // 1M / 2M many rule in es, fr, pt-BR
+    assert plural_cardinal_int(b"es", 1_000_000) == .Many
+    assert plural_cardinal_int(b"es", 2_000_000) == .Many
+    assert plural_cardinal_int(b"es", 1_000_001) == .Other
+    assert plural_cardinal_int(b"fr", 1_000_000) == .Many
+    assert plural_cardinal_int(b"pt-BR", 1_000_000) == .Many
+    assert plural_cardinal_int(b"en", 1_000_000) == .Other
+    assert plural_cardinal_int(b"uk", 1_000_000) == .Many
+    // Negative integers & i64.MIN
+    assert plural_cardinal_int(b"en", -1) == .One
+    assert plural_cardinal_int(b"uk", -23) == .Few
+    assert plural_cardinal_int(b"vi", -1) == .One
+    assert plural_cardinal_int(b"en", std.i64.MIN) == .Other
+}
+
+test "cardinal plural decimal rules match ICU 79.1" {
+    // Auto fraction detection (frac_digits = 0)
+    assert plural_cardinal(b"en", 0.5, 0) == .Other
+    assert plural_cardinal(b"en", 1.0, 0) == .One
+    assert plural_cardinal(b"en", 1.5, 0) == .Other
+    assert plural_cardinal(b"fr", 0.5, 0) == .One
+    assert plural_cardinal(b"fr", 1.5, 0) == .One
+    assert plural_cardinal(b"fr", 2.0, 0) == .Other
+    assert plural_cardinal(b"pt-BR", 1.5, 0) == .One
+    assert plural_cardinal(b"vi", 0.5, 0) == .One
+    assert plural_cardinal(b"vi", 1.0, 0) == .One
+    assert plural_cardinal(b"vi", 1.5, 0) == .Other
+    assert plural_cardinal(b"pl", 0.5, 0) == .Other
+    assert plural_cardinal(b"uk", 1.5, 0) == .Other
+    assert plural_cardinal(b"ru", 2.5, 0) == .Other
+    // Explicit visible fraction digits (v = 1)
+    assert plural_cardinal(b"en", 1.0, 1) == .Other
+    assert plural_cardinal(b"de", 1.0, 1) == .Other
+    assert plural_cardinal(b"es", 1.0, 1) == .One
+    assert plural_cardinal(b"tr", 1.0, 1) == .One
+    assert plural_cardinal(b"fr", 1.0, 1) == .One
+    assert plural_cardinal(b"vi", 1.0, 1) == .One
+    assert plural_cardinal(b"es", 1_000_000.0, 1) == .Other
+    assert plural_cardinal(b"fr", 1_000_000.0, 1) == .Other
+    assert plural_cardinal(b"pl", 1.0, 1) == .Other
+    assert plural_cardinal(b"uk", 1.0, 1) == .Other
+    // Non-finite floats never trap
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    assert plural_cardinal(b"en", nan, 0) == .Other
+    assert plural_cardinal(b"uk", inf, 0) == .Other
+}
+
+test "ordinal rules match ICU 79.1 across 0..200 for all 14 locales and extra families" {
+    for n in 0i64..201 {
+        let m10 = n % 10
+        let m100 = n % 100
+        let exp_en = if m10 == 1 && m100 != 11 { PluralCategory.One }
+            else if m10 == 2 && m100 != 12 { PluralCategory.Two }
+            else if m10 == 3 && m100 != 13 { PluralCategory.Few }
+            else { PluralCategory.Other }
+        assert plural_ordinal_int(b"en", n) == exp_en
+        let exp_es = if (m10 == 1 || m10 == 3) && m100 != 11 {
+            PluralCategory.One
+        } else { PluralCategory.Other }
+        assert plural_ordinal_int(b"es", n) == exp_es
+        let exp_uk = if m10 == 3 && m100 != 13 { PluralCategory.Few } else { PluralCategory.Other }
+        assert plural_ordinal_int(b"uk", n) == exp_uk
+        let exp_1 = if n == 1 { PluralCategory.One } else { PluralCategory.Other }
+        assert plural_ordinal_int(b"fr", n) == exp_1
+        assert plural_ordinal_int(b"vi", n) == exp_1
+        assert plural_ordinal_int(b"de", n) == .Other
+        assert plural_ordinal_int(b"ja", n) == .Other
+        assert plural_ordinal_int(b"ko", n) == .Other
+        assert plural_ordinal_int(b"pl", n) == .Other
+        assert plural_ordinal_int(b"pt-BR", n) == .Other
+        assert plural_ordinal_int(b"ru", n) == .Other
+        assert plural_ordinal_int(b"tr", n) == .Other
+        assert plural_ordinal_int(b"zh-CN", n) == .Other
+        assert plural_ordinal_int(b"zh-TW", n) == .Other
+    }
+    // Extra CLDR families
+    assert plural_cardinal_int(b"ar", 0) == .Zero && plural_cardinal_int(b"ar", 2) == .Two &&
+        plural_cardinal_int(b"ar", 5) == .Few && plural_cardinal_int(b"ar", 15) == .Many &&
+        plural_cardinal_int(b"ar", 100) == .Other
+    assert plural_cardinal_int(b"cs", 1) == .One && plural_cardinal_int(b"cs", 3) == .Few &&
+        plural_cardinal(b"cs", 1.5, 1) == .Many && plural_cardinal_int(b"cs", 5) == .Other
+    assert plural_cardinal_int(b"sl", 101) == .One && plural_cardinal_int(b"sl", 102) == .Two &&
+        plural_cardinal_int(b"sl", 103) == .Few && plural_cardinal_int(b"sl", 105) == .Other
+    assert plural_cardinal_int(b"he", 1) == .One && plural_cardinal_int(b"he", 2) == .Two &&
+        plural_cardinal(b"he", 0.5, 1) == .One
+    assert plural_cardinal_int(b"cy", 0) == .Zero && plural_cardinal_int(b"cy", 6) == .Many
+    assert plural_cardinal_int(b"ga", 4) == .Few && plural_cardinal_int(b"ga", 8) == .Many
+    assert plural_cardinal_int(b"pt-PT", 0) == .Other && plural_cardinal_int(b"pt-PT", 1) == .One
+    assert plural_ordinal_int(b"it", 8) == .Many && plural_ordinal_int(b"it", 800) == .Many
+    assert plural_ordinal_int(b"sv", 22) == .One && plural_ordinal_int(b"sv", 12) == .Other
+    assert plural_ordinal_int(b"hu", 5) == .One && plural_ordinal_int(b"cy", 9) == .Zero
+    assert plural_category(b"en", .Ordinal, 23.0, 0) == .Few
+    assert PluralCategory.from_u8(PluralCategory.Many.to_u8()) == .Many
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_plural_locale_hot_loop(mut out: [u8]) -> u64 {
+    let acc = 0u64
+    for i in 0i64..500 {
+        acc += plural_cardinal_int(b"uk-UA", i).to_u8().to_u64()
+        acc += plural_ordinal_int(b"es-MX", i).to_u8().to_u64()
+        acc += plural_cardinal(b"fr-FR", i.to_f64() + 0.5, 1).to_u8().to_u64()
+        let p = locale_profile(b"zh_hant_tw")
+        acc += p.group_sep_byte(0).to_u64()
+        if canonicalize_locale_into(b"zh_hant_tw", mut out) is .Some(n) { acc += n }
+    }
+    acc
+}
+
+test "plural and locale hot paths allocate zero heap bytes" {
+    let buf = Vec.filled(32, 0u8)
+    let before = std.perf.heap_allocs()
+    let total = zero_alloc_plural_locale_hot_loop(mut buf)
+    assert std.perf.heap_allocs() == before
+    assert total > 0
+}

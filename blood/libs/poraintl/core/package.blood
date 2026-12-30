@@ -1,0 +1,16 @@
+Package {
+    name: "poraintl"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "poraintl_abi_version", "poraintl_allocs",
+            "poraintl_arg_bytes", "poraintl_run_bytes",
+            "poraintl_compile_po", "poraintl_catalog_count",
+            "poraintl_lookup", "poraintl_plural",
+            "poraintl_format", "poraintl_format_rich",
+            "poraintl_resolve_format", "poraintl_format_number",
+            "poraintl_canonical_locale"
+        ]
+    }
+}

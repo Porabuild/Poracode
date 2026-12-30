@@ -1,0 +1,365 @@
+namespace poraintl
+
+@derive(Copy)
+priv struct LangTag {
+    lang: u32 = 0
+    reg: u16 = 0
+}
+
+@derive(Copy)
+priv struct Operands {
+    i: u64 = 0
+    v: u8 = 0
+    w: u8 = 0
+    f: u64 = 0
+    t: u64 = 0
+}
+
+@inline
+priv fn code2(a: u8, b: u8) -> u32 {
+    (a.to_u32() << 8) | b.to_u32()
+}
+
+priv fn parse_lang_tag(locale: [u8]) -> LangTag {
+    let len = locale.len()
+    let i = 0u64
+    while i < len && !locale_sep(locale[i]) { i += 1 }
+    let lang = if i == 2 {
+        code2(ascii_lower(locale[0]), ascii_lower(locale[1]))
+    } else if i == 3 {
+        (ascii_lower(locale[0]).to_u32() << 16) |
+        (ascii_lower(locale[1]).to_u32() << 8) |
+        ascii_lower(locale[2]).to_u32()
+    } else {
+        code2('e', 'n')
+    }
+    let reg = 0u16
+    if i < len {
+        i += 1
+        let s1 = i
+        while i < len && !locale_sep(locale[i]) { i += 1 }
+        let seg1 = locale[s1..i]
+        if seg1.len() == 2 && all_alpha(seg1) {
+            reg = pack2(ascii_upper(seg1[0]), ascii_upper(seg1[1]))
+        } else if seg1.len() == 4 && all_alpha(seg1) && i < len {
+            i += 1
+            let s2 = i
+            while i < len && !locale_sep(locale[i]) { i += 1 }
+            let seg2 = locale[s2..i]
+            if seg2.len() == 2 && all_alpha(seg2) {
+                reg = pack2(ascii_upper(seg2[0]), ascii_upper(seg2[1]))
+            }
+        }
+    }
+    LangTag { lang, reg }
+}
+
+priv fn pow10_u64(d: u8) -> u64 {
+    let p = 1u64
+    let k = 0u8
+    while k < d {
+        p *= 10
+        k += 1
+    }
+    p
+}
+
+priv fn extract_operands(n: f64, frac_digits: u8) -> Operands {
+    let abs_n = if n < 0.0 { -n } else { n }
+    if abs_n >= 4_503_599_627_370_496.0 {
+        let clamped = if abs_n > 18_000_000_000_000_000_000.0 {
+            1_000_000_000_000_000_000u64
+        } else {
+            abs_n.to_u64()
+        }
+        return Operands { i: clamped, v: frac_digits, w: 0, f: 0, t: 0 }
+    }
+    let int_part = abs_n.floor().to_u64()
+    let rem = abs_n - int_part.to_f64()
+    if frac_digits > 0 {
+        let d = if frac_digits > 9 { 9u8 } else { frac_digits }
+        let scale = pow10_u64(d)
+        let f = (rem * scale.to_f64() + 0.5).floor().to_u64()
+        if f >= scale {
+            int_part += 1
+            f -= scale
+        }
+        let t = f
+        let w = d
+        while t > 0 && t % 10 == 0 {
+            t /= 10
+            w -= 1
+        }
+        if t == 0 { w = 0 }
+        return Operands { i: int_part, v: d, w, f, t }
+    }
+    if rem <= 0.0000000005 {
+        return Operands { i: int_part, v: 0, w: 0, f: 0, t: 0 }
+    }
+    if 1.0 - rem <= 0.0000000005 {
+        return Operands { i: int_part + 1, v: 0, w: 0, f: 0, t: 0 }
+    }
+    let scale = 1_000_000u64
+    let f = (rem * 1_000_000.0 + 0.5).floor().to_u64()
+    if f >= scale {
+        return Operands { i: int_part + 1, v: 0, w: 0, f: 0, t: 0 }
+    }
+    let d = 6u8
+    while f > 0 && f % 10 == 0 {
+        f /= 10
+        d -= 1
+    }
+    if f == 0 { d = 0 }
+    Operands { i: int_part, v: d, w: d, f, t: f }
+}
+
+priv fn eval_cardinal(tag: LangTag, op: Operands) -> PluralCategory {
+    let i = op.i
+    let v = op.v
+    let f = op.f
+    let t = op.t
+    let lang = tag.lang
+    // No plural distinction (East/SE Asian)
+    if lang == code2('j', 'a') || lang == code2('k', 'o') ||
+        lang == code2('z', 'h') || lang == code2('i', 'd') ||
+        lang == code2('t', 'h') {
+        return .Other
+    }
+    // Germanic + Finnish: one = (i == 1 && v == 0)
+    if lang == code2('e', 'n') || lang == code2('d', 'e') ||
+        lang == code2('n', 'l') || lang == code2('s', 'v') ||
+        lang == code2('n', 'b') || lang == code2('f', 'i') {
+        return if i == 1 && v == 0 { .One } else { .Other }
+    }
+    // Turkish & Hungarian: one = (n == 1)
+    if lang == code2('t', 'r') || lang == code2('h', 'u') {
+        return if i == 1 && t == 0 { .One } else { .Other }
+    }
+    // Vietnamese (CLDR 48+ / ICU 79.1): one = (0 <= |n| <= 1)
+    if lang == code2('v', 'i') {
+        return if i == 0 || (i == 1 && t == 0) { .One } else { .Other }
+    }
+    // Spanish: one = (n == 1), many = (i != 0 && i % 1M == 0 && v == 0)
+    if lang == code2('e', 's') {
+        if i == 1 && t == 0 { return .One }
+        if i != 0 && i % 1_000_000 == 0 && v == 0 { return .Many }
+        return .Other
+    }
+    // French: one = (i == 0 || i == 1), many = (i != 0 && i % 1M == 0 && v == 0)
+    if lang == code2('f', 'r') {
+        if i == 0 || i == 1 { return .One }
+        if i != 0 && i % 1_000_000 == 0 && v == 0 { return .Many }
+        return .Other
+    }
+    // Portuguese (pt-BR / pt default vs pt-PT)
+    if lang == code2('p', 't') {
+        if tag.reg == pack2('P', 'T') {
+            if i == 1 && v == 0 { return .One }
+        } else {
+            if i == 0 || i == 1 { return .One }
+        }
+        if i != 0 && i % 1_000_000 == 0 && v == 0 { return .Many }
+        return .Other
+    }
+    // Italian
+    if lang == code2('i', 't') {
+        if i == 1 && v == 0 { return .One }
+        if i != 0 && i % 1_000_000 == 0 && v == 0 { return .Many }
+        return .Other
+    }
+    // Polish
+    if lang == code2('p', 'l') {
+        if v != 0 { return .Other }
+        if i == 1 { return .One }
+        let m10 = i % 10
+        let m100 = i % 100
+        if m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) { return .Few }
+        return .Many
+    }
+    // Russian & Ukrainian
+    if lang == code2('r', 'u') || lang == code2('u', 'k') {
+        if v != 0 { return .Other }
+        let m10 = i % 10
+        let m100 = i % 100
+        if m10 == 1 && m100 != 11 { return .One }
+        if m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) { return .Few }
+        return .Many
+    }
+    // Arabic
+    if lang == code2('a', 'r') {
+        if t == 0 {
+            if i == 0 { return .Zero }
+            if i == 1 { return .One }
+            if i == 2 { return .Two }
+            let m100 = i % 100
+            if m100 >= 3 && m100 <= 10 { return .Few }
+            if m100 >= 11 && m100 <= 99 { return .Many }
+        }
+        return .Other
+    }
+    // Czech & Slovak
+    if lang == code2('c', 's') || lang == code2('s', 'k') {
+        if v != 0 { return .Many }
+        if i == 1 { return .One }
+        if i >= 2 && i <= 4 { return .Few }
+        return .Other
+    }
+    // Lithuanian
+    if lang == code2('l', 't') {
+        if f != 0 { return .Many }
+        let m10 = i % 10
+        let m100 = i % 100
+        if m10 == 1 && (m100 < 11 || m100 > 19) { return .One }
+        if m10 >= 2 && m10 <= 9 && (m100 < 11 || m100 > 19) { return .Few }
+        return .Other
+    }
+    // Latvian
+    if lang == code2('l', 'v') {
+        let m10 = i % 10
+        let m100 = i % 100
+        if (t == 0 && (m10 == 0 || (m100 >= 11 && m100 <= 19))) ||
+            (v == 2 && f % 100 >= 11 && f % 100 <= 19) { return .Zero }
+        if (t == 0 && m10 == 1 && m100 != 11) ||
+            (v == 2 && f % 10 == 1 && f % 100 != 11) ||
+            (v != 2 && f % 10 == 1) { return .One }
+        return .Other
+    }
+    // Slovenian
+    if lang == code2('s', 'l') {
+        if v != 0 { return .Few }
+        let m100 = i % 100
+        if m100 == 1 { return .One }
+        if m100 == 2 { return .Two }
+        if m100 == 3 || m100 == 4 { return .Few }
+        return .Other
+    }
+    // Romanian
+    if lang == code2('r', 'o') {
+        if i == 1 && v == 0 { return .One }
+        let m100 = i % 100
+        if v != 0 || (i == 0 && t == 0) || (i != 1 && m100 >= 1 && m100 <= 19) {
+            return .Few
+        }
+        return .Other
+    }
+    // Hebrew
+    if lang == code2('h', 'e') {
+        if (i == 1 && v == 0) || (i == 0 && v != 0) { return .One }
+        if i == 2 && v == 0 { return .Two }
+        return .Other
+    }
+    // Welsh
+    if lang == code2('c', 'y') {
+        if t == 0 {
+            if i == 0 { return .Zero }
+            if i == 1 { return .One }
+            if i == 2 { return .Two }
+            if i == 3 { return .Few }
+            if i == 6 { return .Many }
+        }
+        return .Other
+    }
+    // Irish
+    if lang == code2('g', 'a') {
+        if t == 0 {
+            if i == 1 { return .One }
+            if i == 2 { return .Two }
+            if i >= 3 && i <= 6 { return .Few }
+            if i >= 7 && i <= 10 { return .Many }
+        }
+        return .Other
+    }
+    // Danish
+    if lang == code2('d', 'a') {
+        if (i == 1 && t == 0) || (t != 0 && (i == 0 || i == 1)) { return .One }
+        return .Other
+    }
+    if i == 1 && v == 0 { .One } else { .Other }
+}
+
+priv fn eval_ordinal(lang: u32, n: u64) -> PluralCategory {
+    let m10 = n % 10
+    let m100 = n % 100
+    if lang == code2('e', 'n') {
+        if m10 == 1 && m100 != 11 { return .One }
+        if m10 == 2 && m100 != 12 { return .Two }
+        if m10 == 3 && m100 != 13 { return .Few }
+        return .Other
+    }
+    // Spanish (CLDR / ICU 79.1): 1, 3, 13, 21, 23, ... (11/111 excluded)
+    if lang == code2('e', 's') {
+        if (m10 == 1 || m10 == 3) && m100 != 11 { return .One }
+        return .Other
+    }
+    if lang == code2('u', 'k') {
+        if m10 == 3 && m100 != 13 { return .Few }
+        return .Other
+    }
+    if lang == code2('f', 'r') || lang == code2('v', 'i') ||
+        lang == code2('r', 'o') || lang == code2('g', 'a') {
+        return if n == 1 { .One } else { .Other }
+    }
+    if lang == code2('s', 'v') {
+        if (m10 == 1 || m10 == 2) && m100 != 11 && m100 != 12 { return .One }
+        return .Other
+    }
+    if lang == code2('h', 'u') {
+        return if n == 1 || n == 5 { .One } else { .Other }
+    }
+    if lang == code2('i', 't') {
+        if n == 8 || n == 11 || n == 80 || n == 800 { return .Many }
+        return .Other
+    }
+    if lang == code2('c', 'y') {
+        if n == 0 || n == 7 || n == 8 || n == 9 { return .Zero }
+        if n == 1 { return .One }
+        if n == 2 { return .Two }
+        if n == 3 || n == 4 { return .Few }
+        if n == 5 || n == 6 { return .Many }
+        return .Other
+    }
+    .Other
+}
+
+@inline
+priv fn abs_i64(n: i64) -> u64 {
+    if n < 0 {
+        if n == std.i64.MIN { 9_223_372_036_854_775_808u64 } else { (-n).to_u64() }
+    } else {
+        n.to_u64()
+    }
+}
+
+pub fn plural_cardinal_int(locale: [u8], n: i64) -> PluralCategory {
+    let tag = parse_lang_tag(locale)
+    eval_cardinal(tag, Operands { i: abs_i64(n) })
+}
+
+pub fn plural_cardinal(locale: [u8], n: f64, frac_digits: u8) -> PluralCategory {
+    if !n.is_finite() { return .Other }
+    let tag = parse_lang_tag(locale)
+    let op = extract_operands(n, frac_digits)
+    eval_cardinal(tag, op)
+}
+
+pub fn plural_ordinal_int(locale: [u8], n: i64) -> PluralCategory {
+    let tag = parse_lang_tag(locale)
+    eval_ordinal(tag.lang, abs_i64(n))
+}
+
+pub fn plural_category(locale: [u8], kind: PluralType, n: f64, frac_digits: u8) -> PluralCategory {
+    if !n.is_finite() { return .Other }
+    match kind {
+        .Cardinal => plural_cardinal(locale, n, frac_digits)
+        .Ordinal => {
+            let tag = parse_lang_tag(locale)
+            let abs_n = if n < 0.0 { -n } else { n }
+            let int_n = if abs_n > 18_000_000_000_000_000_000.0 {
+                0u64
+            } else {
+                abs_n.floor().to_u64()
+            }
+            eval_ordinal(tag.lang, int_n)
+        }
+    }
+}

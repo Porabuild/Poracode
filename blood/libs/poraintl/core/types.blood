@@ -1,0 +1,159 @@
+namespace poraintl
+
+pub const ABI_VERSION: u32 = 1
+pub const CATALOG_MAGIC: u32 = 0x50494E54
+pub const CATALOG_VERSION: u32 = 1
+
+pub const MAX_PO_BYTES: u64 = 16_777_216
+pub const MAX_MESSAGE_BYTES: u64 = 65_536
+pub const MAX_ICU_DEPTH: u32 = 16
+pub const MAX_ARGS: u64 = 64
+pub const MAX_RICH_RUNS: u64 = 256
+
+pub const PLURAL_ZERO: u8 = 0
+pub const PLURAL_ONE: u8 = 1
+pub const PLURAL_TWO: u8 = 2
+pub const PLURAL_FEW: u8 = 3
+pub const PLURAL_MANY: u8 = 4
+pub const PLURAL_OTHER: u8 = 5
+
+@derive(Copy, Eq)
+pub enum PluralCategory {
+    Zero
+    One
+    Two
+    Few
+    Many
+    Other
+}
+
+pub fn PluralCategory.to_u8(c: PluralCategory) -> u8 {
+    match c {
+        .Zero => PLURAL_ZERO
+        .One => PLURAL_ONE
+        .Two => PLURAL_TWO
+        .Few => PLURAL_FEW
+        .Many => PLURAL_MANY
+        .Other => PLURAL_OTHER
+    }
+}
+
+pub fn PluralCategory.from_u8(v: u8) -> PluralCategory {
+    match v {
+        0 => .Zero
+        1 => .One
+        2 => .Two
+        3 => .Few
+        4 => .Many
+        _ => .Other
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PluralType {
+    Cardinal
+    Ordinal
+}
+
+pub const ARG_STRING: u32 = 0
+pub const ARG_INT: u32 = 1
+pub const ARG_FLOAT: u32 = 2
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct FfiArg {
+    pub name_off: u32 = 0
+    pub name_len: u32 = 0
+    pub kind: u32 = 0
+    pub flags: u32 = 0
+    pub str_off: u32 = 0
+    pub str_len: u32 = 0
+    pub int_val: i64 = 0
+    pub float_val: f64 = 0.0
+}
+
+pub enum ArgValue {
+    Str { value: str }
+    Int { value: i64 }
+    Float { value: f64 }
+}
+
+pub struct Arg {
+    pub name: str
+    pub value: ArgValue
+}
+
+pub const RUN_TEXT: u32 = 0
+pub const RUN_TAG_SPAN: u32 = 1
+pub const RUN_SELF_CLOSING: u32 = 2
+pub const NO_TAG_ID: u32 = 0xFFFFFFFF
+
+@repr(C)
+@derive(Copy, Eq)
+pub struct RichRun {
+    pub kind: u32 = RUN_TEXT
+    pub tag_id: u32 = NO_TAG_ID
+    pub tag_off: u32 = 0
+    pub tag_len: u32 = 0
+    pub start: u32 = 0
+    pub end: u32 = 0
+    pub depth: u32 = 0
+    pub parent: u32 = NO_TAG_ID
+}
+
+@derive(Copy, Eq)
+pub struct RichResult {
+    pub text_len: u64 = 0
+    pub run_count: u64 = 0
+}
+
+pub const NUM_DECIMAL: u32 = 0
+pub const NUM_INTEGER: u32 = 1
+pub const NUM_PERCENT: u32 = 2
+pub const NUM_COMPACT_SHORT: u32 = 3
+
+@derive(Copy, Eq)
+pub struct NumberStyle {
+    pub kind: u32 = NUM_DECIMAL
+    pub min_frac: u8 = 0
+    pub max_frac: u8 = 3
+    pub use_grouping: bool = true
+}
+
+pub const SCRIPT_NONE: u8 = 0
+pub const SCRIPT_LATN: u8 = 1
+pub const SCRIPT_HANS: u8 = 2
+pub const SCRIPT_HANT: u8 = 3
+pub const SCRIPT_CYRL: u8 = 4
+pub const SCRIPT_ARAB: u8 = 5
+pub const SCRIPT_JPAN: u8 = 6
+pub const SCRIPT_KORE: u8 = 7
+pub const SCRIPT_HEBR: u8 = 8
+pub const SCRIPT_GREK: u8 = 9
+
+@derive(Copy, Eq)
+pub struct LocaleProfile {
+    pub lang_id: u16 = 0
+    pub region_id: u16 = 0
+    pub script_id: u8 = SCRIPT_NONE
+    pub group_sep_len: u8 = 1
+    pub group_sep0: u8 = ','
+    pub group_sep1: u8 = 0
+    pub group_sep2: u8 = 0
+    pub group_sep3: u8 = 0
+    pub dec_sep: u8 = '.'
+    pub group_size: u8 = 3
+    pub min_group_digits: u8 = 1
+    pub percent_space: bool = false
+    pub percent_prefix: bool = false
+}
+
+pub fn LocaleProfile.group_sep_byte(p: LocaleProfile, idx: u64) -> u8 {
+    match idx {
+        0 => p.group_sep0
+        1 => p.group_sep1
+        2 => p.group_sep2
+        3 => p.group_sep3
+        _ => 0
+    }
+}

@@ -1,0 +1,144 @@
+namespace poraintl
+
+test "catalog compile, validate, lookup, msgctxt, and duplicate last-wins" {
+    let po_src = std.bytes.Bytes.new()
+    po_src.push_str("msgid \"\"\nmsgstr \"Language: uk\\n\"\n\n")
+    po_src.push_str("msgctxt \"modelVisibilityFilter\"\nmsgid \"All\"\nmsgstr \"Усі моделі\"\n\n")
+    po_src.push_str("msgid \"All\"\nmsgstr \"Все\"\n\n")
+    po_src.push_str("msgid \"Save\"\nmsgstr \"Перше\"\n\n")
+    po_src.push_str("msgid \"Save\"\nmsgstr \"Зберегти\"\n")
+    let .Some(blob) = compile_po(po_src.view_of()) else { assert false; return }
+    let view = blob.view_of()
+    assert validate_catalog(view)
+    assert catalog_count(view) == 3
+    let .Some(loc) = catalog_locale(view) else { assert false; return }
+    assert std.text.from_utf8_slice(loc)? == "uk"
+
+    let .Some(v1) = catalog_lookup(view, b"modelVisibilityFilter", b"All") else { assert false; return }
+    assert std.text.from_utf8_slice(v1)? == "Усі моделі"
+    let .Some(v2) = catalog_lookup(view, b"", b"All") else { assert false; return }
+    assert std.text.from_utf8_slice(v2)? == "Все"
+    let .Some(v3) = catalog_lookup(view, b"", b"Save") else { assert false; return }
+    assert std.text.from_utf8_slice(v3)? == "Зберегти"
+    assert catalog_lookup(view, b"otherCtx", b"All").is_none()
+    assert catalog_lookup(view, b"", b"Missing").is_none()
+}
+
+test "compile_po_into honors short-buffer non-mutation invariant" {
+    let po_bytes = b"msgid \"\"\nmsgstr \"Language: en\\n\"\n\nmsgid \"Hi\"\nmsgstr \"Hello\"\n"
+    let .Some(expected) = compile_po(po_bytes) else { assert false; return }
+    let short = Vec.filled(16, 0x5Au8)
+    let needed = compile_po_into(po_bytes, mut short)
+    assert needed == expected.len()
+    for i in 0u64..16 { assert short[i] == 0x5A }
+    let exact = Vec.filled(needed, 0u8)
+    let written = compile_po_into(po_bytes, mut exact)
+    assert written == needed
+    for i in 0u64..needed { assert exact[i] == expected[i] }
+    assert compile_po_into(b"invalid \"line\n", mut exact) == 0
+}
+
+test "resolve_message and CatalogBundle BCP-47 fallback chain" {
+    let en_po = b"msgid \"\"\nmsgstr \"Language: en\\n\"\n\nmsgid \"a\"\nmsgstr \"A-en\"\n\nmsgid \"b\"\nmsgstr \"B-en\"\n"
+    let zh_po = b"msgid \"\"\nmsgstr \"Language: zh\\n\"\n\nmsgid \"a\"\nmsgstr \"A-zh\"\n"
+    let tw_po = b"msgid \"\"\nmsgstr \"Language: zh-TW\\n\"\n\nmsgid \"c\"\nmsgstr \"C-tw\"\n"
+    let .Some(en_blob) = compile_po(en_po) else { assert false; return }
+    let .Some(tw_blob) = compile_po(tw_po) else { assert false; return }
+
+    let r1 = resolve_message(tw_blob.view_of(), en_blob.view_of(), b"", b"c")
+    assert std.text.from_utf8_slice(r1)? == "C-tw"
+    let r2 = resolve_message(tw_blob.view_of(), en_blob.view_of(), b"", b"a")
+    assert std.text.from_utf8_slice(r2)? == "A-en"
+    let r3 = resolve_message(tw_blob.view_of(), en_blob.view_of(), b"", b"missing_key")
+    assert std.text.from_utf8_slice(r3)? == "missing_key"
+
+    let bundle = CatalogBundle.new("en")
+    assert bundle.add_po("en", en_po)
+    assert bundle.add_po("zh", zh_po)
+    assert bundle.add_po("zh_tw", tw_po)
+    assert std.text.from_utf8_slice(bundle.resolve("zh_hant_tw", b"", b"c"))? == "C-tw"
+    assert std.text.from_utf8_slice(bundle.resolve("zh_hant_tw", b"", b"a"))? == "A-zh"
+    assert std.text.from_utf8_slice(bundle.resolve("zh_hant_tw", b"", b"b"))? == "B-en"
+    assert std.text.from_utf8_slice(bundle.resolve("zh_hant_tw", b"", b"unknown"))? == "unknown"
+}
+
+test "validate_catalog and catalog_lookup reject corrupted blobs safely" {
+    assert !validate_catalog(b"")
+    assert !validate_catalog(b"short")
+    assert catalog_count(b"short") == 0
+    assert catalog_locale(b"short").is_none()
+    assert catalog_lookup(b"short", b"", b"a").is_none()
+
+    let po = b"msgid \"\"\nmsgstr \"Language: en\\n\"\n\nmsgid \"k1\"\nmsgstr \"v1\"\n\nmsgid \"k2\"\nmsgstr \"v2\"\n"
+    let .Some(valid) = compile_po(po) else { assert false; return }
+    assert validate_catalog(valid.view_of())
+
+    // Bad magic
+    let bad_magic = valid.clone()
+    bad_magic[0] = 0
+    assert !validate_catalog(bad_magic.view_of())
+    assert catalog_lookup(bad_magic.view_of(), b"", b"k1").is_none()
+
+    // Bad version
+    let bad_ver = valid.clone()
+    bad_ver[4] = 99
+    assert !validate_catalog(bad_ver.view_of())
+
+    // Truncated pool
+    let trunc = valid.slice(0, valid.len() - 2)
+    assert !validate_catalog(trunc.view_of())
+
+    // Invalid UTF-8 in pool
+    let bad_utf8 = valid.clone()
+    bad_utf8[bad_utf8.len() - 1] = 0xFF
+    assert !validate_catalog(bad_utf8.view_of())
+
+    // Unsorted hashes in entry table (swap slot 0 and slot 1 hashes)
+    let unsorted = valid.clone()
+    for i in 0u64..8 {
+        let tmp = unsorted[32 + i]
+        unsorted[32 + i] = unsorted[64 + i]
+        unsorted[64 + i] = tmp
+    }
+    assert !validate_catalog(unsorted.view_of())
+    assert Catalog.from_bytes(move unsorted).is_none()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_lookup_loop(primary: [u8], fallback: [u8]) -> u64 {
+    let total = 0u64
+    for _i in 0u64..500 {
+        if catalog_lookup(primary, b"", b"key_0042") is .Some(v) { total += v.len() }
+        if catalog_lookup(primary, b"", b"key_0299") is .Some(v) { total += v.len() }
+        let r = resolve_message(primary, fallback, b"", b"fallback_only")
+        total += r.len()
+        let miss = resolve_message(primary, fallback, b"", b"never_present")
+        total += miss.len()
+    }
+    total
+}
+
+test "catalog_lookup and resolve_message allocate zero heap bytes at scale" {
+    let po = std.bytes.Bytes.new()
+    po.push_str("msgid \"\"\nmsgstr \"Language: en\\n\"\n\n")
+    for i in 0u64..350 {
+        po.push_str("msgid \"key_")
+        if i < 1000 { po.push_byte('0') }
+        if i < 100 { po.push_byte('0') }
+        if i < 10 { po.push_byte('0') }
+        po.push_u64(i)
+        po.push_str("\"\nmsgstr \"val_")
+        po.push_u64(i)
+        po.push_str("\"\n\n")
+    }
+    let .Some(primary) = compile_po(po.view_of()) else { assert false; return }
+    let .Some(fallback) = compile_po(b"msgid \"fallback_only\"\nmsgstr \"from_fb\"\n") else {
+        assert false
+        return
+    }
+    assert catalog_count(primary.view_of()) == 350
+    let before = std.perf.heap_allocs()
+    let sum = zero_alloc_lookup_loop(primary.view_of(), fallback.view_of())
+    assert std.perf.heap_allocs() == before
+    assert sum > 0
+}

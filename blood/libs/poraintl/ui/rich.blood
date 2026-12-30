@@ -1,0 +1,299 @@
+namespace poraintl.ui
+
+/// Visual theme for rendering localized plain and rich-tagged ICU messages.
+pub struct Theme {
+    pub body: f32 = 14.0
+    pub regular: u8 = ui.FACE_REGULAR
+    pub bold: u8 = ui.FACE_BOLD
+    pub italic: u8 = ui.FACE_MEDIUM
+    pub mono: u8 = ui.FACE_MONO
+    pub ink: ui.Color = ui.Color.from_rgb(0x21242a, 1.0)
+    pub muted: ui.Color = ui.Color.from_rgb(0x757b86, 1.0)
+    pub link: ui.Color = ui.Color.from_rgb(0x225eca, 1.0)
+    pub code_bg: ui.Color = ui.Color.from_rgb(0xeff1f4, 1.0)
+    pub code_radius: f32 = 4.0
+    pub code_pad_x: f32 = 4.0
+    pub code_pad_y: f32 = 1.0
+}
+
+/// Semantic style attached to an inline rich-tag span.
+@derive(Copy, Eq)
+pub enum TagStyle {
+    Plain
+    Bold
+    Italic
+    Code
+    Link(u64)
+    Custom(u32)
+}
+
+/// One pre-resolved visual span referencing a UTF-8 byte range in `PreparedMessage.text`.
+@derive(Copy)
+pub struct StyledSpan {
+    pub start: u32
+    pub end: u32
+    pub style: TagStyle
+    pub tag_id: u32
+    pub self_closing: bool
+}
+
+/// Pre-formatted message holding owned UTF-8 text and flat non-overlapping spans.
+/// Once prepared, rendering with `poraintl.ui.message` allocates zero heap memory.
+pub struct PreparedMessage {
+    pub text: str
+    pub spans: Vec<StyledSpan>
+    pub theme: Theme
+}
+
+pub fn PreparedMessage.span_count(m: PreparedMessage) -> u64 { m.spans.len() }
+
+/// Reusable scratch buffers for zero-allocation repeated formatting into `StyledSpan`s.
+pub struct RichBuffer {
+    pub text_bytes: Vec<u8>
+    pub text_len: u64 = 0
+    pub runs: Vec<poraintl.RichRun>
+    pub run_count: u64 = 0
+    pub spans: Vec<StyledSpan>
+}
+
+pub fn RichBuffer.new(text_cap: u64 = 1024, run_cap: u64 = 64) -> RichBuffer {
+    let t_cap = std.num.max(text_cap, 64)
+    let r_cap = std.num.max(run_cap, 8)
+    let empty_run = poraintl.RichRun {
+        kind: poraintl.RUN_TEXT,
+        tag_id: poraintl.NO_TAG_ID,
+        tag_off: 0,
+        tag_len: 0,
+        start: 0,
+        end: 0,
+        depth: 0,
+        parent: poraintl.NO_TAG_ID,
+    }
+    RichBuffer {
+        text_bytes: Vec.filled(t_cap, 0u8),
+        runs: Vec.filled(r_cap, empty_run),
+        spans: Vec.with_capacity(r_cap),
+    }
+}
+
+/// Prepares a plain localized string as a single unstyled span.
+pub fn prepare_plain(text: str, theme: Theme) -> PreparedMessage {
+    let spans: Vec<StyledSpan> = []
+    if text.len() > 0 {
+        spans.push(StyledSpan {
+            start: 0,
+            end: text.len().to_u32(),
+            style: .Plain,
+            tag_id: poraintl.NO_TAG_ID,
+            self_closing: false,
+        })
+    }
+    PreparedMessage { text: text.clone(), spans, theme: theme.clone() }
+}
+
+priv fn has_child(runs: [poraintl.RichRun], count: u64, parent_ix: u32) -> bool {
+    for i in 0..count {
+        if runs[i].parent == parent_ix { return true }
+    }
+    false
+}
+
+priv fn resolve_tag_style(
+    runs: [poraintl.RichRun],
+    count: u64,
+    ix: u64,
+    tag_style: u32 -> TagStyle,
+) -> (TagStyle, u32) {
+    let cur = ix
+    let steps = 0u32
+    while steps < 32 {
+        let r = runs[cur]
+        if r.kind == poraintl.RUN_TAG_SPAN && r.tag_id != poraintl.NO_TAG_ID {
+            return (tag_style(r.tag_id), r.tag_id)
+        }
+        if r.parent == poraintl.NO_TAG_ID || r.parent.to_u64() >= count || r.parent.to_u64() == cur {
+            break
+        }
+        cur = r.parent.to_u64()
+        steps += 1
+    }
+    (.Plain, poraintl.NO_TAG_ID)
+}
+
+priv fn emit_gap_if_needed(
+    mut out: Vec<StyledSpan>,
+    runs: [poraintl.RichRun],
+    count: u64,
+    parent_ix: u64,
+    from: u32,
+    to: u32,
+    tag_style: u32 -> TagStyle,
+) {
+    if from >= to { return }
+    let (style, tag_id) = resolve_tag_style(runs, count, parent_ix, tag_style)
+    out.push(StyledSpan { start: from, end: to, style, tag_id, self_closing: false })
+}
+
+priv fn flatten_subtree(
+    mut out: Vec<StyledSpan>,
+    runs: [poraintl.RichRun],
+    count: u64,
+    parent_ix: u64,
+    depth: u32,
+    tag_style: u32 -> TagStyle,
+) {
+    if depth > 32 { return }
+    let parent = runs[parent_ix]
+    if !has_child(runs, count, parent_ix.to_u32()) {
+        if parent.kind == poraintl.RUN_SELF_CLOSING {
+            out.push(StyledSpan {
+                start: parent.start,
+                end: parent.end,
+                style: tag_style(parent.tag_id),
+                tag_id: parent.tag_id,
+                self_closing: true,
+            })
+        } else if parent.end > parent.start {
+            let (style, tag_id) = resolve_tag_style(runs, count, parent_ix, tag_style)
+            out.push(StyledSpan {
+                start: parent.start,
+                end: parent.end,
+                style,
+                tag_id,
+                self_closing: false,
+            })
+        }
+        return
+    }
+    let cursor = parent.start
+    for i in 0..count {
+        let child = runs[i]
+        if child.parent != parent_ix.to_u32() { continue }
+        if child.start > cursor {
+            emit_gap_if_needed(mut out, runs, count, parent_ix, cursor, child.start, tag_style)
+        }
+        flatten_subtree(mut out, runs, count, i, depth + 1, tag_style)
+        if child.end > cursor { cursor = child.end }
+    }
+    if parent.end > cursor {
+        emit_gap_if_needed(mut out, runs, count, parent_ix, cursor, parent.end, tag_style)
+    }
+}
+
+priv fn build_spans(
+    mut out: Vec<StyledSpan>,
+    runs: [poraintl.RichRun],
+    count: u64,
+    text_len: u64,
+    tag_style: u32 -> TagStyle,
+) {
+    out.clear()
+    if count == 0 {
+        if text_len > 0 {
+            out.push(StyledSpan {
+                start: 0,
+                end: text_len.to_u32(),
+                style: .Plain,
+                tag_id: poraintl.NO_TAG_ID,
+                self_closing: false,
+            })
+        }
+        return
+    }
+    let cursor = 0u32
+    for i in 0..count {
+        let r = runs[i]
+        if r.parent != poraintl.NO_TAG_ID { continue }
+        if r.start > cursor {
+            out.push(StyledSpan {
+                start: cursor,
+                end: r.start,
+                style: .Plain,
+                tag_id: poraintl.NO_TAG_ID,
+                self_closing: false,
+            })
+        }
+        flatten_subtree(mut out, runs, count, i, 0, tag_style)
+        if r.end > cursor { cursor = r.end }
+    }
+    let total = text_len.to_u32()
+    if total > cursor {
+        out.push(StyledSpan {
+            start: cursor,
+            end: total,
+            style: .Plain,
+            tag_id: poraintl.NO_TAG_ID,
+            self_closing: false,
+        })
+    }
+}
+
+/// Formats a rich-tagged ICU message into reusable `RichBuffer` storage.
+/// Reuses capacity when the formatted output fits, avoiding repeated allocations.
+pub fn RichBuffer.format_rich(
+    mut buf: RichBuffer,
+    locale: str,
+    pattern: str,
+    args: [poraintl.Arg],
+    tag_style: u32 -> TagStyle,
+) -> bool {
+    let .Some(res) = poraintl.format_icu_rich_into(
+        locale,
+        pattern,
+        args,
+        mut buf.text_bytes,
+        mut buf.runs,
+    ) else { return false }
+    let grew = false
+    if res.text_len > buf.text_bytes.len() {
+        buf.text_bytes = Vec.filled(res.text_len, 0u8)
+        grew = true
+    }
+    if res.run_count > buf.runs.len() {
+        let empty_run = poraintl.RichRun {
+            kind: poraintl.RUN_TEXT,
+            tag_id: poraintl.NO_TAG_ID,
+            tag_off: 0,
+            tag_len: 0,
+            start: 0,
+            end: 0,
+            depth: 0,
+            parent: poraintl.NO_TAG_ID,
+        }
+        buf.runs = Vec.filled(res.run_count, empty_run)
+        grew = true
+    }
+    let final_res = if grew {
+        let .Some(second) = poraintl.format_icu_rich_into(
+            locale,
+            pattern,
+            args,
+            mut buf.text_bytes,
+            mut buf.runs,
+        ) else { return false }
+        second
+    } else {
+        res
+    }
+    buf.text_len = final_res.text_len
+    buf.run_count = final_res.run_count
+    build_spans(mut buf.spans, buf.runs, buf.run_count, buf.text_len, tag_style)
+    true
+}
+
+/// Formats an ICU pattern with rich inline tags (`<0>...</0>`, `<1/>`, etc.)
+/// into a `PreparedMessage` ready for zero-allocation repeated UI rendering.
+pub fn prepare_rich(
+    locale: str,
+    pattern: str,
+    args: [poraintl.Arg],
+    theme: Theme,
+    tag_style: u32 -> TagStyle,
+) -> Option<PreparedMessage> {
+    let buf = RichBuffer.new(std.num.max(pattern.len() * 2, 128), 32)
+    if !buf.format_rich(locale, pattern, args, tag_style) { return .None }
+    let text = std.text.from_utf8_slice(buf.text_bytes[0..buf.text_len]) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(PreparedMessage { text: text.clone(), spans: buf.spans, theme: theme.clone() })
+}
