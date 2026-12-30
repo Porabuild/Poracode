@@ -145,7 +145,7 @@ pub fn parse_serve_args(args: Vec<str>) -> ServeOptions fails { CliError } {
     }
     if o.root.is_none() { fail bad_cli("--serve requires --root <dir>") }
     if o.staging { o.host_control = true }
-    if o.framed_ipc_token.is_some() && !o.framed_ipc {
+    if o.framed_ipc_token.is_some() && !o.framed_ipc && !o.desktop_ipc {
         fail bad_cli("--framed-ipc-token requires --framed-ipc")
     }
     if o.tls_cert.is_some() != o.tls_key.is_some() {

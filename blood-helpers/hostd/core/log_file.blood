@@ -1,0 +1,150 @@
+namespace hostd_core
+
+pub const LOG_RELATIVE_PATH: str = "logs/server.log"
+pub const DEFAULT_LOG_MAX_BYTES: u64 = 10485760
+pub const DEFAULT_LOG_MAX_FILES: u32 = 5
+
+pub struct LogFile {
+    pub path: str = ""
+    pub min_rank: u8 = 1
+    pub max_bytes: u64 = DEFAULT_LOG_MAX_BYTES
+    pub max_files: u32 = DEFAULT_LOG_MAX_FILES
+    pub enabled: bool = false
+}
+
+priv fn redact_log_message(raw: str) -> str {
+    let clean = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 10 || b == 13 { clean.push_byte(32) } else { clean.push_byte(b) }
+    }
+    let s = std.bytes.Bytes.into_str_lossy(move clean)
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let pos: u64 = 0
+    let low = std.text.ascii_lower_str(s)
+    while pos < s.len() {
+        let hit = std.bytes.find(std.bytes.of_str(low), pos, low.len(), "bearer ")
+        if hit >= s.len() {
+            out.push_str(s[pos..s.len()])
+            break
+        }
+        out.push_str(s[pos..hit + 7])
+        let end = hit + 7
+        while end < s.len() {
+            let b = s.byte(end)
+            if b == 32 || b == 9 || b == 34 || b == 39 || b == 44 || b == 125 { break }
+            end += 1
+        }
+        out.push_str("<redacted>")
+        pos = end
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn is_symlink_path(path: str) -> bool needs { FsNative } {
+    match lstat_info(path) {
+        .Ok(.Some(st)) => st.is_symlink(),
+        _ => false,
+    }
+}
+
+priv fn open_log_fd(path: str) -> Option<i64> needs { FsNative } {
+    if is_symlink_path(path) { return .None }
+    let fd = FsNative.open_nofollow(std.bytes.of_str(path), OPEN_WRITE)
+    if fd >= 0 {
+        let .Some(st) = fstat_info(fd) else { let _ = FsNative.close(fd); return .None }
+        if !st.is_file() { let _ = FsNative.close(fd); return .None }
+        return .Some(fd)
+    }
+    let created = FsNative.open_nofollow(std.bytes.of_str(path), OPEN_WRITE | OPEN_CREATE_EXCL)
+    if created < 0 { return .None }
+    let _ = FsNative.chmod_private(std.bytes.of_str(path), 0)
+    .Some(created)
+}
+
+priv fn rename_if_regular(from: str, to: str) -> bool needs { std.sys.Fs, FsNative } {
+    if is_symlink_path(from) || is_symlink_path(to) { return false }
+    if !(lstat_info(from) is .Ok(.Some(_))) { return false }
+    try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn rotate_log_files(path: str, max_files: u32) needs { std.sys.Fs, FsNative } {
+    if max_files == 0 { return }
+    let moved: u32 = 0
+    let n = max_files
+    while n > 1 {
+        if rename_if_regular("$path.${n - 1}", "$path.$n") { moved += 1 }
+        n -= 1
+    }
+    if rename_if_regular(path, "$path.1") { moved += 1 }
+    let _ = moved
+}
+
+pub fn LogFile.open(
+    root: str,
+    level_opt: Option<str>,
+    max_bytes: u64,
+    max_files: u32
+) -> LogFile needs { std.sys.Fs, FsNative } {
+    let min_rank = match level_opt {
+        .Some(lvl) => log_level_rank(lvl),
+        .None => 1,
+    }
+    let limit = if max_bytes > 0 { max_bytes } else { DEFAULT_LOG_MAX_BYTES }
+    let keep = if max_files > 0 { max_files } else { DEFAULT_LOG_MAX_FILES }
+    let logs_dir = std.path.join(root, "logs")
+    if is_symlink_path(logs_dir) {
+        return LogFile { min_rank, max_bytes: limit, max_files: keep, enabled: false }
+    }
+    let dir_ok = match lstat_info(logs_dir) {
+        .Ok(.Some(st)) => st.is_dir(),
+        .Ok(.None) => {
+            if (try std.sys.Fs.create_dir(logs_dir)) is .Ok(()) {
+                let _ = FsNative.chmod_private(std.bytes.of_str(logs_dir), 1)
+                true
+            } else { false }
+        },
+        .Err(()) => false,
+    }
+    if !dir_ok {
+        return LogFile { min_rank, max_bytes: limit, max_files: keep, enabled: false }
+    }
+    let log_path = std.path.join(logs_dir, "server.log")
+    if is_symlink_path(log_path) {
+        return LogFile { min_rank, max_bytes: limit, max_files: keep, enabled: false }
+    }
+    let .Some(fd) = open_log_fd(log_path) else {
+        return LogFile { min_rank, max_bytes: limit, max_files: keep, enabled: false }
+    }
+    let size = match fstat_info(fd) { .Some(st) => st.size, .None => 0 }
+    let _ = FsNative.close(fd)
+    if size >= limit {
+        rotate_log_files(log_path, keep)
+    }
+    LogFile { path: log_path, min_rank, max_bytes: limit, max_files: keep, enabled: true }
+}
+
+pub fn LogFile.write(log: LogFile, level_rank: u8, message: str)
+    needs { std.sys.Fs, std.sys.Clock, FsNative } {
+    if !log.enabled || level_rank < log.min_rank { return }
+    let .Some(fd) = open_log_fd(log.path) else { return }
+    let size = match fstat_info(fd) { .Some(st) => st.size, .None => { let _ = FsNative.close(fd); return } }
+    let stamp = now_iso(now_unix_ms())
+    let sev = if level_rank >= 2 { "ERROR " } else { "" }
+    let body = redact_log_message(message)
+    let line = "$stamp [poracode-hostd] $sev$body\n"
+    let raw = std.bytes.of_str(line)
+    let wrote = write_all_at(fd, size, raw)
+    let _ = FsNative.close(fd)
+    if wrote && size + raw.len() >= log.max_bytes {
+        rotate_log_files(log.path, log.max_files)
+    }
+}
+
+pub fn LogFile.info(log: LogFile, message: str) needs { std.sys.Fs, std.sys.Clock, FsNative } {
+    log.write(1, message)
+}
+
+pub fn LogFile.warn(log: LogFile, message: str) needs { std.sys.Fs, std.sys.Clock, FsNative } {
+    log.write(2, message)
+}

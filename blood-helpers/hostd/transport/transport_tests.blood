@@ -225,3 +225,13 @@ test "auth sessions track live WS connection latch and persist client metadata" 
     assert reloaded.revoked.len() == 2
     }
 }
+
+test "random_hex_token_opt returns 64 lowercase ASCII hex characters" {
+    provide { oscrypto.Native } {
+    let .Some(t1) = random_hex_token_opt() else { assert false; return }
+    let .Some(t2) = random_hex_token_opt() else { assert false; return }
+    assert t1.len() == 64 && t2.len() == 64 && t1 != t2
+    assert hostd_core.is_valid_sha256_hex(t1)
+    assert hostd_core.is_valid_sha256_hex(t2)
+    }
+}

@@ -1,0 +1,174 @@
+namespace hostd_http_v3
+
+priv const CORS_ALLOW_HEADERS: str = "authorization, content-type, x-poracode-command-id, x-poracode-environment-authorization, x-poracode-project-command-result, x-poracode-protocol-version"
+priv const CORS_ALLOW_METHODS: str = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+priv const CORS_EXPOSE_HEADERS: str = "x-poracode-environment-auth-authority"
+
+priv fn parse_ipv4_loopback(host: str) -> bool {
+    let parts: Vec<u64> = []
+    let start: u64 = 0
+    for i in 0..=host.len() {
+        if i == host.len() || host.byte(i) == 46 {
+            let seg = host[start..i]
+            if seg.is_empty() || seg.len() > 3 { return false }
+            for j in 0..seg.len() {
+                let b = seg.byte(j)
+                if b < 48 || b > 57 { return false }
+            }
+            let val_opt: Option<u64> = try std.num.parse_u64(seg)
+            let .Some(val) = val_opt else { return false }
+            if val > 255 { return false }
+            parts.push(val)
+            start = i + 1
+        }
+    }
+    parts.len() == 4 && parts[0] == 127
+}
+
+priv fn is_loopback_origin_host(host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    if low == "localhost" || low == "[::1]" || low == "::1" { return true }
+    parse_ipv4_loopback(low)
+}
+
+priv fn ascii_lower_owned(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn normalize_cors_origin(raw: str) -> Option<(str, str, str)> {
+    let t = raw.trim()
+    if t.is_empty() || !hostd_transport.is_valid_header_value(t) { return .None }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b <= 32 || b == 63 || b == 35 || b == 64 { return .None }
+    }
+    let sep = t.find("://") catch { NotFound { .. } => return .None }
+    let scheme = ascii_lower_owned(t[0..sep])
+    if scheme != "http" && scheme != "https" && scheme != "capacitor" && scheme != "ionic" {
+        return .None
+    }
+    let rest = t[sep + 3..t.len()]
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1] }
+    if rest.is_empty() || rest.contains("/") { return .None }
+    let host = ""
+    let port_str = ""
+    if rest.starts_with("[") {
+        let close = rest.find("]") catch { NotFound { .. } => return .None }
+        host = ascii_lower_owned(rest[0..close + 1])
+        let after = rest[close + 1..rest.len()]
+        if !after.is_empty() {
+            if !after.starts_with(":") { return .None }
+            port_str = after[1..after.len()].clone()
+        }
+    } else if (try rest.find(":")) is .Ok(cpos) {
+        host = ascii_lower_owned(rest[0..cpos])
+        port_str = rest[cpos + 1..rest.len()].clone()
+    } else {
+        host = ascii_lower_owned(rest)
+    }
+    if host.is_empty() { return .None }
+    if !port_str.is_empty() {
+        let p_opt: Option<u64> = try std.num.parse_u64(port_str)
+        let .Some(p) = p_opt else { return .None }
+        if p == 0 || p > 65535 { return .None }
+        if (scheme == "http" && p == 80) || (scheme == "https" && p == 443) {
+            port_str = ""
+        } else {
+            port_str = std.text.show(p)
+        }
+    }
+    let norm = if port_str.is_empty() { "$scheme://$host" } else { "$scheme://$host:$port_str" }
+    .Some((norm, scheme, host))
+}
+
+priv fn push_header_if_absent(mut headers: Vec<(str, str)>, name: str, value: str) {
+    for (k, _) in headers {
+        if std.text.eq_ignore_ascii_case(k, name) { return }
+    }
+    headers.push((name.clone(), value.clone()))
+}
+
+pub fn evaluate_cors_origin(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    is_loopback: bool
+) -> (bool, Option<str>) needs { oscrypto.Native } {
+    let raw_origin = (req.header("origin") ?? "").trim()
+    if raw_origin.is_empty() { return (true, .None) }
+    let direct_loopback = is_loopback && !is_relay_hop(ctx, req, is_loopback)
+    if direct_loopback && std.text.eq_ignore_ascii_case(raw_origin, "file://") {
+        return (true, .Some("file://"))
+    }
+    let .Some((origin, scheme, host)) = normalize_cors_origin(raw_origin) else {
+        return (false, .None)
+    }
+    let is_http = scheme == "http" || scheme == "https"
+    let loopback = is_http && is_loopback_origin_host(host)
+    let native_webview = origin == "capacitor://localhost"
+        || origin == "ionic://localhost"
+        || origin == "http://localhost"
+        || origin == "https://localhost"
+    let admitted = false
+    if !loopback && !native_webview {
+        if normalize_cors_origin(ctx.http_base_url) is .Some((base_orig, _, _)) {
+            if origin == base_orig { admitted = true }
+        }
+        if !admitted {
+            let fwd_url: Option<str> = ctx.forwards.with_mutex { mut f => {
+                match f.origin {
+                    .Some(rfo) => .Some(rfo.base_url.clone()),
+                    .None => .None,
+                }
+            } }
+            if fwd_url is .Some(fu) && !fu.is_empty() {
+                if normalize_cors_origin(fu) is .Some((fo, _, _)) {
+                    if origin == fo { admitted = true }
+                }
+            }
+        }
+    }
+    if loopback || native_webview || admitted {
+        (true, .Some(origin))
+    } else {
+        (false, .None)
+    }
+}
+
+pub fn apply_cors_headers(
+    mut resp: hostd_transport.HttpResponse,
+    cors_origin: Option<str>,
+    is_options_preflight: bool
+) {
+    push_header_if_absent(mut resp.extra_headers, "Vary", "Origin")
+    push_header_if_absent(mut resp.extra_headers, "Access-Control-Allow-Headers", CORS_ALLOW_HEADERS)
+    push_header_if_absent(mut resp.extra_headers, "Access-Control-Allow-Methods", CORS_ALLOW_METHODS)
+    push_header_if_absent(mut resp.extra_headers, "Access-Control-Expose-Headers", CORS_EXPOSE_HEADERS)
+    if cors_origin is .Some(orig) {
+        if hostd_transport.is_valid_header_value(orig) {
+            push_header_if_absent(mut resp.extra_headers, "Access-Control-Allow-Origin", orig)
+            if is_options_preflight {
+                push_header_if_absent(mut resp.extra_headers, "Access-Control-Max-Age", "600")
+            }
+        }
+    }
+}
+
+pub fn build_options_preflight(cors_origin: Option<str>, keep_alive: bool) -> hostd_transport.HttpResponse {
+    let resp = hostd_transport.HttpResponse {
+        status: 204,
+        content_type: "text/plain; charset=utf-8",
+        body: [],
+        extra_headers: [],
+        keep_alive,
+        cache_control: .Some("no-store"),
+        content_length_override: .Some(0),
+        omit_content_length: false,
+    }
+    apply_cors_headers(mut resp, cors_origin, true)
+    resp
+}

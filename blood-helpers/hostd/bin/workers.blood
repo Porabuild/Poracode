@@ -205,6 +205,7 @@ priv struct WorkerLoopParams {
     tls_ctx: i64
     bound_port: u16
     ipc_token: str
+    desktop_ipc_mode: bool = false
     desktop_fd3: bool
     exit_on_stdin_eof: bool
     local_tls_fp: Option<str>
@@ -219,9 +220,9 @@ priv fn run_worker_scope(
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
 ) needs {
     std.sys.Host, std.tasks.Tasks,
-    hostdb.Engine, hostdb.Zlib, oscrypto.Native,
+    hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-    hostd_transport.NetNative, hostd_device_workspace.DeviceNative
+    hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
 } {
     let http_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
     let ws_ch: std.sync.Channel<WsHandoff> = std.sync.Channel.new(64)
@@ -312,7 +313,13 @@ priv fn run_worker_scope(
             let accept_ctx = ctx.share()
             defer std.sync.Shared.release_mutex(move ipc_stop)
             defer hostd_http_v3.ServerContext.release(move accept_ctx)
-            if params.desktop_fd3 {
+            if params.desktop_ipc_mode {
+                while !(ipc_stop.with_mutex { mut s => s }) {
+                    let cfd = hostd_transport.NetNative.tcp_accept(params.listen_fd, 100)
+                    if cfd < 0 { continue }
+                    if http_ch.try_send(hostd_transport.Conn { fd: cfd }) is .Err(_) { hostd_transport.NetNative.tcp_close(cfd) }
+                }
+            } else if params.desktop_fd3 {
                 if !(std.os.target() is .Windows) {
                     hostd_desktop_ipc.serve_desktop_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, params.ipc_token, accept_ctx)
                     ipc_stop.with_mutex { mut s => { s = true } }
@@ -326,10 +333,25 @@ priv fn run_worker_scope(
                 }
             }
         }
-        while !(shutdown.with_mutex { mut s => s }) {
-            let cfd = hostd_transport.NetNative.tcp_accept(params.listen_fd, 100)
-            if cfd < 0 { continue }
-            if http_ch.try_send(hostd_transport.Conn { fd: cfd }) is .Err(_) { hostd_transport.NetNative.tcp_close(cfd) }
+        if params.desktop_ipc_mode {
+            let router = hostd_desktop_ipc.DesktopHostRouter.new(ctx.http_base_url, ctx.ws_base_url)
+            if params.desktop_fd3 {
+                if !(std.os.target() is .Windows) {
+                    hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, .None, ctx, mut router)
+                }
+            } else if params.ipc_fd >= 0 {
+                while !(shutdown.with_mutex { mut s => s }) && !router.disposed {
+                    let cfd = hostd_transport.NetNative.tcp_accept(params.ipc_fd, 100)
+                    if cfd < 0 { continue }
+                    hostd_desktop_ipc.serve_desktop_v19_connection(hostd_transport.Conn { fd: cfd }, .Some(params.ipc_token.clone()), ctx, mut router)
+                }
+            }
+        } else {
+            while !(shutdown.with_mutex { mut s => s }) {
+                let cfd = hostd_transport.NetNative.tcp_accept(params.listen_fd, 100)
+                if cfd < 0 { continue }
+                if http_ch.try_send(hostd_transport.Conn { fd: cfd }) is .Err(_) { hostd_transport.NetNative.tcp_close(cfd) }
+            }
         }
         shutdown.with_mutex { mut s => { s = true } }
         hostd_core.SignalNative.wake()

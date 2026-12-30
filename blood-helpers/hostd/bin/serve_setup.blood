@@ -79,6 +79,7 @@ pub struct ServeCtxInputs {
     pub relay_hop: str
     pub relay_binding: Option<hostd_transport.RelayBinding>
     pub secret_storage_key: Option<str>
+    pub experimental_runtime_json: Option<str> = .None
 }
 
 pub fn build_server_context(
@@ -143,5 +144,6 @@ pub fn build_server_context(
         app_controls: app_controls_opt,
         computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot.capture(),
         computer_use_vision: .Some(std.sync.Shared.new_mutex(hostd_computer_use.ComputerUseVisionStore.new())),
+        experimental_runtime_json: inp.experimental_runtime_json,
     }
 }

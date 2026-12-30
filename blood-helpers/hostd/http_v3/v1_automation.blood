@@ -1,0 +1,388 @@
+namespace hostd_http_v3
+
+priv fn unwrap_nested_object(body: hostdb.J, key: str) -> Option<hostdb.J> {
+    if !body.is_object() { return .None }
+    match body.get(key) {
+        .Some(inner) => if inner.is_object() { .Some(inner.to_owned()) } else { .None },
+        .None => .Some(body.clone()),
+    }
+}
+
+priv fn publish_v1_event(ctx: ServerContext, ev_type: str, mut ev: hostdb.J) {
+    ev.set_text("type", ev_type)
+    ev.set_text("kind", ev_type)
+    ctx.bus.with_mutex { mut b => { let _ = b.publish(ev_type, ev.serde()) } }
+}
+
+priv fn may_run_shell(automation: hostdb.J) -> bool {
+    if automation.is_null() { return false }
+    if !automation.is_object() { return true }
+    match automation.get("action") {
+        .None => false,
+        .Some(.Null) => false,
+        .Some(.Str("agent")) => false,
+        _ => true,
+    }
+}
+
+priv fn current_day_index(now_ms: u64, offset_minutes: i64) -> i64 {
+    let ms = now_ms.to_i64() + offset_minutes * 60000i64
+    let q = ms / 86400000i64
+    let r = ms % 86400000i64
+    if r < 0 { q - 1 } else { q }
+}
+
+priv fn parse_pr_watch_id(raw: str) -> Option<(str, i64)> {
+    let colon: Option<u64> = .None
+    let i = raw.len()
+    while i > 0 {
+        i -= 1
+        if raw.byte(i) == 58 { colon = .Some(i); break }
+    }
+    let .Some(pos) = colon else { return .None }
+    let pid = raw[0..pos].trim()
+    let num_raw = raw[pos + 1..raw.len()].trim()
+    let num_opt: Option<i64> = try std.num.parse_i64(num_raw)
+    let num = num_opt?
+    if pid.is_empty() || num <= 0 { return .None }
+    .Some((pid, num))
+}
+
+priv fn find_in_array_by_id(arr: hostdb.J, id: str) -> Option<hostdb.J> {
+    if arr.as_array() is .Some(items) {
+        for item in items {
+            if item.str_at("id") == .Some(id) { return .Some(item.clone()) }
+        }
+    }
+    .None
+}
+
+pub fn normalize_pr_watch_row(raw: hostdb.J) -> hostdb.J {
+    if !raw.is_object() { return raw.clone() }
+    let out = hostdb.J.object()
+    let pid = raw.str_at("projectId") ?? (raw.str_at("project_id") ?? "")
+    let pr = raw.int_at("prNumber") ?? (raw.int_at("pr_number") ?? 0)
+    out.set_text("projectId", pid)
+    out.set("prNumber", .Int(pr))
+    out.set_text("headBranch", raw.str_at("headBranch") ?? (raw.str_at("head_branch") ?? ""))
+    out.set("worktreePath", if raw.has("worktreePath") { raw.copy_at("worktreePath") } else { raw.copy_at("worktree_path") })
+    let we = if raw.bool_at("watchEnabled") is .Some(b) { b } else { (raw.int_at("watch_enabled") ?? 0) == 1 }
+    let am = if raw.bool_at("autoMerge") is .Some(b) { b } else { (raw.int_at("auto_merge") ?? 0) == 1 }
+    out.set("watchEnabled", .Bool(we))
+    out.set("autoMerge", .Bool(am))
+    out.set("agentKind", if raw.has("agentKind") { raw.copy_at("agentKind") } else { raw.copy_at("agent_kind") })
+    let cfg_raw = raw.copy_at("config")
+    let cfg: hostdb.J = if cfg_raw.as_str() is .Some(cs) {
+        hostdb.parse_json(cs) catch { hostdb.Unreadable { .. } => .Null }
+    } else { cfg_raw }
+    out.set("config", move cfg)
+    out.set("lastCommentCursor", if raw.has("lastCommentCursor") { raw.copy_at("lastCommentCursor") } else { raw.copy_at("last_comment_cursor") })
+    out.set("lastReviewCommentCursor", if raw.has("lastReviewCommentCursor") { raw.copy_at("lastReviewCommentCursor") } else { raw.copy_at("last_review_comment_cursor") })
+    out.set("lastReviewCursor", if raw.has("lastReviewCursor") { raw.copy_at("lastReviewCursor") } else { raw.copy_at("last_review_cursor") })
+    out.set("lastCheckKey", if raw.has("lastCheckKey") { raw.copy_at("lastCheckKey") } else { raw.copy_at("last_check_key") })
+    out.set("activeThreadId", if raw.has("activeThreadId") { raw.copy_at("activeThreadId") } else { raw.copy_at("active_thread_id") })
+    out.set("lastError", if raw.has("lastError") { raw.copy_at("lastError") } else { raw.copy_at("last_error") })
+    out.set("blockedReason", if raw.has("blockedReason") { raw.copy_at("blockedReason") } else { raw.copy_at("blocked_reason") })
+    let rs_raw = if raw.has("reviewScope") { raw.copy_at("reviewScope") } else { raw.copy_at("review_scope") }
+    let rs: hostdb.J = if rs_raw.as_str() is .Some(s) {
+        hostdb.parse_json(s) catch { hostdb.Unreadable { .. } => .Null }
+    } else { rs_raw }
+    out.set("reviewScope", move rs)
+    out
+}
+
+priv fn find_pr_watch_in_array(arr: hostdb.J, pid: str, pr_num: i64) -> Option<hostdb.J> {
+    if arr.as_array() is .Some(items) {
+        for item in items {
+            let norm = normalize_pr_watch_row(item)
+            if norm.str_at("projectId") == .Some(pid) && norm.int_at("prNumber") == .Some(pr_num) {
+                return .Some(norm)
+            }
+        }
+    }
+    .None
+}
+
+priv fn handle_v1_upsert_schedule(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(task) = unwrap_nested_object(body, "task") else {
+        return hostd_transport.error_response(400, "invalid_schedule", "Invalid schedule payload.", req.keep_alive)
+    }
+    if may_run_shell(task.copy_at("automation")) {
+        if require_auth(ctx, req, "terminal:operate", now_ms) is .Err(r) { return r }
+    }
+    let sid = (task.str_at("id") ?? "").trim()
+    if sid.is_empty() {
+        return hostd_transport.error_response(400, "invalid_schedule", "schedule id must be a non-empty string", req.keep_alive)
+    }
+    let p = hostdb.J.object()
+    p.set("task", move task)
+    let res = ctx.db.with_mutex { mut db => {
+        if db.exec_op_code("upsert_schedule", move p) is .Err((_, msg)) { return Result<hostdb.J, str>.Err(msg) }
+        match db.exec_op_code("read_schedules", hostdb.J.object()) {
+            .Ok(arr) => .Ok(find_in_array_by_id(arr, sid) ?? .Null),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+    match res {
+        .Ok(stored) => {
+            let ev = hostdb.J.object()
+            ev.set("schedule", stored.clone())
+            publish_v1_event(ctx, "schedule-upserted", mut ev)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("schedule", move stored)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(400, "invalid_schedule", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_delete_schedule(ctx: ServerContext, req: hostd_transport.HttpRequest, sid: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if sid.trim().is_empty() {
+        return hostd_transport.error_response(400, "invalid_schedule", "schedule id must be a non-empty string", req.keep_alive)
+    }
+    let res = ctx.db.with_mutex { mut db => {
+        let existed = match db.exec_op_code("read_schedules", hostdb.J.object()) {
+            .Ok(arr) => find_in_array_by_id(arr, sid).is_some(),
+            .Err((_, msg)) => return Result<bool, str>.Err(msg),
+        }
+        let dp = hostdb.J.object()
+        dp.set_text("id", sid)
+        match db.exec_op_code("delete_schedule", move dp) {
+            .Ok(_) => .Ok(existed),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+    match res {
+        .Ok(deleted) => {
+            if deleted {
+                let ev = hostdb.J.object()
+                ev.set_text("scheduleId", sid)
+                publish_v1_event(ctx, "schedule-deleted", mut ev)
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("deleted", .Bool(deleted))
+            out.set_text("scheduleId", sid)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_upsert_pr_watch(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(watch) = unwrap_nested_object(body, "watch") else {
+        return hostd_transport.error_response(400, "invalid_pr_watch", "Invalid PR watch payload.", req.keep_alive)
+    }
+    let pid = (watch.str_at("projectId") ?? "").trim()
+    let pr_num = watch.int_at("prNumber") ?? 0
+    if pid.is_empty() || pr_num <= 0 {
+        return hostd_transport.error_response(400, "invalid_pr_watch", "pr watch requires projectId and positive prNumber", req.keep_alive)
+    }
+    let p = hostdb.J.object()
+    p.set("watch", move watch)
+    let res = ctx.db.with_mutex { mut db => {
+        if db.exec_op_code("upsert_pr_watch", move p) is .Err((_, msg)) { return Result<hostdb.J, str>.Err(msg) }
+        match db.exec_op_code("read_review_watches", hostdb.J.object()) {
+            .Ok(arr) => .Ok(find_pr_watch_in_array(arr, pid, pr_num) ?? .Null),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+    match res {
+        .Ok(stored) => {
+            let ev = hostdb.J.object()
+            ev.set("watch", stored.clone())
+            publish_v1_event(ctx, "pr-watch-upserted", mut ev)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("watch", move stored)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(400, "invalid_pr_watch", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_delete_pr_watch(ctx: ServerContext, req: hostd_transport.HttpRequest, raw_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    let .Some((pid, pr_num)) = parse_pr_watch_id(raw_id) else {
+        return hostd_transport.error_response(400, "invalid_pr_watch", "PR watch id must be <projectId>:<prNumber>.", req.keep_alive)
+    }
+    let res = ctx.db.with_mutex { mut db => {
+        let existed = match db.exec_op_code("read_review_watches", hostdb.J.object()) {
+            .Ok(arr) => find_pr_watch_in_array(arr, pid, pr_num).is_some(),
+            .Err((_, msg)) => return Result<bool, str>.Err(msg),
+        }
+        let dp = hostdb.J.object()
+        dp.set_text("projectId", pid)
+        dp.set("prNumber", .Int(pr_num))
+        match db.exec_op_code("delete_pr_watch", move dp) {
+            .Ok(_) => .Ok(existed),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+    match res {
+        .Ok(deleted) => {
+            if deleted {
+                let ev = hostdb.J.object()
+                ev.set_text("projectId", pid)
+                ev.set("prNumber", .Int(pr_num))
+                publish_v1_event(ctx, "pr-watch-deleted", mut ev)
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("deleted", .Bool(deleted))
+            out.set_text("projectId", pid)
+            out.set("prNumber", .Int(pr_num))
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_memory_list(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_memory_entries", hostdb.J.object()) }
+    match res {
+        .Ok(entries) => {
+            let count = entries.len().to_i64()
+            let out = hostdb.J.object()
+            out.set("entries", move entries)
+            out.set("count", .Int(count))
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_upsert_memory(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(entry) = unwrap_nested_object(body, "entry") else {
+        return hostd_transport.error_response(400, "invalid_memory_entry", "Invalid memory entry payload.", req.keep_alive)
+    }
+    let eid = (entry.str_at("id") ?? "").trim()
+    if eid.is_empty() {
+        return hostd_transport.error_response(400, "invalid_memory_entry", "memory entry id must be a non-empty string", req.keep_alive)
+    }
+    let p = hostdb.J.object()
+    p.set("entry", move entry)
+    let res = ctx.db.with_mutex { mut db => {
+        if db.exec_op_code("upsert_memory_entry", move p) is .Err((_, msg)) { return Result<hostdb.J, str>.Err(msg) }
+        match db.exec_op_code("read_memory_entries", hostdb.J.object()) {
+            .Ok(arr) => .Ok(find_in_array_by_id(arr, eid) ?? .Null),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+    match res {
+        .Ok(stored) => {
+            let ev = hostdb.J.object()
+            ev.set("entry", stored.clone())
+            publish_v1_event(ctx, "memory-entry-upserted", mut ev)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("entry", move stored)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(400, "invalid_memory_entry", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_delete_memory(ctx: ServerContext, req: hostd_transport.HttpRequest, eid: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if eid.trim().is_empty() {
+        return hostd_transport.error_response(400, "invalid_memory_entry", "memory entry id must be a non-empty string", req.keep_alive)
+    }
+    let res = ctx.db.with_mutex { mut db => {
+        let existed = match db.exec_op_code("read_memory_entries", hostdb.J.object()) {
+            .Ok(arr) => find_in_array_by_id(arr, eid).is_some(),
+            .Err((_, msg)) => return Result<bool, str>.Err(msg),
+        }
+        let dp = hostdb.J.object()
+        dp.set_text("id", eid)
+        match db.exec_op_code("delete_memory_entry", move dp) {
+            .Ok(_) => .Ok(existed),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+    match res {
+        .Ok(deleted) => {
+            if deleted {
+                let ev = hostdb.J.object()
+                ev.set_text("entryId", eid)
+                publish_v1_event(ctx, "memory-entry-deleted", mut ev)
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("deleted", .Bool(deleted))
+            out.set_text("entryId", eid)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_usage_events(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(items) = body.array_at("events") else {
+        return hostd_transport.error_response(400, "invalid_usage_events", "usage events payload requires an events array", req.keep_alive)
+    }
+    let count = items.len().to_i64()
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("append_usage_events", move body) }
+    match res {
+        .Ok(_) => {
+            let ev = hostdb.J.object()
+            ev.set("count", .Int(count))
+            publish_v1_event(ctx, "usage-events-appended", mut ev)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("count", .Int(count))
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((_, msg)) => hostd_transport.error_response(400, "invalid_usage_events", msg, req.keep_alive),
+    }
+}
+
+priv fn handle_v1_usage_summary(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let offset = req_query_i64(req, "offset") ?? 0i64
+    let today_index = req_query_i64(req, "todayIndex") ?? current_day_index(now_ms, offset)
+    let res: Result<hostdb.J, str> = ctx.db.with_mutex { mut db => {
+        let rollups = hostdb.reads.Rollups.new()
+        let p_core = hostdb.J.object()
+        p_core.set("offset", .Int(offset))
+        let core = rollups.read(db.conn_handle(), "read_profile_core_rollup", p_core) catch {
+            hostdb.Fault { message, .. } => return .Err(message)
+        }
+        let p_tok = hostdb.J.object()
+        p_tok.set("offset", .Int(offset))
+        p_tok.set("todayIndex", .Int(today_index))
+        let tokens = rollups.read(db.conn_handle(), "read_profile_token_rollup", p_tok) catch {
+            hostdb.Fault { message, .. } => return .Err(message)
+        }
+        let out = hostdb.J.object()
+        out.set("offset", .Int(offset))
+        out.set("todayIndex", .Int(today_index))
+        out.set("coreRollup", move core)
+        out.set("tokenRollup", move tokens)
+        .Ok(out)
+    } }
+    match res {
+        .Ok(val) => hostd_transport.json_response(200, val.serde(), req.keep_alive),
+        .Err(msg) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive),
+    }
+}

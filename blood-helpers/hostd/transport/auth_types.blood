@@ -108,6 +108,11 @@ pub fn random_token_opt(prefix: str) -> Option<str> needs { oscrypto.Native } {
     .Some("$prefix${std.enc.base64_str(bytes, .UrlNoPad)}")
 }
 
+pub fn random_hex_token_opt() -> Option<str> needs { oscrypto.Native } {
+    let bytes = oscrypto.random(32)?
+    .Some(std.enc.hex_str(bytes))
+}
+
 pub fn constant_eq(a: str, b: str) -> bool needs { oscrypto.Native } {
     oscrypto.same(std.bytes.of_str(a), std.bytes.of_str(b))
 }

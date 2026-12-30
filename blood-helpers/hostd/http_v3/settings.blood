@@ -94,6 +94,18 @@ pub fn filter_settings_view(raw_json: str) -> str {
     filter_settings_j(parsed).serde()
 }
 
+priv fn settings_view_with_runtime(raw_json: str, runtime_json_opt: Option<str>) -> str {
+    let parsed = hostdb.parse_json(raw_json) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+    let view = filter_settings_j(parsed)
+    if runtime_json_opt is .Some(rt_raw) {
+        let rt_val = hostdb.parse_json(rt_raw) catch { hostdb.Unreadable { .. } => .Null }
+        if rt_val.is_object() {
+            view.set("experimentalRuntime", move rt_val)
+        }
+    }
+    view.serde()
+}
+
 priv fn parse_nonneg_version(obj: hostdb.J, key: str) -> Result<Option<i64>, ()> {
     let .Some(node) = obj.get(key) else { return .Ok(.None) }
     match node {
@@ -110,7 +122,7 @@ priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, no
         let res = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
         return match res {
             .Ok((raw, ver)) => {
-                let view = filter_settings_view(raw)
+                let view = settings_view_with_runtime(raw, ctx.experimental_runtime_json)
                 hostd_transport.json_response(200, "{\"settings\":$view,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive)
             },
             .Err(msg) => hostd_transport.error_response(500, "db_error", msg, req.keep_alive)
@@ -152,6 +164,7 @@ priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, no
             }
             p
         }
+        patch.drop("experimentalRuntime")
         if find_forbidden_setting_key(patch) is .Some(bad_key) {
             return hostd_transport.error_response(400, "forbidden_setting_key", "Setting key \"$bad_key\" cannot be changed remotely.", req.keep_alive)
         }
@@ -180,7 +193,7 @@ priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, no
         } } }
         return match saved {
             .Ok((next_raw, ver)) => {
-                let view = filter_settings_view(next_raw)
+                let view = settings_view_with_runtime(next_raw, ctx.experimental_runtime_json)
                 ctx.bus.with_mutex { mut b => {
                     let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$view,\"version\":$ver}")
                 } }

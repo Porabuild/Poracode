@@ -2,14 +2,19 @@ namespace hostd_bin
 
 priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     needs {
-        std.sys.Host, std.tasks.Tasks,
+        std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
         hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative, provider_child.Native
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
+        hostd_device_workspace.DeviceNative, hostd_desktop_ipc.CrashPortsNative,
+        provider_child.Native, hello.Platform
     } {
     let .Some(root) = opts.root else {
         hostd_core.log_stderr("--serve requires --root <dir>")
         return 1
+    }
+    if opts.desktop_ipc {
+        let _ = hostd_desktop_ipc.detach_inherited_crash_ports()
     }
     let _ = hostd_core.SignalNative.init()
     let now_ms = hostd_core.now_unix_ms()
@@ -20,6 +25,8 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
             return 1
         }
     }
+    let log_file = hostd_core.LogFile.open(root, opts.log_level, opts.log_max_bytes, opts.log_max_files)
+    log_file.info("starting root=$root host=${opts.host} port=${opts.port}")
     let db_path = opts.database.clone() ?? std.path.join(root, "state.sqlite")
     let db = hostd_db.EmbeddedDb.open(db_path) catch {
         hostd_db.DbError { message } => { lease.release(); hostd_core.log_stderr(message); return 1 }
@@ -155,7 +162,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         let body_settings = settings_shared.share()
         let body_stop = shutdown.share()
         exit_code = run_serve_body(
-            opts, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity,
+            opts, root, owner_gen, host_root_id, fencing_epoch, schema_ver, identity, log_file,
             move relay_cfg, move relay_binding, secret_storage_key, mut pairing_token,
             move body_auth, move body_db, move body_bus, move body_settings, move body_stop, move body_ctrl
         )
@@ -174,6 +181,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     std.sync.Shared.release_mutex(move auth_shared)
     match move ctrl_opt { .Some(ch) => hostd_managed_ssh.stop_host_control(move ch), .None => () }
     lease.release()
+    log_file.info("shutdown")
     exit_code
 }
 
@@ -185,6 +193,7 @@ priv fn run_serve_body(
     fencing_epoch: u64,
     schema_ver: i64,
     identity: hostd_core.RemoteIdentity,
+    log_file: hostd_core.LogFile,
     move relay_cfg: Option<hostd_relay_client.RelayClientConfig>,
     move relay_binding: Option<hostd_transport.RelayBinding>,
     secret_storage_key: Option<str>,
@@ -196,10 +205,11 @@ priv fn run_serve_body(
     move shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
     move ctrl_opt: Option<hostd_managed_ssh.HostControlHandle>
 ) -> u8 needs {
-    std.sys.Host, std.tasks.Tasks,
-    hostdb.Engine, hostdb.Zlib, oscrypto.Native,
+    std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
+    hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-    hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
+    hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
+    hostd_device_workspace.DeviceNative, provider_child.Native, hello.Platform
 } {
     let now_ms = hostd_core.now_unix_ms()
     if opts.staging {
@@ -227,14 +237,18 @@ priv fn run_serve_body(
             pairing_token = .Some(tok)
         }
     }
-    let tls_ctx: i64 = 0
-    if opts.tls_cert is .Some(cert) && opts.tls_key is .Some(key) {
-        tls_ctx = hostd_transport.NetNative.tls_ctx_new(std.bytes.of_str(cert), std.bytes.of_str(key))
-        if tls_ctx == 0 {
+    let tls_ctx = match resolve_tls_context(opts) {
+        .Ok(c) => c,
+        .Err(msg) => {
             cleanup_body(-1, -1, 0, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
-            hostd_core.log_stderr("failed to load TLS certificate or key")
+            hostd_core.log_stderr(msg)
             return 1
         }
+    }
+    if check_plaintext_lan_guard(opts.host, tls_ctx != 0, non_empty_env("PORACODE_ALLOW_PLAINTEXT_LAN")) is .Err(msg) {
+        cleanup_body(-1, -1, tls_ctx, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
+        hostd_core.log_stderr(msg)
+        return 1
     }
     let listen_fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str(opts.host), opts.port)
     if listen_fd < 0 {
@@ -243,30 +257,17 @@ priv fn run_serve_body(
         return 1
     }
     let bound_port = hostd_transport.NetNative.tcp_port(listen_fd)
-    let ipc_token_out: Option<str> = .None
-    let ipc_token = ""
-    let ipc_fd: i64 = -1
-    let ipc_port: i32 = 0
-    if opts.framed_ipc || opts.desktop_fd3 {
-        if opts.framed_ipc_token is .Some(caller_tok) && !caller_tok.trim().is_empty() {
-            ipc_token = caller_tok.trim()
-        } else if non_empty_env("PORACODE_HOSTD_FRAMED_IPC_TOKEN") is .Some(env_tok) {
-            ipc_token = env_tok
-        } else if opts.framed_ipc {
-            let .Some(gen_tok) = hostd_transport.random_token_opt("ipc_") else {
-                cleanup_body(listen_fd, -1, tls_ctx, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
-                hostd_core.log_stderr("failed to generate IPC token")
-                return 1
-            }
-            ipc_token = gen_tok.clone()
-            ipc_token_out = .Some(gen_tok)
-        } else {
+    let (ipc_token, ipc_token_out) = match resolve_ipc_token_config(opts, non_empty_env("PORACODE_HOSTD_FRAMED_IPC_TOKEN")) {
+        .Ok(pair) => pair,
+        .Err(msg) => {
             cleanup_body(listen_fd, -1, tls_ctx, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
-            hostd_core.log_stderr("--desktop-fd3 requires --framed-ipc-token or PORACODE_HOSTD_FRAMED_IPC_TOKEN")
+            hostd_core.log_stderr(msg)
             return 1
         }
     }
-    if opts.framed_ipc {
+    let ipc_fd: i64 = -1
+    let ipc_port: i32 = 0
+    if opts.framed_ipc || (opts.desktop_ipc && !opts.desktop_fd3) {
         ipc_fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
         if ipc_fd < 0 {
             cleanup_body(listen_fd, -1, tls_ctx, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
@@ -287,21 +288,19 @@ priv fn run_serve_body(
     let ws_scheme = if tls_ctx != 0 { "wss" } else { "ws" }
     let endpoint = format_host_endpoint(http_scheme, opts.host, bound_port)
     let ws_base = format_host_endpoint(ws_scheme, opts.host, bound_port)
-    let hook_secret_out: Option<str> = .None
-    let hook_secret: Option<str> = if opts.hook_secret is .Some(hs) && !hs.trim().is_empty() {
-        .Some(hs.trim())
-    } else if non_empty_env("PORACODE_HOSTD_HOOK_SECRET") is .Some(env_hs) {
-        .Some(env_hs)
-    } else if opts.hook_ingress {
-        let .Some(gen_hs) = hostd_transport.random_token_opt("hk_") else {
+    let (hook_enabled, hook_secret, hook_secret_out) = match resolve_hook_ingress_config(opts, non_empty_env("PORACODE_HOSTD_HOOK_SECRET")) {
+        .Ok(v) => v,
+        .Err(msg) => {
             cleanup_body(listen_fd, ipc_fd, tls_ctx, move auth_shared, move db_shared, move bus_shared, move settings_shared, move shutdown, move ctrl_opt)
-            hostd_core.log_stderr("failed to generate hook secret")
+            hostd_core.log_stderr(msg)
             return 1
         }
-        hook_secret_out = .Some(gen_hs.clone())
-        .Some(gen_hs)
-    } else { .None }
-    let hook_enabled = opts.hook_ingress && hook_secret.is_some()
+    }
+    let initial_settings_raw = match (settings_shared.with_mutex { mut sa => db_shared.with_mutex { mut d => sa.read(mut d) } }) {
+        .Ok((raw, _)) => raw,
+        .Err(_) => "{}",
+    }
+    let experimental_runtime_json = resolve_experimental_runtime_json(initial_settings_raw, opts.desktop_ipc || opts.host_mode == "desktop")
     let web_opt: Option<hostd_media.StaticWeb> = .None
     if opts.web_root is .Some(wr) {
         match hostd_media.StaticWeb.open(wr) {
@@ -323,6 +322,7 @@ priv fn run_serve_body(
         fencing_epoch, schema_ver, now_ms, tls_enabled: tls_ctx != 0, bound_port,
         endpoint: endpoint.clone(), ws_base, hook_secret, identity: identity.clone(), web_opt,
         relay_hop: relay_hop.clone(), relay_binding, secret_storage_key: secret_storage_key.clone(),
+        experimental_runtime_json: .Some(experimental_runtime_json.clone()),
     }, move auth_shared, move db_shared, move bus_shared, move settings_shared, shutdown.share())
     let relay_link_opt: Option<hostd_relay_client.RelayLink> = .None
     let relay_ready_opt: Option<str> = .None
@@ -361,14 +361,19 @@ priv fn run_serve_body(
         .None => ()
     }
     let local_tls_fp: Option<str> = if tls_ctx != 0 { hostd_transport.tls_ctx_fingerprint(tls_ctx) } else { .None }
-    let _ = println_safe(build_ready_line(ReadyLineInfo {
-        host: opts.host.clone(), port: bound_port, owner_gen: owner_gen.clone(), host_root_id: host_root_id.clone(), fencing_epoch, schema_ver,
-        ipc_port, ipc_token_out, pairing_token: pairing_token.clone(), pairing_expires_at,
-        hook_enabled, hook_secret_out, tls_ctx, relay_ready_json: relay_ready_opt,
-    }))
+    log_file.info("ready $http_scheme://${opts.host}:$bound_port ownerGeneration=$owner_gen schemaVersion=$schema_ver")
+    if !(opts.desktop_ipc && opts.desktop_fd3) {
+        let _ = println_safe(build_ready_line(ReadyLineInfo {
+            host: opts.host.clone(), port: bound_port, owner_gen: owner_gen.clone(), host_root_id: host_root_id.clone(), fencing_epoch, schema_ver,
+            ipc_port, ipc_token_out, pairing_token: pairing_token.clone(), pairing_expires_at,
+            hook_enabled, hook_secret_out, tls_ctx, relay_ready_json: relay_ready_opt,
+            desktop_ipc_mode: opts.desktop_ipc,
+            experimental_runtime_json: .Some(experimental_runtime_json),
+        }))
+    }
     run_worker_scope(WorkerLoopParams {
         listen_fd, ipc_fd, tls_ctx, bound_port: bound_port.to_u16(), ipc_token,
-        desktop_fd3: opts.desktop_fd3, exit_on_stdin_eof: opts.exit_on_stdin_eof,
+        desktop_ipc_mode: opts.desktop_ipc, desktop_fd3: opts.desktop_fd3, exit_on_stdin_eof: opts.exit_on_stdin_eof,
         local_tls_fp, relay_hop, relay_cfg, relay_link: relay_link_opt,
     }, ctx, shutdown)
     cleanup_serve_ctx(listen_fd, ipc_fd, tls_ctx, move ctx, move shutdown)
@@ -383,7 +388,8 @@ pub fn main() -> u8 {
         oscrypto.Native, oscrypto.Digests,
         provider_child.Native, hello.Platform,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
-        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative,
+        hostd_device_workspace.DeviceNative, hostd_desktop_ipc.CrashPortsNative
     } {
         let args: Vec<str> = []
         for raw in std.os.args_bytes() {

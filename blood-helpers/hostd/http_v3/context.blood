@@ -45,6 +45,7 @@ pub struct ServerContext {
     pub app_controls: Option<std.sync.Shared<std.sync.Mutex<hostd_app_controls.AppControlsState>>> = .None
     pub computer_use_env: hostd_computer_use.ComputerUseEnvSnapshot = hostd_computer_use.ComputerUseEnvSnapshot {}
     pub computer_use_vision: Option<std.sync.Shared<std.sync.Mutex<hostd_computer_use.ComputerUseVisionStore>>> = .None
+    pub experimental_runtime_json: Option<str> = .None
 }
 
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
@@ -93,6 +94,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         app_controls: if ctx.app_controls is .Some(ac) { .Some(ac.share()) } else { .None },
         computer_use_env: ctx.computer_use_env.clone(),
         computer_use_vision: if ctx.computer_use_vision is .Some(v) { .Some(v.share()) } else { .None },
+        experimental_runtime_json: ctx.experimental_runtime_json.clone(),
     }
 }
 

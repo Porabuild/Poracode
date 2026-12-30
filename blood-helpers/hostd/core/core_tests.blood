@@ -132,3 +132,30 @@ test "aead round-trips AES-GCM (12B and 16B IV), HKDF, ECDH and ECDSA" {
     for b in dirty_pt { assert b == 0 }
     }
 }
+
+test "log_file writes ISO-8601 UTC lines, redacts bearer tokens, rotates, and degrades safely" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, FsNative } {
+    assert (parse_args(["--desktop-ipc", "--root", "/tmp/x", "--framed-ipc-token", "tok123"])?) is .Serve(_)
+    let tmp = std.r#test.TempDir.with_prefix("hostd-logfile-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let log = LogFile.open(tmp.path(), .Some("info"), 400, 3)
+    assert log.enabled
+    log.info("starting Bearer secret_tok_999\nline2")
+    log.info("ready http://127.0.0.1:12345")
+    let raw = std.sys.Fs.read_text(log.path)?
+    assert raw.contains("[poracode-hostd] starting ")
+    assert raw.contains("Bearer <redacted>")
+    assert !raw.contains("secret_tok_999")
+    assert raw.len() >= 25 && raw.byte(4) == 45 && raw.byte(10) == 84 && raw.byte(23) == 90
+    // Writing past max_bytes rotates to server.log.1
+    log.info("padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding")
+    log.info("padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding")
+    log.info("shutdown")
+    let rot_opt: Option<str> = try std.sys.Fs.read_text("${log.path}.1")
+    assert rot_opt.is_some()
+    // Unwritable / nonexistent parent degrades cleanly without failing.
+    let disabled = LogFile.open(std.path.join(tmp.path(), "no-such-parent/nested"), .None, 0, 0)
+    assert !disabled.enabled
+    disabled.info("ignored safely")
+    }
+}

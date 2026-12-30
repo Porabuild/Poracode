@@ -224,14 +224,17 @@ priv struct ReadyLineInfo {
     hook_secret_out: Option<str>
     tls_ctx: i64
     relay_ready_json: Option<str>
+    desktop_ipc_mode: bool = false
+    experimental_runtime_json: Option<str> = .None
 }
 
 priv fn build_ready_line(info: ReadyLineInfo) -> str needs { hostd_transport.NetNative } {
     let scheme = if info.tls_ctx != 0 { "https" } else { "http" }
-    let ready = std.bytes.Bytes.with_capacity(768)
+    let ready = std.bytes.Bytes.with_capacity(1024)
     ready.push_str("{\"type\":\"ready\",\"host\":${hostd_core.json_escape(info.host)},\"port\":${info.port},\"ownerGeneration\":${hostd_core.json_escape(info.owner_gen)},\"custody\":{\"hostRootId\":${hostd_core.json_escape(info.host_root_id)},\"fencingEpoch\":${info.fencing_epoch}},\"schemaVersion\":${info.schema_ver}")
     if info.ipc_port > 0 {
-        ready.push_str(",\"framedIpc\":{\"transport\":\"tcp\",\"host\":\"127.0.0.1\",\"port\":${info.ipc_port}")
+        let ipc_key = if info.desktop_ipc_mode { "desktopIpc" } else { "framedIpc" }
+        ready.push_str(",\"$ipc_key\":{\"transport\":\"tcp\",\"host\":\"127.0.0.1\",\"port\":${info.ipc_port}")
         if info.ipc_token_out is .Some(tok) {
             ready.push_str(",\"token\":${hostd_core.json_escape(tok)},\"tokenGenerated\":true")
         }
@@ -258,6 +261,9 @@ priv fn build_ready_line(info: ReadyLineInfo) -> str needs { hostd_transport.Net
     }
     if info.relay_ready_json is .Some(rj) {
         ready.push_str(",\"relay\":$rj")
+    }
+    if info.experimental_runtime_json is .Some(er) {
+        ready.push_str(",\"experimentalRuntime\":$er")
     }
     ready.push_str(",\"helpers\":{}}")
     std.bytes.Bytes.into_str_lossy(move ready)

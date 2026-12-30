@@ -7,8 +7,10 @@ priv fn is_legacy_invalid_missing_route(req: hostd_transport.HttpRequest) -> boo
         || req.path == "/api/threads"
         || req.path == "/api/snapshot"
         || req.path == "/api/settings"
-        || req.path == "/api/v1/auth/sessions"
-        || req.path.starts_with("/api/v1/auth/sessions/")
+        || req.path == "/api/schedules"
+        || req.path == "/api/pr-watches"
+        || req.path == "/api/search/conversations"
+        || req.path.starts_with("/api/v1/")
 }
 
 priv fn require_auth_code(ctx: ServerContext, req: hostd_transport.HttpRequest, scope: str, now_ms: u64, missing_is_invalid: bool) -> Result<(str, Vec<str>), hostd_transport.HttpResponse>
@@ -80,51 +82,6 @@ priv fn handle_sessions(ctx: ServerContext, req: hostd_transport.HttpRequest, no
     hostd_transport.error_response(404, "not_found", "Not found.", req.keep_alive)
 }
 
-priv fn handle_hook_event(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> hostd_transport.HttpResponse
-    needs { oscrypto.Native } {
-    let .Some(secret) = ctx.hook_secret else {
-        return hostd_transport.error_response(404, "not_found", "Hook ingress disabled.", req.keep_alive)
-    }
-    if !is_loopback {
-        return hostd_transport.error_response(403, "forbidden", "Hook ingress is loopback-only.", req.keep_alive)
-    }
-    if req.method != "POST" {
-        return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)
-    }
-    let .Some(presented) = req.bearer_token() else {
-        return hostd_transport.json_response(401, "{\"error\":\"unauthorized\"}", req.keep_alive)
-    }
-    if !hostd_transport.constant_eq(secret, presented) {
-        return hostd_transport.json_response(401, "{\"error\":\"unauthorized\"}", req.keep_alive)
-    }
-    let validated = hook_contract.validate_agent_event(req.body) catch {
-        rej => {
-            return match rej {
-                .PayloadTooLarge(_) => hostd_transport.json_response(413, "{\"error\":\"payload_too_large\"}", req.keep_alive),
-                .InvalidJson(_) => hostd_transport.json_response(400, "{\"error\":\"invalid_json\"}", req.keep_alive),
-                .UpgradeRequired { supported_protocol, min_protocol } => hostd_transport.json_response(426, "{\"error\":\"upgrade_required\",\"supportedProtocol\":$supported_protocol,\"minProtocol\":$min_protocol}", req.keep_alive),
-                .InvalidEnvelope { issues } => {
-                    let arr = std.bytes.Bytes.new()
-                    for i in 0..issues.len() {
-                        if i > 0 { arr.push_byte(44) }
-                        arr.push_str(hostd_core.json_escape(issues[i]))
-                    }
-                    let issues_json = std.bytes.Bytes.into_str_lossy(move arr)
-                    hostd_transport.json_response(400, "{\"error\":\"invalid_envelope\",\"issues\":[$issues_json]}", req.keep_alive)
-                }
-            }
-        }
-    }
-    let raw = std.text.from_utf8_lossy(req.body)
-    ctx.bus.with_mutex { mut b => {
-        let _ = b.publish("agent-event", "{\"type\":\"agent-event\",\"kind\":\"agent-event\",\"event\":$raw}")
-    } }
-    match validated.disposition {
-        .Accepted => hostd_transport.json_response(202, "{\"ok\":true}", req.keep_alive),
-        .AcceptedDowngraded(supported_protocol) => hostd_transport.json_response(200, "{\"ok\":true,\"downgraded\":true,\"supportedProtocol\":$supported_protocol}", req.keep_alive)
-    }
-}
-
 pub fn dispatch_http(
     ctx: ServerContext,
     conn: hostd_transport.Conn,
@@ -145,7 +102,8 @@ pub fn dispatch_http(
         return false
     }
     let req = unbind_relay_bearer(ctx, move raw_req, is_loopback)
-    if req.path == "/ws" && hostd_ws.is_upgrade_request(req) {
+    let ws_norm = normalize_non_proxy_path(req.path, false)
+    if ws_norm == "/ws" && hostd_ws.is_upgrade_request(req) {
         let ticket = req.query_param("ticket") ?? ""
         let sid_opt = ctx.auth.with_mutex { mut a => a.consume_ws_ticket(ticket, now_ms) }
         let .Some(sid) = sid_opt else {
@@ -262,6 +220,31 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
         raw_req
     }
     let path = req.path.clone()
+    if path == "/ws" && req.method == "GET" {
+        return hostd_transport.error_response(400, "invalid_websocket_upgrade", "Invalid WebSocket upgrade request.", req.keep_alive)
+    }
+    if path == "/mcp" {
+        if handle_app_controls_mcp_http(ctx, req) is .Some(mresp) {
+            return mresp
+        }
+    }
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(ctx, req, is_loopback)
+    if !origin_allowed {
+        let denied = hostd_transport.error_response(403, "origin_not_allowed", "Origin is not allowed.", req.keep_alive)
+        apply_cors_headers(mut denied, .None, false)
+        return denied
+    }
+    if req.method == "OPTIONS" {
+        return build_options_preflight(cors_origin, req.keep_alive)
+    }
+    let resp = route_request_inner(ctx, req, path, is_loopback, peer_ip, now_ms)
+    let out = finalize_conditional_response(req, move resp)
+    apply_cors_headers(mut out, cors_origin, false)
+    out
+}
+
+priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, hostd_transport.NetNative, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
     if path == "/healthz" && req.method == "GET" {
         return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
     }
@@ -283,11 +266,8 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
         || (path.starts_with("/api/v1/auth/sessions/") && req.method == "DELETE") {
         return handle_sessions(ctx, req, now_ms)
     }
-    if path == "/mcp" {
-        if handle_app_controls_mcp_http(ctx, req) is .Some(mresp) {
-            return mresp
-        }
-    }
+    if dispatch_v1_crud(ctx, req, path, now_ms) is .Some(v1r) { return v1r }
+    if dispatch_legacy_reads(ctx, req, path, now_ms) is .Some(lrr) { return lrr }
     if path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
     if path == "/api/settings/mcp-servers" && req.method == "GET" {
         return handle_mcp_settings_read(ctx, req, now_ms)
@@ -395,6 +375,12 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
             if tail == "/command" && req.method == "POST" { return handle_thread_command(ctx, req, tid, now_ms) }
             if tail == "/agent-vision" && req.method == "GET" { return handle_agent_vision(ctx, req, tid, now_ms) }
             if tail == "/history" && req.method == "GET" { return handle_thread_history(ctx, req, tid, now_ms) }
+            if tail == "/items" && req.method == "GET" { return handle_legacy_thread_items(ctx, req, tid, now_ms) }
+            if tail == "/history/turns" && req.method == "GET" { return handle_legacy_history_turns(ctx, req, tid, now_ms) }
+            if tail.starts_with("/history/item/") && req.method == "GET" {
+                let .Some(hi) = hostd_transport.percent_decode_segment(tail[14..tail.len()].clone()) else { return bad_path_param(req) }
+                return handle_legacy_history_item(ctx, req, tid, hi, now_ms)
+            }
             if tail == "/history/items" && req.method == "GET" { return handle_history_items(ctx, req, tid, false, now_ms) }
             if tail == "/history/conversation" && req.method == "GET" { return handle_history_items(ctx, req, tid, true, now_ms) }
             if tail == "/history/prompts" && req.method == "GET" { return handle_history_prompts(ctx, req, tid, now_ms) }

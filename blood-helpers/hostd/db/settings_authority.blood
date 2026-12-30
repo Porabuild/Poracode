@@ -104,6 +104,7 @@ pub fn SettingsAuthority.write_full(
         }
     }
     let stamped = next_doc.clone()
+    stamped.drop("experimentalRuntime")
     let prev_disk_ver = prev.int_at(SETTINGS_DOCUMENT_VERSION_KEY) ?? 0
     if !stamped.has(SETTINGS_DOCUMENT_VERSION_KEY) {
         stamped.set(SETTINGS_DOCUMENT_VERSION_KEY, .Int(std.num.max(prev_disk_ver, SETTINGS_DOCUMENT_VERSION)))
