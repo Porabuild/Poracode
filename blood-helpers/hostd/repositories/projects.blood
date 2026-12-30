@@ -1,7 +1,5 @@
 namespace hostd_repositories
 
-pub const MAX_PROJECT_NAME_UNITS: u64 = 255
-
 pub struct DomainError {
     pub status: u64
     pub code: str
@@ -23,19 +21,15 @@ pub fn strip_null_keys(value: hostdb.J) -> hostdb.J {
         .Obj(_) => {
             let out = hostdb.J.object()
             for k in value.keys() {
-                if value.get(k) is .Some(v) {
-                    if !v.is_null() {
-                        out.set(k, strip_null_keys(v.to_owned()))
-                    }
+                if value.get(k) is .Some(v) && !v.is_null() {
+                    out.set(k, strip_null_keys(v.to_owned()))
                 }
             }
             out
         },
         .Arr(items) => {
             let out = hostdb.J.array()
-            for item in items {
-                out.push(strip_null_keys(item))
-            }
+            for item in items { out.push(strip_null_keys(item)) }
             out
         },
         other => other.clone()
@@ -47,29 +41,6 @@ pub fn sanitize_remote_project(project: hostdb.J) -> hostdb.J {
     let _ = cleaned.remove("mcpServers")
     let _ = cleaned.remove("mcp_servers")
     strip_null_keys(cleaned)
-}
-
-pub fn redact_mcp_server(server: hostdb.J) -> hostdb.J {
-    let out = server.clone()
-    if out.get("transport") is .Some(tr) {
-        let next_tr = tr.to_owned()
-        if next_tr.get("env") is .Some(env_obj) {
-            if env_obj.is_object() {
-                let redacted = hostdb.J.object()
-                for k in env_obj.keys() { redacted.set_text(k, "\u{ab}redacted\u{bb}") }
-                next_tr.set("env", move redacted)
-            }
-        }
-        if next_tr.get("headers") is .Some(hdr_obj) {
-            if hdr_obj.is_object() {
-                let redacted = hostdb.J.object()
-                for k in hdr_obj.keys() { redacted.set_text(k, "\u{ab}redacted\u{bb}") }
-                next_tr.set("headers", move redacted)
-            }
-        }
-        out.set("transport", move next_tr)
-    }
-    out
 }
 
 pub fn reserved_mcp_name(name: str) -> bool {
@@ -93,86 +64,9 @@ pub fn valid_mcp_name(name: str) -> bool {
     !reserved_mcp_name(name)
 }
 
-pub fn validate_project_name(raw: str) -> Result<(), DomainError> {
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
-        if b < 32 || b == 127 {
-            return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
-        }
-    }
-    let name = raw.trim()
-    if name.is_empty() || name == "." || name == ".." || name.len() > MAX_PROJECT_NAME_UNITS {
-        return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
-    }
-    for i in 0..name.len() {
-        let b = name.byte(i)
-        if b == 47 || b == 92 || b == 58 || b == 42 || b == 63 || b == 34 || b == 60 || b == 62 || b == 124 {
-            return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
-        }
-    }
-    .Ok(())
-}
-
-pub fn validate_project_path(path: str, is_windows: bool) -> Result<(), DomainError> {
-    if path.contains("\0") || hostd_core.has_parent_segment(path) {
-        return .Err(domain_err(400, "invalid_project_path", "Use an absolute project path without \"..\" segments."))
-    }
-    let abs = if is_windows {
-        path.starts_with("/") || path.starts_with("\\") || (path.len() >= 3 && path.byte(1) == 58 && (path.byte(2) == 47 || path.byte(2) == 92))
-    } else {
-        path.starts_with("/")
-    }
-    if !abs {
-        return .Err(domain_err(400, "invalid_project_path", "Use an absolute project path without \"..\" segments."))
-    }
-    .Ok(())
-}
-
-pub fn validate_clone_url(raw: str) -> Result<(), DomainError> {
-    let url = raw.trim()
-    if url.is_empty() || url.starts_with("-") {
-        return .Err(domain_err(400, "invalid_clone_url", "That repository URL is not supported."))
-    }
-    for i in 0..url.len() {
-        if url.byte(i) < 32 {
-            return .Err(domain_err(400, "invalid_clone_url", "That repository URL is not supported."))
-        }
-    }
-    if (try url.find("://")) is .Ok(pos) {
-        let scheme = std.text.ascii_lower_str(url[0..pos].clone())
-        let allowed = scheme == "https" || scheme == "http" || scheme == "ssh" || scheme == "git" || scheme == "ftps" || scheme == "ftp"
-        if allowed { return .Ok(()) }
-        return .Err(domain_err(400, "invalid_clone_url", "That repository URL is not supported."))
-    }
-    if (try url.find(":")) is .Ok(pos) {
-        let auth = url[0..pos].clone()
-        let rest = url[pos + 1..url.len()].clone()
-        if !rest.is_empty() && !rest.starts_with(":") && !auth.contains("/") && !auth.contains("\\") && auth.contains("@") {
-            return .Ok(())
-        }
-    }
-    .Err(domain_err(400, "invalid_clone_url", "That repository URL is not supported."))
-}
-
-pub fn derive_location(path: str, is_windows: bool) -> hostdb.J {
-    let loc = hostdb.J.object()
-    loc.set_text("kind", if is_windows { "windows" } else { "posix" })
-    loc.set_text("path", path)
-    loc
-}
-
-priv fn default_project_name(path: str) -> str {
-    let trimmed = path.clone()
-    while trimmed.len() > 1 && (trimmed.ends_with("/") || trimmed.ends_with("\\")) {
-        trimmed = trimmed[0..trimmed.len() - 1].clone()
-    }
-    let name = std.path.file_name_in(std.path.host_flavor(), trimmed) ?? "Project"
-    if validate_project_name(name) is .Ok(_) { name } else { "Project" }
-}
-
 priv fn req_str(obj: hostdb.J, key: str) -> Result<str, DomainError> {
-    if obj.str_at(key) is .Some(v) {
-        if !v.trim().is_empty() { return .Ok(v.to_owned()) }
+    if obj.str_at(key) is .Some(v) && !v.trim().is_empty() {
+        return .Ok(v.to_owned())
     }
     .Err(domain_err(400, "invalid_project", "$key is required."))
 }
@@ -188,9 +82,7 @@ pub fn publish_projects_changed(mut db: hostd_db.EmbeddedDb, mut bus: hostd_tran
     }
     let sanitized = hostdb.J.array()
     if projects.as_array() is .Some(items) {
-        for item in items {
-            sanitized.push(sanitize_remote_project(item))
-        }
+        for item in items { sanitized.push(sanitize_remote_project(item)) }
     }
     let event = hostdb.J.object()
     event.set_text("type", "remote-projects-changed")
@@ -252,21 +144,23 @@ priv fn register_project_row(
         .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg))
     }
     if existing.is_null() {
-        return .Ok(ProjectCommandResult { project: .Some(project), created: .Some(true), effect_started: true })
+        return .Ok(ProjectCommandResult { project: .Some(project), created: .Some(true), effect_started: false })
     }
     let next = existing.clone()
     if explicit_name { next.set_text("name", name) }
     if workspace_id is .Some(ws) { next.set_text("workspaceId", ws) }
     let saved = save_project_diff(mut db, existing, next)?
-    .Ok(ProjectCommandResult { project: .Some(saved), created: .Some(false), effect_started: true })
+    .Ok(ProjectCommandResult { project: .Some(saved), created: .Some(false), effect_started: false })
 }
 
-pub fn run_project_command(
+pub fn run_project_command_tracked(
     mut db: hostd_db.EmbeddedDb,
     mut bus: hostd_transport.EventBusData,
+    removals: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
     command: hostdb.J,
-    now_ms: u64
-) -> Result<ProjectCommandResult, DomainError> needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    now_ms: u64,
+    mut effect_started: bool
+) -> Result<ProjectCommandResult, DomainError> needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
     let is_windows = std.os.target() is .Windows
     let kind = command.str_at("kind") ?? ""
     match kind {
@@ -277,9 +171,9 @@ pub fn run_project_command(
             let name = if command.str_at("name") is .Some(n) {
                 validate_project_name(n)?
                 explicit_name = true
-                n.to_owned()
+                n.to_owned().trim()
             } else {
-                default_project_name(path)
+                default_project_name(path, is_windows)
             }
             let ws: Option<str> = if command.str_at("workspaceId") is .Some(w) { .Some(w.to_owned()) } else { .None }
             register_project_row(mut db, derive_location(path, is_windows), name, explicit_name, ws, now_ms)
@@ -289,22 +183,24 @@ pub fn run_project_command(
             let name = req_str(command, "name")?
             validate_project_path(parent, is_windows)?
             validate_project_name(name)?
-            let target = std.path.join(parent, name)
+            let clean_name = name.trim()
+            let target = project_target_path(parent, clean_name, derive_location(parent, is_windows))
             std.sys.Fs.create_dir(target) catch {
                 std.sys.IoError { .. } => return .Err(domain_err(400, "project_directory_failed", "Cannot create the project folder."))
             }
-            register_project_row(mut db, derive_location(target, is_windows), name, true, .None, now_ms)
+            effect_started = true
+            register_project_row(mut db, derive_location(target, is_windows), clean_name, true, .None, now_ms)
         },
         "clone" => {
-            let _ = req_str(command, "parentPath")?
+            let parent = req_str(command, "parentPath")?
+            validate_project_path(parent, is_windows)?
             let name = req_str(command, "name")?
             validate_project_name(name)?
-            if command.get("source") is .Some(src) {
-                if src.str_at("kind") == .Some("url") {
-                    validate_clone_url(src.str_at("url") ?? "")?
-                }
+            if command.get("source") is .Some(src) && src.str_at("kind") == .Some("url") {
+                validate_clone_url(src.str_at("url") ?? "")?
             }
-            .Err(domain_err(503, "supervisor_unavailable", "This host cannot run that project command."))
+            effect_started = true
+            .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
         },
         "update" => {
             let id = req_str(command, "projectId")?
@@ -317,7 +213,7 @@ pub fn run_project_command(
             if prev.is_null() { return .Err(domain_err(404, "project_not_found", "Project not found.")) }
             let next = apply_project_patch(prev, command.copy_at("patch"))?
             let saved = save_project_diff(mut db, prev, next)?
-            .Ok(ProjectCommandResult { project: .Some(saved), effect_started: true })
+            .Ok(ProjectCommandResult { project: .Some(saved), effect_started: false })
         },
         "reorder" => {
             let intent = hostdb.J.object()
@@ -332,11 +228,17 @@ pub fn run_project_command(
             if (res.str_at("status") ?? "").ends_with("missing") {
                 return .Err(domain_err(404, "project_not_found", "Project not found."))
             }
-            .Ok(ProjectCommandResult { effect_started: true })
+            .Ok(ProjectCommandResult { effect_started: false })
         },
         "set-workspace" | "set-draft-config" => {
             let id = req_str(command, "projectId")?
             let field = if kind == "set-workspace" { "workspaceId" } else { "lastDraftConfig" }
+            if kind == "set-draft-config" && command.get("lastDraftConfig") is .Some(ldc) {
+                if ldc.is_object() {
+                    let mode_opt: Option<hostdb.J> = if ldc.get("mode") is .Some(mv) { .Some(mv.to_owned()) } else { .None }
+                    validate_optional_thread_mode(mode_opt, "lastDraftConfig.mode")?
+                }
+            }
             let intent = hostdb.J.object()
             intent.set_text("kind", if kind == "set-workspace" { "project-workspace" } else { "project-draft" })
             intent.set_text("projectId", id)
@@ -348,6 +250,7 @@ pub fn run_project_command(
             if (res.str_at("status") ?? "").ends_with("missing") {
                 return .Err(domain_err(404, "project_not_found", "Project not found."))
             }
+            effect_started = true
             let p_req = hostdb.J.object()
             p_req.set_text("id", id)
             let updated = match db.exec_op_code("read_project", move p_req) {
@@ -365,27 +268,51 @@ pub fn run_project_command(
                 .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg))
             }
             if prev.is_null() { return .Err(domain_err(404, "project_not_found", "Project not found.")) }
+            check_project_experiments_removable(mut db, id)?
             let t_req = hostdb.J.object()
             t_req.set_text("projectId", id)
             let threads = match db.exec_op_code("read_project_thread_ids", move t_req) {
                 .Ok(v) => v,
                 .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg))
             }
-            let del = hostdb.J.object()
-            del.set_text("projectId", id)
-            if db.exec_op_code("delete_project", move del) is .Err((_, msg)) {
-                return .Err(domain_err(500, "database_error", msg))
-            }
+            let ids: Vec<str> = []
             if threads.as_array() is .Some(arr) {
-                let ids: Vec<str> = []
                 for item in arr {
                     if item.as_str() is .Some(tid) { ids.push(tid.to_owned()) }
                 }
-                if !ids.is_empty() { publish_threads_changed(mut bus, ids, true) }
             }
+            effect_started = true
+            if !ids.is_empty() {
+                removals.with_mutex { mut r => r.hide_threads(ids) }
+                publish_threads_changed(mut bus, ids, false)
+            }
+            let del = hostdb.J.object()
+            del.set_text("projectId", id)
+            let del_res = db.exec_op_code("delete_project", move del)
+            if !ids.is_empty() {
+                removals.with_mutex { mut r => r.release_hidden(ids) }
+            }
+            if del_res is .Err((_, msg)) {
+                if !ids.is_empty() { publish_threads_changed(mut bus, ids, false) }
+                return .Err(domain_err(500, "database_error", msg))
+            }
+            if !ids.is_empty() { publish_threads_changed(mut bus, ids, true) }
             .Ok(ProjectCommandResult { effect_started: true })
         },
-        "relocate" => .Err(domain_err(503, "supervisor_unavailable", "This host cannot run that project command.")),
+        "relocate" => .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available.")),
         _ => .Err(domain_err(400, "invalid_project", "Unsupported project command: $kind"))
     }
+}
+
+pub fn run_project_command(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    command: hostdb.J,
+    now_ms: u64
+) -> Result<ProjectCommandResult, DomainError> needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
+    let eff = false
+    let rem = std.sync.Shared.new_mutex(RemovalsState.new())
+    defer std.sync.Shared.release_mutex(move rem)
+    let res = run_project_command_tracked(mut db, mut bus, rem, command, now_ms, mut eff)?
+    .Ok(ProjectCommandResult { project: res.project, created: res.created, effect_started: eff })
 }

@@ -1,7 +1,5 @@
 namespace hostd_repositories
 
-priv const REDACTED_MARKER: str = "\u{ab}redacted\u{bb}"
-
 priv fn is_icon_token(v: str) -> bool {
     if v.is_empty() { return false }
     for i in 0..v.len() {
@@ -122,43 +120,10 @@ priv fn validate_mcp_transport(tr: hostdb.J) -> bool {
         return true
     }
     if kind == "http" || kind == "sse" {
-        if !non_empty_str_field(tr, "url") { return false }
+        let .Some(u) = tr.str_at("url") else { return false }
+        if !valid_mcp_url(u.to_owned()) { return false }
         if tr.get("headers") is .Some(v) && !all_str_map(v) { return false }
         return true
-    }
-    false
-}
-
-priv fn restore_secret_map(mut target_tr: hostdb.J, existing_tr: hostdb.J, field: str) -> Result<(), DomainError> {
-    let .Some(inc_map) = target_tr.get(field) else { return .Ok(()) }
-    if !inc_map.is_object() { return .Ok(()) }
-    let restored = inc_map.to_owned()
-    let prev_map = existing_tr.get(field)
-    for k in inc_map.keys() {
-        if inc_map.str_at(k) == .Some(REDACTED_MARKER) {
-            let prev_val: Option<str> = if prev_map is .Some(pm) && pm.is_object() {
-                if pm.str_at(k) is .Some(pv) { .Some(pv.to_owned()) } else { .None }
-            } else { .None }
-            let .Some(secret) = prev_val else {
-                return .Err(domain_err(400, "mcp_redaction_without_existing_secret", "The MCP server change is invalid."))
-            }
-            if secret == REDACTED_MARKER {
-                return .Err(domain_err(400, "mcp_redaction_without_existing_secret", "The MCP server change is invalid."))
-            }
-            restored.set_text(k, secret)
-        }
-    }
-    target_tr.set(field, move restored)
-    .Ok(())
-}
-
-priv fn has_redaction_marker(tr: hostdb.J) -> bool {
-    for field in ["env", "headers"] {
-        if tr.get(field) is .Some(m) && m.is_object() {
-            for k in m.keys() {
-                if m.str_at(k) == .Some(REDACTED_MARKER) { return true }
-            }
-        }
     }
     false
 }
@@ -203,23 +168,8 @@ priv fn validate_and_restore_mcp_servers(val: hostdb.J, prev_servers: hostdb.J) 
             return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
         }
         let sid = raw.text_at("id")
-        let matched_tr: Option<hostdb.J> = .None
-        if prev_servers.as_array() is .Some(prev_arr) {
-            for p in prev_arr {
-                if p.str_at("id") == .Some(sid) {
-                    if p.get("transport") is .Some(ptr) && ptr.str_at("type") == tr.str_at("type") {
-                        matched_tr = .Some(ptr.to_owned())
-                    }
-                    break
-                }
-            }
-        }
-        if matched_tr is .Some(ex_tr) {
-            restore_secret_map(mut tr, ex_tr, "env")?
-            restore_secret_map(mut tr, ex_tr, "headers")?
-        } else if has_redaction_marker(tr) {
-            return .Err(domain_err(400, "mcp_redaction_without_existing_secret", "The MCP server change is invalid."))
-        }
+        let matched_tr = find_compatible_prev_transport(prev_servers, sid, tr.text_at("type"))
+        restore_single_mcp_transport(mut tr, matched_tr)?
         let srv = raw.clone()
         srv.set("timeoutMs", .Int(timeout.to_i64()))
         if !srv.has("enabled") { srv.set("enabled", .Bool(true)) }
@@ -286,7 +236,7 @@ pub fn apply_project_patch(prev: hostdb.J, patch: hostdb.J) -> Result<hostdb.J, 
             "name" => {
                 if val.as_str() is .Some(n) {
                     validate_project_name(n)?
-                    next.set_text("name", n)
+                    next.set_text("name", n.to_owned().trim())
                 } else {
                     return .Err(domain_err(400, "invalid_project", "name is not valid."))
                 }

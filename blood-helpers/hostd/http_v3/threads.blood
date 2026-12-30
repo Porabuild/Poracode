@@ -31,12 +31,8 @@ pub fn handle_thread_list(ctx: ServerContext, req: hostd_transport.HttpRequest, 
     let lim = std.num.clamp(req_query_i64(req, "limit") ?? 100i64, 1i64, 200i64)
     let query = hostdb.J.object()
     query.set("limit", .Int(lim))
-    if req.query_param("cursor") is .Some(c) {
-        if !c.is_empty() { query.set_text("cursor", c) }
-    }
-    if req.query_param("projectId") is .Some(pid) {
-        if !pid.is_empty() { query.set_text("projectId", pid) }
-    }
+    if req.query_param("cursor") is .Some(c) && !c.is_empty() { query.set_text("cursor", c) }
+    if req.query_param("projectId") is .Some(pid) && !pid.is_empty() { query.set_text("projectId", pid) }
     let params = hostdb.J.object()
     params.set("query", move query)
     let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_legacy_thread_catalog", move params) }
@@ -45,8 +41,9 @@ pub fn handle_thread_list(ctx: ServerContext, req: hostd_transport.HttpRequest, 
             if val.get("$$poracodeReadFailure").is_some() {
                 return map_catalog_read_result(val, false, now_ms, req.keep_alive)
             }
+            let overlaid = ctx.removals.with_mutex { mut r => r.overlay_threads_array(val.copy_at("threads")) }
             let out = hostdb.J.object()
-            out.set("threads", hostd_repositories.strip_null_keys(val.copy_at("threads")))
+            out.set("threads", hostd_repositories.strip_null_keys(overlaid))
             if val.get("summaries") is .Some(s) { out.set("runtimeSummariesByThread", s.to_owned()) }
             out.set("gitSummariesByThread", hostdb.J.object())
             if val.get("nextCursor") is .Some(nc) { out.set("nextCursor", nc.to_owned()) }
@@ -56,45 +53,78 @@ pub fn handle_thread_list(ctx: ServerContext, req: hostd_transport.HttpRequest, 
     }
 }
 
-pub fn handle_thread_command(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
-    let (sid, _) = match require_auth(ctx, req, "session:operate", now_ms) {
+pub fn handle_thread_command_mode(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    thread_id: str,
+    versioned: bool,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    let (sid, scopes) = match require_auth(ctx, req, "session:operate", now_ms) {
         .Ok(v) => v,
         .Err(r) => return r
     }
     if require_protocol_version(req) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     body.set_text("threadId", thread_id)
-    let kind = body.str_at("kind") ?? ""
+    let kind = (body.str_at("kind") ?? "").to_owned()
     if kind.is_empty() {
         return hostd_transport.error_response(400, "invalid_request", "Thread command kind is required.", req.keep_alive)
     }
-    let cmd_id = match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }
-    let needs_id = kind == "reorder" || kind == "reorder-flat" || kind == "set-workspace"
-    if needs_id && cmd_id.is_none() {
-        return hostd_transport.error_response(400, "command_id_required", "Catalog changes require a command id.", req.keep_alive)
+    let route_mode: hostd_repositories.RuntimeRouteMode = if versioned { .Versioned } else { .Legacy }
+    if hostd_repositories.require_runtime_route(body, kind == "start", route_mode) is .Err(e) {
+        return domain_err_response(e, req.keep_alive)
     }
-    let claim = ctx.db.with_mutex { mut db => hostd_db.claim_command(mut db, cmd_id, req.path, .Some(sid), body.clone()) }
+    if hostd_repositories.require_config_model(body, kind == "create" || kind == "start") is .Err(e) {
+        return domain_err_response(e, req.keep_alive)
+    }
+    if kind == "import-session" && !hostd_transport.has_scope(scopes, "projects:manage") {
+        return hostd_transport.error_response(403, "missing_scope", "Missing required scope: projects:manage", req.keep_alive)
+    }
+    let needs_id = hostd_repositories.thread_cmd_requires_id(kind)
+    let uses_opt_id = hostd_repositories.thread_cmd_uses_optional_id(kind)
+    let cmd_id: Option<str> = if needs_id || uses_opt_id {
+        match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }
+    } else { .None }
+    if needs_id && cmd_id.is_none() {
+        return hostd_transport.error_response(400, "command_id_required", "Command \"$kind\" requires the x-poracode-command-id header in this mode.", req.keep_alive)
+    }
+    let claim: Result<hostd_db.CommandReceipt, hostd_db.ReceiptReject> = if needs_id || uses_opt_id {
+        ctx.db.with_mutex { mut db => {
+            ctx.unsaved_settlements.with_mutex { mut us => hostd_db.claim_command_with_unsaved(mut db, mut us, cmd_id, req.path, .Some(sid), body.clone()) }
+        } }
+    } else {
+        .Ok(hostd_db.CommandReceipt { command_id: .None, settled: true })
+    }
     let receipt = match claim {
         .Ok(r) => r,
         .Err(rej) => return reject_response(rej, req.keep_alive)
     }
     let outcome: Result<hostdb.J, hostd_repositories.DomainError> = ctx.db.with_mutex { mut db => {
-        ctx.bus.with_mutex { mut bus => hostd_repositories.run_thread_command(mut db, mut bus, thread_id, body, now_ms) }
+        ctx.bus.with_mutex { mut bus => hostd_repositories.run_thread_command_guarded(mut db, mut bus, ctx.removals, thread_id, body, now_ms) }
     } }
     match outcome {
         .Ok(reply) => {
             let raw = reply.serde()
-            ctx.db.with_mutex { mut db => receipt.complete(mut db, raw) }
+            ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, raw) }
             hostd_transport.json_response(200, raw, req.keep_alive)
         },
         .Err(err) => {
             ctx.db.with_mutex { mut db => {
-                if err.status == 503 { receipt.uncertain(mut db) } else { receipt.fail(mut db) }
+                if err.status >= 400 && err.status < 500 && err.code != "command_outcome_uncertain" {
+                    receipt.fail_tracked(mut db, ctx.unsaved_settlements)
+                } else {
+                    receipt.uncertain_tracked(mut db, ctx.unsaved_settlements)
+                }
             } }
             domain_err_response(err, req.keep_alive)
         }
     }
+}
+
+pub fn handle_thread_command(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    handle_thread_command_mode(ctx, req, thread_id, false, now_ms)
 }
 
 pub fn handle_transfer_cmd(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse

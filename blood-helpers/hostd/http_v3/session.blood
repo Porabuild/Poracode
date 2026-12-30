@@ -166,7 +166,15 @@ pub fn handle_snapshot(ctx: ServerContext, req: hostd_transport.HttpRequest, now
     params.set("query", move query)
     let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_legacy_shell_catalog", move params) }
     match res {
-        .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
+        .Ok(val) => {
+            if val.is_object() && val.has("threads") {
+                let next = val.clone()
+                let overlaid = ctx.removals.with_mutex { mut r => r.overlay_threads_array(val.copy_at("threads")) }
+                next.set("threads", move overlaid)
+                return map_catalog_read_result(next, false, now_ms, req.keep_alive)
+            }
+            map_catalog_read_result(val, false, now_ms, req.keep_alive)
+        },
         .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
     }
 }
@@ -347,7 +355,7 @@ pub fn handle_project_notes(ctx: ServerContext, req: hostd_transport.HttpRequest
 
 pub fn handle_project_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, project_id: str, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native } {
-    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
     let p = hostdb.J.object()
     p.set_text("id", project_id)
     let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_project", move p) }

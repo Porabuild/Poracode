@@ -42,6 +42,8 @@ priv fn mk_test_ctx(tmp_path: str, db_path: str) -> Result<ServerContext, hostd_
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
         cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
         managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
+        removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+        unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
     })
 }
 
@@ -133,13 +135,17 @@ test "env parent auth, relay-hop gates, trailing slashes, settings, gap notice, 
     let low_pa = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/healthz", "/api/environments/e1/proxy/healthz", "", low_h, []), true, 1002)
     assert low_pa.status == 403 && resp_hdr(low_pa, "x-poracode-environment-auth-authority") == .Some("parent")
 
-    // Non-proxy x-poracode-environment-* header rejected 400; malformed proxy path keeps invalid_environment_proxy_path.
+    // Non-proxy or non-auth x-poracode-environment-* header rejected 403 environment_header_rejected.
     let bad_env_h = hdrs.clone()
     bad_env_h.insert("x-poracode-environment-foo", "1")
-    assert route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", bad_env_h, []), true, 1002).status == 400
-    let trav_h = hdrs.clone()
-    trav_h.insert("x-poracode-environment-authorization", "Bearer ${tok.access_token}")
-    let trav_r = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "", trav_h, []), true, 1002)
+    let beh_r = route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", bad_env_h.clone(), []), true, 1002)
+    assert beh_r.status == 403 && std.text.from_utf8_lossy(beh_r.body).contains("environment_header_rejected")
+    let beh_p = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/healthz", "/api/environments/e1/proxy/healthz", "", bad_env_h, []), true, 1002)
+    assert beh_p.status == 403 && std.text.from_utf8_lossy(beh_p.body).contains("environment_header_rejected")
+    let trav_hdr = hdrs.clone()
+    trav_hdr.insert("x-poracode-environment-authorization", "Bearer ${tok.access_token}")
+    assert route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "", trav_hdr, []), true, 1002).status == 403
+    let trav_r = route_request(ctx, mk_test_req("GET", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "/api/environments/e1/proxy/%2e%2e/etc/passwd", "", hdrs.clone(), []), true, 1002)
     assert trav_r.status == 400 && std.text.from_utf8_lossy(trav_r.body).contains("invalid_environment_proxy_path")
     assert normalize_non_proxy_path("/api/files/media/", false) == "/api/files/media"
 
@@ -179,7 +185,11 @@ test "env parent auth, relay-hop gates, trailing slashes, settings, gap notice, 
     assert gap_tok == "gap2:e6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70"
     let wh = hdrs.clone()
     wh.insert("x-poracode-protocol-version", "17")
-    let ack_resp = route_request(ctx, mk_test_req("POST", "/api/threads/t1/runtime/gap/acknowledge?notices=v1", "/api/threads/t1/runtime/gap/acknowledge", "notices=v1", wh.clone(), std.bytes.of_str("{\"episodeToken\":\"$gap_tok\"}")), true, 1006)
+    let ack_missing = route_request(ctx, mk_test_req("POST", "/api/threads/t1/runtime/gap/acknowledge?notices=v1", "/api/threads/t1/runtime/gap/acknowledge", "notices=v1", wh.clone(), std.bytes.of_str("{\"episodeToken\":\"$gap_tok\"}")), true, 1006)
+    assert ack_missing.status == 400 && std.text.from_utf8_lossy(ack_missing.body).contains("command_id_required")
+    let ack_h = wh.clone()
+    ack_h.insert("x-poracode-command-id", "cmd-gap-ack-1")
+    let ack_resp = route_request(ctx, mk_test_req("POST", "/api/threads/t1/runtime/gap/acknowledge?notices=v1", "/api/threads/t1/runtime/gap/acknowledge", "notices=v1", ack_h, std.bytes.of_str("{\"episodeToken\":\"$gap_tok\"}")), true, 1006)
     assert ack_resp.status == 200 && std.text.from_utf8_lossy(ack_resp.body).contains("\"outcome\":\"applied\"")
     // Acknowledged gap returns 409 without notices=v1 and 200 WITH runtimeNotice when declared.
     assert route_request(ctx, mk_test_req("GET", "/api/threads/t1/history/prompts", "/api/threads/t1/history/prompts", "", hdrs.clone(), []), true, 1007).status == 409

@@ -37,6 +37,8 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
         cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
         managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
+        removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+        unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
     }
     defer {
         ctx.db.with_mutex { mut d => d.clean_shutdown() }

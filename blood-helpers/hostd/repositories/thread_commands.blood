@@ -1,0 +1,407 @@
+namespace hostd_repositories
+
+@derive(Copy, Eq)
+pub enum SupervisorHook {
+    Unavailable
+}
+
+pub fn thread_cmd_requires_id(kind: str) -> bool {
+    match kind {
+        "create" | "fork" | "reorder" | "reorder-flat" | "set-workspace" => true,
+        _ => false,
+    }
+}
+
+pub fn thread_cmd_uses_optional_id(kind: str) -> bool {
+    match kind {
+        "link-pull-request" | "unlink-pull-request" | "prepare-worktree" | "import-session" | "start" => true,
+        _ => false,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RuntimeRouteMode {
+    Legacy
+    Versioned
+}
+
+pub fn require_runtime_route(body: hostdb.J, is_start: bool, route_mode: RuntimeRouteMode) -> Result<(), DomainError> {
+    let explicit = false
+    if is_start {
+        if body.get("config") is .Some(cfg) && cfg.is_object() {
+            if cfg.get("runtimeVariant") is .Some(rv) {
+                explicit = true
+                let .Some(s) = rv.as_str() else {
+                    return .Err(domain_err(400, "invalid_request", "runtimeVariant must be a non-empty string."))
+                }
+                if s.to_owned().trim().is_empty() {
+                    return .Err(domain_err(400, "invalid_request", "runtimeVariant must be a non-empty string."))
+                }
+            }
+            if cfg.get("crew") is .Some(crew) && crew.is_object() {
+                let cv = crew.unsigned_at("version") ?? 0
+                if cv == 2 || cv == 3 { explicit = true }
+            }
+        }
+    }
+    let versioned = route_mode is .Versioned
+    if versioned != explicit {
+        return .Err(domain_err(400, "thread_runtime_selection_unsupported", "Thread runtime selection is not supported on this route."))
+    }
+    .Ok(())
+}
+
+pub fn require_config_model(body: hostdb.J, required: bool) -> Result<(), DomainError> {
+    let .Some(cfg) = body.get("config") else {
+        return if required {
+            .Err(domain_err(400, "invalid_request", "config.model is required."))
+        } else {
+            .Ok(())
+        }
+    }
+    if !cfg.is_object() {
+        return .Err(domain_err(400, "invalid_request", "config must be an object."))
+    }
+    let model = (cfg.str_at("model") ?? "").to_owned()
+    if model.trim().is_empty() {
+        return .Err(domain_err(400, "invalid_request", "config.model is required."))
+    }
+    if cfg.get("mode") is .Some(mv) {
+        let .Some(ms) = mv.as_str() else {
+            return .Err(domain_err(400, "invalid_request", "config.mode is invalid."))
+        }
+        let m = ms.to_owned()
+        if m != "agent" && m != "plan" && m != "autopilot" {
+            return .Err(domain_err(400, "invalid_request", "config.mode is invalid."))
+        }
+    }
+    .Ok(())
+}
+
+pub fn validate_confirmed_work(body: hostdb.J) -> Result<(), DomainError> {
+    let .Some(cw) = body.get("confirmedRepositoryWork") else { return .Ok(()) }
+    if cw.is_null() { return .Ok(()) }
+    let .Some(arr) = cw.as_array() else {
+        return .Err(domain_err(400, "invalid_request", "confirmedRepositoryWork must be an array."))
+    }
+    if arr.len() > 500 {
+        return .Err(domain_err(400, "invalid_request", "confirmedRepositoryWork exceeds 500 entries."))
+    }
+    let seen: Vec<str> = []
+    for item in arr {
+        if !item.is_object() { return .Err(domain_err(400, "invalid_request", "Invalid confirmedRepositoryWork entry.")) }
+        let rid = (item.str_at("repositoryId") ?? "").to_owned()
+        if rid.is_empty() || rid.len() > 4096 || seen.contains(rid) {
+            return .Err(domain_err(400, "invalid_request", "Invalid confirmedRepositoryWork repositoryId."))
+        }
+        seen.push(rid)
+    }
+    .Ok(())
+}
+
+priv fn read_project_opt(mut db: hostd_db.EmbeddedDb, project_id: str) -> Result<Option<hostdb.J>, DomainError> needs { hostdb.Engine } {
+    let p = hostdb.J.object()
+    p.set_text("id", project_id)
+    match db.exec_op_code("read_project", move p) {
+        .Ok(v) => if v.is_null() { .Ok(.None) } else { .Ok(.Some(v)) },
+        .Err((_, msg)) => .Err(domain_err(500, "database_error", msg)),
+    }
+}
+
+pub fn check_revert_admission(mut db: hostd_db.EmbeddedDb, ids: Vec<str>) -> Result<(), DomainError> needs { hostdb.Engine } {
+    let params = hostdb.J.object()
+    params.set("threadIds", hostdb.J.strings(ids))
+    let adm = match db.exec_op_code("read_mutation_admission", move params) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg)),
+    }
+    if adm.array_at("threadIds") is .Some(arr) && !arr.is_empty() {
+        return .Err(domain_err(409, "checkpoint_revert_active", "Complete the running checkpoint revert before deleting."))
+    }
+    .Ok(())
+}
+
+priv fn map_fork_refusal(reason: str) -> DomainError {
+    match reason {
+        "alreadyExists" => domain_err(409, "thread_already_exists", "Thread already exists."),
+        "forkSourceUnavailable" => domain_err(404, "thread_not_found", "Thread not found."),
+        "forkSourceActive" => domain_err(400, "invalid_thread", "Wait for the source conversation to finish before forking."),
+        "forkBoundaryActive" => domain_err(400, "invalid_thread", "The selected turn still contains active work."),
+        "forkBoundaryUnavailable" => domain_err(400, "invalid_thread", "Choose a completed turn to fork from."),
+        _ => domain_err(400, "invalid_thread", reason),
+    }
+}
+
+priv fn req_nonempty_trimmed(obj: hostdb.J, key: str) -> Result<str, DomainError> {
+    let .Some(s) = obj.str_at(key) else {
+        return .Err(domain_err(400, "invalid_request", "$key is required."))
+    }
+    let t = s.to_owned().trim()
+    if t.is_empty() { return .Err(domain_err(400, "invalid_request", "$key is required.")) }
+    .Ok(t)
+}
+
+pub fn run_extended_thread_command(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    removals: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
+    thread_id: str,
+    body: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
+    let kind = body.str_at("kind") ?? ""
+    let ok_reply = hostdb.J.object()
+    ok_reply.set("ok", .Bool(true))
+    match kind {
+        "link-pull-request" => {
+            let .Some(link) = body.get("link") else {
+                return .Err(domain_err(400, "invalid_request", "link is required."))
+            }
+            if !link.is_object() {
+                return .Err(domain_err(400, "invalid_request", "link must be an object."))
+            }
+            let params = hostdb.J.object()
+            params.set_text("threadId", thread_id)
+            params.set("link", link.to_owned())
+            if body.bool_at("force") is .Some(f) { params.set("force", .Bool(f)) }
+            match db.exec_op_code("link_thread_pull_request", move params) {
+                .Ok(_) => {
+                    publish_threads_changed(mut bus, [thread_id.clone()], false)
+                    .Ok(ok_reply)
+                },
+                .Err((code, msg)) => {
+                    let status: u64 = if code == "not-found" || code == "thread_not_found" { 404 } else { 400 }
+                    .Err(domain_err(status, code, msg))
+                }
+            }
+        },
+        "unlink-pull-request" => {
+            let pid = req_nonempty_trimmed(body, "projectId")?
+            let repo = req_nonempty_trimmed(body, "repository")?
+            let pr_num = body.unsigned_at("prNumber") ?? 0
+            if pr_num == 0 {
+                return .Err(domain_err(400, "invalid_request", "prNumber must be a positive integer."))
+            }
+            let params = hostdb.J.object()
+            params.set_text("threadId", thread_id)
+            params.set_text("projectId", pid)
+            params.set_text("repository", repo)
+            params.set("prNumber", .Int(pr_num.to_i64()))
+            match db.exec_op_code("unlink_thread_pull_request", move params) {
+                .Ok(_) => {
+                    publish_threads_changed(mut bus, [thread_id.clone()], false)
+                    .Ok(ok_reply)
+                },
+                .Err((code, msg)) => .Err(domain_err(400, code, msg)),
+            }
+        },
+        "delete-worktree-group" => {
+            let pid = req_nonempty_trimmed(body, "projectId")?
+            let wt_path = req_nonempty_trimmed(body, "worktreePath")?
+            validate_confirmed_work(body)?
+            let ids: Vec<str> = []
+            if body.array_at("threadIds") is .Some(arr) {
+                for item in arr {
+                    if item.as_str() is .Some(s) {
+                        let t = s.to_owned()
+                        if ids.contains(t) { return .Err(domain_err(400, "invalid_request", "Duplicate thread id.")) }
+                        ids.push(t)
+                    }
+                }
+            }
+            if ids.is_empty() { return .Err(domain_err(400, "invalid_request", "threadIds is required.")) }
+            refuse_experiment_candidates(mut db, ids)?
+            if !(removals.with_mutex { mut r => r.try_remove_threads(ids) }) {
+                return .Err(domain_err(409, "thread_removal_in_progress", "Thread removal is in progress."))
+            }
+            defer {
+                removals.with_mutex { mut r => r.release_threads(ids) }
+            }
+            if read_project_opt(mut db, pid)?.is_none() {
+                return .Err(domain_err(404, "project_not_found", "Project not found."))
+            }
+            let wt_req = hostdb.J.object()
+            wt_req.set_text("projectId", pid)
+            let linked = match db.exec_op_code("read_worktree_threads", move wt_req) {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg)),
+            }
+            let linked_ids: Vec<str> = []
+            if linked.as_array() is .Some(larr) {
+                for item in larr {
+                    let i_wt = item.owned_at("worktreePath") ?? ""
+                    let i_win = item.bool_at("isWindows") == .Some(true)
+                    if !i_wt.is_empty() && worktree_key(i_wt, i_win) == worktree_key(wt_path, i_win) {
+                        if item.str_at("id") is .Some(lid) { linked_ids.push(lid.to_owned()) }
+                    }
+                }
+            }
+            for id in ids {
+                if !linked_ids.contains(id) {
+                    return .Err(domain_err(409, "worktree_threads_changed", "The worktree threads changed before deletion."))
+                }
+            }
+            check_revert_admission(mut db, ids)?
+            for tid in ids {
+                let del = hostdb.J.object()
+                del.set_text("threadId", tid)
+                if db.exec_op_code("delete_thread", move del) is .Err((_, msg)) {
+                    return .Err(domain_err(500, "database_error", msg))
+                }
+            }
+            publish_threads_changed(mut bus, ids, true)
+            .Ok(ok_reply)
+        },
+        "create" => {
+            let pid = req_nonempty_trimmed(body, "projectId")?
+            let title = req_nonempty_trimmed(body, "title")?
+            let agent_kind = req_nonempty_trimmed(body, "agentKind")?
+            refuse_experiment_candidates(mut db, [thread_id.clone()])?
+            if read_project_opt(mut db, pid)?.is_none() {
+                return .Err(domain_err(404, "project_not_found", "Project not found."))
+            }
+            let check = hostdb.J.object()
+            check.set_text("id", thread_id)
+            if db.exec_op_code("read_thread", move check) is .Ok(ex) && !ex.is_null() {
+                return .Err(domain_err(409, "thread_already_exists", "Thread already exists."))
+            }
+            let mode = (body.str_at("presentationMode") ?? "terminal").to_owned()
+            let now_iso = hostd_core.now_iso(now_ms)
+            let row = hostdb.J.object()
+            row.set_text("id", thread_id)
+            row.set_text("projectId", pid)
+            row.set_text("title", title)
+            row.set_text("agentKind", agent_kind)
+            if body.str_at("agentInstanceId") is .Some(ai) { row.set_text("agentInstanceId", ai.to_owned()) }
+            row.set("config", body.copy_at("config"))
+            row.set_text("presentationMode", mode)
+            row.set_text("status", "inactive")
+            row.set_text("attention", "none")
+            row.set("canResumeWithConfig", .Bool(false))
+            if mode != "terminal" { row.set_text("threadStatusSource", "server") }
+            row.set("sortOrder", .Int(0 - now_ms.to_i64()))
+            row.set_text("createdAt", now_iso)
+            row.set_text("updatedAt", now_iso)
+            for fk in ["workspaceId", "worktreePath", "worktreeBranch", "groupId", "groupName", "parentThreadId"] {
+                if body.str_at(fk) is .Some(fv) { row.set_text(fk, fv.to_owned()) }
+            }
+            if body.get("prNumber") is .Some(pn) && !pn.is_null() { row.set("prNumber", pn.to_owned()) }
+            let params = hostdb.J.object()
+            params.set("thread", move row)
+            if db.exec_op_code("upsert_thread", move params) is .Err((_, msg)) {
+                return .Err(domain_err(400, "invalid_thread", msg))
+            }
+            publish_threads_changed(mut bus, [thread_id.clone()], false)
+            .Ok(ok_reply)
+        },
+        "fork" => {
+            let source_id = req_nonempty_trimmed(body, "sourceThreadId")?
+            let title = req_nonempty_trimmed(body, "title")?
+            refuse_experiment_candidates(mut db, [thread_id.clone(), source_id.clone()])?
+            let params = hostdb.J.object()
+            params.set_text("sourceThreadId", source_id)
+            params.set_text("threadId", thread_id)
+            params.set_text("title", title)
+            params.set("sortOrder", .Int(0 - now_ms.to_i64()))
+            params.set_text("now", hostd_core.now_iso(now_ms))
+            if body.str_at("throughItemId") is .Some(ti) { params.set_text("throughItemId", ti.to_owned()) }
+            let plan = match db.exec_op_code("plan_thread_fork", params.clone()) {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg)),
+            }
+            if plan.as_str() is .Some(reason) {
+                return .Err(map_fork_refusal(reason.to_owned()))
+            }
+            if !plan.is_object() {
+                return .Err(domain_err(500, "database_error", "Fork plan returned an invalid result."))
+            }
+            params.set("proof", plan.copy_at("proof"))
+            params.set("copies", hostdb.J.array())
+            let outcome = match db.exec_op_code("fork_thread_snapshot", move params) {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg)),
+            }
+            if outcome.as_str() != .Some("applied") {
+                return .Err(map_fork_refusal((outcome.as_str() ?? "invalid_fork").to_owned()))
+            }
+            let stored = read_thread_row(mut db, thread_id)?
+            publish_threads_changed(mut bus, [thread_id.clone()], false)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("thread", move stored)
+            .Ok(out)
+        },
+        "prepare-worktree" => {
+            let pid = req_nonempty_trimmed(body, "projectId")?
+            let _ = req_nonempty_trimmed(body, "worktreePath")?
+            let .Some(proj) = read_project_opt(mut db, pid)? else {
+                return .Err(domain_err(404, "project_not_found", "Project not found."))
+            }
+            let has_setup = if proj.get("scripts") is .Some(sc) && sc.is_object() {
+                !(sc.str_at("setupScript") ?? "").is_empty()
+            } else { false }
+            if has_setup {
+                .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
+            } else {
+                .Err(domain_err(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured."))
+            }
+        },
+        "import-session" => {
+            for fk in ["projectId", "agentKind", "model", "title", "path", "providerSessionId"] {
+                let _ = req_nonempty_trimmed(body, fk)?
+            }
+            let imp = hostdb.J.object()
+            imp.set_text("threadId", thread_id)
+            imp.set_text("projectId", req_nonempty_trimmed(body, "projectId")?)
+            imp.set_text("path", req_nonempty_trimmed(body, "path")?)
+            imp.set_text("agentKind", req_nonempty_trimmed(body, "agentKind")?)
+            imp.set_text("providerSessionId", req_nonempty_trimmed(body, "providerSessionId")?)
+            let res = match db.exec_op_code("inspect_session_import", move imp) {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg)),
+            }
+            if res.bool_at("projectExists") != .Some(true) {
+                return .Err(domain_err(404, "project_not_found", "Project not found."))
+            }
+            if res.bool_at("threadExists") == .Some(true) {
+                return .Err(domain_err(409, "thread_already_exists", "Thread already exists."))
+            }
+            if res.get("existing") is .Some(ex) && !ex.is_null() {
+                return .Err(domain_err(409, "session_already_imported", "This session has already been imported."))
+            }
+            .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
+        },
+        "start" => {
+            for bad in ["commandOverride", "argsOverride", "env", "extra"] {
+                if body.has(bad) {
+                    return .Err(domain_err(400, "invalid_request", "Process launch overrides are not allowed."))
+                }
+            }
+            if body.has("providerSwitch") {
+                return .Err(domain_err(400, "provider_switch_route_invalid", "Provider switches must use the existing-thread start endpoint."))
+            }
+            if body.has("repositories") && body.has("worktreePath") {
+                return .Err(domain_err(400, "invalid_request", "repositories and worktreePath cannot be combined."))
+            }
+            refuse_experiment_candidates(mut db, [thread_id.clone()])?
+            if body.has("repositories") {
+                return .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
+            }
+            if body.bool_at("isNewWorktree") == .Some(true) && body.str_at("worktreePath").is_some() {
+                return .Err(domain_err(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured."))
+            }
+            let pid = req_nonempty_trimmed(body, "projectId")?
+            if (removals.with_mutex { mut r => r.refused_start(thread_id, pid) }) is .Some(err) {
+                return .Err(err)
+            }
+            let save = hostdb.J.object()
+            save.set_text("kind", "launch")
+            save.set_text("threadId", thread_id)
+            save.set("payload", body.clone())
+            let _ = db.exec_op_code("catalog_save_thread", move save)
+            publish_threads_changed(mut bus, [thread_id.clone()], false)
+            .Err(domain_err(409, "command_outcome_uncertain", "Thread start failed after dispatch; outcome is uncertain."))
+        },
+        _ => .Err(domain_err(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured.")),
+    }
+}

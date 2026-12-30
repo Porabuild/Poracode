@@ -2,6 +2,48 @@ namespace hostd_db
 
 pub const REMOTE_COMMAND_ID_HEADER: str = "x-poracode-command-id"
 pub const MAX_COMMAND_ID_LEN: u64 = 128
+pub const MAX_UNSAVED_SETTLEMENTS: u64 = 256
+pub const MAX_UNSAVED_RESPONSE_BYTES: u64 = 65536
+
+pub struct UnsavedSettlement {
+    pub command_id: str
+    pub op: str
+    pub params: hostdb.J
+}
+
+pub struct UnsavedSettlements {
+    pub entries: Vec<UnsavedSettlement> = []
+}
+
+pub fn UnsavedSettlements.new() -> UnsavedSettlements { UnsavedSettlements {} }
+
+pub fn UnsavedSettlements.push(mut s: UnsavedSettlements, move item: UnsavedSettlement) {
+    let kept: Vec<UnsavedSettlement> = []
+    for e in s.entries {
+        if e.command_id != item.command_id { kept.push(e.clone()) }
+    }
+    if kept.len() >= MAX_UNSAVED_SETTLEMENTS {
+        let trimmed: Vec<UnsavedSettlement> = []
+        for i in 1..kept.len() { trimmed.push(kept[i].clone()) }
+        kept = trimmed
+    }
+    kept.push(item)
+    s.entries = kept
+}
+
+pub fn UnsavedSettlements.take(mut s: UnsavedSettlements, command_id: str) -> Option<UnsavedSettlement> {
+    let found: Option<UnsavedSettlement> = .None
+    let kept: Vec<UnsavedSettlement> = []
+    for e in s.entries {
+        if found.is_none() && e.command_id == command_id {
+            found = .Some(e.clone())
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    if found.is_some() { s.entries = kept }
+    found
+}
 
 pub struct ReceiptReject {
     pub status: u64
@@ -15,6 +57,11 @@ pub struct CommandReceipt {
     pub settled: bool = false
 }
 
+pub enum ClaimOutcome {
+    New(CommandReceipt)
+    Interrupted(CommandReceipt)
+}
+
 pub fn sort_strings(mut items: Vec<str>) {
     items.sort_by { a, b => std.text.cmp(a, b) }
 }
@@ -25,18 +72,14 @@ pub fn canonical_json(value: hostdb.J) -> hostdb.J {
     match value {
         .Arr(items) => {
             let out = hostdb.J.array()
-            for item in items {
-                out.push(canonical_json(item))
-            }
+            for item in items { out.push(canonical_json(item)) }
             out
         },
         .Obj(_) => {
             let keys = value.keys()
             sort_strings(mut keys)
             let out = hostdb.J.object()
-            for k in keys {
-                out.set(k, canonical_json(value.copy_at(k)))
-            }
+            for k in keys { out.set(k, canonical_json(value.copy_at(k))) }
             out
         },
         other => other.clone()
@@ -46,11 +89,7 @@ pub fn canonical_json(value: hostdb.J) -> hostdb.J {
 pub fn canonical_digest_hex(value: hostdb.J) -> Result<str, ReceiptReject> needs { oscrypto.Native } {
     let encoded = canonical_json(value).serde()
     let .Some(digest) = oscrypto.sha256(std.bytes.of_str(encoded)) else {
-        return .Err(ReceiptReject {
-            status: 500,
-            code: "crypto_error",
-            message: "Unable to hash command payload.",
-        })
+        return .Err(ReceiptReject { status: 500, code: "crypto_error", message: "Unable to hash command payload." })
     }
     .Ok(std.enc.hex_str(digest))
 }
@@ -73,22 +112,25 @@ pub fn validate_command_id(raw: Option<str>) -> Result<Option<str>, ReceiptRejec
 }
 
 priv fn uncertain_reject() -> ReceiptReject {
-    ReceiptReject {
-        status: 409,
-        code: "command_outcome_uncertain",
-        message: "Previous attempt outcome is uncertain.",
-    }
+    ReceiptReject { status: 409, code: "command_outcome_uncertain", message: "Previous attempt outcome is uncertain." }
 }
 
-pub fn claim_command(
+pub fn claim_reconcilable(
     mut db: EmbeddedDb,
+    mut unsaved: UnsavedSettlements,
     command_id: Option<str>,
     route: str,
     principal_id: Option<str>,
     payload: hostdb.J
-) -> Result<CommandReceipt, ReceiptReject> needs { hostdb.Engine, oscrypto.Native } {
+) -> Result<ClaimOutcome, ReceiptReject> needs { hostdb.Engine, oscrypto.Native } {
     let .Some(cid) = command_id else {
-        return .Ok(CommandReceipt { command_id: .None, settled: false })
+        return .Ok(.New(CommandReceipt { command_id: .None, settled: false }))
+    }
+    if unsaved.take(cid) is .Some(pending) {
+        if db.exec_op_code(pending.op, pending.params.clone()) is .Err((_, _)) {
+            unsaved.push(move pending)
+            return .Err(uncertain_reject())
+        }
     }
     let digest = canonical_digest_hex(payload)?
     let params = hostdb.J.object()
@@ -99,14 +141,19 @@ pub fn claim_command(
     let claim = match db.exec_op_code("claim_remote_command", move params) {
         .Ok(val) => val,
         .Err((_, _)) => return .Err(ReceiptReject {
-            status: 503,
-            code: "persistence_unavailable",
-            message: "Command receipt is unavailable.",
+            status: 503, code: "persistence_unavailable", message: "Command receipt is unavailable.",
         })
     }
     let state = claim.str_at("state") ?? ""
     match state {
-        "claimed" => .Ok(CommandReceipt { command_id: .Some(cid.clone()), settled: false }),
+        "claimed" => .Ok(.New(CommandReceipt { command_id: .Some(cid.clone()), settled: false })),
+        "uncertain" => {
+            if claim.bool_at("bound") == .Some(true) {
+                .Ok(.Interrupted(CommandReceipt { command_id: .Some(cid.clone()), settled: false }))
+            } else {
+                .Err(uncertain_reject())
+            }
+        },
         "completed" => {
             let raw = if route.ends_with("/send") {
                 "{\"ok\":true}"
@@ -124,33 +171,103 @@ pub fn claim_command(
     }
 }
 
-priv fn settle_command(mut receipt: CommandReceipt, mut db: EmbeddedDb, op: str, response: Option<hostdb.J>) needs { hostdb.Engine } {
-    if receipt.settled { return }
+pub fn claim_command(
+    mut db: EmbeddedDb,
+    command_id: Option<str>,
+    route: str,
+    principal_id: Option<str>,
+    payload: hostdb.J
+) -> Result<CommandReceipt, ReceiptReject> needs { hostdb.Engine, oscrypto.Native } {
+    let empty = UnsavedSettlements.new()
+    match claim_reconcilable(mut db, mut empty, command_id, route, principal_id, payload)? {
+        .New(r) => .Ok(r),
+        .Interrupted(_) => .Err(uncertain_reject()),
+    }
+}
+
+pub fn claim_command_with_unsaved(
+    mut db: EmbeddedDb,
+    mut unsaved: UnsavedSettlements,
+    command_id: Option<str>,
+    route: str,
+    principal_id: Option<str>,
+    payload: hostdb.J
+) -> Result<CommandReceipt, ReceiptReject> needs { hostdb.Engine, oscrypto.Native } {
+    match claim_reconcilable(mut db, mut unsaved, command_id, route, principal_id, payload)? {
+        .New(r) => .Ok(r),
+        .Interrupted(_) => .Err(uncertain_reject()),
+    }
+}
+
+priv fn settle_command_impl(
+    mut receipt: CommandReceipt,
+    mut db: EmbeddedDb,
+    op: str,
+    response: Option<hostdb.J>
+) -> Option<UnsavedSettlement> needs { hostdb.Engine } {
+    if receipt.settled { return .None }
     let .Some(cid) = receipt.command_id else {
         receipt.settled = true
-        return
+        return .None
     }
     let params = hostdb.J.object()
     params.set_text("commandId", cid)
-    if response is .Some(resp) { params.set("response", resp.clone()) }
-    if db.exec_op_code(op, move params).is_ok() {
-        receipt.settled = true
+    let oversized = false
+    if response is .Some(resp) {
+        let ser = resp.serde()
+        if ser.len() > MAX_UNSAVED_RESPONSE_BYTES { oversized = true }
+        params.set("response", resp.clone())
+    }
+    let ok = db.exec_op_code(op, params.clone()).is_ok()
+    receipt.settled = true
+    if ok { return .None }
+    if oversized {
+        let p = hostdb.J.object()
+        p.set_text("commandId", cid)
+        .Some(UnsavedSettlement { command_id: cid.clone(), op: "mark_remote_command_uncertain", params: p })
+    } else {
+        .Some(UnsavedSettlement { command_id: cid.clone(), op: op.clone(), params })
     }
 }
 
 pub fn CommandReceipt.complete(mut receipt: CommandReceipt, mut db: EmbeddedDb, response_json: str) needs { hostdb.Engine } {
     let parsed = hostdb.parse_json(response_json) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
-    settle_command(mut receipt, mut db, "complete_remote_command", .Some(parsed))
+    let _ = settle_command_impl(mut receipt, mut db, "complete_remote_command", .Some(parsed))
 }
 
 pub fn CommandReceipt.fail(mut receipt: CommandReceipt, mut db: EmbeddedDb) needs { hostdb.Engine } {
-    settle_command(mut receipt, mut db, "fail_remote_command", .None)
+    let _ = settle_command_impl(mut receipt, mut db, "fail_remote_command", .None)
 }
 
 pub fn CommandReceipt.uncertain(mut receipt: CommandReceipt, mut db: EmbeddedDb) needs { hostdb.Engine } {
-    settle_command(mut receipt, mut db, "mark_remote_command_uncertain", .None)
+    let _ = settle_command_impl(mut receipt, mut db, "mark_remote_command_uncertain", .None)
 }
 
 pub fn CommandReceipt.reset(mut receipt: CommandReceipt, mut db: EmbeddedDb) needs { hostdb.Engine } {
-    settle_command(mut receipt, mut db, "reset_remote_command", .None)
+    let _ = settle_command_impl(mut receipt, mut db, "reset_remote_command", .None)
+}
+
+pub fn CommandReceipt.complete_tracked(mut receipt: CommandReceipt, mut db: EmbeddedDb, unsaved: std.sync.Shared<std.sync.Mutex<UnsavedSettlements>>, response_json: str) needs { hostdb.Engine } {
+    let parsed = hostdb.parse_json(response_json) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+    if settle_command_impl(mut receipt, mut db, "complete_remote_command", .Some(parsed)) is .Some(u) {
+        unsaved.with_mutex { mut s => s.push(move u) }
+    }
+}
+
+pub fn CommandReceipt.fail_tracked(mut receipt: CommandReceipt, mut db: EmbeddedDb, unsaved: std.sync.Shared<std.sync.Mutex<UnsavedSettlements>>) needs { hostdb.Engine } {
+    if settle_command_impl(mut receipt, mut db, "fail_remote_command", .None) is .Some(u) {
+        unsaved.with_mutex { mut s => s.push(move u) }
+    }
+}
+
+pub fn CommandReceipt.uncertain_tracked(mut receipt: CommandReceipt, mut db: EmbeddedDb, unsaved: std.sync.Shared<std.sync.Mutex<UnsavedSettlements>>) needs { hostdb.Engine } {
+    if settle_command_impl(mut receipt, mut db, "mark_remote_command_uncertain", .None) is .Some(u) {
+        unsaved.with_mutex { mut s => s.push(move u) }
+    }
+}
+
+pub fn CommandReceipt.reset_tracked(mut receipt: CommandReceipt, mut db: EmbeddedDb, unsaved: std.sync.Shared<std.sync.Mutex<UnsavedSettlements>>) needs { hostdb.Engine } {
+    if settle_command_impl(mut receipt, mut db, "reset_remote_command", .None) is .Some(u) {
+        unsaved.with_mutex { mut s => s.push(move u) }
+    }
 }

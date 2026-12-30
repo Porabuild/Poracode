@@ -1,8 +1,8 @@
 namespace hostd_http_v3
 
 pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
-    let (sid, _) = match require_auth(ctx, req, "session:operate", now_ms) {
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
+    let (sid, _) = match require_auth(ctx, req, "projects:manage", now_ms) {
         .Ok(v) => v,
         .Err(r) => return r
     }
@@ -13,24 +13,41 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
         return hostd_transport.error_response(400, "invalid_project", "Project command kind is required.", req.keep_alive)
     }
     let is_catalog = kind == "reorder" || kind == "set-workspace" || kind == "set-draft-config"
-    let bounded = is_catalog || (req.header(REMOTE_PROJECT_COMMAND_RESULT_HEADER) == .Some(REMOTE_BOUNDED_READS))
+    let result_hdr = (req.header(REMOTE_PROJECT_COMMAND_RESULT_HEADER) ?? "").trim()
+    let bounded = is_catalog || result_hdr == REMOTE_BOUNDED_READS
     let cmd_id = match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }
     if bounded && cmd_id.is_none() {
         return hostd_transport.error_response(400, "command_id_required", "Command \"$kind\" requires the x-poracode-command-id header in this mode.", req.keep_alive)
     }
-    let claim = ctx.db.with_mutex { mut db => hostd_db.claim_command(mut db, cmd_id, req.path, .Some(sid), body.clone()) }
+    let claim = ctx.db.with_mutex { mut db => {
+        ctx.unsaved_settlements.with_mutex { mut us => hostd_db.claim_command_with_unsaved(mut db, mut us, cmd_id, req.path, .Some(sid), body.clone()) }
+    } }
     let receipt = match claim {
         .Ok(r) => r,
         .Err(rej) => return reject_response(rej, req.keep_alive)
     }
+    let rem_pid: Option<str> = if kind == "remove" {
+        if body.str_at("projectId") is .Some(p) && !p.trim().is_empty() {
+            let owned = p.to_owned()
+            hostd_repositories.acquire_project_removal(ctx.removals, owned)
+            .Some(owned)
+        } else { .None }
+    } else { .None }
+    defer {
+        if rem_pid is .Some(rp) {
+            ctx.removals.with_mutex { mut r => r.release_remove_project(rp) }
+        }
+    }
+    let effect_started = false
     let outcome: Result<hostd_repositories.ProjectCommandResult, hostd_repositories.DomainError> = ctx.db.with_mutex { mut db => {
-        ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command(mut db, mut bus, body, now_ms) }
+        ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command_tracked(mut db, mut bus, ctx.removals, body, now_ms, mut effect_started) }
     } }
     let result = match outcome {
         .Ok(r) => r,
         .Err(err) => {
             ctx.db.with_mutex { mut db => {
-                if err.status == 503 { receipt.uncertain(mut db) } else { receipt.fail(mut db) }
+                if effect_started { receipt.uncertain_tracked(mut db, ctx.unsaved_settlements) }
+                else { receipt.fail_tracked(mut db, ctx.unsaved_settlements) }
             } }
             return domain_err_response(err, req.keep_alive)
         }
@@ -41,7 +58,7 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
     let projects = match published {
         .Ok(p) => p,
         .Err(err) => {
-            ctx.db.with_mutex { mut db => receipt.uncertain(mut db) }
+            ctx.db.with_mutex { mut db => receipt.uncertain_tracked(mut db, ctx.unsaved_settlements) }
             return domain_err_response(err, req.keep_alive)
         }
     }
@@ -54,6 +71,6 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
         reply.set("created", .Bool(created))
     }
     let reply_json = reply.serde()
-    ctx.db.with_mutex { mut db => receipt.complete(mut db, reply_json) }
+    ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, reply_json) }
     hostd_transport.json_response(200, reply_json, req.keep_alive)
 }

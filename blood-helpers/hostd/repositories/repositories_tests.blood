@@ -106,14 +106,35 @@ test "PCTXFR01 transfer package round-trips and rejects corruption and invalid i
         .Err(e) => assert e.status == 409,
         .Ok(_) => assert false
     }
-    // Control char in raw project name rejected before trim; MCP redaction restored or rejected.
-    assert validate_project_name("\nAlpha").is_err()
-    let prev = hostdb.parse_json("{\"id\":\"p1\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"K\":\"sec\"}}}]}")?
-    let p_ok = hostdb.parse_json("{\"icon\":\"lucide:git-branch\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"K\":\"\u{ab}redacted\u{bb}\"}}}]}")?
+    // Project name trims first, rejects internal C0/C1 controls, supports WSL UNC, and checks UTF-16 length.
+    assert validate_project_name("\nAlpha").is_ok()
+    assert validate_project_name("Al\npha").is_err()
+    assert validate_project_name("Al\u{85}pha").is_err()
+    assert parse_wsl_unc_path("\\\\wsl.localhost\\Ubuntu\\home\\dev").is_some()
+    assert parse_wsl_unc_path("\\\\wsl$\\-bad\\home").is_none()
+    assert validate_project_path("\\\\wsl.localhost\\Ubuntu\\repo", false).is_ok()
+    assert validate_project_path("1:\\repo", true).is_err()
+
+    // Full MCP redaction covers stdio secret args, HTTP/SSE URL query, and http<->sse restore.
+    let srv_args = hostdb.parse_json("{\"id\":\"s1\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--api-key=shh\",\"---api-key=keep\"],\"env\":{\"K\":\"sec\"}}}")?
+    let red_args = redact_mcp_server(srv_args).serde()
+    assert !red_args.contains("shh") && red_args.contains("---api-key=keep") && !red_args.contains("\"sec\"")
+    let srv_url = hostdb.parse_json("{\"id\":\"u1\",\"name\":\"web\",\"transport\":{\"type\":\"http\",\"url\":\"https://user:pw@example.com/mcp?token=topsecret#frag\",\"headers\":{\"Authorization\":\"Bearer tok\"}}}")?
+    let red_url = redact_mcp_server(srv_url).serde()
+    assert !red_url.contains("topsecret") && !red_url.contains("user:pw") && !red_url.contains("#frag") && !red_url.contains("Bearer tok")
+
+    let prev = hostdb.parse_json("{\"id\":\"p1\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--token=argsec\"],\"env\":{\"K\":\"sec\"}}},{\"id\":\"u1\",\"name\":\"web\",\"transport\":{\"type\":\"http\",\"url\":\"https://example.com/mcp?key=qsec\",\"headers\":{\"H\":\"hsec\"}}}]}")?
+    let p_ok = hostdb.parse_json("{\"icon\":\"lucide:git-branch\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--token=\u{ab}redacted\u{bb}\"],\"env\":{\"K\":\"\u{ab}redacted\u{bb}\"}}},{\"id\":\"u1\",\"name\":\"web\",\"transport\":{\"type\":\"sse\",\"url\":\"https://example.com/mcp?key=\u{ab}redacted\u{bb}\",\"headers\":{\"H\":\"\u{ab}redacted\u{bb}\"}}}]}")?
     let patched = apply_project_patch(prev, p_ok)?
-    assert patched.serde().contains("\"sec\"")
+    let pser = patched.serde()
+    assert pser.contains("\"sec\"") && pser.contains("argsec") && pser.contains("qsec") && pser.contains("hsec")
     let p_bad = hostdb.parse_json("{\"mcpServers\":[{\"id\":\"s2\",\"name\":\"other\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"K\":\"\u{ab}redacted\u{bb}\"}}}]}")?
     match apply_project_patch(prev, p_bad) {
+        .Err(e) => assert e.code == "mcp_redaction_without_existing_secret",
+        .Ok(_) => assert false
+    }
+    let p_bad_arg = hostdb.parse_json("{\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"args\":[\"--missing=\u{ab}redacted\u{bb}\"]}}]}")?
+    match apply_project_patch(prev, p_bad_arg) {
         .Err(e) => assert e.code == "mcp_redaction_without_existing_secret",
         .Ok(_) => assert false
     }

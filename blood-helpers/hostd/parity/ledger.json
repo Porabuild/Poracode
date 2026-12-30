@@ -2728,9 +2728,9 @@
       "routeId": "project-settings",
       "method": "GET",
       "path": "/api/projects/{projectId}/settings",
-      "status": "implemented",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/repositories/repositories_tests.blood::PCTXFR01 transfer package round-trips and rejects corruption and invalid ids + blood-helpers/hostd/scripts/diff_phase2d2a.py::exercise",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:provider-usage",
@@ -2927,9 +2927,9 @@
       "routeId": "thread-command",
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
-      "status": "implemented",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/repositories/repositories_tests.blood::project validation, CRUD, MCP redaction and remote-projects-changed broadcast + blood-helpers/hostd/scripts/diff_phase2d2a.py::exercise",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:thread-goal",
@@ -3026,7 +3026,7 @@
       "routeId": "thread-runtime-command",
       "method": "POST",
       "path": "/api/v1/thread-runtime/{threadId}/command",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -3044,9 +3044,9 @@
       "routeId": "thread-runtime-gap-acknowledge",
       "method": "POST",
       "path": "/api/threads/{threadId}/runtime/gap/acknowledge",
-      "status": "implemented",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_extra_tests.blood::env parent auth, relay-hop gates, trailing slashes, settings, gap notice, notes, summaries + blood-helpers/hostd/scripts/diff_phase2d2a.py::exercise",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:thread-runtime-procedure",
@@ -3071,7 +3071,7 @@
       "routeId": "thread-runtime-truncate",
       "method": "POST",
       "path": "/api/threads/{threadId}/runtime/truncate",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },

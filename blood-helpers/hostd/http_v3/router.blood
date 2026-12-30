@@ -115,6 +115,11 @@ pub fn dispatch_http(
     ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
     let now_ms = hostd_core.now_unix_ms()
     let is_loopback = conn.is_loopback()
+    if env_header_rejected(raw_req) {
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(403, "environment_header_rejected", "Request failed.", raw_req.keep_alive))
+        conn.close()
+        return false
+    }
     if check_forward_dispatch(ctx, raw_req, is_loopback, now_ms) is .Some(fresp) {
         let _ = hostd_transport.write_response(conn, fresp)
         conn.close()
@@ -182,14 +187,18 @@ pub fn dispatch_http(
     true
 }
 
-priv fn has_env_auth_header(req: hostd_transport.HttpRequest) -> bool {
+priv fn env_header_rejected(req: hostd_transport.HttpRequest) -> bool {
+    let saw_any = false
+    let saw_non_auth = false
     for (k, _) in req.headers.entries() {
-        if std.text.eq_ignore_ascii_case(k, "x-poracode-environment-authorization")
-            || std.text.ascii_lower_str(k).starts_with("x-poracode-environment-") {
-            return true
+        let low = std.text.ascii_lower_str(k)
+        if low.starts_with("x-poracode-environment-") {
+            saw_any = true
+            if low != "x-poracode-environment-authorization" { saw_non_auth = true }
         }
     }
-    false
+    if !saw_any { return false }
+    saw_non_auth || !(hostd_environment_proxy.parse_proxy_target(req.target) is .Ok(.Some(_)))
 }
 
 priv fn normalize_non_proxy_path(path: str, is_proxy_route: bool) -> str {
@@ -211,9 +220,9 @@ priv fn route_request(ctx: ServerContext, move raw_req: hostd_transport.HttpRequ
 
 priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
-    let is_proxy_route = !(hostd_environment_proxy.parse_proxy_target(raw_req.target) is .Ok(.None))
-    if !is_proxy_route && has_env_auth_header(raw_req) {
-        return hostd_transport.error_response(400, "invalid_environment_header", "Environment proxy headers are only accepted on proxy routes.", raw_req.keep_alive)
+    let is_proxy_route = hostd_environment_proxy.parse_proxy_target(raw_req.target) is .Ok(.Some(_))
+    if env_header_rejected(raw_req) {
+        return hostd_transport.error_response(403, "environment_header_rejected", "Request failed.", raw_req.keep_alive)
     }
     if raw_req.path == hostd_mcp_app_sandbox.MCP_APP_SANDBOX_PATH && raw_req.method == "GET" {
         return hostd_mcp_app_sandbox.handle_sandbox_request(raw_req.query, raw_req.keep_alive)
@@ -335,6 +344,13 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
         let .Some(tid) = hostd_transport.percent_decode_segment(path[22..path.len() - 8].clone()) else { return bad_path_param(req) }
         return handle_transfer_pkg(ctx, req, tid, now_ms)
     }
+    if path.starts_with("/api/v1/thread-runtime/") && req.method == "POST" {
+        let rest = path[23..path.len()].clone()
+        if rest.ends_with("/command") {
+            let .Some(tid) = hostd_transport.percent_decode_segment(rest[0..rest.len() - 8].clone()) else { return bad_path_param(req) }
+            return handle_thread_command_mode(ctx, req, tid, true, now_ms)
+        }
+    }
     if path.starts_with("/api/threads/") {
         let rest = path[13..path.len()].clone()
         if (try rest.find("/")) is .Ok(pos) {
@@ -353,6 +369,7 @@ priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transpor
             if tail == "/turns" && req.method == "GET" { return handle_thread_turns(ctx, req, tid, now_ms) }
             if tail == "/runtime/gap" && req.method == "GET" { return handle_runtime_gap(ctx, req, tid, now_ms) }
             if tail == "/runtime/gap/acknowledge" && req.method == "POST" { return handle_runtime_gap_ack(ctx, req, tid, now_ms) }
+            if tail == "/runtime/truncate" && req.method == "POST" { return handle_runtime_truncate(ctx, req, tid, now_ms) }
             if tail.starts_with("/items/") && tail.ends_with("/image") && req.method == "GET" {
                 let .Some(iid) = hostd_transport.percent_decode_segment(tail[7..tail.len() - 6].clone()) else { return bad_path_param(req) }
                 return handle_runtime_image_get(ctx, req, tid, iid, now_ms)

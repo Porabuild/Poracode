@@ -1,0 +1,262 @@
+namespace hostd_repositories
+
+pub const REDACTED_MARKER: str = "\u{ab}redacted\u{bb}"
+priv const ESCAPED_REDACTED: str = "%C2%ABredacted%C2%BB"
+
+priv fn is_secret_flag_name(rest: str) -> bool {
+    let low = std.text.ascii_lower_str(rest)
+    low.contains("key") || low.contains("token") || low.contains("secret")
+        || low.contains("password") || low.contains("auth") || low.contains("credential")
+}
+
+pub fn redact_secret_arg(arg: str) -> str {
+    let .Some(eq) = (try arg.find("=")).ok() else { return arg.clone() }
+    let flag = arg[0..eq].clone()
+    let val = arg[eq + 1..arg.len()].clone()
+    if val.is_empty() { return arg.clone() }
+    let rest = if flag.starts_with("--") {
+        flag[2..flag.len()].clone()
+    } else if flag.starts_with("-") {
+        flag[1..flag.len()].clone()
+    } else {
+        return arg.clone()
+    }
+    if rest.starts_with("-") || !is_secret_flag_name(rest) { return arg.clone() }
+    "$flag=$REDACTED_MARKER"
+}
+
+pub fn valid_mcp_url(raw: str) -> bool {
+    if raw.is_empty() || raw.contains("#") { return false }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 { return false }
+    }
+    let parsed = std.url.parse(raw) catch { std.Malformed { .. } => return false }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return false }
+    if parsed.host.is_empty() { return false }
+    let tail = raw[parsed.scheme.len() + 3..raw.len()].clone()
+    let auth_end = match (try tail.find("/")).ok() {
+        .Some(sl) => sl,
+        .None => match (try tail.find("?")).ok() { .Some(q) => q, .None => tail.len() },
+    }
+    !tail[0..auth_end].contains("@")
+}
+
+pub fn redact_url_query(raw: str) -> str {
+    let parsed = std.url.parse(raw) catch { std.Malformed { .. } => return REDACTED_MARKER }
+    if parsed.scheme.is_empty() || parsed.host.is_empty() { return REDACTED_MARKER }
+    let tail = raw[parsed.scheme.len() + 3..raw.len()].clone()
+    let no_frag = match (try tail.find("#")).ok() {
+        .Some(h) => tail[0..h].clone(),
+        .None => tail,
+    }
+    let (auth_and_path, query_opt): (str, Option<str>) = match (try no_frag.find("?")).ok() {
+        .Some(q) => (no_frag[0..q].clone(), .Some(no_frag[q + 1..no_frag.len()].clone())),
+        .None => (no_frag, .None),
+    }
+    let clean_ap = match (try auth_and_path.find("/")).ok() {
+        .Some(sl) => {
+            let auth = auth_and_path[0..sl].clone()
+            let path = auth_and_path[sl..auth_and_path.len()].clone()
+            let host_only = match (try auth.find("@")).ok() {
+                .Some(at) => auth[at + 1..auth.len()].clone(),
+                .None => auth,
+            }
+            "$host_only$path"
+        },
+        .None => match (try auth_and_path.find("@")).ok() {
+            .Some(at) => auth_and_path[at + 1..auth_and_path.len()].clone(),
+            .None => auth_and_path,
+        },
+    }
+    let rebuilt = if query_opt is .Some(q) && !q.is_empty() {
+        let out = std.bytes.Bytes.new()
+        let first = true
+        for pair in q.split("&") {
+            if !first { out.push_byte(38) }
+            first = false
+            match (try pair.find("=")).ok() {
+                .Some(eq) => {
+                    out.push_str(pair[0..eq].clone())
+                    out.push_byte(61)
+                    out.push_str(REDACTED_MARKER)
+                },
+                .None => {
+                    out.push_str(pair)
+                    out.push_byte(61)
+                    out.push_str(REDACTED_MARKER)
+                },
+            }
+        }
+        "${parsed.scheme}://$clean_ap?${std.bytes.Bytes.into_str_lossy(move out)}"
+    } else if query_opt.is_some() {
+        "${parsed.scheme}://$clean_ap?"
+    } else {
+        "${parsed.scheme}://$clean_ap"
+    }
+    std.text.replace(rebuilt, ESCAPED_REDACTED, REDACTED_MARKER)
+}
+
+pub fn redact_mcp_server(server: hostdb.J) -> hostdb.J {
+    let out = server.clone()
+    let .Some(tr) = out.get("transport") else { return out }
+    let next_tr = tr.to_owned()
+    let kind = next_tr.str_at("type") ?? ""
+    if kind == "stdio" {
+        if next_tr.array_at("args") is .Some(args) {
+            let next_args = hostdb.J.array()
+            for item in args {
+                match item.as_str() {
+                    .Some(s) => next_args.push(.Str(redact_secret_arg(s.to_owned()))),
+                    .None => next_args.push(item.clone()),
+                }
+            }
+            next_tr.set("args", move next_args)
+        }
+        if next_tr.get("env") is .Some(env_obj) && env_obj.is_object() {
+            let red = hostdb.J.object()
+            for k in env_obj.keys() { red.set_text(k, REDACTED_MARKER) }
+            next_tr.set("env", move red)
+        }
+    } else {
+        if next_tr.str_at("url") is .Some(u) {
+            next_tr.set_text("url", redact_url_query(u.to_owned()))
+        }
+        if next_tr.get("headers") is .Some(hdr_obj) && hdr_obj.is_object() {
+            let red = hostdb.J.object()
+            for k in hdr_obj.keys() { red.set_text(k, REDACTED_MARKER) }
+            next_tr.set("headers", move red)
+        }
+    }
+    out.set("transport", move next_tr)
+    out
+}
+
+priv fn restore_secret_map(mut target_tr: hostdb.J, existing_tr: hostdb.J, field: str) -> Result<(), DomainError> {
+    let .Some(inc_map) = target_tr.get(field) else { return .Ok(()) }
+    if !inc_map.is_object() { return .Ok(()) }
+    let restored = inc_map.to_owned()
+    let prev_map = existing_tr.get(field)
+    for k in inc_map.keys() {
+        if inc_map.str_at(k) == .Some(REDACTED_MARKER) {
+            let prev_val: Option<str> = if prev_map is .Some(pm) && pm.is_object() {
+                if pm.str_at(k) is .Some(pv) { .Some(pv.to_owned()) } else { .None }
+            } else { .None }
+            let .Some(secret) = prev_val else {
+                return .Err(domain_err(400, "mcp_redaction_without_existing_secret", "The MCP server change is invalid."))
+            }
+            if secret == REDACTED_MARKER {
+                return .Err(domain_err(400, "mcp_redaction_without_existing_secret", "The MCP server change is invalid."))
+            }
+            restored.set_text(k, secret)
+        }
+    }
+    target_tr.set(field, move restored)
+    .Ok(())
+}
+
+priv fn restore_stdio_args(mut target_tr: hostdb.J, existing_tr: hostdb.J) {
+    let .Some(inc_args) = target_tr.array_at("args") else { return }
+    let prev_args = existing_tr.array_at("args")
+    let out = hostdb.J.array()
+    let suffix = "=$REDACTED_MARKER"
+    for item in inc_args {
+        let .Some(s_view) = item.as_str() else { out.push(item.clone()); continue }
+        let arg = s_view.to_owned()
+        if !arg.ends_with(suffix) { out.push(.Str(arg)); continue }
+        let prefix = "${arg[0..arg.len() - suffix.len()]}="
+        let matched: Option<str> = match prev_args {
+            .Some(parr) => {
+                let hit: Option<str> = .None
+                for pi in parr {
+                    if pi.as_str() is .Some(ps) && ps.to_owned().starts_with(prefix) {
+                        hit = .Some(ps.to_owned())
+                        break
+                    }
+                }
+                hit
+            },
+            .None => .None,
+        }
+        out.push(.Str(matched ?? arg))
+    }
+    target_tr.set("args", move out)
+}
+
+priv fn restore_url_query(next_url: str, existing_url: str) -> str {
+    let .Some(nq) = (try next_url.find("?")).ok() else { return next_url.clone() }
+    let .Some(eq_pos) = (try existing_url.find("?")).ok() else { return next_url.clone() }
+    let next_base = next_url[0..nq].clone()
+    let next_query = next_url[nq + 1..next_url.len()].clone()
+    let ex_raw = existing_url[eq_pos + 1..existing_url.len()].clone()
+    let ex_query = match (try ex_raw.find("#")).ok() {
+        .Some(h) => ex_raw[0..h].clone(),
+        .None => ex_raw,
+    }
+    let stored: Vec<(str, str)> = []
+    for pair in ex_query.split("&") {
+        if (try pair.find("=")).ok() is .Some(peq) {
+            let k = pair[0..peq].clone()
+            let seen = for (ek, _) in stored { if ek == k { break true } } else { false }
+            if !seen { stored.push((k, pair[peq + 1..pair.len()].clone())) }
+        }
+    }
+    let buf = std.bytes.Bytes.new()
+    let first = true
+    for pair in next_query.split("&") {
+        if !first { buf.push_byte(38) }
+        first = false
+        if (try pair.find("=")).ok() is .Some(peq) {
+            let k = pair[0..peq].clone()
+            let v = pair[peq + 1..pair.len()].clone()
+            if v == REDACTED_MARKER {
+                let hit = for (ek, ev) in stored { if ek == k { break Option.Some(ev.clone()) } } else { Option.None }
+                if hit is .Some(orig) {
+                    buf.push_str("$k=$orig")
+                    continue
+                }
+            }
+        }
+        buf.push_str(pair)
+    }
+    "$next_base?${std.bytes.Bytes.into_str_lossy(move buf)}"
+}
+
+priv fn mcp_transports_compatible(prev_type: str, next_type: str) -> bool {
+    if prev_type == "stdio" { return next_type == "stdio" }
+    if prev_type == "http" || prev_type == "sse" { return next_type == "http" || next_type == "sse" }
+    false
+}
+
+pub fn restore_single_mcp_transport(mut tr: hostdb.J, prev_tr: Option<hostdb.J>) -> Result<(), DomainError> {
+    if prev_tr is .Some(ex_tr) {
+        let next_t = tr.str_at("type") ?? ""
+        if next_t == "stdio" {
+            restore_stdio_args(mut tr, ex_tr)
+            restore_secret_map(mut tr, ex_tr, "env")?
+        } else {
+            if tr.str_at("url") is .Some(nu) && ex_tr.str_at("url") is .Some(eu) {
+                tr.set_text("url", restore_url_query(nu.to_owned(), eu.to_owned()))
+            }
+            restore_secret_map(mut tr, ex_tr, "headers")?
+        }
+    }
+    if tr.serde().contains(REDACTED_MARKER) {
+        return .Err(domain_err(400, "mcp_redaction_without_existing_secret", "The MCP server change is invalid."))
+    }
+    .Ok(())
+}
+
+pub fn find_compatible_prev_transport(prev_servers: hostdb.J, server_id: str, next_type: str) -> Option<hostdb.J> {
+    let .Some(prev_arr) = prev_servers.as_array() else { return .None }
+    for p in prev_arr {
+        if p.str_at("id") == .Some(server_id) {
+            if p.get("transport") is .Some(ptr) {
+                let pt = ptr.str_at("type") ?? ""
+                if mcp_transports_compatible(pt, next_type) { return .Some(ptr.to_owned()) }
+            }
+            return .None
+        }
+    }
+    .None
+}

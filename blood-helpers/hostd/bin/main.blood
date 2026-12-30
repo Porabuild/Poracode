@@ -333,7 +333,8 @@ priv fn run_serve_body(
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
         cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
         managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
-    }
+        removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+        unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()), }
     let relay_link_opt: Option<hostd_relay_client.RelayLink> = .None
     let relay_ready_opt: Option<str> = .None
     if relay_cfg is .Some(rcfg) {

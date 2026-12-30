@@ -1,0 +1,169 @@
+namespace hostd_repositories
+
+pub const MAX_PROJECT_NAME_UNITS: u64 = 255
+priv const MAX_DISTRO_NAME_BYTES: u64 = 256
+
+priv fn is_unicode_control_at(s: str, i: u64) -> (bool, u64) {
+    let b = s.byte(i)
+    if b < 128 { return (b <= 31 || b == 127, 1) }
+    if (b & 224) == 192 && i + 1 < s.len() {
+        let b2 = s.byte(i + 1)
+        // UTF-8 C1 controls U+0080..=U+009F are 0xC2 0x80..=0x9F.
+        return (b == 194 && b2 >= 128 && b2 <= 159, 2)
+    }
+    if (b & 240) == 224 && i + 2 < s.len() { return (false, 3) }
+    if (b & 248) == 240 && i + 3 < s.len() { return (false, 4) }
+    (false, 1)
+}
+
+priv fn has_unicode_control(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let (ctl, step) = is_unicode_control_at(s, i)
+        if ctl { return true }
+        i += step
+    }
+    false
+}
+
+priv fn has_bad_name_char(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 47 || b == 92 || b == 58 || b == 42 || b == 63 || b == 34 || b == 60 || b == 62 || b == 124 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn validate_distro_name(distro: str) -> bool {
+    if distro.trim().is_empty() || distro.len() > MAX_DISTRO_NAME_BYTES { return false }
+    if distro.starts_with("-") || distro == "." || distro.contains("..") { return false }
+    !has_unicode_control(distro) && !has_bad_name_char(distro)
+}
+
+pub fn parse_wsl_unc_path(unc_path: str) -> Option<(str, str)> {
+    if unc_path.contains("\0") || !unc_path.starts_with("\\\\") { return .None }
+    let rest = if unc_path.len() >= 16 && std.text.eq_ignore_ascii_case(unc_path[2..16].clone(), "wsl.localhost\\") {
+        unc_path[16..unc_path.len()].clone()
+    } else if unc_path.len() >= 7 && std.text.eq_ignore_ascii_case(unc_path[2..7].clone(), "wsl$\\") {
+        unc_path[7..unc_path.len()].clone()
+    } else {
+        return .None
+    }
+    let (distro, tail) = match (try rest.find("\\")).ok() {
+        .Some(pos) => (rest[0..pos].clone(), rest[pos + 1..rest.len()].clone()),
+        .None => (rest, ""),
+    }
+    if !validate_distro_name(distro) { return .None }
+    let slashed = std.text.replace(tail, "\\", "/")
+    let trimmed = slashed.clone()
+    while trimmed.starts_with("/") { trimmed = trimmed[1..trimmed.len()].clone() }
+    let linux_path = if trimmed.is_empty() { "/" } else { "/$trimmed" }
+    .Some((distro, linux_path))
+}
+
+pub fn validate_project_name(raw: str) -> Result<(), DomainError> {
+    let name = raw.trim()
+    if name.is_empty() || name == "." || name == ".." {
+        return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
+    }
+    if has_bad_name_char(name) || has_unicode_control(name) {
+        return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
+    }
+    if hostd_core.utf16_len(name) > MAX_PROJECT_NAME_UNITS {
+        return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
+    }
+    .Ok(())
+}
+
+pub fn validate_project_path(path: str, is_windows: bool) -> Result<(), DomainError> {
+    if path.contains("\0") || hostd_core.has_parent_segment(path) {
+        return .Err(domain_err(400, "invalid_project_path", "Use an absolute project path without \"..\" segments."))
+    }
+    let wsl_abs = parse_wsl_unc_path(path).is_some()
+    let win_drive = path.len() >= 3 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == 58 && (path.byte(2) == 47 || path.byte(2) == 92)
+    let abs = wsl_abs || if is_windows {
+        path.starts_with("/") || path.starts_with("\\") || win_drive
+    } else {
+        path.starts_with("/")
+    }
+    if !abs {
+        return .Err(domain_err(400, "invalid_project_path", "Use an absolute project path without \"..\" segments."))
+    }
+    .Ok(())
+}
+
+pub fn validate_clone_url(raw: str) -> Result<(), DomainError> {
+    let url = raw.trim()
+    if url.is_empty() || url.starts_with("-") || has_unicode_control(url) {
+        return .Err(domain_err(400, "invalid_clone_url", "That repository URL is not supported."))
+    }
+    if (try url.find("://")) is .Ok(pos) {
+        let scheme = std.text.ascii_lower_str(url[0..pos].clone())
+        let allowed = scheme == "https" || scheme == "http" || scheme == "ssh" || scheme == "git" || scheme == "ftps" || scheme == "ftp"
+        if allowed { return .Ok(()) }
+        return .Err(domain_err(400, "invalid_clone_url", "That repository URL is not supported."))
+    }
+    if (try url.find(":")) is .Ok(pos) {
+        let auth = url[0..pos].clone()
+        let rest = url[pos + 1..url.len()].clone()
+        if !rest.is_empty() && !rest.starts_with(":") && !auth.contains("/") && !auth.contains("\\") && auth.contains("@") {
+            return .Ok(())
+        }
+    }
+    .Err(domain_err(400, "invalid_clone_url", "That repository URL is not supported."))
+}
+
+pub fn derive_location(path: str, is_windows: bool) -> hostdb.J {
+    let loc = hostdb.J.object()
+    if parse_wsl_unc_path(path) is .Some((distro, linux_path)) {
+        loc.set_text("kind", "wsl")
+        loc.set_text("distro", distro)
+        loc.set_text("linuxPath", linux_path)
+        loc.set_text("uncPath", path)
+        return loc
+    }
+    loc.set_text("kind", if is_windows { "windows" } else { "posix" })
+    loc.set_text("path", path)
+    loc
+}
+
+pub fn project_target_path(parent: str, name: str, parent_location: hostdb.J) -> str {
+    let is_posix = parent_location.str_at("kind") == .Some("posix")
+    let sep = if is_posix { "/" } else { "\\" }
+    let trimmed = parent.clone()
+    while trimmed.len() > 1 && (trimmed.ends_with("/") || trimmed.ends_with("\\")) {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    "$trimmed$sep$name"
+}
+
+pub fn default_project_name(path: str, is_windows: bool) -> str {
+    let trimmed = path.clone()
+    while trimmed.len() > 1 && (trimmed.ends_with("/") || trimmed.ends_with("\\")) {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    let last = trimmed.clone()
+    if is_windows {
+        let norm = std.text.replace(trimmed, "\\", "/")
+        let parts = norm.split("/")
+        if !parts.is_empty() { last = parts[parts.len() - 1].clone() }
+    } else {
+        let parts = trimmed.split("/")
+        if !parts.is_empty() { last = parts[parts.len() - 1].clone() }
+    }
+    if validate_project_name(last) is .Ok(_) { last } else { "Project" }
+}
+
+pub fn validate_optional_thread_mode(node: Option<hostdb.J>, field_label: str) -> Result<(), DomainError> {
+    let .Some(v) = node else { return .Ok(()) }
+    let .Some(s) = v.as_str() else {
+        return .Err(domain_err(400, "invalid_project", "$field_label is not valid."))
+    }
+    let ok = s == "agent" || s == "plan" || s == "autopilot"
+    if !ok {
+        return .Err(domain_err(400, "invalid_project", "$field_label is not valid."))
+    }
+    .Ok(())
+}
