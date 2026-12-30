@@ -23,7 +23,7 @@ Keep the shortlist for presentation. On a failed match, consult the existing his
 <!-- sites -->
 
 - [`tests/kit/swatch-support.mjs`](../../tests/kit/swatch-support.mjs) — record the original five-bit bin independently of the CLI shortlist.
-- [`tests/kit/swatch-support.mjs`](../../tests/kit/swatch-support.mjs) — require the exact reviewed tooltip pair and its independent full-histogram result.
+- [`tests/kit/swatch-support.mjs`](../../tests/kit/swatch-support.mjs) — require the exact reviewed capture pair and its independent full-histogram result.
 
 <!-- /sites -->
 

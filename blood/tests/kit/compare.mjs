@@ -10,6 +10,7 @@ import { inspectMobileChrome } from "./circle-ink.mjs";
 import { inspectIconInk } from "./icon-ink.mjs";
 import { inspectCapture } from "../ui-diff.mjs";
 import { inspectRailHints } from "./rail-hints.mjs";
+import { recordSupport, reviewFramePalette } from "./swatch-support.mjs";
 
 async function preserve(source, dest) {
   try {
@@ -155,6 +156,7 @@ export async function compare(job) {
   const out = join(dir, "uidiff");
   await mkdir(out, { recursive: true });
   const report = await inspectCapture([ref, after], out, dpr);
+  await recordSupport([ref, after], out, report.colors.tokens);
   const summary = report.perceptual.summary;
   const maxSwatchDelta = scene === "kit-tokens" ? await swatches(job) : null;
   const ink = scene === "kit-chrome" && variant === "icons" ? await inspectIconInk(job) : null;
@@ -173,6 +175,19 @@ export async function compare(job) {
       ? 2
       : report.status;
   const edge = exit === 2 ? await reviewedEdge(job, report) : null;
+  const rank =
+    exit === 2 && !edge && report.colors.colorExit === 2
+      ? await reviewFramePalette(job, [ref, after], out, report)
+      : null;
+  if (rank)
+    console.log(
+      "Reviewed uidiff 009",
+      rank.key,
+      "released color exit",
+      rank.originalExit,
+      "corrected exit",
+      rank.correctedExit,
+    );
   const states = job.states;
   assert.ok(Array.isArray(states));
   const candidates = states.filter((row) => row.source === "blood");
@@ -220,6 +235,7 @@ export async function compare(job) {
     dpr,
     visualExit: exit,
     ...(edge ? { reviewedEdge: edge } : {}),
+    ...(rank ? { reviewedRank: rank } : {}),
     stateExit,
     referenceStateExit,
     inputChecks,
@@ -247,7 +263,7 @@ export async function compare(job) {
       theme,
       stateExit !== 0 || unknownReferenceFailure
         ? "FAIL"
-        : edge
+        : edge || rank
           ? "REVIEWED"
           : exit === 0
             ? "PASS"

@@ -47,48 +47,82 @@ priv fn surface_elevation(s:Model,mut v:ui.View<Msg>,shadow:protocol.ThemeShadow
 /// The rounded-box GPU approximation assumes infinite straight edges.
 /// For a soft shadow much wider than its corner, use the rectangular
 /// Gaussian integral on the empty placement group. It has the same
-/// measured height as the panel, including wrapped content. A full-screen
-/// dismiss target must keep its own hit rectangle and placement.
+priv fn shadow_poly_erf(x:f32) -> f32 {
+    let ax=std.f32.abs(x)
+    let t=1.0/(1.0+0.3275911*ax)
+    let poly=t*(0.254829592+t*(-0.284496736+t*(1.421413741+t*(-1.453152027+t*1.061405429))))
+    let r=1.0-poly*std.f32.exp(-(ax*ax))
+    if x<0.0 {-r} else {r}
+}
+
+priv fn shadow_box_peak(w:f32,h:f32,py:f32,blur:f32,dy:f32) -> f32 {
+    let s=std.f32.max(blur*0.5,0.5)
+    let inv_s=1.0/(1.41421356*s)
+    let hx=w*0.5
+    let hy=h*0.5
+    let gx=shadow_poly_erf(hx*inv_s)
+    let dy_abs=std.f32.abs(py-dy-hy)
+    let gy=0.5*(shadow_poly_erf((hy-dy_abs)*inv_s)+shadow_poly_erf((hy+dy_abs)*inv_s))
+    std.f32.clamp(gx*gy,0.0,1.0)
+}
+
+/// The rounded-box GPU approximation assumes infinite straight edges.
+/// Blood 0.0.28 also masks box shadows inside the casting quad's own
+/// fill_cov, so a full-size sharp caster clips rounded corners. Cast wide
+/// popover shadows from a sharp sibling rect strictly inset inside the
+/// rounded corner arc (a >= r*(1 - 1/sqrt(2))) with exact Gaussian peak
+/// alpha compensation so corners stay unclipped and exterior shadows match.
 // UPSTREAM(blood/rounded-shadow): detach the wide kernel on nonblocking floating layers.
-priv fn floating_elevation(s:Model,mut v:ui.View<Msg>,outside:bool) {
+priv fn detached_popover_shadow(s:Model,mut v:ui.View<Msg>,key:str,spec:poraui.Popover,radius:f32) -> bool {
     let shadow=s.appearance_ui.css.view().effects.popover
+    if radius<=0.0 || shadow.blur<radius*2.0 || spec.height<=0.0 {return false}
+    let box=spec.resolve(ui.Size {w:v.width(),h:v.height()},v.rtl())
+    let a=std.f32.ceil(radius*0.30*2.0)*0.5
+    let w2=box.w-2.0*a
+    let h2=box.h-2.0*a
+    if w2<=1.0 || h2<=1.0 {return false}
+    let s0=shadow_box_peak(box.w,box.h,box.h+1.0,shadow.blur,shadow.dy)
+    let s1=shadow_box_peak(w2,h2,box.h+1.0-a,shadow.blur,shadow.dy)
+    let alpha=if s1>0.001 {std.f32.min(1.0,shadow.alpha*(s0/s1))} else {shadow.alpha}
+    let adjusted=protocol.ThemeShadow {alpha,..shadow}
+    let layer=ui.Style {overlay:true,blocks_input:false}
+    let caster=elevation_style(s,ui.Style {bg:.Some(ui.Color.clear()),..layer},adjusted)
+    let pad=ui.Insets {left:box.x+a,top:box.y+a}
+    v.stack_at(key,4,ui.Box {w:.Fill,h:.Fill,pad,style:v.style(layer)}) {mut v=>
+        v.decorative()
+        v.rect("caster",ui.Box {w:.Fixed(w2),h:.Fixed(h2),style:v.style(caster)})
+    }
+    true
+}
+
+priv fn clear_surface_elevation(mut v:ui.View<Msg>) {
     let .Some(index)=v.decl.find(v.scope_id()) else {return}
     let i=index.to_u64()
     let base=v.decl.styles[v.decl.style[i].to_u64()]
-    if outside || base.radius<=0.0 || shadow.blur<base.radius*2.0 {
-        surface_elevation(s,mut v,shadow)
-        return
-    }
-    let place=v.decl.parent[i]
-    if place.to_u64()>=i {return}
-    let j=place.to_u64()
-    let layer=v.decl.parent[j].to_u64()
-    if layer>=j {return}
-    // This layer owns only the placement group. Preserve the same
-    // resolved anchor, clipping, transition and stable child ids.
-    v.decl.pad[layer]=v.decl.pad[j]
-    v.decl.pad[j]=ui.Insets.zero()
-    v.decl.w[j]=v.decl.w[i]
-    v.decl.h[j]=.Hug
-    let caster=elevation_style(s,ui.Style {
-        bg:.Some(ui.Color.clear()),overlay:true,blocks_input:false
-    },shadow)
-    v.decl.style[j]=v.decl.intern_style(place,caster)
     v.decl.style[i]=v.decl.intern_style(index,ui.Style {shadow_alpha:0.0,shadow_blur:0.0,shadow_dy:0.0,..base})
+}
+
+priv fn floating_elevation(s:Model,mut v:ui.View<Msg>,detached:bool) {
+    if detached {clear_surface_elevation(mut v)}
+    else {surface_elevation(s,mut v,s.appearance_ui.css.view().effects.popover)}
 }
 
 fn app_popover(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Popover,
     move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
-    poraui.popover(mut v,key,floating_theme(s,t),spec,move dismiss) {mut v=>
-        floating_elevation(s,mut v,spec.dismiss_outside)
+    let ft=floating_theme(s,t)
+    let detached=detached_popover_shadow(s,mut v,key,spec,ft.capped(ft.radius*3.0))
+    poraui.popover(mut v,key,ft,spec,move dismiss) {mut v=>
+        floating_elevation(s,mut v,detached)
         body(mut v)
     }
 }
 
 fn app_hover_card(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Popover,
     move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
-    poraui.hover_card(mut v,key,floating_theme(s,t),spec,move dismiss) {mut v=>
-        floating_elevation(s,mut v,false)
+    let ft=floating_theme(s,t)
+    let detached=detached_popover_shadow(s,mut v,key,spec,ft.capped(ft.radius*3.0))
+    poraui.hover_card(mut v,key,ft,spec,move dismiss) {mut v=>
+        floating_elevation(s,mut v,detached)
         body(mut v)
     }
 }
@@ -142,9 +176,10 @@ fn sidebar_tooltip(s:Model,mut v:ui.View<Msg>,key:str,anchor:ui.Rect,t:poraui.th
     let paint=tooltip_paint(s,t)
     let colors=poraui.theme.Theme {overlay:paint,overlay_hairline:paint,..popover_theme(s,t)}
     let native_frost=s.surface!=.Browser && s.platform=="darwin"
+    let detached=detached_popover_shadow(s,mut v,"rail-tip",spec,colors.capped(colors.radius*3.0))
     if native_frost {inset_frost(s,mut v,spec)}
     poraui.hover_card(mut v,"rail-tip",colors,spec,Msg.RailHint(.Dismiss)) {mut v=>
-        floating_elevation(s,mut v,false)
+        floating_elevation(s,mut v,detached)
         // UPSTREAM(bloodheroui/local-frost): request an actual bounded material behind the translucent hint.
         if v.decl.find(v.scope_id()) is .Some(index) {
             let at=index.to_u64()

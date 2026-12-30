@@ -302,6 +302,26 @@ fn bind_families(mut v:ui.View<Msg>,faces:u16) {
     }
 }
 
+/// Blood 0.0.28 splits extra leading on untrimmed line_height runs by
+/// baseline/natural (~78/22) on native renderers instead of CSS 50/50
+/// half-leading. Keep native text vertically centered like CSS while
+/// preserving the authored line-height minimum box height.
+@budget(max_heap_allocs:0)
+// UPSTREAM(blood/native-line-inset): normalize_css_line_height keeps native explicit line_height text on CSS 50/50 half-leading.
+fn normalize_css_line_height(mut v:ui.View<Msg>) {
+    let n=v.decl.font.len()
+    for i in 0..n {
+        let f=v.decl.font[i]
+        if f.line_height>0.0 && !f.trim_line_height && v.decl.pad[i].top==0.0 && v.decl.pad[i].bottom==0.0 {
+            let st=v.decl.styles[v.decl.style[i].to_u64()]
+            if st.text_trim==.None {
+                v.decl.font[i]=ui.Font {trim_line_height:true,..f}
+                if v.decl.min_h[i]<f.line_height {v.decl.min_h[i]=f.line_height}
+            }
+        }
+    }
+}
+
 pub fn glass_enabled(s:Model) -> bool {
     s.surface==.Desktop && s.native_material && s.appearance.translucent &&
         (!s.remote_session || s.appearance_ui.capture_material)

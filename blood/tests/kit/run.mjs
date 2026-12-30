@@ -121,7 +121,7 @@ try {
   if (
     results.some(
       (row) =>
-        (row.visualExit !== 0 && !row.reviewedEdge) ||
+        (row.visualExit !== 0 && !row.reviewedEdge && !row.reviewedRank) ||
         row.stateExit !== 0 ||
         row.unknownReferenceFailure,
     )

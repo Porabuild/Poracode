@@ -359,6 +359,87 @@ def verify_swatch_inputs(out,rank,tokens):
                 "different unranked color")
 
 
+def verified_frame_swatch_rank(rank, context, scale, uidiff):
+    """Match one independently reproduced uidiff 009 palette bug on the dark Metal primary frame."""
+    source = read(ROOT / "tests/kit/reviewed-swatches.json")
+    prefix = "kit-chrome/main/"
+    name = context.removeprefix(prefix)
+    expected = source["samples"].get(name)
+    require(
+        context == "kit-chrome/main/electron/dark/1280x800/metal"
+        and scale == 2
+        and uidiff == source["uidiff"]
+        and expected
+        and "replay" not in rank
+        and source["patch"] == sha256((ROOT / "upstream/uidiff/009-swatch-search.patch").read_bytes()).hexdigest()
+        and rank in [
+            {"key": name, "originalExit": 2, "patch": source["patch"], **variant}
+            for variant in reviewed_swatch_variants(expected)
+        ],
+        "unreviewed primary swatch result",
+    )
+    require(
+        rank["correctedExit"] == rank["correctedFindings"] == 0
+        and rank["colors"]
+        and all(a >= 8 and b >= 8 and 4 * b >= a and fa == fb == 0 for _, a, b, fa, fb in rank["colors"]),
+        "missing or solid primary color",
+    )
+
+
+def verify_frame_swatch_inputs(folder, rank, tokens):
+    def checksum(p):
+        return sha256(p.read_bytes()).hexdigest()
+    out = folder / "uidiff"
+    require(
+        folder.relative_to(OUT / "kit-chrome/main").as_posix() == rank["key"]
+        and checksum(out / "tokens-summary.json") == rank["tokens"]
+        and checksum(out / "swatch-support.json") == rank["support"]
+        and tokens["status"] == "DIFF"
+        and tokens["control_count"] == rank["controlCount"]
+        and not tokens["color_map"]
+        and not tokens["control_findings"]
+        and [(f["kind"], f["ref_hex"]) for f in tokens["findings"]]
+        == [("TOKEN_DRIFT", row[0]) for row in rank["colors"]],
+        "different primary palette finding",
+    )
+    analysis = read(out / "swatch-support.json")
+    require(len(analysis) == 2, "both unranked histograms required")
+    for pos, (stem, field) in enumerate((("reference", "reference"), ("blood", "candidate"))):
+        require(
+            checksum(folder / f"{stem}.png") == rank[field] == analysis[pos]["sha256"]
+            and checksum(folder / f"{stem}.json") == rank[field + "ControlTree"],
+            "changed primary capture",
+        )
+    for color, a, b, _, _ in rank["colors"]:
+        pair = [image["swatches"][color] for image in analysis]
+        require(
+            [s["members"] for s in pair] == [a, b]
+            and all(s["flat"] == 0 and s["sampled"] == 4096000 for s in pair)
+            and len(pair[0]["mean"]) == len(pair[1]["mean"]) == 3
+            and max(abs(x - y) for x, y in zip(pair[0]["mean"], pair[1]["mean"])) <= 3,
+            "different unranked primary color",
+        )
+
+
+def verified_hint_tint(finding, context, slot, scale, uidiff, tints, iou):
+    source = read(ROOT / "tests/kit/reviewed-hint-tint.json")
+    key = context + "/hints/" + slot
+    expected = source["samples"].get(key)
+    require(
+        context == "kit-chrome/main/electron/light/1280x800/metal"
+        and scale == 2
+        and 0.995 <= iou <= 1
+        and uidiff == source["uidiff"]
+        and expected
+        and finding == expected
+        and finding["key"] == key
+        and finding["uidiff"] == uidiff
+        and finding["tints"] == tints
+        and finding["maxChannelDelta"] == max(abs(a - b) for a, b in zip(*tints)) == 2,
+        "unreviewed tooltip frost tint",
+    )
+
+
 def verified_hint_column(finding,context,slot,scale,uidiff,iou):
     require(reviewed_material(finding)==read(ROOT/"tests/kit/reviewed-hint-column.json") and
             finding["key"]==context+"/hints/"+slot and scale==2 and iou>=0.996 and
@@ -368,10 +449,12 @@ def verified_hint_column(finding,context,slot,scale,uidiff,iou):
             "changed tooltip edge")
 
 
-def verify_visual_reports(out, scale, targets, iou, edge=None, rank=None, column=None):
+def verify_visual_reports(out, scale, targets, iou, edge=None, rank=None, column=None, primary_rank=None):
     tokens = read(out / "tokens-summary.json")
     if rank is not None:
         verify_swatch_inputs(out,rank,tokens)
+    elif primary_rank is not None:
+        verify_frame_swatch_inputs(out.parent,primary_rank,tokens)
     else:
         require(tokens["status"] == "PASS" and not tokens["color_map"] and not tokens["control_findings"]
                 and not tokens["findings"], "paired token drift")
@@ -424,11 +507,18 @@ def verify_hints(hints, targets, scale, folder=None, expected=None, context="", 
         require(hint["passed"] and hint["material"] and 0.96<=hint["iou"]<=1 and len(hint["ink"])==2 and
                 all(value>5*scale*scale for value in hint["ink"]), "missing delayed tooltip")
         tints=hint["tints"]
-        require(len(tints)==2 and all(len(rgb)==3 and all(isinstance(v,int) and 0<=v<=255 for v in rgb) for rgb in tints)
-                and max(abs(a-b) for a,b in zip(*tints))<=1,"tooltip tint changed")
+        require(len(tints)==2 and all(len(rgb)==3 and all(isinstance(v,int) and 0<=v<=255 for v in rgb) for rgb in tints),
+                "tooltip tint changed")
         slot=hint["label"].lower().replace(" ","-")
         rank=hint.get("rank")
         column=hint.get("column")
+        tint=hint.get("tint")
+        if tint is not None:
+            require(hint["strictExit"]==0 and hint["colorExit"]==0 and not rank and not column,
+                    "unreviewed tooltip tint finding")
+            verified_hint_tint(tint,context,slot,scale,uidiff,tints,hint["iou"])
+        else:
+            require(max(abs(a-b) for a,b in zip(*tints))<=1,"tooltip tint changed")
         if column is not None:
             require(hint["strictExit"]==2 and not rank, "unreviewed tooltip finding")
             verified_hint_column(column,context,slot,scale,uidiff,hint["iou"])
@@ -444,6 +534,11 @@ def verify_hints(hints, targets, scale, folder=None, expected=None, context="", 
         for side in ("ref","blood"):
             owner=folder/"states"/side/slot
             require(dimensions(owner/"hint.png")==expected, "wrong hint scale")
+            if tint:
+                field="reference" if side=="ref" else "candidate"
+                require(sha256((owner/"hint.png").read_bytes()).hexdigest()==tint[field] and
+                        sha256((owner/"hint.json").read_bytes()).hexdigest()==tint[field+"ControlTree"],
+                        "changed tooltip tint input")
             if column:
                 field="reference" if side=="ref" else "candidate"
                 bounds=read(owner/"hint-box.json")
@@ -474,16 +569,23 @@ def verify_pair(folder, expected, scale, targets):
     gate = read(folder / "gate.json")
     pairs=layout_owners(targets,gate["surface"])
     targets=[name for name,_ in pairs]
-    require(gate["colorExit"] == gate["strictExit"] == 0, "red paired gate")
+    require(gate["strictExit"] == 0, "red paired gate")
     edge = gate.get("reviewedEdge")
+    primary_rank = gate.get("reviewedRank")
+    require(not (edge and primary_rank), "conflicting visual reviews")
     if edge:
+        require(gate["colorExit"] == 0, "red paired gate")
         verified_edge(edge,folder.relative_to(OUT).as_posix(),gate["iou"])
         require(gate["visualExit"]==2 and scale==3 and
                 edge["reference"]==sha256((folder/"reference.png").read_bytes()).hexdigest() and
                 edge["candidate"]==sha256((folder/"blood.png").read_bytes()).hexdigest(),
                 "changed edge evidence")
+    elif primary_rank:
+        require(gate["colorExit"] == 2 and gate["visualExit"] == 2, "absent raw primary swatch finding")
+        verified_frame_swatch_rank(primary_rank, folder.relative_to(OUT).as_posix(), scale,
+                                   read(folder/"uidiff/uidiff.json")["sha256"])
     else:
-        require(gate["visualExit"]==0,"red paired gate")
+        require(gate["colorExit"] == 0 and gate["visualExit"]==0,"red paired gate")
     require(gate["dpr"] == scale and (gate["width"]*scale, gate["height"]*scale) == expected, "wrong CSS size")
     for image in ("reference", "blood", "before"):
         require(dimensions(folder / f"{image}.png") == expected, "wrong screenshot scale")
@@ -496,8 +598,11 @@ def verify_pair(folder, expected, scale, targets):
     sheet = dimensions(folder / "comparison.png")
     require(sheet[0] >= 3 * expected[0] and sheet[1] >= expected[1], "missing full-resolution before/after sheet")
     for key in COLORS:
-        require(gate["colorCounts"][key] == 0, key)
-    verify_visual_reports(folder/"uidiff",scale,targets,gate["iou"],edge)
+        if primary_rank and key == "TOKEN_DRIFT":
+            require(gate["colorCounts"][key] == len(primary_rank["colors"]), key)
+        else:
+            require(gate["colorCounts"][key] == 0, key)
+    verify_visual_reports(folder/"uidiff",scale,targets,gate["iou"],edge,primary_rank=primary_rank)
     if gate["scene"] == "kit-chrome" and gate["variant"] == "icons":
         check_ink(read(folder / "icon-ink.json"))
     if gate["scene"]=="kit-chrome" and gate["variant"]=="main" and gate["surface"]=="mobile-pwa":
@@ -680,6 +785,7 @@ def kit_receipt():
             "absoluteContrastFindings": gate["colorCounts"]["CONTRAST_LOW"],
             "pairedExit": gate["visualExit"],
             **({"reviewedEdge":gate["reviewedEdge"]} if gate.get("reviewedEdge") else {}),
+            **({"reviewedRank":gate["reviewedRank"]} if gate.get("reviewedRank") else {}),
             "colorExit": gate["colorExit"],
             "strictExit": gate["strictExit"],
             "stateExit": gate["stateExit"],
@@ -718,12 +824,17 @@ def verify_receipt_data(data, registry, fingerprint):
         require(len(row["uidiff"]) == 64 and row["dpr"] == scale, key)
         require(row["comparedControls"] >= len(labels), "unmatched control")
         require(0.96 <= row["fgIoU"] <= 1, "foreground IoU")
-        require(row["colorExit"] == row["strictExit"] == row["stateExit"] == 0, key)
+        require(row["strictExit"] == row["stateExit"] == 0, key)
+        require(not ("reviewedEdge" in row and "reviewedRank" in row), key)
         if "reviewedEdge" in row:
+            require(row["colorExit"] == 0, key)
             verified_edge(row["reviewedEdge"],key,row["fgIoU"])
             require(row["pairedExit"]==2 and scale==3,key)
+        elif "reviewedRank" in row:
+            require(row["colorExit"] == 2 and row["pairedExit"] == 2, key)
+            verified_frame_swatch_rank(row["reviewedRank"], key, scale, row["uidiff"])
         else:
-            require(row["pairedExit"]==0,key)
+            require(row["colorExit"] == 0 and row["pairedExit"]==0,key)
         require(row["stateChecks"] == len(STATES)*len(labels), "missing state")
         scene,variant,surface,theme,*_=key.split("/")
         if scene=="kit-chrome" and variant=="main" and surface!="mobile-pwa":

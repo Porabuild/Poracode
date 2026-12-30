@@ -2,7 +2,13 @@ import { compareInk, replayFrame } from "./reviewed-frame.mjs";
 import { strict as assert } from "node:assert";
 import test from "node:test";
 import reviewed from "./reviewed-swatches.json" with { type: "json" };
-import { swatchSupport, matchRankReview, reviewedVariants } from "./swatch-support.mjs";
+import reviewedTint from "./reviewed-hint-tint.json" with { type: "json" };
+import {
+  swatchSupport,
+  matchRankReview,
+  matchTintReview,
+  reviewedVariants,
+} from "./swatch-support.mjs";
 
 await test("five-bit evidence distinguishes solid coverage, antialias edges, and a missing swatch", () => {
   const data = Buffer.alloc(5 * 5 * 4);
@@ -112,7 +118,17 @@ await test("only isolated single-step WebGPU noise can repeat a reviewed hint", 
 await test("reviewed swatch alternates accept only exact reference/tokens/support triples", () => {
   const key = "electron/dark/1280x800/metal/hints/rail-terminal";
   const entry = reviewed.samples[key];
-  const variants = reviewedVariants(entry);
+  const withAlt = {
+    ...entry,
+    alternates: [
+      {
+        reference: "1".repeat(64),
+        tokens: "2".repeat(64),
+        support: "3".repeat(64),
+      },
+    ],
+  };
+  const variants = reviewedVariants(withAlt);
   assert.equal(variants.length, 2);
   const scan = {
     status: 2,
@@ -131,14 +147,21 @@ await test("reviewed swatch alternates accept only exact reference/tokens/suppor
       },
     },
   };
+  const reviewedWithAlt = {
+    ...reviewed,
+    samples: { ...reviewed.samples, [key]: withAlt },
+  };
   for (const variant of variants) {
-    const matched = matchRankReview(reviewed, key, scan, { ...variant, patch: reviewed.patch });
+    const matched = matchRankReview(reviewedWithAlt, key, scan, {
+      ...variant,
+      patch: reviewed.patch,
+    });
     assert.ok(matched);
     assert.equal(Object.hasOwn(matched, "alternates"), false);
   }
   const [primary, alternate] = variants;
   assert.equal(
-    matchRankReview(reviewed, key, scan, {
+    matchRankReview(reviewedWithAlt, key, scan, {
       ...primary,
       tokens: alternate.tokens,
       patch: reviewed.patch,
@@ -146,7 +169,7 @@ await test("reviewed swatch alternates accept only exact reference/tokens/suppor
     null,
   );
   assert.equal(
-    matchRankReview(reviewed, key, scan, {
+    matchRankReview(reviewedWithAlt, key, scan, {
       ...primary,
       support: alternate.support,
       patch: reviewed.patch,
@@ -156,10 +179,10 @@ await test("reviewed swatch alternates accept only exact reference/tokens/suppor
   const alteredCount = structuredClone(scan);
   alteredCount.colors.tokens.control_count--;
   assert.equal(
-    matchRankReview(reviewed, key, alteredCount, { ...alternate, patch: reviewed.patch }),
+    matchRankReview(reviewedWithAlt, key, alteredCount, { ...alternate, patch: reviewed.patch }),
     null,
   );
-  const alteredColors = structuredClone(reviewed);
+  const alteredColors = structuredClone(reviewedWithAlt);
   alteredColors.samples[key].colors[0][0] = "#101010";
   assert.equal(
     matchRankReview(alteredColors, key, scan, { ...alternate, patch: reviewed.patch }),
@@ -168,15 +191,70 @@ await test("reviewed swatch alternates accept only exact reference/tokens/suppor
   assert.deepEqual(
     reviewedVariants({
       ...entry,
-      alternates: [{ ...entry.alternates[0], candidate: "d".repeat(64) }],
+      alternates: [{ ...withAlt.alternates[0], candidate: "d".repeat(64) }],
     }),
     [],
   );
   assert.deepEqual(
     reviewedVariants({
       ...entry,
-      alternates: [{ ...entry.alternates[0], tokens: "invalid" }],
+      alternates: [{ ...withAlt.alternates[0], tokens: "invalid" }],
     }),
     [],
+  );
+});
+
+await test("reviewed light metal frost tint is strictly bound to exact hashes, zero errors, and delta=2", () => {
+  const key = Object.keys(reviewedTint.samples)[0];
+  const entry = reviewedTint.samples[key];
+  const hashes = {
+    reference: entry.reference,
+    candidate: entry.candidate,
+    referenceControlTree: entry.referenceControlTree,
+    candidateControlTree: entry.candidateControlTree,
+  };
+  const report = {
+    status: 0,
+    strict: { status: 0 },
+    review: { status: 0 },
+    perceptual: {
+      status: 0,
+      metadata: { sha256: reviewedTint.uidiff },
+      summary: { fg_iou: 0.996 },
+    },
+    perceptualExit: 0,
+    colors: { colorExit: 0 },
+  };
+  assert.deepEqual(matchTintReview(reviewedTint, key, report, entry.tints, hashes), entry);
+  assert.equal(matchTintReview(reviewedTint, key + "-other", report, entry.tints, hashes), null);
+  for (const field of ["reference", "candidate", "referenceControlTree", "candidateControlTree"]) {
+    assert.equal(
+      matchTintReview(reviewedTint, key, report, entry.tints, { ...hashes, [field]: "changed" }),
+      null,
+    );
+  }
+  for (const mutate of [
+    (r) => (r.status = 2),
+    (r) => (r.strict.status = 2),
+    (r) => (r.colors.colorExit = 2),
+    (r) => (r.perceptual.metadata.sha256 = "other"),
+    (r) => (r.perceptual.summary.fg_iou = 0.994),
+  ]) {
+    const copy = structuredClone(report);
+    mutate(copy);
+    assert.equal(matchTintReview(reviewedTint, key, copy, entry.tints, hashes), null);
+  }
+  assert.equal(
+    matchTintReview(
+      reviewedTint,
+      key,
+      report,
+      [
+        [250, 250, 253],
+        [251, 253, 253],
+      ],
+      hashes,
+    ),
+    null,
   );
 });

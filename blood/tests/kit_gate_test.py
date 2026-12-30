@@ -185,19 +185,31 @@ class KitGateTest(unittest.TestCase):
     def test_confirmed_uidiff_rank_bugs_are_bound_to_delayed_frames_and_tools(self):
         manifest=kit.read(kit.ROOT/"tests/kit/reviewed-swatches.json")
         for key,row in manifest["samples"].items():
-            folder,slot=key.split("/hints/")
-            context="kit-chrome/main/"+folder
             cli=manifest["uidiff"]
-            for variant in kit.reviewed_swatch_variants(row):
-                proof={"key":key,"originalExit":2,"patch":manifest["patch"],**variant}
-                kit.verified_swatch_rank(proof,context,slot,2,cli)
-                for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2}):
-                    with self.assertRaises(ValueError):
-                        kit.verified_swatch_rank({**proof,**change},context,slot,2,cli)
-                for args in [(context,"other",2,cli),(context,slot,3,cli),
-                             (context,slot,2,"new"),(context.replace("main","icons"),slot,2,cli)]:
-                    with self.assertRaises(ValueError):
-                        kit.verified_swatch_rank(proof,*args)
+            if "/hints/" in key:
+                folder,slot=key.split("/hints/")
+                context="kit-chrome/main/"+folder
+                for variant in kit.reviewed_swatch_variants(row):
+                    proof={"key":key,"originalExit":2,"patch":manifest["patch"],**variant}
+                    kit.verified_swatch_rank(proof,context,slot,2,cli)
+                    for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2}):
+                        with self.assertRaises(ValueError):
+                            kit.verified_swatch_rank({**proof,**change},context,slot,2,cli)
+                    for args in [(context,"other",2,cli),(context,slot,3,cli),
+                                 (context,slot,2,"new"),(context.replace("main","icons"),slot,2,cli)]:
+                        with self.assertRaises(ValueError):
+                            kit.verified_swatch_rank(proof,*args)
+            else:
+                context="kit-chrome/main/"+key
+                for variant in kit.reviewed_swatch_variants(row):
+                    proof={"key":key,"originalExit":2,"patch":manifest["patch"],**variant}
+                    kit.verified_frame_swatch_rank(proof,context,2,cli)
+                    for change in ({"originalExit":0},{"reference":"different"},{"patch":"stale"},{"correctedExit":2},{"replay":{"candidate":"1"*64,"pixels":0}}):
+                        with self.assertRaises(ValueError):
+                            kit.verified_frame_swatch_rank({**proof,**change},context,2,cli)
+                    for args in [(context.replace("dark","light"),2,cli),(context,3,cli),(context,2,"new")]:
+                        with self.assertRaises(ValueError):
+                            kit.verified_frame_swatch_rank(proof,*args)
         sample=next(iter(manifest["samples"].values()))
         bad_alt={"reference":"a"*64,"tokens":"b"*64,"support":"c"*64}
         with self.assertRaises(ValueError):
@@ -206,7 +218,8 @@ class KitGateTest(unittest.TestCase):
             kit.reviewed_swatch_variants({**sample,"alternates":[{**bad_alt,"tokens":"not-a-hash"}]})
         term_key="electron/dark/1280x800/metal/hints/rail-terminal"
         term_row=manifest["samples"][term_key]
-        term_variants=kit.reviewed_swatch_variants(term_row)
+        alt_row={**term_row,"alternates":[{"reference":"1"*64,"tokens":"2"*64,"support":"3"*64}]}
+        term_variants=kit.reviewed_swatch_variants(alt_row)
         self.assertEqual(len(term_variants),2)
         term_ctx="kit-chrome/main/electron/dark/1280x800/metal"
         primary,alternate=term_variants
@@ -218,6 +231,30 @@ class KitGateTest(unittest.TestCase):
             proof={"key":term_key,"originalExit":2,"patch":manifest["patch"],**mismatch}
             with self.assertRaises(ValueError):
                 kit.verified_swatch_rank(proof,term_ctx,"rail-terminal",2,manifest["uidiff"])
+
+    def test_reviewed_metal_frost_tint_is_bound_to_exact_electron_light_hints(self):
+        manifest=kit.read(kit.ROOT/"tests/kit/reviewed-hint-tint.json")
+        self.assertEqual(set(manifest["samples"]), {
+            "kit-chrome/main/electron/light/1280x800/metal/hints/new-thread",
+            "kit-chrome/main/electron/light/1280x800/metal/hints/rail-settings",
+            "kit-chrome/main/electron/light/1280x800/metal/hints/show-sidebar",
+        })
+        for key,item in manifest["samples"].items():
+            context,slot=key.split("/hints/")
+            kit.verified_hint_tint(item,context,slot,2,manifest["uidiff"],item["tints"],0.996)
+            for override in ({"reference":"bad"},{"candidate":"bad"},{"maxChannelDelta":3},{"tints":[[250,250,253],[251,253,253]]}):
+                with self.assertRaises(ValueError):
+                    kit.verified_hint_tint({**item,**override},context,slot,2,manifest["uidiff"],item["tints"],0.996)
+            for args in [
+                (context.replace("light","dark"),slot,2,manifest["uidiff"],item["tints"],0.996),
+                (context,"rail-home",2,manifest["uidiff"],item["tints"],0.996),
+                (context,slot,3,manifest["uidiff"],item["tints"],0.996),
+                (context,slot,2,"unknown",item["tints"],0.996),
+                (context,slot,2,manifest["uidiff"],[[250,250,253],[251,253,253]],0.996),
+                (context,slot,2,manifest["uidiff"],item["tints"],0.994),
+            ]:
+                with self.assertRaises(ValueError):
+                    kit.verified_hint_tint(item,*args)
 
     def test_only_two_webgpu_frosted_frames_can_repeat_with_quantization_noise(self):
         item=kit.read(kit.ROOT/"tests/kit/reviewed-hint-column.json")

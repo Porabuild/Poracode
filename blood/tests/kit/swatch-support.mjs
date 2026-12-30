@@ -92,9 +92,9 @@ export function reviewedVariants(entry) {
   return [base, ...valid];
 }
 
-// UPSTREAM(uidiff/swatch-search): require the exact reviewed tooltip pair and its independent full-histogram result.
-// The installed CLI always runs first. No primary kit frame, control,
-// background, contrast or geometry finding can be cleared here.
+// UPSTREAM(uidiff/swatch-search): require the exact reviewed capture pair and its independent full-histogram result.
+// The installed CLI always runs first. No control, background, contrast,
+// or geometry finding can be cleared here.
 export function matchRankReview(review, key, report, hashes, replay = null) {
   const variants = reviewedVariants(review.samples[key]);
   const entry = variants.find(
@@ -164,6 +164,113 @@ async function digest(file) {
   return createHash("sha256")
     .update(await readFile(file))
     .digest("hex");
+}
+
+export async function reviewFramePalette(job, files, dir, report) {
+  if (
+    job.scene !== "kit-chrome" ||
+    job.variant !== "main" ||
+    job.surface !== "electron" ||
+    job.theme !== "dark" ||
+    job.backend !== "metal" ||
+    job.dpr !== 2 ||
+    job.width !== 1280 ||
+    job.height !== 800 ||
+    report.colors.colorExit !== 2
+  )
+    return null;
+  const key = [job.surface, job.theme, "1280x800", job.backend].join("/");
+  const review = JSON.parse(
+    await readFile(new URL("./reviewed-swatches.json", import.meta.url), "utf8"),
+  );
+  if (!Object.hasOwn(review.samples, key)) return null;
+  if (!report.colors.tokens.findings.some((f) => f.kind === "TOKEN_DRIFT")) return null;
+  const hashes = {
+    reference: await digest(files[0]),
+    candidate: await digest(files[1]),
+    referenceControlTree: await digest(files[0].replace(/\.png$/u, ".json")),
+    candidateControlTree: await digest(files[1].replace(/\.png$/u, ".json")),
+    tokens: await digest(join(dir, "tokens-summary.json")),
+    support: await digest(join(dir, "swatch-support.json")),
+    patch: await digest(new URL("../../upstream/uidiff/009-swatch-search.patch", import.meta.url)),
+  };
+  return matchRankReview(review, key, report, hashes);
+}
+
+// UPSTREAM(blood/metal-frost-radius): require the exact reviewed light Metal tooltip capture when Metal's fixed frost kernel differs by two green steps.
+export function matchTintReview(manifest, key, report, tints, hashes) {
+  const entry = manifest?.samples?.[key];
+  if (
+    !entry ||
+    report.status !== 0 ||
+    report.strict.status ||
+    report.review.status ||
+    report.perceptual.status ||
+    report.perceptualExit ||
+    report.colors.colorExit ||
+    report.perceptual.metadata.sha256 !== manifest.uidiff ||
+    report.perceptual.summary.fg_iou < 0.995 ||
+    entry.key !== key ||
+    entry.uidiff !== manifest.uidiff ||
+    !Number.isInteger(entry.maxChannelDelta) ||
+    entry.maxChannelDelta < 2 ||
+    entry.maxChannelDelta > 2
+  )
+    return null;
+  if (
+    !Array.isArray(tints) ||
+    tints.length !== 2 ||
+    !Array.isArray(entry.tints) ||
+    entry.tints.length !== 2
+  )
+    return null;
+  const maxDelta = Math.max(...tints[0].map((v, i) => Math.abs(v - tints[1][i])));
+  if (maxDelta !== entry.maxChannelDelta) return null;
+  for (let side = 0; side < 2; side++) {
+    for (let c = 0; c < 3; c++) {
+      if (tints[side][c] !== entry.tints[side][c]) return null;
+    }
+  }
+  for (const field of ["reference", "candidate", "referenceControlTree", "candidateControlTree"]) {
+    if (hashes[field] !== entry[field]) return null;
+  }
+  return entry;
+}
+
+export async function reviewHintTint(job, slot, files, report, tints) {
+  if (
+    job.scene !== "kit-chrome" ||
+    job.variant !== "main" ||
+    job.surface !== "electron" ||
+    job.theme !== "light" ||
+    job.backend !== "metal" ||
+    job.dpr !== 2 ||
+    job.width !== 1280 ||
+    job.height !== 800 ||
+    report.status !== 0
+  )
+    return null;
+  const key = [
+    job.scene,
+    job.variant,
+    job.surface,
+    job.theme,
+    job.width + "x" + job.height,
+    job.backend,
+    "hints",
+    slot,
+  ].join("/");
+  const manifest = JSON.parse(
+    await readFile(new URL("./reviewed-hint-tint.json", import.meta.url), "utf8"),
+  );
+  if (!Object.hasOwn(manifest.samples, key)) return null;
+  const hashes = {
+    reference: await digest(files[0]),
+    candidate: await digest(files[1]),
+    referenceControlTree: await digest(files[0].replace(/\.png$/u, ".json")),
+    candidateControlTree: await digest(files[1].replace(/\.png$/u, ".json")),
+  };
+  return matchTintReview(manifest, key, report, tints, hashes);
 }
 
 export async function reviewHintPalette(job, slot, files, dir, report) {

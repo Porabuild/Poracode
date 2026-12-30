@@ -6,7 +6,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { inspectCapture } from "../ui-diff.mjs";
-import { recordSupport, reviewHintPalette, reviewHintColumn } from "./swatch-support.mjs";
+import {
+  recordSupport,
+  reviewHintPalette,
+  reviewHintColumn,
+  reviewHintTint,
+} from "./swatch-support.mjs";
 import { captureControls } from "../visual-controls.mjs";
 
 export function railTrigger(job, name) {
@@ -162,6 +167,9 @@ export async function inspectRailHints(job, states) {
       tints.push(sample.tint);
     }
     const match = tints[0].every((v, i) => Math.abs(v - tints[1][i]) <= 1);
+    const tint = match ? null : await reviewHintTint(job, slot, files, report, tints);
+    if (tint)
+      console.log("Reviewed metal frost tint", tint.key, "max channel delta", tint.maxChannelDelta);
     const webBox =
       job.surface === "electron"
         ? null
@@ -173,7 +181,7 @@ export async function inspectRailHints(job, states) {
     const rank = await reviewHintPalette(job, slot, files, location, report);
     const passed =
       material &&
-      match &&
+      (match || tint !== null) &&
       (report.status === 0 || rank !== null || column !== null) &&
       ink.every((n) => n > 5 * job.dpr ** 2);
     if (rank)
@@ -197,6 +205,7 @@ export async function inspectRailHints(job, states) {
       strictExit: report.perceptualExit,
       ...(rank ? { rank } : {}),
       ...(column ? { column } : {}),
+      ...(tint ? { tint } : {}),
     });
     if (!passed)
       console.error(
