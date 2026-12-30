@@ -1,21 +1,11 @@
-import { createHash } from "node:crypto";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { createReadStream, lstatSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
 import {
   BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS,
   BLOOD_FRONTEND_HELLO_TIMEOUT_MS,
-  BLOOD_FRONTEND_MAX_BYTES,
   BLOOD_FRONTEND_PROTOCOL_VERSION,
   BLOOD_FRONTEND_STABILITY_WINDOW_MS,
-  bloodFrontendBinaryName,
-  bloodFrontendCandidateTargets,
-  bloodFrontendHelloSchema,
-  bloodFrontendManifestSchema,
   bloodFrontendReadyMessageSchema,
-  isCompatibleBloodFrontendHello,
-  type BloodFrontendHello,
 } from "@/shared/bloodFrontend";
 import type {
   ExperimentalRuntime,
@@ -23,10 +13,18 @@ import type {
   FrontendRuntime,
 } from "@/shared/experimentalRuntime";
 import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
-import { attachChildProcessTreeCleanup, terminateChildProcessTree } from "@/shared/processTree";
+import { terminateChildProcessTree } from "@/shared/processTree";
+import {
+  defaultExecHello,
+  probeBloodFrontendHello,
+  spawnErrorToFallbackReason,
+  verifyEnvOverrideBinary,
+  verifyStagedBinary,
+  type HelloExecFn,
+} from "./bloodFrontendVerification";
 
-const MAX_MANIFEST_BYTES = 1024 * 1024;
-const MAX_HELLO_STDOUT_BYTES = 64 * 1024;
+export type { HelloExecFn } from "./bloodFrontendVerification";
+
 const MAX_HANDSHAKE_STDOUT_BYTES = 64 * 1024;
 const MAX_STDERR_TAIL_CHARS = 2048;
 const DEFAULT_DISPOSE_GRACE_MS = 1500;
@@ -56,6 +54,8 @@ export interface LaunchBloodFrontendOptions {
   };
   readonly rootDir: string;
   readonly channel: string;
+  /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
+  readonly showOnReady?: boolean;
   readonly assignWindowsJobPid?: (pid: number) => Promise<void>;
   readonly onFallback?: (event: BloodFrontendFallbackEvent) => void;
   readonly onCleanExit?: () => void;
@@ -68,8 +68,6 @@ export type LaunchBloodFrontendResult =
       readonly reason?: FrontendFallbackReason;
       readonly detail?: string;
     };
-
-export type HelloExecFn = (binaryPath: string, timeoutMs: number) => Promise<{ stdout: string }>;
 
 export interface ResolveDesktopBloodFrontendOptions {
   readonly resourcesDir: string;
@@ -84,30 +82,6 @@ export interface ResolveDesktopBloodFrontendOptions {
   readonly spawnProcess?: typeof spawn;
   readonly execHello?: HelloExecFn;
   readonly now?: () => number;
-}
-
-interface BinaryLocationFailure {
-  readonly ok: false;
-  readonly reason: FrontendFallbackReason;
-  readonly detail: string;
-}
-
-interface BinaryLocationSuccess {
-  readonly ok: true;
-  readonly binaryPath: string;
-  readonly manifestVersion?: string;
-}
-
-type BinaryLocationResult = BinaryLocationFailure | BinaryLocationSuccess;
-
-type HelloProbeResult =
-  | { readonly ok: true; readonly hello: BloodFrontendHello }
-  | { readonly ok: false; readonly reason: FrontendFallbackReason; readonly detail: string };
-
-function errorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
-  const code = (error as { code?: unknown }).code;
-  return typeof code === "string" || typeof code === "number" ? String(code) : undefined;
 }
 
 function summarizeStderr(stderrTail: string): string | undefined {
@@ -133,411 +107,6 @@ function formatExitDetail(
     : `Blood Frontend ${exitPart}.`;
   const tail = summarizeStderr(stderrTail);
   return tail ? `${prefix} ${tail}` : prefix;
-}
-
-function defaultExecHello(binaryPath: string, timeoutMs: number): Promise<{ stdout: string }> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = execFile(
-      binaryPath,
-      ["--hello"],
-      {
-        timeout: timeoutMs,
-        killSignal: "SIGKILL",
-        maxBuffer: MAX_HELLO_STDOUT_BYTES,
-        windowsHide: true,
-        encoding: "utf8",
-      },
-      (error, stdout) => {
-        if (error) {
-          rejectPromise(error);
-          return;
-        }
-        resolvePromise({ stdout });
-      },
-    );
-    attachChildProcessTreeCleanup(child);
-  });
-}
-
-async function sha256File(filePath: string): Promise<string> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const hash = createHash("sha256");
-    const stream = createReadStream(filePath);
-    stream.on("data", (chunk) => hash.update(chunk));
-    stream.on("error", rejectPromise);
-    stream.on("end", () => resolvePromise(hash.digest("hex")));
-  });
-}
-
-function verifyEnvOverrideBinary(rawPath: string): BinaryLocationResult {
-  const trimmed = rawPath.trim();
-  let lstat: ReturnType<typeof lstatSync>;
-  try {
-    lstat = lstatSync(trimmed);
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      return {
-        ok: false,
-        reason: "missing",
-        detail: "PORACODE_BLOOD_FRONTEND_BIN target does not exist.",
-      };
-    }
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "PORACODE_BLOOD_FRONTEND_BIN could not be inspected.",
-    };
-  }
-
-  let stat: ReturnType<typeof statSync>;
-  try {
-    stat = lstat.isSymbolicLink() ? statSync(trimmed) : lstat;
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      return {
-        ok: false,
-        reason: "missing",
-        detail: "PORACODE_BLOOD_FRONTEND_BIN symlink target does not exist.",
-      };
-    }
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "PORACODE_BLOOD_FRONTEND_BIN target could not be inspected.",
-    };
-  }
-
-  if (!stat.isFile()) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "PORACODE_BLOOD_FRONTEND_BIN must point to a regular file.",
-    };
-  }
-  if (stat.size <= 0 || stat.size > BLOOD_FRONTEND_MAX_BYTES) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "PORACODE_BLOOD_FRONTEND_BIN file size is out of bounds.",
-    };
-  }
-  return { ok: true, binaryPath: resolve(trimmed) };
-}
-
-function parseSafeRelativeSegments(rawRelativePath: string): string[] | null {
-  if (!rawRelativePath || rawRelativePath.includes("\0")) return null;
-  if (
-    isAbsolute(rawRelativePath) ||
-    rawRelativePath.startsWith("/") ||
-    rawRelativePath.startsWith("\\") ||
-    /^[a-zA-Z]:/.test(rawRelativePath)
-  ) {
-    return null;
-  }
-  const segments = rawRelativePath.split(/[\\/]/);
-  if (segments.length === 0) return null;
-  for (const segment of segments) {
-    if (!segment || segment === "." || segment === "..") return null;
-  }
-  return segments;
-}
-
-async function verifyStagedBinary(
-  resourcesDir: string,
-  platform: NodeJS.Platform,
-  arch: string,
-): Promise<BinaryLocationResult> {
-  const root = resolve(resourcesDir, "blood-frontend");
-  let rootStat: ReturnType<typeof lstatSync>;
-  try {
-    rootStat = lstatSync(root);
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      return { ok: false, reason: "missing", detail: "Blood Frontend bundle is not present." };
-    }
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend bundle directory could not be inspected.",
-    };
-  }
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend bundle root must be a regular directory.",
-    };
-  }
-
-  const manifestPath = join(root, "manifest.json");
-  let manifestStat: ReturnType<typeof lstatSync>;
-  try {
-    manifestStat = lstatSync(manifestPath);
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      return { ok: false, reason: "missing", detail: "Blood Frontend manifest.json is missing." };
-    }
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend manifest.json could not be inspected.",
-    };
-  }
-  if (
-    manifestStat.isSymbolicLink() ||
-    !manifestStat.isFile() ||
-    manifestStat.size <= 0 ||
-    manifestStat.size > MAX_MANIFEST_BYTES
-  ) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend manifest.json is invalid.",
-    };
-  }
-
-  let parsedManifestJson: unknown;
-  try {
-    parsedManifestJson = JSON.parse(readFileSync(manifestPath, "utf8"));
-  } catch {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend manifest.json is not valid JSON.",
-    };
-  }
-
-  const manifestResult = bloodFrontendManifestSchema.safeParse(parsedManifestJson);
-  if (!manifestResult.success) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend manifest.json failed schema validation.",
-    };
-  }
-  const manifest = manifestResult.data;
-
-  const candidates = bloodFrontendCandidateTargets(platform, arch);
-  const selectedTarget = candidates.find((candidate) => manifest.targets.includes(candidate));
-  if (!selectedTarget) {
-    return {
-      ok: false,
-      reason: "unavailable",
-      detail: `Blood Frontend has no build for ${platform}-${arch}.`,
-    };
-  }
-
-  const artifact = manifest.artifacts[selectedTarget];
-  if (!artifact) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend manifest is missing artifact entry for ${selectedTarget}.`,
-    };
-  }
-
-  const segments = parseSafeRelativeSegments(artifact.relativePath);
-  if (!segments) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend artifact path for ${selectedTarget} is unsafe.`,
-    };
-  }
-  const expectedFileName = bloodFrontendBinaryName(platform);
-  if (segments[segments.length - 1] !== expectedFileName) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend artifact filename must be ${expectedFileName}.`,
-    };
-  }
-
-  const binaryPath = resolve(root, ...segments);
-  const rel = relative(root, binaryPath);
-  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend artifact path escapes bundle root for ${selectedTarget}.`,
-    };
-  }
-
-  // Reject symlinks on every intermediate segment as well as the binary itself.
-  let walk = root;
-  for (let i = 0; i < segments.length; i++) {
-    walk = join(walk, segments[i]!);
-    let entryStat: ReturnType<typeof lstatSync>;
-    try {
-      entryStat = lstatSync(walk);
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") {
-        return {
-          ok: false,
-          reason: "missing",
-          detail: `Blood Frontend binary is missing for ${selectedTarget}.`,
-        };
-      }
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: `Blood Frontend path could not be inspected for ${selectedTarget}.`,
-      };
-    }
-    if (entryStat.isSymbolicLink()) {
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: `Blood Frontend staged bundle cannot contain symlinks (${selectedTarget}).`,
-      };
-    }
-    const isLast = i === segments.length - 1;
-    if (!isLast && !entryStat.isDirectory()) {
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: `Blood Frontend staged directory is invalid for ${selectedTarget}.`,
-      };
-    }
-    if (isLast) {
-      if (!entryStat.isFile()) {
-        return {
-          ok: false,
-          reason: "invalid",
-          detail: `Blood Frontend binary must be a regular file for ${selectedTarget}.`,
-        };
-      }
-      if (
-        entryStat.size <= 0 ||
-        entryStat.size > BLOOD_FRONTEND_MAX_BYTES ||
-        entryStat.size !== artifact.bytes
-      ) {
-        return {
-          ok: false,
-          reason: "invalid",
-          detail: `Blood Frontend binary size mismatch for ${selectedTarget}.`,
-        };
-      }
-    }
-  }
-
-  let actualSha256: string;
-  try {
-    actualSha256 = await sha256File(binaryPath);
-  } catch {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Failed to read Blood Frontend binary for ${selectedTarget}.`,
-    };
-  }
-  if (actualSha256 !== artifact.sha256) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend binary SHA-256 mismatch for ${selectedTarget}.`,
-    };
-  }
-
-  return { ok: true, binaryPath, manifestVersion: manifest.frontendVersion };
-}
-
-async function probeBloodFrontendHello(
-  binaryPath: string,
-  timeoutMs: number,
-  platform: NodeJS.Platform,
-  arch: string,
-  manifestVersion: string | undefined,
-  execHello: HelloExecFn,
-): Promise<HelloProbeResult> {
-  let stdout: string;
-  try {
-    const result = await execHello(binaryPath, timeoutMs);
-    stdout = result.stdout;
-  } catch (error) {
-    const code = errorCode(error);
-    if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-      return {
-        ok: false,
-        reason: "invalid",
-        detail: "Blood Frontend --hello output exceeded size limit.",
-      };
-    }
-    const killed = Boolean(
-      error &&
-      typeof error === "object" &&
-      "killed" in error &&
-      (error as { killed?: boolean }).killed,
-    );
-    const signal =
-      error && typeof error === "object" && "signal" in error
-        ? (error as { signal?: string | null }).signal
-        : null;
-    if (code === "ETIMEDOUT" || (killed && signal === "SIGKILL")) {
-      return {
-        ok: false,
-        reason: "timeout",
-        detail: `Blood Frontend --hello probe timed out after ${timeoutMs}ms.`,
-      };
-    }
-    if (code === "ENOENT") {
-      return {
-        ok: false,
-        reason: "missing",
-        detail: "Blood Frontend binary was not found during --hello probe.",
-      };
-    }
-    if (code === "EACCES" || code === "EPERM" || code === "ENOEXEC") {
-      return {
-        ok: false,
-        reason: "unavailable",
-        detail: `Blood Frontend binary is not executable (${code}).`,
-      };
-    }
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: code
-        ? `Blood Frontend --hello failed with code ${code}.`
-        : "Blood Frontend --hello failed.",
-    };
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(stdout.trim());
-  } catch {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend --hello returned malformed JSON.",
-    };
-  }
-
-  const parsed = bloodFrontendHelloSchema.safeParse(parsedJson);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: "Blood Frontend --hello metadata failed schema validation.",
-    };
-  }
-  const hello = parsed.data;
-  if (!isCompatibleBloodFrontendHello(hello, platform, arch)) {
-    return {
-      ok: false,
-      reason: "unavailable",
-      detail: `Blood Frontend targets ${hello.platform}-${hello.arch}, incompatible with ${platform}-${arch}.`,
-    };
-  }
-  if (manifestVersion !== undefined && hello.frontendVersion !== manifestVersion) {
-    return {
-      ok: false,
-      reason: "invalid",
-      detail: `Blood Frontend version mismatch (manifest ${manifestVersion}, binary ${hello.frontendVersion}).`,
-    };
-  }
-  return { ok: true, hello };
 }
 
 function terminateChildBounded(child: ChildProcess, graceMs: number): Promise<void> {
@@ -733,6 +302,7 @@ export class DesktopBloodFrontend {
     this.launchAttempted = true;
     this.state = "launching";
 
+    const startHidden = options.showOnReady === false;
     const args = [
       "--managed-desktop",
       "--protocol-version",
@@ -747,6 +317,7 @@ export class DesktopBloodFrontend {
       options.ownerLease.paths.profileNamespace,
       "--channel",
       options.channel,
+      ...(startHidden ? ["--start-hidden"] : []),
     ];
     const env: NodeJS.ProcessEnv = {
       ...this.env,
@@ -754,6 +325,7 @@ export class DesktopBloodFrontend {
       PORACODE_BLOOD_FRONTEND_PROTOCOL_VERSION: String(BLOOD_FRONTEND_PROTOCOL_VERSION),
       PORACODE_OWNER_GENERATION: options.ownerLease.generation,
       PORACODE_HOST_OWNER_LEASE: "delegated-client",
+      ...(startHidden ? { PORACODE_BLOOD_FRONTEND_START_HIDDEN: "1" } : {}),
     };
 
     let child: ChildProcess;
@@ -764,13 +336,7 @@ export class DesktopBloodFrontend {
         windowsHide: true,
       });
     } catch (error) {
-      const code = errorCode(error);
-      const reason: FrontendFallbackReason =
-        code === "ENOENT"
-          ? "missing"
-          : code === "EACCES" || code === "EPERM" || code === "ENOEXEC"
-            ? "unavailable"
-            : "crashed";
+      const reason = spawnErrorToFallbackReason(error);
       const detail =
         error instanceof Error ? error.message : "Failed to spawn Blood Frontend process.";
       this.latchFallback(reason, detail, false, options.onFallback);
@@ -914,14 +480,11 @@ export class DesktopBloodFrontend {
 
       child.once("error", (error) => {
         if (!launchSettled) {
-          const code = errorCode(error);
-          const reason: FrontendFallbackReason =
-            code === "ENOENT"
-              ? "missing"
-              : code === "EACCES" || code === "EPERM" || code === "ENOEXEC"
-                ? "unavailable"
-                : "crashed";
-          failDuringLaunch(reason, error.message || "Blood Frontend failed to launch.", false);
+          failDuringLaunch(
+            spawnErrorToFallbackReason(error),
+            error.message || "Blood Frontend failed to launch.",
+            false,
+          );
         }
       });
 
@@ -1026,12 +589,7 @@ export async function resolveDesktopBloodFrontend(
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const helloTimeoutMs = options.helloTimeoutMs ?? BLOOD_FRONTEND_HELLO_TIMEOUT_MS;
-  const handshakeTimeoutMs = options.handshakeTimeoutMs ?? BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS;
-  const stabilityWindowMs = options.stabilityWindowMs ?? BLOOD_FRONTEND_STABILITY_WINDOW_MS;
-  const disposeGraceMs = options.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS;
-  const spawnProcess = options.spawnProcess ?? spawn;
   const execHello = options.execHello ?? defaultExecHello;
-  const now = options.now ?? Date.now;
 
   const envFrontend = env.PORACODE_FRONTEND;
   const frontendEnvironmentOverride = envFrontend === "electron" || envFrontend === "blood";
@@ -1041,25 +599,43 @@ export async function resolveDesktopBloodFrontend(
       ? "blood"
       : "electron";
 
+  const baseConfig = {
+    requestedFrontend,
+    frontendEnvironmentOverride,
+    env,
+    handshakeTimeoutMs: options.handshakeTimeoutMs ?? BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS,
+    stabilityWindowMs: options.stabilityWindowMs ?? BLOOD_FRONTEND_STABILITY_WINDOW_MS,
+    disposeGraceMs: options.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
+    spawnProcess: options.spawnProcess ?? spawn,
+    now: options.now ?? Date.now,
+  };
+
+  // Full SHA-256 hashing and the `--hello` subprocess probe only run when Blood
+  // Frontend is actually requested, so default Electron launches never block on
+  // hashing a large staged binary or waiting on a 4.5s subprocess timeout.
+  const verifyForLaunch = requestedFrontend === "blood";
   const envBin = env.PORACODE_BLOOD_FRONTEND_BIN?.trim();
   const located = envBin
     ? verifyEnvOverrideBinary(envBin)
-    : await verifyStagedBinary(options.resourcesDir, platform, arch);
+    : await verifyStagedBinary(options.resourcesDir, platform, arch, {
+        verifyChecksum: verifyForLaunch,
+      });
 
   if (!located.ok) {
     return new DesktopBloodFrontend({
-      requestedFrontend,
-      frontendEnvironmentOverride,
+      ...baseConfig,
       frontendAvailable: false,
-      ...(requestedFrontend === "blood"
+      ...(verifyForLaunch
         ? { initialFallbackReason: located.reason, initialFallbackDetail: located.detail }
         : {}),
-      env,
-      handshakeTimeoutMs,
-      stabilityWindowMs,
-      disposeGraceMs,
-      spawnProcess,
-      now,
+    });
+  }
+
+  if (!verifyForLaunch) {
+    return new DesktopBloodFrontend({
+      ...baseConfig,
+      frontendAvailable: true,
+      ...(located.manifestVersion ? { frontendVersion: located.manifestVersion } : {}),
     });
   }
 
@@ -1073,33 +649,18 @@ export async function resolveDesktopBloodFrontend(
   );
   if (!hello.ok) {
     return new DesktopBloodFrontend({
-      requestedFrontend,
-      frontendEnvironmentOverride,
+      ...baseConfig,
       frontendAvailable: false,
-      ...(requestedFrontend === "blood"
-        ? { initialFallbackReason: hello.reason, initialFallbackDetail: hello.detail }
-        : {}),
-      env,
-      handshakeTimeoutMs,
-      stabilityWindowMs,
-      disposeGraceMs,
-      spawnProcess,
-      now,
+      initialFallbackReason: hello.reason,
+      initialFallbackDetail: hello.detail,
     });
   }
 
   return new DesktopBloodFrontend({
-    requestedFrontend,
-    frontendEnvironmentOverride,
+    ...baseConfig,
     frontendAvailable: true,
     binaryPath: located.binaryPath,
     frontendVersion: hello.hello.frontendVersion,
-    env,
-    handshakeTimeoutMs,
-    stabilityWindowMs,
-    disposeGraceMs,
-    spawnProcess,
-    now,
   });
 }
 

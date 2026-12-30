@@ -18,6 +18,7 @@ import {
   mergeBloodFrontendRuntime,
   resolveDesktopBloodFrontend,
   type BloodFrontendFallbackEvent,
+  type HelloExecFn,
 } from "./desktopBloodFrontend";
 
 const tempDirs: string[] = [];
@@ -186,16 +187,18 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
     expect(controller.status().frontendFallbackDetail).toMatch(/not present/i);
   });
 
-  it("probes availability cleanly when saved is false and staged bundle is valid", async () => {
+  it("probes manifest availability without hashing or spawning --hello when saved is false", async () => {
     const resourcesDir = createTempDir("bf-probe-");
-    stageBundle(resourcesDir);
+    stageBundle(resourcesDir, { artifactOverrides: { sha256: "0".repeat(64) } });
+    const execHello = vi.fn<HelloExecFn>(validHelloReply());
     const controller = await resolveDesktopBloodFrontend({
       resourcesDir,
       savedBloodFrontend: false,
       env: {},
-      execHello: validHelloReply(),
+      execHello,
     });
 
+    expect(execHello).not.toHaveBeenCalled();
     expect(controller.shouldLaunch()).toBe(false);
     expect(controller.status()).toEqual({
       frontendAvailable: true,
@@ -579,6 +582,68 @@ setInterval(() => {}, 10000);
     expect(onFallback).not.toHaveBeenCalled();
     expect(onCleanExit).not.toHaveBeenCalled();
     expect(controller.status().frontendFallbackReason).toBeUndefined();
+  });
+
+  it("passes --start-hidden and env flag for start-minimized / login launches", async () => {
+    const dir = createTempDir("bf-hidden-");
+    stageBundle(dir);
+    const stubScript = join(dir, "stub-hidden.cjs");
+    writeFileSync(
+      stubScript,
+      `process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1 }) + "\\n");
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 10000);
+`,
+      "utf8",
+    );
+    const { spawner, calls } = createNodeStubSpawner(stubScript);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+
+    const result = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      showOnReady: false,
+    });
+    expect(result.launched).toBe(true);
+    expect(calls[0]!.args).toContain("--start-hidden");
+    expect(calls[0]!.env?.PORACODE_BLOOD_FRONTEND_START_HIDDEN).toBe("1");
+
+    await controller.dispose();
+  });
+
+  it("invokes launch-phase fallback (afterReady: false) when a start-hidden launch fails", async () => {
+    const dir = createTempDir("bf-hidden-fallback-");
+    stageBundle(dir);
+    const stubScript = join(dir, "stub-hidden-fail.cjs");
+    writeFileSync(stubScript, "process.exit(1);\n", "utf8");
+    const { spawner, calls } = createNodeStubSpawner(stubScript);
+    const controller = await resolveDesktopBloodFrontend({
+      resourcesDir: dir,
+      savedBloodFrontend: true,
+      env: {},
+      execHello: validHelloReply(),
+      spawnProcess: spawner,
+    });
+    const onFallback = vi.fn<(event: BloodFrontendFallbackEvent) => void>();
+
+    const result = await controller.launch({
+      ownerLease: createFakeLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "stable",
+      showOnReady: false,
+      onFallback,
+    });
+    expect(result).toMatchObject({ launched: false, reason: "crashed" });
+    expect(calls[0]!.args).toContain("--start-hidden");
+    expect(onFallback).toHaveBeenCalledOnce();
+    expect(onFallback.mock.calls[0]![0]).toMatchObject({ reason: "crashed", afterReady: false });
   });
 
   it("refuses to launch when the parent host owner lease is inactive", async () => {

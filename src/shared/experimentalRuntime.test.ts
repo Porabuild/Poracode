@@ -150,6 +150,23 @@ describe("bloodFrontend shared schemas & target resolution", () => {
       }).success,
     ).toBe(true);
 
+    expect(
+      bloodFrontendManifestSchema.safeParse({
+        formatVersion: 1,
+        frontend: "poracode-blood-frontend",
+        frontendVersion: "not-semver",
+        protocolVersion: 1,
+        targets: ["darwin-arm64"],
+        artifacts: {
+          "darwin-arm64": {
+            relativePath: "darwin-arm64/poracode-blood-frontend",
+            bytes: 1234,
+            sha256: "a".repeat(64),
+          },
+        },
+      }).success,
+    ).toBe(false);
+
     const hello = bloodFrontendHelloSchema.parse({
       frontend: "poracode-blood-frontend",
       frontendVersion: "0.1.0",

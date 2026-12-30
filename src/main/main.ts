@@ -170,8 +170,7 @@ if (!hasSingleInstanceLock) {
         ) {
           return;
         }
-        if (!app.isReady() || desktopApp.isQuitting) return;
-        if (desktopApp.bloodFrontend?.focus() || desktopApp.bloodFrontend?.isLaunching) return;
+        if (desktopApp.bloodFrontend?.focus()) return;
         const [{ ensureMainWindow }, { showAndFocusWindow }] = await Promise.all([
           import("./desktopAppWindows"),
           import("./window/showAndFocusWindow"),

@@ -332,6 +332,7 @@ export async function startDesktopApp(): Promise<void> {
       ownerLease,
       rootDir: shell.paths.baseDir,
       channel,
+      showOnReady: shell.showMainWindowOnReady,
       assignWindowsJobPid: async (pid) => {
         await desktopApp.windowsJobObjectManager?.assignPid(pid);
       },

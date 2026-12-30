@@ -4,6 +4,7 @@ export const BLOOD_FRONTEND_NAME = "poracode-blood-frontend" as const;
 export const BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION = 1 as const;
 export const BLOOD_FRONTEND_PROTOCOL_VERSION = 1 as const;
 export const BLOOD_FRONTEND_MAX_BYTES = 256 * 1024 * 1024;
+export const BLOOD_FRONTEND_SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
 export const BLOOD_FRONTEND_HELLO_TIMEOUT_MS = 4500;
 export const BLOOD_FRONTEND_HANDSHAKE_TIMEOUT_MS = 5000;
 export const BLOOD_FRONTEND_STABILITY_WINDOW_MS = 5000;
@@ -30,7 +31,7 @@ export type BloodFrontendArtifact = z.infer<typeof bloodFrontendArtifactSchema>;
 export const bloodFrontendManifestSchema = z.object({
   formatVersion: z.literal(BLOOD_FRONTEND_MANIFEST_FORMAT_VERSION),
   frontend: z.literal(BLOOD_FRONTEND_NAME),
-  frontendVersion: z.string().min(1),
+  frontendVersion: z.string().regex(BLOOD_FRONTEND_SEMVER_RE),
   protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
   targets: z.array(bloodFrontendTargetSchema).min(1),
   artifacts: z.record(z.string(), bloodFrontendArtifactSchema),
@@ -41,7 +42,7 @@ export type BloodFrontendManifest = z.infer<typeof bloodFrontendManifestSchema>;
 
 export const bloodFrontendHelloSchema = z.object({
   frontend: z.literal(BLOOD_FRONTEND_NAME),
-  frontendVersion: z.string().min(1),
+  frontendVersion: z.string().regex(BLOOD_FRONTEND_SEMVER_RE),
   protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
   platform: z.string().min(1),
   arch: z.string().min(1),
