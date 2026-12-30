@@ -170,12 +170,8 @@ priv fn plan_feedback(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,wide:bool)
             poraui.text(mut v,"label",label,t,title)
             let editor=poraui.theme.Theme {field:control_tint(t.overlay,t.foreground,0.06),
                 field_radius:5.0,field_border_width:0.0,font_sm:13.0,..t}
-            poraui.text_area(mut v,"input",label,pane.overall,96.0,editor,poraui.Input {}) {move change=>
+            poraui.text_area_with_hint(mut v,"input",label,s.catalog.text("Optional comments on the plan as a whole"),pane.overall,96.0,editor,poraui.Input {}) {move change=>
                 .Runtime(.Edit {generation,field:.Overall,change:move change})
-            }
-            if pane.overall.value().is_empty() {
-                let key=v.scope_id().child("input")
-                label_control(mut v,key,s.catalog.text("Optional comments on the plan as a whole"))
             }
         }
     }

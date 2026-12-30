@@ -25,7 +25,6 @@ fn control_ground(mut v:ui.View<Msg>,fallback:poraui.core.RgbaColor) -> poraui.c
 /// A muted glyph uses one CSS opacity for its whole stroke group.
 /// Checking that a backdrop is opaque is important for glass and images.
 // UPSTREAM(blood/canvas-groups): Resolve uniform icon backgrounds once until the canvas supports isolated groups.
-// UPSTREAM(bloodheroui/icon-opacity): grouped_ink composites the authored icon tint once on the current solid surface.
 @budget(max_heap_allocs:0)
 fn grouped_ink(tint:poraui.core.RgbaColor,base:poraui.core.RgbaColor) -> poraui.core.RgbaColor {
     if tint.a<=0.0 || tint.a>=1.0 || base.a<1.0 {return tint}
@@ -142,29 +141,10 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
     let kind:poraui.core.Variant=if spec.variant==.Outline {poraui.core.Variant.Outline} else {.Tertiary}
     let shape:poraui.core.Radius=if usage==.Circle || (composer_button(usage) && spec.radius==.Full) {.Full}
         else if spec.radius==.None {.None} else {.Lg}
-    let id=v.scope_id().child(key)
-    let start=v.decl.len()
-    let held=s.appearance_ui.held==id && !spec.disabled && !spec.pending
-    let button=poraui.Button {variant:kind,radius:shape,..spec}
-    // UPSTREAM(bloodheroui/button-name): Copy an icon-only accessible label straight into the retained control bytes.
-    let native_label:view str=if spec.icon_only {""} else {label}
-    if spec.disabled || spec.pending {
-        poraui.button(mut v,key,native_label,theme,button,move click)
-    } else {
-        poraui.pressable(mut v,key,native_label,held,theme,button) {event=>
-            match event {
-                .Activate=>click.clone()
-                .Down=>.HoldButton(id)
-                .Cancel=>.HoldButton(ui.Id.none())
-            }
-        }
-    }
-    if spec.icon_only && !label.is_empty() {label_control(mut v,id.child("action"),label)}
-    let .Some(owner)=v.decl.find(id.child("action")) else {return}
-    let leaf=owner.to_u64()
     let h=if usage is .Icon(options) {icon_material(s,t,options,false).side}
         else if composer_button(usage) {m.composer_control_height}
         else {shared_button_height(s,v.width(),spec.size)}
+    if spec.min_height.is_finite() && spec.min_height>h {h=spec.min_height}
     let (inset,gap,regular_glyph,margin)=match spec.size {
         .Sm=>(m.button_sm_inset,m.button_sm_gap,m.glyph_sm_side,m.glyph_sm_margin)
         .Md=>(m.button_md_inset,m.button_md_gap,m.glyph_md_side,m.glyph_md_margin)
@@ -176,14 +156,32 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
     let with_icon=spec.pending || spec.icon.is_some()
     let only=spec.icon_only && with_icon
     let separation=if usage==.Tight {m.tight_gap} else {gap}
-    let extra=if !only && with_icon {glyph+separation+margin*2.0} else {0.0}
-    let pad=if only {ui.Insets.zero()} else {ui.Insets {
-        left:if spec.trailing {inset} else {inset+extra},right:if spec.trailing {inset+extra} else {inset}
-    }}
-    // UPSTREAM(bloodheroui/control-sizing): app_button ties the root and actual child to measured CSS heights and inset.
-    for i in [start,leaf] {
-        v.decl.h[i]=.Fixed(h)
-        if only {v.decl.w[i]=.Fixed(h)}
+    let id=v.scope_id().child(key)
+    let start=v.decl.len()
+    let held=s.appearance_ui.held==id && !spec.disabled && !spec.pending
+    let button=poraui.Button {
+        variant:kind,radius:shape,min_height:h
+        icon_size:.Some(glyph),icon_gap:separation+margin*2.0,inset:.Some(inset)
+        disabled_paint:.AsProvided,..spec
+    }
+    if spec.disabled || spec.pending {
+        poraui.button(mut v,key,label,theme,button,move click)
+    } else {
+        poraui.pressable(mut v,key,label,held,theme,button) {event=>
+            match event {
+                .Activate=>click.clone()
+                .Down=>.HoldButton(id)
+                .Cancel=>.HoldButton(ui.Id.none())
+            }
+        }
+    }
+    let .Some(owner)=v.decl.find(id.child("action")) else {return}
+    let leaf=owner.to_u64()
+    if h<poraui.control_height(spec.size) {
+        for i in [start,leaf] {
+            v.decl.h[i]=.Fixed(h)
+            if only {v.decl.w[i]=.Fixed(h)}
+        }
     }
     let blocked=spec.disabled || spec.pending
     let style=v.decl.styles[v.decl.style[leaf].to_u64()]
@@ -198,10 +196,6 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
         style.hover_border=.Some(poraui.ink(paint.hover))
         style.pressed_border=.Some(poraui.ink(if held {paint.down} else {css_over(paint.bg,t.focus)}))
     }
-    style.color=if only {.Some(ui.Color.clear())} else {.Some(poraui.ink(paint.ink))}
-    style.opacity=1.0
-    style.pad=pad
-    v.decl.pad[leaf]=pad
     if held && spec.edge==.Alone && !spec.expanded {
         // Reduced motion still shows the pressed endpoint. Keep a single
         // physical hit rect and never scale an attached button group.
@@ -216,17 +210,18 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
     }
     let at=v.decl.intern_style(owner,style)
     v.decl.style[leaf]=at
-    // UPSTREAM(bloodheroui/composite-labels): app_button centers the leading icon and its label together with the CSS gap.
-    if spec.icon.is_some() && !spec.pending && (!only || stroke_width!=2.0 || composer_button(usage) || spec.disabled) {
-        fit_button_glyph(mut v,id.child("mark").child("icon"),glyph,stroke_width,
-            if spec.disabled {.Some(paint.ink)} else {.None})
+    if spec.icon.is_some() && !spec.pending && stroke_width!=2.0 {
+        fit_button_stroke(mut v,id.child("mark").child("icon"),stroke_width)
     }
-    if with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
-        let n=mark.to_u64()
-        let face=v.decl.font[leaf]
-        let extent=advance(s,mut v,label,face)+separation
-        v.decl.justify[n]=.Center
-        v.decl.pad[n]=if spec.trailing {ui.Insets {left:extent}} else {ui.Insets {right:extent}}
+    if margin!=0.0 && with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
+        if spec.full_width {
+            let slot=id.child("mark").child(if spec.trailing {"leading"} else {"trailing"})
+            if v.decl.find(slot) is .Some(spacer) && v.decl.w[spacer.to_u64()] is .Fixed {pt} {
+                v.decl.w[spacer.to_u64()]=.Fixed(std.f32.max(0.0,pt-margin*2.0))
+            }
+        } else {
+            v.decl.pad[mark.to_u64()]=ui.Insets.xy(std.f32.max(0.0,inset+margin),0.0)
+        }
     }
 }
 

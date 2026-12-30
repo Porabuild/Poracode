@@ -1,12 +1,5 @@
 namespace ui_app
 
-// The combo owns its chevron now. Give that icon-only button the same
-// localized accessible name on desktop and in the browser's semantic tree.
-priv fn name_font_button(mut v:ui.View<Msg>,field:ui.Id,name:str) {
-    let toggle=field.child("field").child("control").child("icon").child("mark").child("toggle")
-    label_control(mut v,toggle,name)
-}
-
 priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:poraui.PickerState,width:f32,busy:bool,kind:str) {
     if kind!="font_ui" && kind!="font_code" {
         let field=v.scope_id().child(key)
@@ -25,10 +18,11 @@ priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:poraui.P
         invalid:!protocol.valid_font_family(picker.data.query().to_owned())}
     v.row("family",ui.Box {w:.Fixed(width),h:.Fixed(36.0),align:.Center}) {mut v=>
         let field=v.scope_id().child(key)
-        poraui.combo_box(mut v,key,label,picker,settings_field(page_theme(s),false),spec) {move event=>
+        let toggle=s.catalog.text("Show font suggestions")
+        let names=poraui.DisclosureNames {open:toggle.to_owned(),close:toggle.to_owned()}
+        poraui.combo_box_named(mut v,key,label,names,picker,settings_field(page_theme(s),false),spec) {move event=>
             .Appearance(.Picker {kind:kind.clone(),event:picker_event(field,picker,move event)})
         }
-        name_font_button(mut v,field,s.catalog.text("Show font suggestions"))
         if picker.overlay.open && picker.data.len()==0 {
             v.key(.Enter,ui.Mods {},.Appearance(.FontCommit {kind:kind.clone()}))
         }

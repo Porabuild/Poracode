@@ -78,7 +78,7 @@ priv fn Model.read_side_memory(mut s: Model, raw: str, root: std.json.Cursor) ->
     let sort = state.sidebar_rows_sort_mode(root.str_or("threadSortMode", "updated")?)
     let grouped = root.str_or("threadListLayout", "flat")? == "grouped"
     if payload.has_collapsed_projects { s.side.collapsed_projects = payload.collapsed_projects.clone() }
-    if payload.has_pinned_github_workflows { s.gh_actions.set_pins_map(payload.pinned_github_workflows.clone()) }
+    if payload.has_pinned_github_workflows { s.gh_actions.set_pins_map(payload.pinned_github_workflows) }
     if payload.has_flat_list_project_filter {
         let _ = state.sidebar_rows_ui_set_filter(mut s.mobile_ui, payload.flat_list_project_filter)
     }

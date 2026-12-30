@@ -140,16 +140,15 @@ pub fn privacy_consent_view(s: Model, mut v: ui.View<Msg>) {
         }) { mut v =>
             v.col("card", ui.Box {
                 w: .Fixed(width), gap: 12.0, pad: ui.Insets.all(16.0)
-                style: v.style(ui.Style {
+                style: v.style(elevation_style(s, ui.Style {
                     overlay: true, blocks_input: true, radius
                     bg: .Some(poraui.ink(t.overlay))
                     border: .Some(poraui.ink(t.border)), border_w: 1.0
-                })
+                }, s.appearance_ui.css.view().effects.popover))
             }) { mut v =>
                 v.describe_live_polite()
                 let card_id = v.scope_id()
                 label_control(mut v, card_id, heading)
-                surface_elevation(s, mut v, s.appearance_ui.css.view().effects.popover)
                 if privacy_consent_has_focus(s) {
                     v.key(.Escape, ui.Mods {}, .PrivacyConsent(.Escape))
                 }

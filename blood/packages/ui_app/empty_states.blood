@@ -152,8 +152,7 @@ priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: poraui.t
 }
 
 /// Shared centered empty state for lists, sections, overlays and pickers.
-/// `width` is the available inline extent; framed states draw the Soft hairline dashed border.
-// UPSTREAM(bloodheroui/content-surfaces): empty_state preserves measured line heights, icon spacing and the optional dashed frame.
+/// `width` is the available inline extent; framed states delegate to `poraui.empty_state_with_frame`.
 pub fn empty_state(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f32,title:view str,description:view str="") {
     empty_with_actions(s,mut v,key,spec,width,title,description,0.0) {mut _v=>()}
 }
@@ -176,9 +175,10 @@ fn empty_with_actions(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f
     let desc_lines=wrapped_label_lines(s,mut v,description,desc_face,desc_w)
     let items=0u64
     let content_h=0.0f32
+    let icon_size=if spec.icon_size>0.0 {spec.icon_size} else {m.empty_icon_size}
     if spec.icon.is_some() {
         items+=1
-        content_h+=(if spec.icon_size>0.0 {spec.icon_size} else {m.empty_icon_size})
+        content_h+=icon_size
         if title_lines>0 || desc_lines>0 || action_height>0.0 {content_h+=m.empty_icon_margin}
     }
     if title_lines>0 {items+=1;content_h+=title_lines.to_f32()*m.empty_title.line_height}
@@ -193,17 +193,33 @@ fn empty_with_actions(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f
     if spec.framed {
         let ground = spec.ground ?? control_ground(mut v,t.background)
         let edge = css_over(ground, poraui.core.rgba32(s.appearance_ui.css.view().paint.hairline))
-        v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
-            v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
-                empty_dashed_border(mut ctx,width,height,edge,m.card_radius,border)
-            }
-            v.col("content", ui.Box {
-                w: .Fill, h: .Fill, gap: 0.0, align: .Center, justify: .Start,
+        let radius = m.card_radius
+        let layout = poraui.EmptyLayout {
+            box: ui.Box {
+                w: .Fixed(width), h: .Fixed(height), align: .Center, justify: .Start
                 pad: ui.Insets { left: pad_x + border, right: pad_x + border, top: pad_y + border, bottom: pad_y + border }
-            }) { mut v =>
-                empty_content(s,mut v,spec,t,inner_w,desc_w,title_lines,desc_lines,title,description,action_height,actions)
             }
+            title: poraui.Text {
+                size: m.empty_title.size, line_height: m.empty_title.line_height
+                face: if spec.body { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }, muted: spec.body
+                width: .Fixed(inner_w), align: .Center
+            }
+            description: poraui.Text {
+                size: m.empty_description.size, line_height: m.empty_description.line_height
+                color: .Some(t.muted), width: .Fixed(desc_w), align: .Center
+            }
+            icon: spec.icon
+            icon_size
+            icon_margin: if title_lines > 0 || desc_lines > 0 || action_height > 0.0 { m.empty_icon_margin } else { 0.0 }
+            action_margin: if items > 1 { m.empty_action_margin } else { 0.0 }
+            gap: m.empty_gap
+            show_actions: action_height > 0.0
         }
+        poraui.empty_state_with_frame(mut v, key, t, layout, title, description, { mut v =>
+            v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
+                empty_dashed_border(mut ctx, width, height, edge, radius, border)
+            }
+        }, actions)
         return
     }
     v.col(key, ui.Box {

@@ -121,8 +121,8 @@ pub fn compact_action(mut v: ui.View<Msg>, key: str, name: str, icon: poraui.the
     }, move msg)
 }
 
-/// Project localized labels onto icon-only children of composite HeroUI
-/// controls so native and browser accessibility use the same text.
+/// Project localized labels onto children of composite controls where PoraUI v0.4.0
+/// still lacks a dedicated name/hint option (single-line input placeholder, number_field steppers).
 // UPSTREAM(bloodheroui/composite-labels): label_control writes the child name into the declaration text storage.
 fn label_control(mut v:ui.View<Msg>,toggle:ui.Id,name:str) {
     let .Some(node)=v.decl.find(toggle) else {return}
@@ -179,7 +179,8 @@ pub fn app_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:poraui.Pic
     }
 }
 
-// UPSTREAM(bloodheroui/control-sizing): app_switch measures the thumb inset and track separately from its keyboard and pointer owner.
+/// Switch uses PoraUI's track_height and min_height while applying Poracode's
+/// CSS 2px thumb inset, shadowless thumb, and compact focus border.
 priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked: bool,
     t: poraui.theme.Theme, spec: poraui.Choice, move change: Msg) {
     let m=control_metrics(s,v.width())
@@ -201,7 +202,8 @@ priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked:
             disabled_opacity:1.0,..sw
         }
     }
-    poraui.switch(mut v, key, label, checked, theme, spec, move change)
+    let choice_spec=poraui.Choice {min_height:m.switch_hit_height,track_height:m.switch_height,..spec}
+    poraui.switch(mut v, key, label, checked, theme, choice_spec, move change)
     let track=id.child("indicator").child("track")
     let .Some(index)=v.decl.find(track) else {return}
     let i=index.to_u64()
@@ -326,9 +328,7 @@ priv fn field_alert(mut v:ui.View<Msg>, key:str, text:str, t:poraui.theme.Theme)
 fn secondary_area(mut v:ui.View<Msg>,key:str,title:str,hint:str,doc:poraui.TextAreaState,
     height:f32,t:poraui.theme.Theme,send:(move ui.FieldChange)->Msg) {
     let field=poraui.theme.Theme {fill:t.surface,field_radius:4.0,field_placeholder:t.muted,field_foreground:t.foreground,..t}
-    let id=v.scope_id().child(key)
-    poraui.text_area(mut v,key,title,doc,height,field,poraui.Input {size:.Sm,secondary:true},send)
-    if doc.value().is_empty() && title!=hint {label_control(mut v,id,hint)}
+    poraui.text_area_with_hint(mut v,key,title,hint,doc,height,field,poraui.Input {size:.Sm,secondary:true},send)
 }
 
 /// Small text actions in inline forms have 12px horizontal padding.

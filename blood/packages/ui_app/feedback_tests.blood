@@ -135,7 +135,7 @@ test "empty state framed variant includes its icon, heading, description and Bro
     let h=feedback_probe(true)
     let t=page_theme(h.model.model)
     let path="feedback/framed/content"
-    let .Some(icon)=h.find("$path/icon/glyph") else {assert false;return}
+    let .Some(icon)=h.find("$path/visual/icon") else {assert false;return}
     assert icon.h==24.0 && icon.w==24.0
     assert h.find("feedback/framed/frame").is_some()
     let heading=feedback_style(h,"$path/title")

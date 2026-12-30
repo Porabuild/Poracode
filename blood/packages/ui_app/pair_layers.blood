@@ -31,8 +31,7 @@ fn pair_manual(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
                 poraui.text(mut v,"label",s.catalog.text("Manual connection"),t,poraui.Text {size:12.0,face:ui.FACE_MEDIUM})
             }
             app_input(s,mut v,"server",s.catalog.text("Server base URL"),s.pairing.endpoint,field,
-                poraui.Input {size:.Lg,secondary:true,disabled:busy}) {move value=>.PairScreen(.Address(move value))}
-            control_height(mut v,"server","edit",48.0)
+                poraui.Input {size:.Lg,min_height:48.0,secondary:true,disabled:busy}) {move value=>.PairScreen(.Address(move value))}
             input_enter(mut v,"server",Msg.Connect)
             poraui.text_area(mut v,"token",s.catalog.text("One-time pairing token"),s.pair_token,48.0,field,
                 poraui.Input {size:.Lg,secondary:true,disabled:busy}) {move change=>.PairScreen(.Token(move change))}
@@ -43,8 +42,7 @@ fn pair_manual(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
             v.rect("divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})})
             v.row("controls",ui.Box {pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
                 dialog_button(s,mut v,"connect",s.catalog.text(if busy {"Pairing…"} else {"Connect"}),t,
-                    poraui.Button {size:.Lg,pending:busy,disabled:busy || !s.pairing.available(s.link),full_width:true},Msg.Connect)
-                control_height(mut v,"connect","action",48.0)
+                    poraui.Button {size:.Lg,min_height:48.0,pending:busy,disabled:busy || !s.pairing.available(s.link),full_width:true},Msg.Connect)
             }
         }
     }

@@ -49,20 +49,19 @@ fn raw_icon_material(s:Model,t:poraui.theme.Theme,options:IconOptions=IconOption
     icon_material(s,t,options,true)
 }
 
-/// Use the built-in renderer whenever its geometry and stroke match the
-/// installed renderer. The same color and label policy applies to both.
-// UPSTREAM(bloodheroui/icon-strokes): draw_lucide accepts the renderer stroke scale on native and Wasm.
+/// Use the built-in renderer whenever the glyph lives in PoraUI's icon table.
+/// The same stroke width, rotation, opacity and label policy applies to both.
 pub fn draw_lucide(mut v:ui.View<Msg>,key:str,mark:Lucide,side:f32,tint:poraui.core.RgbaColor,
     label:str="",stroke_width:f32=2.0,degrees:f32=0.0) {
     let size=if side.is_finite() {std.f32.clamp(side,1.0,2048.0)} else {16.0}
+    if mark is .Builtin(icon) {
+        if degrees==0.0 {poraui.pora_icon(mut v,key,icon,size,tint,label,stroke_width)}
+        else {poraui.pora_icon_rotated(mut v,key,icon,size,tint,degrees,label,stroke_width)}
+        return
+    }
     let color=if tint.a>0.0 && tint.a<1.0 {
         grouped_ink(tint,control_ground(mut v,poraui.core.with_alpha(tint,0.0)))
     } else {tint}
-    if stroke_width==2.0 && mark is .Builtin(icon) {
-        if degrees==0.0 {poraui.pora_icon(mut v,key,icon,size,color,label)}
-        else {poraui.pora_icon_rotated(mut v,key,icon,size,color,degrees,label)}
-        return
-    }
     let area=ui.Size {w:size,h:size}
     if label.is_empty() {
         v.canvas_static(key,area) {mut ctx=>paint_lucide(mut ctx,mark,size,color,stroke_width,degrees)}
@@ -128,35 +127,19 @@ pub fn draw_icon(mut v:ui.View<Msg>,key:str,icon:poraui.theme.IconName,side:f32,
     draw_lucide(mut v,key,mark,side,tint,label,stroke_width,degrees)
 }
 
-/// The 0.2.0 button emits an intrinsic 16pt or 18pt canvas. A changed
-/// layout box alone leaves every vector in the old coordinate space.
-// UPSTREAM(bloodheroui/composite-labels): fit_button_glyph scales the button's own stroke geometry to its measured CSS icon size.
+/// Scale stroke width on a built-in button glyph when a caller requests
+/// a non-default stroke weight (Button.icon_size handles icon sizing natively).
 @budget(max_heap_allocs:0)
-priv fn fit_button_glyph(mut v:ui.View<Msg>,id:ui.Id,side:f32,stroke:f32,disabled_ink:Option<poraui.core.RgbaColor>) {
-    if !side.is_finite() || side<=0.0 || v.decl.canvases.is_empty() {return}
+priv fn fit_button_stroke(mut v:ui.View<Msg>,id:ui.Id,stroke:f32) {
+    if !stroke.is_finite() || stroke<=0.0 || stroke==2.0 || v.decl.canvases.is_empty() {return}
     let rec=v.decl.canvases[v.decl.canvases.len()-1]
     let i=rec.node.to_u64()
     if i>=v.decl.len() || v.decl.id[i]!=id || rec.to.to_u64()>v.decl.strokes.len() {return}
-    let .Fixed(original)=v.decl.w[i] else {return}
-    // UPSTREAM(bloodheroui/disabled-paint): Apply the resolved disabled foreground to the same monochrome icon as its label.
-    if disabled_ink is .Some(color) {
-        let opacity=ui.clamp01(color.a)
-        let ink=std.simd.f16x4.from_array([(color.r*opacity).to_f16(),(color.g*opacity).to_f16(),
-            (color.b*opacity).to_f16(),opacity.to_f16()])
-        for j in rec.from.to_u64()..rec.to.to_u64() {v.decl.strokes[j].ink=ink}
-    }
-    if (original==side && stroke==2.0) || original<=0.0 || !stroke.is_finite() || stroke<=0.0 {return}
-    let scale=side/original
-    v.decl.w[i]=.Fixed(side)
-    v.decl.h[i]=.Fixed(side)
+    let ratio=stroke/2.0
     for j in rec.from.to_u64()..rec.to.to_u64() {
         let st=v.decl.strokes[j]
-        let a=std.simd.f32x4.to_array(st.ctrl)
         let b=std.simd.f32x4.to_array(st.end_w)
-        // The last two arc control lanes store angles in radians.
-        let k=if std.simd.u32x4.to_array(st.meta)[3]==ui.engine.STROKE_ARC {1.0} else {scale}
-        st.ctrl=std.simd.f32x4.from_array([a[0]*scale,a[1]*scale,a[2]*k,a[3]*k])
-        st.end_w=std.simd.f32x4.from_array([b[0]*scale,b[1]*scale,b[2]*scale*(stroke/2.0),b[3]*scale])
+        st.end_w=std.simd.f32x4.from_array([b[0],b[1],b[2]*ratio,b[3]])
         v.decl.strokes[j]=st
     }
 }

@@ -14,7 +14,7 @@ priv fn dt_task(id: str, desc: str, started: f64) -> protocol.Task {
 }
 
 priv fn dt_test_connection() -> Connection needs { std.sys.Fs }
-    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    fails { protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let c = Connection.new()
     let source = std.sys.Fs.read_text("contracts/v3.schema")?
     c.contract = .Some(protocol.Schema.load(source)?)

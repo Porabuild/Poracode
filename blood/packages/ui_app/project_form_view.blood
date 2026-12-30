@@ -41,12 +41,9 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
         else if form.page==.New {"New project"} else {"Add folder"}
     let small=compact(s.surface,v.width())
     let clone_h=std.f32.min(v.height()*0.85,640.0)
-    let panel=poraui.Panel {width:560.0,gap:0.0,padding:24.0,
+    let panel=poraui.Panel {width:560.0,height:clone_h,fixed_height:cloning,gap:0.0,padding:24.0,
         dismiss_outside:!busy,close_button:!busy}
     modal(s,mut v,"project-dialog",s.catalog.text(title),t,panel,.ProjectForm(.Abort)) {mut v=>
-        // An asynchronous source or error may change how much content
-        // scrolls. It must not move the checkout fields or footer.
-        if cloning && !small {fit_dialog_height(mut v,clone_h)}
         if form.page==.Existing {
             if form.controller.error.is_empty() {poraui.description(mut v,"pending",s.catalog.text("Loading…"),t)}
             else {poraui.field_error(mut v,"error",s.catalog.text(form.controller.error),t)}
@@ -106,8 +103,8 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             let placeholder=s.catalog.text(if cloning {"repository"} else {"New project"})
             dialog_field(mut v,"name",name,colors) {mut v=>
                 let edit=v.scope_id().child("edit").child("edit")
-                app_input(s,mut v,"edit",name,form.name,field,poraui.Input {disabled:busy}) {move value=>.ProjectForm(.Name(move value))}
-                dialog_control_size(s,mut v,"edit","edit",.Md)
+                let min_height=dialog_input_min_height(s,mut v,.Md)
+                app_input(s,mut v,"edit",name,form.name,field,poraui.Input {min_height,disabled:busy}) {move value=>.ProjectForm(.Name(move value))}
                 if form.name.is_empty() {label_control(mut v,edit,placeholder)}
                 input_enter(mut v,"edit",.ProjectForm(.Submit))
             }

@@ -64,7 +64,7 @@ fn notice_region(s:Model,mut v:ui.View<Msg>) {
                     opens_thread: true, has_clipboard: false,
                     fallback_error: s.catalog.text("Error").to_owned()
                 })
-                action_toast(mut v,poraui.Toast {
+                poraui.action_toast(mut v,poraui.Toast {
                     key:"alert-$id",title:spec.title,detail:spec.description,color
                 },t,notice.announcement,.OpenNotice(id),.DismissNotice(id))
             }

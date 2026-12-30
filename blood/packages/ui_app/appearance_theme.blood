@@ -292,10 +292,9 @@ fn native_typeface(s:Model,font:ui.Font) -> ui.Font {
     registered_typeface(font,s.appearance_ui.faces)
 }
 
-/// Apply registered faces to declared text before host measurement. Keep
-/// explicit nonstandard slots and all unregistered fallbacks intact.
+/// Apply registered native user-font faces to declared text before host measurement.
+/// Keep explicit nonstandard slots and all unregistered fallbacks intact.
 @budget(max_heap_allocs:0)
-// UPSTREAM(bloodheroui/font-generation): bind_families remaps default faces on declared text to the configured slots.
 fn bind_families(mut v:ui.View<Msg>,faces:u16) {
     for font in mut v.decl.font {
         if font.face<=ui.FACE_TABULAR_MONO {font=registered_typeface(font,faces)}

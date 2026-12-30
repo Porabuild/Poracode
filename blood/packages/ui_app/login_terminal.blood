@@ -115,12 +115,11 @@ pub fn login_terminal_view(s: Model, mut v: ui.View<Msg>) {
     }
     v.stack("login-terminal", ui.Box { h: .Fill, style: v.style(motion_style) }) { mut v =>
         v.col("place", ui.Box { h: .Fill, align: .End, pad: ui.Insets.all(inset) }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style {
+            v.col("panel", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(elevation_style(s, ui.Style {
                 overlay: true, blocks_input: true, clip_children: true, radius: t.capped(t.radius * 3.0)
                 bg: .Some(poraui.ink(t.background)), border: .Some(poraui.ink(t.border)), border_w: 1.0
-            }) }) { mut v =>
+            }, s.appearance_ui.css.view().effects.modal)) }) { mut v =>
                 v.describe_dialog()
-                surface_elevation(s, mut v, s.appearance_ui.css.view().effects.modal)
                 login_header(s, mut v, active, t)
                 v.col("body", ui.Box { h: .Fill, pad: ui.Insets.all(m.unit * 2.0), style: v.style(ui.Style {
                     bg: .Some(poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.content_background)))

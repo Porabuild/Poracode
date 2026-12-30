@@ -48,13 +48,15 @@ priv fn paint_stream(mut ctx:ui.canvas.Ctx,path:str,m:IconTransform,pen:ui.canva
 pub fn paint_lucide(mut ctx:ui.canvas.Ctx,mark:Lucide,side:f32,tint:poraui.core.RgbaColor,
     stroke_width:f32=2.0,degrees:f32=0.0) {
     if !side.is_finite() || side<=0.0 || tint.a<=0.0 || !stroke_width.is_finite() || stroke_width<=0.0 {return}
-    let k=side/24.0
-    let angle=if degrees.is_finite() {std.f32.rem_euclid(degrees,360.0)} else {0.0}
-    let (sin,cos)=if angle==0.0 {(0.0f32,1.0f32)} else {std.f32.sin_cos(angle*std.f32.PI/180.0)}
-    let m=IconTransform {k,center:side*0.5,sin,cos}
-    let pen=ui.canvas.StrokeStyle {width:stroke_width*k,ink:poraui.ink(tint),caps:ui.CAP_ROUND}
     match mark {
-        .Extra(icon)=>icon.with_path {path=>paint_stream(mut ctx,path,m,pen)}
-        .Builtin(icon)=>icon.with_path {path=>paint_stream(mut ctx,path,m,pen)}
+        .Extra(icon)=>{
+            let k=side/24.0
+            let angle=if degrees.is_finite() {std.f32.rem_euclid(degrees,360.0)} else {0.0}
+            let (sin,cos)=if angle==0.0 {(0.0f32,1.0f32)} else {std.f32.sin_cos(angle*std.f32.PI/180.0)}
+            let m=IconTransform {k,center:side*0.5,sin,cos}
+            let pen=ui.canvas.StrokeStyle {width:stroke_width*k,ink:poraui.ink(tint),caps:ui.CAP_ROUND}
+            icon.with_path {path=>paint_stream(mut ctx,path,m,pen)}
+        }
+        .Builtin(icon)=>poraui.paint_icon_rotated(mut ctx,icon,side,tint,degrees,stroke_width)
     }
 }

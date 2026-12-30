@@ -20,7 +20,6 @@ fn floating_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
 /// The browser composites its overlay plane in display sRGB. Native
 /// quads blend in linear light. Match the authored wash over both the
 /// page and its foreground, keeping the intermediate tones translucent.
-// UPSTREAM(bloodheroui/canvas-scrim): tooltip_paint preserves a translucent overlay over text as well as over uniform panels.
 @budget(max_heap_allocs:0)
 fn tooltip_paint(s:Model,t:poraui.theme.Theme) -> poraui.core.RgbaColor {
     let source=poraui.core.rgba32(s.appearance_ui.css.view().paint.popover_surface)
@@ -123,7 +122,8 @@ priv fn dialog_title(mut v:ui.View<Msg>,title:view str,t:poraui.theme.Theme,font
     }
 }
 
-// UPSTREAM(bloodheroui/panel-geometry): dialog_heading keeps the icon row, optional description, and independently inset close control aligned.
+/// Application custom header rendered in poraui.modal's body slot (Panel.custom_header: true),
+/// keeping the icon row, optional description, and independently inset close control aligned.
 fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,description:view str,t:poraui.theme.Theme,
     spec:poraui.Panel,tone:poraui.core.Color,move dismiss:Msg,locked:bool=false) {
     let labeled=!title.is_empty()
@@ -196,18 +196,8 @@ fn dialog_control_height(s:Model,mut v:ui.View<Msg>,size:poraui.core.Size) -> f3
     shared_button_height(s,v.width(),size)
 }
 
-fn control_height(mut v:ui.View<Msg>,key:str,leaf:str,height:f32) {
-// UPSTREAM(bloodheroui/control-sizing): control_height adjusts both wrapper and interactive child minimum heights.
-    let id=v.scope_id().child(key)
-    for target in [id,id.child(leaf)] {
-        if v.decl.find(target) is .Some(i) {v.decl.min_h[i.to_u64()]=height}
-    }
-}
-
-fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:poraui.core.Size) {
-    if v.width()>=768.0 {return}
-    let height=dialog_control_height(s,mut v,size)
-    control_height(mut v,key,leaf,height)
+fn dialog_input_min_height(s:Model,mut v:ui.View<Msg>,size:poraui.core.Size) -> f32 {
+    if v.width()<768.0 {dialog_control_height(s,mut v,size)} else {0.0}
 }
 
 /// Keep HeroUI's pending, disabled, focus and press behavior. Only
@@ -241,24 +231,5 @@ fn dialog_field(mut v:ui.View<Msg>,key:str,title:view str,t:poraui.theme.Theme,b
             poraui.label(mut v,"label",title,false,poraui.theme.Theme {font_sm:12.0,foreground:t.muted,..t})
         }
         body(mut v)
-    }
-}
-
-// UPSTREAM(bloodheroui/action-toast): Give a toast body its own named, keyboard-accessible press target.
-/// Keep the announcement and dismiss control independent. The button
-/// covers the icon and the whole message, and excludes the dismiss lane.
-fn action_toast(mut v:ui.View<Msg>,notice:poraui.Toast,t:poraui.theme.Theme,
-    announcement:str,move open:Msg,move dismiss:Msg) {
-    v.stack(notice.key,ui.Box {w:.Fill}) {mut v=>
-        poraui.toast(mut v,poraui.Toast {key:"card",title:notice.title.clone(),detail:notice.detail.clone(),color:notice.color},t,move dismiss)
-        v.row("press",ui.Box {w:.Fill,h:.Fill,pad:ui.Insets {right:50.0}}) {mut v=>
-            let clear=ui.Color.clear()
-            let style=v.style(ui.Style {
-                color:.Some(clear),bg:.Some(clear),hover_bg:.Some(clear),pressed_bg:.Some(clear),
-                pad:ui.Insets.zero(),radius:t.radius
-            })
-            v.button_box("body",announcement,.Fill,.Fill,style,move open)
-            v.describe_live_polite()
-        }
     }
 }

@@ -526,7 +526,7 @@ test "terminal hub mobile layout exposes accessory keys, modifier chords, missin
     assert h.click("$root/dock/tabbar/add/action")
     h.redraw()
     let second = h.model.terminal_hub.tabs.dev.tabs[1].id.clone()
-    th_attach(mut h, second.clone(), "tab2\r\n")
+    th_attach(mut h, second, "tab2\r\n")
     let grid1 = "$root/surfaces/frame/single/surface/#1/grid"
     assert h.model.terminal_hub.accessory.terminal_id == second
     h.model.track_controls(h.scene)

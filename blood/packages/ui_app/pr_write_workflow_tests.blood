@@ -21,7 +21,7 @@ test "pr_write_ui mounts PrWriteActions on Model with guarded row store and clea
 test "workflow_watch_ui mounts WorkflowWatch and WorkflowRuns with live thread liveness and bounded idle budget" {
     let model = provide { std.sys.Host } { ready_model(.Desktop)? }
     let loc = model.connection.workspace.projects[0].location.clone()
-    let registered = model.workflow_watch_register("thread-1", "item-1", "/tmp/workflow.json", loc.clone(), .None)
+    let registered = model.workflow_watch_register("thread-1", "item-1", "/tmp/workflow.json", loc, .None)
     assert registered
     assert model.workflow_is_thread_live("thread-1")
     let sub = model.workflow_watch_subscribe("item-1", "/tmp/workflow.json", loc, .None, false)

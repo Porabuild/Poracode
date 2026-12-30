@@ -111,7 +111,7 @@ pub fn Model.pane_focus_action(mut s: Model, action: PaneFocusAction) {
             let layout = pf[0].session.full_layout.clone()
             let modes = pf[0].modes.clone()
             let store = pf[0].sizes.clone()
-            pf[0].last_computed = state.pane_focus_pane_projection_compute(mut pf[0].projection, layout.clone(), rect, store.clone())
+            pf[0].last_computed = state.pane_focus_pane_projection_compute(mut pf[0].projection, layout, rect, store)
             pf[0].last_plan = state.pane_focus_pane_render_plan(layout, rect, hidden, modes, store)
         }
         .SyncAdaptive { host, env } => {

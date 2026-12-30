@@ -29,19 +29,15 @@ pub fn floating_circle(tree:ui.engine.Decl,id:ui.Id) -> bool {
 /// One elevation policy for modal, menu and hover surfaces. The browser
 /// composites a separate black overlay in display space. Native blends
 /// directly into a linear color attachment, so resolve its opacity there.
-priv fn elevation_style(s:Model,style:ui.Style,shadow:protocol.ThemeShadow) -> ui.Style {
-    let alpha=if s.surface==.Browser || shadow.alpha<=0.0 {shadow.alpha}
+priv fn resolved_elevation(s:Model,shadow:protocol.ThemeShadow) -> poraui.theme.Elevation {
+    let opacity=if s.surface==.Browser || shadow.alpha<=0.0 {shadow.alpha}
         else {poraui.for_blend(poraui.core.with_alpha(poraui.core.rgba32(s.appearance_ui.css.view().paint.black),shadow.alpha),s.theme.background).a}
-    ui.Style {shadow_alpha:alpha,shadow_blur:shadow.blur,shadow_dy:shadow.dy,..style}
+    poraui.theme.Elevation {y:shadow.dy,blur:shadow.blur,opacity}
 }
 
-// UPSTREAM(bloodheroui/overlay-shadow): surface_elevation resolves the current panel without mutating a shared, interned style.
-priv fn surface_elevation(s:Model,mut v:ui.View<Msg>,shadow:protocol.ThemeShadow) {
-    let .Some(index)=v.decl.find(v.scope_id()) else {return}
-    let i=index.to_u64()
-    let base=v.decl.styles[v.decl.style[i].to_u64()]
-    let style=elevation_style(s,base,shadow)
-    v.decl.style[i]=v.decl.intern_style(index,style)
+priv fn elevation_style(s:Model,style:ui.Style,shadow:protocol.ThemeShadow) -> ui.Style {
+    let drop=resolved_elevation(s,shadow)
+    ui.Style {shadow_alpha:drop.opacity,shadow_blur:drop.blur,shadow_dy:drop.y,..style}
 }
 
 /// The rounded-box GPU approximation assumes infinite straight edges.
@@ -95,36 +91,25 @@ priv fn detached_popover_shadow(s:Model,mut v:ui.View<Msg>,key:str,spec:poraui.P
     true
 }
 
-priv fn clear_surface_elevation(mut v:ui.View<Msg>) {
-    let .Some(index)=v.decl.find(v.scope_id()) else {return}
-    let i=index.to_u64()
-    let base=v.decl.styles[v.decl.style[i].to_u64()]
-    v.decl.style[i]=v.decl.intern_style(index,ui.Style {shadow_alpha:0.0,shadow_blur:0.0,shadow_dy:0.0,..base})
-}
-
-priv fn floating_elevation(s:Model,mut v:ui.View<Msg>,detached:bool) {
-    if detached {clear_surface_elevation(mut v)}
-    else {surface_elevation(s,mut v,s.appearance_ui.css.view().effects.popover)}
+priv fn popover_elevation(s:Model,detached:bool) -> Option<poraui.theme.Elevation> {
+    if detached {.Some(poraui.theme.Elevation {})}
+    else {.Some(resolved_elevation(s,s.appearance_ui.css.view().effects.popover))}
 }
 
 fn app_popover(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Popover,
     move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let ft=floating_theme(s,t)
     let detached=detached_popover_shadow(s,mut v,key,spec,ft.capped(ft.radius*3.0))
-    poraui.popover(mut v,key,ft,spec,move dismiss) {mut v=>
-        floating_elevation(s,mut v,detached)
-        body(mut v)
-    }
+    let popup=poraui.Popover {elevation:popover_elevation(s,detached),..spec}
+    poraui.popover(mut v,key,ft,popup,move dismiss,body)
 }
 
 fn app_hover_card(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Popover,
     move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let ft=floating_theme(s,t)
     let detached=detached_popover_shadow(s,mut v,key,spec,ft.capped(ft.radius*3.0))
-    poraui.hover_card(mut v,key,ft,spec,move dismiss) {mut v=>
-        floating_elevation(s,mut v,detached)
-        body(mut v)
-    }
+    let popup=poraui.Popover {elevation:popover_elevation(s,detached),..spec}
+    poraui.hover_card(mut v,key,ft,popup,move dismiss,body)
 }
 
 // A frosted quad and its tint share the same rounded edge. Keep the
@@ -149,69 +134,47 @@ priv fn inset_frost(s:Model,mut v:ui.View<Msg>,spec:poraui.Popover) {
 /// Tooltip is a nonblocking overlay. Keep it independent of the rail's
 /// hit areas even at the bottom of the window, where the trigger and the
 /// overlay can have different vertical centers.
-// UPSTREAM(bloodheroui/tooltip-metrics): sidebar_tooltip sizes a nonblocking hover card from the renderer's label metrics.
 fn sidebar_tooltip(s:Model,mut v:ui.View<Msg>,key:str,anchor:ui.Rect,t:poraui.theme.Theme) {
     let message=s.catalog.text(key)
     if message.is_empty() {return}
     let m=s.appearance_ui.css.view().metrics
     let label=m.tooltip_label
+    let pad=m.tooltip_inset
     let face=ui.Font {size_pt:label.size,face:ui.FACE_REGULAR,explicit_face:true,
         letter_spacing:label.tracking,line_height:label.line_height}
-    let pad=m.tooltip_inset
-    let limit=std.f32.min(m.tooltip_limit,std.f32.max(1.0,v.width()-2.0*pad))
-    // Popover resolves at 1/64 pt. Round the intrinsic width outward
-    // before wrapping so a fractional advance cannot force a second line.
-    let natural=advance(s,mut v,message,face)+2.0*pad
-    let width=std.f32.min(limit,std.f32.ceil(natural*64.0)/64.0)
-    let lines=if natural<=limit {1u64} else {wrapped_label_lines(s,mut v,message,face,width-2.0*pad)}
-    let content:ui.Sizing=if lines==1 {.Hug} else {.Fill}
-    let height=label.line_height*lines.to_f32()+2.0*pad
-    let edge=label.size
-    let lo=edge+height*0.5
-    let hi=std.f32.max(lo,v.height()-lo)
-    let y=std.f32.clamp(anchor.y+anchor.h*0.5,lo,hi)
-    let origin=ui.Rect.new(anchor.x,y-anchor.h*0.5,anchor.w,anchor.h)
-    // Tooltip.Content without an arrow uses a three point trigger gap.
-    let spec=poraui.Popover {anchor:origin,placement:.Right,offset:3.0,width,height,padding:pad,dismiss_outside:false}
+    let slack=1.0f32/64.0f32
+    let limit=std.f32.max(1.0,std.f32.min(m.tooltip_limit,v.width()-2.0*label.size))
+    let width=std.f32.min(advance(s,mut v,message,face)+2.0*pad+slack,limit)
+    let lines=if width<limit {1u64} else {wrapped_label_lines(s,mut v,message,face,std.f32.max(1.0,width-2.0*pad))}
+    let height=std.f32.ceil(label.line_height*lines.to_f32()+2.0*pad)
+    let base_spec=poraui.Popover {
+        anchor,placement:.Right,offset:3.0,width,height,padding:pad,viewport_inset:label.size,dismiss_outside:false
+    }
     let paint=tooltip_paint(s,t)
     let colors=poraui.theme.Theme {overlay:paint,overlay_hairline:paint,..popover_theme(s,t)}
     let native_frost=s.surface!=.Browser && s.platform=="darwin"
-    let detached=detached_popover_shadow(s,mut v,"rail-tip",spec,colors.capped(colors.radius*3.0))
-    if native_frost {inset_frost(s,mut v,spec)}
-    poraui.hover_card(mut v,"rail-tip",colors,spec,Msg.RailHint(.Dismiss)) {mut v=>
-        floating_elevation(s,mut v,detached)
-        // UPSTREAM(bloodheroui/local-frost): request an actual bounded material behind the translucent hint.
-        if v.decl.find(v.scope_id()) is .Some(index) {
-            let at=index.to_u64()
-            let face_style=v.decl.styles[v.decl.style[at].to_u64()]
-            v.decl.style[at]=v.decl.intern_style(index,ui.Style {
-                frost:if native_frost {0.0} else {1.0},border:.None,border_w:0.0,..face_style
-            })
-        }
-        poraui.text(mut v,"text",s.catalog.text(key),t,poraui.Text {
-            size:label.size,line_height:label.line_height,face:ui.FACE_REGULAR,width:content
+    let detached=detached_popover_shadow(s,mut v,"rail-tip",base_spec,m.popover_radius)
+    if native_frost {inset_frost(s,mut v,base_spec)}
+    let spec=poraui.Popover {elevation:popover_elevation(s,detached),..base_spec}
+    let metrics=poraui.TooltipMetrics {
+        size:label.size,line_height:label.line_height,padding:pad,offset:3.0
+        max_width:m.tooltip_limit,width_slack:slack,radius:.Some(m.popover_radius)
+    }
+    poraui.tooltip(mut v,"rail-tip",message.to_owned(),colors,spec,Msg.RailHint(.Dismiss),metrics)
+    let panel_id=v.scope_id().child("rail-tip").child("place").child("panel")
+    if v.decl.find(panel_id) is .Some(index) {
+        let at=index.to_u64()
+        let face_style=v.decl.styles[v.decl.style[at].to_u64()]
+        v.decl.style[at]=v.decl.intern_style(index,ui.Style {
+            frost:if native_frost {0.0} else {1.0},border:.None,border_w:0.0,..face_style
         })
     }
-}
-
-/// A browser paints its overlay plane over the finished page in display
-/// sRGB. Preserve the authored alpha, including when a DOM editor splits
-/// the planes. Native panels composite in linear light inside the window.
-// UPSTREAM(bloodheroui/canvas-scrim): browser_backdrop preserves CSS opacity until the overlay target is selected.
-fn browser_backdrop(s:Model,mut v:ui.View<Msg>,key:str,t:poraui.theme.Theme,spec:poraui.Panel) -> poraui.Panel {
-    if s.surface!=.Browser || spec.backdrop!=.Opaque {return spec}
-    let shade=ui.Style {
-        overlay:true,blocks_input:false,bg:.Some(poraui.ink(t.backdrop))
-        fade_enter:true,fade_exit:true,transition:.Curve(motion.GLIDE.enter)
-    }
-    v.stack_at(key,2,ui.Box {w:.Fill,h:.Fill,style:v.style(shade)}) {mut v=>v.decorative()}
-    poraui.Panel {backdrop:.Transparent,..spec}
 }
 
 fn app_drawer(s:Model,mut v:ui.View<Msg>,key:str,side:poraui.DrawerSide,
     spec:poraui.Panel,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let t=drawer_theme(s)
-    let panel=browser_backdrop(s,mut v,key,t,spec)
+    let panel=poraui.Panel {display_scrim:s.surface==.Browser,..spec}
     poraui.drawer(mut v,key,"",side,t,panel,move dismiss,body)
 }
 
@@ -226,7 +189,7 @@ pub fn media_layer(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:poraui.th
     compact_panel(s,mut v,key,title,"",t,spec,false,.Default,false,move dismiss,body,true)
 }
 
-// UPSTREAM(bloodheroui/panel-geometry): compact_panel implements the common compact dialog, media and bottom-sheet policies.
+/// Compact swipe-to-dismiss bottom sheets and full-viewport stacked media overlays.
 priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:poraui.theme.Theme,
     spec:poraui.Panel,sheet:bool,tone:poraui.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->(),
     media:bool=false) {
@@ -274,11 +237,11 @@ priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,descript
             }
             let pad = if sheet {ui.Insets {left:m.sheet_px,right:m.sheet_px,top:m.sheet_py+m.sheet_border,bottom:m.sheet_bottom}}
                 else {ui.Insets.xy(m.modal_px,m.modal_py)}
-            v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(box) }) { mut v =>
+            let panel_style = if sheet {elevation_style(s,box,s.appearance_ui.css.view().effects.sheet)} else {box}
+            v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(panel_style) }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape,ui.Mods {},if locked {Msg.LockedDialog} else {dismiss.clone()})
                 if sheet {
-                    surface_elevation(s,mut v,s.appearance_ui.css.view().effects.sheet)
                     let header=compact_header_size(m)
                     let inset=std.f32.max(0.0,m.sheet_caption_x-m.sheet_px)
                     v.col("title", ui.Box { h: .Fixed(header), align: .Center, pad: ui.Insets.xy(inset,0.0) }) { mut v =>

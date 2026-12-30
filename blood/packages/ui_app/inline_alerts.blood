@@ -52,7 +52,7 @@ pub fn inline_alert(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:u
     alert_content(s,mut v,key,spec,layout,message,title,false) {mut _v=>()}
 }
 
-// UPSTREAM(bloodheroui/content-surfaces): alert_content keeps the four authored status tones and puts optional actions below the message.
+// UPSTREAM(bloodheroui/content-surfaces): poraui.inline_alert hardcodes title/message keys without live-region roles or caller layout Box, so alert_content preserves notice_role semantics and flat iconless boxes.
 fn alert_content(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.Box,
     message:view str,title:view str,has_actions:bool,actions:(mut ui.View<Msg>)->()) {
     let role=alert_role(spec)
