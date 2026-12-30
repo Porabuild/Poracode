@@ -185,3 +185,214 @@ fn a_message_refused_before_the_agent_opens_is_kept_too() {
     assert_eq!(started.len(), 1, "{events:?}");
     assert_eq!(started[0]["payload"]["content"][0]["text"], "hello");
 }
+
+#[test]
+fn retire_resets_orphaned_launching_row_to_inactive() {
+    let h = Harness::new(Vec::new());
+    h.db.upsert_project(
+        &json!({
+            "id": "p",
+            "name": "Project",
+            "location": { "kind": "posix", "path": "/tmp" },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("project");
+    for (id, status) in [("orphan-launch", "launching"), ("orphan-work", "working")] {
+        h.db.upsert_thread(
+            &json!({
+                "id": id,
+                "projectId": "p",
+                "title": "Orphaned",
+                "agentKind": "codex",
+                "config": {},
+                "status": status,
+                "attention": "none",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &h.events,
+        )
+        .expect("thread");
+    }
+    h.drain_events();
+
+    h.service
+        .close_thread(&json!({ "threadId": "orphan-launch" }))
+        .expect("close launching");
+    assert_eq!(h.service.retire_thread_runtime("orphan-work"), Ok(true));
+
+    let events = h.drain_events();
+    for id in ["orphan-launch", "orphan-work"] {
+        let row =
+            h.db.execute_op("read_thread", &json!({ "id": id }))
+                .expect("read");
+        assert_eq!(row["status"], "inactive", "{id}: {row}");
+        assert_eq!(row["attention"], "none", "{id}: {row}");
+        let states = thread_states(&events, id);
+        assert_eq!(states.len(), 1, "{id}: {states:?}");
+        assert_eq!(states[0]["status"], "inactive");
+        assert_eq!(states[0]["forceCloseActiveTurn"], true);
+    }
+}
+
+#[test]
+fn retire_preserves_error_row_and_handles_nonexistent_thread() {
+    let h = Harness::new(Vec::new());
+    h.db.upsert_project(
+        &json!({
+            "id": "p",
+            "name": "Project",
+            "location": { "kind": "posix", "path": "/tmp" },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("project");
+    h.db.upsert_thread(
+        &json!({
+            "id": "errored",
+            "projectId": "p",
+            "title": "Errored",
+            "agentKind": "codex",
+            "config": {},
+            "status": "error",
+            "attention": "error",
+            "errorMessage": "sign in required",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("thread");
+    h.drain_events();
+
+    h.service
+        .close_thread(&json!({ "threadId": "errored" }))
+        .expect("close errored");
+    assert_eq!(
+        h.service.retire_thread_runtime("nonexistent-thread"),
+        Ok(true)
+    );
+
+    let events = h.drain_events();
+    assert!(thread_states(&events, "errored").is_empty());
+    assert!(thread_states(&events, "nonexistent-thread").is_empty());
+    let row =
+        h.db.execute_op("read_thread", &json!({ "id": "errored" }))
+            .expect("read");
+    assert_eq!(row["status"], "error");
+    assert_eq!(row["errorMessage"], "sign in required");
+}
+
+#[test]
+fn retire_protects_active_pending_start_and_settles_stopped_start() {
+    let h = Harness::new(Vec::new());
+    h.db.upsert_project(
+        &json!({
+            "id": "p",
+            "name": "Project",
+            "location": { "kind": "posix", "path": "/tmp" },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("project");
+    h.db.upsert_thread(
+        &json!({
+            "id": "pending-launch",
+            "projectId": "p",
+            "title": "Pending",
+            "agentKind": "codex",
+            "config": {},
+            "status": "launching",
+            "attention": "none",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("thread");
+    let _pending = h
+        .service
+        .admit_agent_start("pending-launch", "/tmp")
+        .expect("admit");
+    h.drain_events();
+
+    // Non-stopped pending launch must stay launching during replacement retire.
+    assert_eq!(h.service.retire_thread_runtime("pending-launch"), Ok(true));
+    let during =
+        h.db.execute_op("read_thread", &json!({ "id": "pending-launch" }))
+            .expect("read");
+    assert_eq!(during["status"], "launching");
+    assert!(thread_states(&h.drain_events(), "pending-launch").is_empty());
+
+    // Explicit stop marks stopped_starts and settles the launching row to inactive.
+    h.service
+        .close_thread(&json!({ "threadId": "pending-launch" }))
+        .expect("close");
+    let after =
+        h.db.execute_op("read_thread", &json!({ "id": "pending-launch" }))
+            .expect("read");
+    assert_eq!(after["status"], "inactive");
+    assert_eq!(thread_states(&h.drain_events(), "pending-launch").len(), 1);
+}
+
+#[test]
+fn settle_failed_start_with_stopped_before_open_resets_orphaned_launching_row() {
+    let h = Harness::new(Vec::new());
+    h.db.upsert_project(
+        &json!({
+            "id": "p",
+            "name": "Project",
+            "location": { "kind": "posix", "path": "/tmp" },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("project");
+    h.db.upsert_thread(
+        &json!({
+            "id": "stopped-before-open",
+            "projectId": "p",
+            "title": "Stopped",
+            "agentKind": "codex",
+            "config": {},
+            "status": "launching",
+            "attention": "none",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &h.events,
+    )
+    .expect("thread");
+    h.drain_events();
+
+    let err = h.service.settle_failed_start(
+        &json!({ "threadId": "stopped-before-open" }),
+        false,
+        ThreadCommandError::Other(
+            crate::native_supervisor::sessions::failed_start::STOPPED_BEFORE_OPEN.to_owned(),
+        ),
+    );
+    assert!(matches!(err, ThreadCommandError::Other(_)));
+
+    let row =
+        h.db.execute_op("read_thread", &json!({ "id": "stopped-before-open" }))
+            .expect("read");
+    assert_eq!(row["status"], "inactive");
+    assert_eq!(row["attention"], "none");
+    let states = thread_states(&h.drain_events(), "stopped-before-open");
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0]["status"], "inactive");
+    assert_eq!(states[0]["forceCloseActiveTurn"], true);
+}

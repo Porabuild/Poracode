@@ -1,0 +1,109 @@
+namespace hostd_admin
+
+pub const CUSTOM_ACP_DRIVER: str = "acp-generic"
+pub const CUSTOM_ACP_ID_PREFIX: str = "acp-generic:"
+pub const CUSTOM_ACP_MAX_ID_LENGTH: u64 = 116
+
+pub fn is_custom_acp_driver(driver: str) -> bool {
+    driver == CUSTOM_ACP_DRIVER
+}
+
+pub fn custom_acp_agent_kind(id: str) -> str {
+    "$CUSTOM_ACP_ID_PREFIX$id"
+}
+
+pub fn is_native_only_config(cfg: hostdb.J) -> bool {
+    if !cfg.is_object() { return false }
+    let .Some(ec) = cfg.get("environmentCommands") else { return false }
+    if !ec.is_object() { return false }
+    let .Some(nat) = ec.get("native") else { return false }
+    if !nat.is_object() { return false }
+    let bin = (nat.str_at("binary") ?? "").to_owned()
+    if bin.is_empty() || bin.contains("\0") { return false }
+    if ec.get("wsl") is .Some(w) && !w.is_null() {
+        if !w.is_object() { return false }
+        if !w.keys().is_empty() { return false }
+    }
+    true
+}
+
+priv fn is_abs_custom_path(p: str) -> bool {
+    if p.starts_with("/") || p.starts_with("\\") { return true }
+    p.len() >= 3 && std.text.is_ascii_alpha(p.byte(0)) && p.byte(1) == 58 && (p.byte(2) == 47 || p.byte(2) == 92)
+}
+
+priv fn check_custom_text(v: hostdb.J, max_units: u64) -> Option<str> {
+    let .Some(sv) = v.as_str() else { return .None }
+    let s = sv.to_owned()
+    if s.contains("\0") || hostd_core.utf16_len(s) > max_units { return .None }
+    .Some(s)
+}
+
+priv fn check_custom_texts(v: hostdb.J, max_count: u64, max_units: u64) -> bool {
+    let .Some(arr) = v.as_array() else { return false }
+    if arr.len() > max_count { return false }
+    for item in arr {
+        if check_custom_text(item, max_units).is_none() { return false }
+    }
+    true
+}
+
+pub fn build_custom_config(defn_opt: Option<hostdb.J>) -> Result<hostdb.J, str> {
+    let .Some(defn) = defn_opt else { return .Err("Missing custom provider definition.") }
+    if !defn.is_object() { return .Err("Missing custom provider definition.") }
+    let cfg = hostdb.J.object()
+    cfg.set_text("cwd", "project")
+    cfg.set_text("authMode", "none")
+    for field in defn.keys() {
+        let val = defn.copy_at(field)
+        let accepted = match field {
+            "binary" | "fixedCwd" => match check_custom_text(val, 4096) {
+                .Some(s) => !s.is_empty(),
+                .None => false,
+            },
+            "args" => check_custom_texts(val, 128, 4096),
+            "cwd" => val.as_str() == .Some("project") || val.as_str() == .Some("fixed"),
+            "authMode" => val.as_str() == .Some("none") || val.as_str() == .Some("envVar"),
+            "authEnvVar" => match val.as_str() {
+                .Some(s) => validate_env_name(s.to_owned()).is_ok(),
+                .None => false,
+            },
+            "capabilities" => if val.is_object() {
+                for ck in val.keys() {
+                    let cv = val.copy_at(ck)
+                    if ck == "models" {
+                        if !check_custom_texts(cv, 200, 256) { break false }
+                    } else if ck == "modes" {
+                        if !check_custom_texts(cv, 50, 128) { break false }
+                    } else {
+                        break false
+                    }
+                } else {
+                    true
+                }
+            } else { false },
+            _ => false,
+        }
+        if !accepted { return .Err("Invalid custom ACP definition field '$field'.") }
+        cfg.set(field, move val)
+    }
+    if !defn.has("binary") { return .Err("Invalid custom ACP definition field 'binary'.") }
+    if cfg.str_at("cwd") == .Some("fixed") {
+        let .Some(fixed) = cfg.owned_at("fixedCwd") else {
+            return .Err("Fixed cwd requires fixedCwd.")
+        }
+        if !is_abs_custom_path(fixed) {
+            return .Err("fixedCwd must be an absolute native path on the server.")
+        }
+    }
+    if cfg.str_at("authMode") == .Some("envVar") && !cfg.has("authEnvVar") {
+        return .Err("Environment authentication requires authEnvVar.")
+    }
+    let native = hostdb.J.object()
+    native.set("binary", defn.copy_at("binary"))
+    if defn.has("args") { native.set("args", defn.copy_at("args")) }
+    let env_cmds = hostdb.J.object()
+    env_cmds.set("native", move native)
+    cfg.set("environmentCommands", move env_cmds)
+    .Ok(cfg)
+}

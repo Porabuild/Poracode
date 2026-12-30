@@ -1,0 +1,407 @@
+namespace hostd_http_v3
+
+priv fn parse_notices_declaration(req: hostd_transport.HttpRequest) -> Result<bool, hostd_transport.HttpResponse> {
+    match req.query_param("notices") {
+        .None => .Ok(false),
+        .Some("v1") => .Ok(true),
+        .Some(_) => .Err(hostd_transport.error_response(400, "invalid_notices_capability", "notices must be \"v1\" when present.", req.keep_alive)),
+    }
+}
+
+priv fn check_runtime_notice_gate(
+    ctx: ServerContext,
+    thread_id: str,
+    notices_declared: bool,
+    keep_alive: bool
+) -> Result<Option<hostdb.J>, hostd_transport.HttpResponse> needs { hostdb.Engine } {
+    let pair = ctx.db.with_mutex { mut db => { try db.read_runtime_gap_and_notice(thread_id) } }
+    let (gap, notice) = match pair {
+        .Ok(p) => p,
+        .Err(_) => return .Err(hostd_transport.error_response(503, "persistence_unavailable", "Runtime history status is unavailable.", keep_alive)),
+    }
+    if gap.is_some() {
+        return .Err(hostd_transport.error_response(503, "persistence_contaminated", "Thread has an unacknowledged runtime history gap; acknowledge the gap before reading.", keep_alive))
+    }
+    if notice.is_some() && !notices_declared {
+        return .Err(hostd_transport.error_response(409, "runtime_history_notice_unsupported", "This thread has an acknowledged history gap; only a client that declares notices=v1 can read it.", keep_alive))
+    }
+    .Ok(notice)
+}
+
+priv fn thread_exists(ctx: ServerContext, thread_id: str) -> bool needs { hostdb.Engine } {
+    let p = hostdb.J.object()
+    p.set_text("id", thread_id)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_thread", move p) }
+    match res {
+        .Ok(val) => !val.is_null(),
+        .Err((_, _)) => false
+    }
+}
+
+pub fn handle_thread_history(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let notices_declared = match parse_notices_declaration(req) { .Ok(v) => v, .Err(r) => return r }
+    let p = hostdb.J.object()
+    p.set_text("id", thread_id)
+    let t_res = ctx.db.with_mutex { mut db => db.exec_op_code("read_thread", move p) }
+    let thread = match t_res {
+        .Ok(v) => {
+            if v.is_null() { return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive) }
+            v
+        },
+        .Err((_, msg)) => return hostd_transport.error_response(500, "database_error", msg, req.keep_alive)
+    }
+    let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
+    if req.query_param("reads") == .Some(REMOTE_BOUNDED_READS) {
+        let input = hostdb.J.object()
+        input.set("caps", resolve_catalog_caps(req))
+        if req_query_i64(req, "completedTurnsLimit") is .Some(lim) { input.set("completedTurnsLimit", .Int(lim)) }
+        let params = hostdb.J.object()
+        params.set_text("threadId", thread_id)
+        params.set("input", move input)
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_bounded_snapshot", move params) }
+        return match res {
+            .Ok(val) => map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive),
+            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+        }
+    }
+    let opts = hostdb.J.object()
+    let rp = req.query_param("runtimePage") ?? ""
+    opts.set("runtimePage", .Bool(rp == "1" || rp == "true"))
+    let is_term = thread.str_at("presentation") == .Some("terminal")
+    let omit = (req.query_param("omitScrollback") ?? "") == "1"
+    opts.set("terminalScrollback", .Bool(is_term && !omit))
+    opts.set("omitScrollback", .Bool(omit))
+    if req_query_i64(req, "targetTimelineEntryCount") is .Some(cnt) { opts.set("targetTimelineEntryCount", .Int(cnt)) }
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set("options", move opts)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_committed_runtime_snapshot", move params) }
+    match res {
+        .Ok(val) => map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive),
+        .Err((_, msg)) => hostd_transport.error_response(500, "database_error", msg, req.keep_alive)
+    }
+}
+
+pub fn handle_history_items(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, conversation_only: bool, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let notices_declared = match parse_notices_declaration(req) { .Ok(v) => v, .Err(r) => return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
+    let lim = std.num.clamp(req_query_i64(req, "limit") ?? 100i64, 1i64, 500i64)
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set("limit", .Int(lim))
+    params.set("conversationOnly", .Bool(conversation_only))
+    params.set("caps", resolve_catalog_caps(req))
+    if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) }
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_bounded_history_items", move params) }
+    match res {
+        .Ok(val) => map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive),
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_history_item(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, item_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let notices_declared = match parse_notices_declaration(req) { .Ok(v) => v, .Err(r) => return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set_text("itemId", item_id)
+    params.set("caps", resolve_catalog_caps(req))
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_history_detail", move params) }
+    match res {
+        .Ok(val) => {
+            if val.is_null() {
+                hostd_transport.error_response(404, "runtime_item_not_found", "History item not found.", req.keep_alive)
+            } else {
+                map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive)
+            }
+        },
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_history_prompts(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let notices_declared = match parse_notices_declaration(req) { .Ok(v) => v, .Err(r) => return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
+    let p = hostdb.J.object()
+    p.set_text("threadId", thread_id)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_prompt_index", move p) }
+    match res {
+        .Ok(val) => {
+            if val.is_null() { hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive) }
+            else { hostd_transport.json_response(200, attach_runtime_notice_json(val.serde(), notice), req.keep_alive) }
+        },
+        .Err((_, _)) => hostd_transport.error_response(500, "database_error", "The host database read failed.", req.keep_alive)
+    }
+}
+
+pub fn handle_history_changes(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let notices_declared = match parse_notices_declaration(req) { .Ok(v) => v, .Err(r) => return r }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
+    let p = hostdb.J.object()
+    p.set_text("threadId", thread_id)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_history_revision", move p) }
+    match res {
+        .Ok(val) => {
+            if val.is_null() { hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive) }
+            else { hostd_transport.json_response(200, attach_runtime_notice_json(val.serde(), notice), req.keep_alive) }
+        },
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_thread_turns(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    let notices_declared = match parse_notices_declaration(req) { .Ok(v) => v, .Err(r) => return r }
+    if req.query_param("reads") != .Some(REMOTE_BOUNDED_READS) {
+        return hostd_transport.error_response(400, "invalid_reads_capability", "GET /api/threads/{threadId}/turns requires reads=bounded-v1.", req.keep_alive)
+    }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let notice = match check_runtime_notice_gate(ctx, thread_id, notices_declared, req.keep_alive) { .Ok(n) => n, .Err(r) => return r }
+    let input = hostdb.J.object()
+    input.set_text("threadId", thread_id)
+    input.set("limit", .Int(req_query_i64(req, "completedTurnsLimit") ?? 200))
+    input.set("caps", resolve_catalog_caps(req))
+    let params = hostdb.J.object()
+    params.set("input", move input)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_completed_turn_page", move params) }
+    match res {
+        .Ok(val) => map_catalog_read_result_with_notice(val, false, notice, now_ms, req.keep_alive),
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_runtime_gap(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if req.query_param("notices") != .Some("v1") {
+        return hostd_transport.error_response(400, "invalid_notices_capability", "notices=v1 is required on this route.", req.keep_alive)
+    }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let state = ctx.db.with_mutex { mut db => { try db.read_runtime_gap_and_notice(thread_id) } }
+    match state {
+        .Ok((gap, notice)) => {
+            let out = hostdb.J.object()
+            out.set("gap", gap ?? .Null)
+            out.set("notice", notice ?? .Null)
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err(_) => hostd_transport.error_response(500, "database_error", "Failed reading runtime gap state.", req.keep_alive)
+    }
+}
+
+priv fn gap_tokens_equal(token: str, stored: str) -> bool {
+    hostd_db.valid_runtime_notice_token_pub(token)
+        && hostd_db.valid_runtime_notice_token_pub(stored)
+        && std.text.eq_ignore_ascii_case(stored, token)
+}
+
+priv fn complete_gap_changed(
+    ctx: ServerContext,
+    mut receipt: hostd_db.CommandReceipt,
+    thread_id: str,
+    token: str,
+    keep_alive: bool
+) -> hostd_transport.HttpResponse needs { hostdb.Engine } {
+    let re = ctx.db.with_mutex { mut db => {
+        try {
+            let (g, n) = db.read_runtime_gap_and_notice(thread_id)?
+            let at = db.read_runtime_ack_token(thread_id)?
+            (g, n, at)
+        }
+    } }
+    let (cur_gap, cur_notice, ack_tok) = match re {
+        .Ok(v) => v,
+        .Err(_) => {
+            ctx.db.with_mutex { mut db => receipt.reset_tracked(mut db, ctx.unsaved_settlements) }
+            return hostd_transport.error_response(503, "persistence_unavailable", "Runtime history is unavailable.", keep_alive)
+        }
+    }
+    let out = hostdb.J.object()
+    if ack_tok is .Some(st) && gap_tokens_equal(token, st) {
+        out.set_text("outcome", "already")
+        out.set("notice", cur_notice ?? .Null)
+    } else {
+        out.set_text("outcome", "stale")
+        out.set("current", cur_gap ?? .Null)
+    }
+    let raw = out.serde()
+    ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, raw) }
+    hostd_transport.json_response(200, raw, keep_alive)
+}
+
+pub fn handle_runtime_gap_ack(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    let (sid, _) = match require_auth(ctx, req, "session:operate", now_ms) { .Ok(v) => v, .Err(r) => return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    if req.query_param("notices") != .Some("v1") {
+        return hostd_transport.error_response(400, "invalid_notices_capability", "notices=v1 is required on this route.", req.keep_alive)
+    }
+    let cmd_id = match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }
+    if cmd_id.is_none() {
+        return hostd_transport.error_response(400, "command_id_required", "Command \"runtime-gap-acknowledge\" requires the x-poracode-command-id header in this mode.", req.keep_alive)
+    }
+    if !thread_exists(ctx, thread_id) {
+        return hostd_transport.error_response(404, "thread_not_found", "Thread not found.", req.keep_alive)
+    }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let token = body.str_at("episodeToken") ?? ""
+    if token.is_empty() {
+        return hostd_transport.error_response(400, "invalid_request", "episodeToken is required.", req.keep_alive)
+    }
+    let claim = ctx.db.with_mutex { mut db => {
+        ctx.unsaved_settlements.with_mutex { mut us => hostd_db.claim_command_with_unsaved(mut db, mut us, cmd_id, req.path, .Some(sid), body.clone()) }
+    } }
+    let receipt = match claim { .Ok(r) => r, .Err(rej) => return reject_response(rej, req.keep_alive) }
+    let pre = ctx.db.with_mutex { mut db => {
+        try {
+            let (g, n) = db.read_runtime_gap_and_notice(thread_id)?
+            let ack_tok = db.read_runtime_ack_token(thread_id)?
+            (g, n, ack_tok)
+        }
+    } }
+    let (pre_gap, pre_notice, ack_tok) = match pre {
+        .Ok(v) => v,
+        .Err(_) => {
+            ctx.db.with_mutex { mut db => receipt.reset_tracked(mut db, ctx.unsaved_settlements) }
+            return hostd_transport.error_response(503, "persistence_unavailable", "Runtime history is unavailable.", req.keep_alive)
+        }
+    }
+    let already = if ack_tok is .Some(st) { gap_tokens_equal(token, st) } else { false }
+    let matches_cur = if pre_gap is .Some(g) {
+        if g.str_at("token") is .Some(gt) { gap_tokens_equal(token, gt) } else { false }
+    } else { false }
+    if already || !matches_cur {
+        let out = hostdb.J.object()
+        if already {
+            out.set_text("outcome", "already")
+            out.set("notice", pre_notice ?? .Null)
+        } else {
+            out.set_text("outcome", "stale")
+            out.set("current", pre_gap ?? .Null)
+        }
+        let raw = out.serde()
+        ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, raw) }
+        return hostd_transport.json_response(200, raw, req.keep_alive)
+    }
+    let inp_res = ctx.db.with_mutex { mut db => { try db.read_runtime_gap_ack_inputs(thread_id, now_ms) } }
+    let inp_opt = match inp_res {
+        .Ok(v) => v,
+        .Err(_) => {
+            ctx.db.with_mutex { mut db => receipt.reset_tracked(mut db, ctx.unsaved_settlements) }
+            return hostd_transport.error_response(503, "persistence_unavailable", "Runtime history is unavailable.", req.keep_alive)
+        }
+    }
+    let .Some(inp) = inp_opt else {
+        return complete_gap_changed(ctx, mut receipt, thread_id, token, req.keep_alive)
+    }
+    if !std.text.eq_ignore_ascii_case("gap2:e${inp.episode_id}", token) {
+        return complete_gap_changed(ctx, mut receipt, thread_id, token, req.keep_alive)
+    }
+    let ack_params = hostdb.J.object()
+    ack_params.set_text("threadId", thread_id)
+    ack_params.set_text("episodeId", inp.episode_id)
+    ack_params.set("currentEpoch", .Int(inp.current_epoch))
+    ack_params.set_text("reason", inp.reason)
+    ack_params.set("refusedEvents", .Int(inp.refused_events))
+    ack_params.set("refusedBytes", .Int(inp.refused_bytes))
+    ack_params.set("extraEvents", .Int(0))
+    ack_params.set("extraBytes", .Int(0))
+    ack_params.set("now", .Int(now_ms.to_i64()))
+    let ack_res = ctx.db.with_mutex { mut db => db.exec_op_code("acknowledge_runtime_gap", move ack_params) }
+    match ack_res {
+        .Ok(val) => {
+            if val.is_null() {
+                return complete_gap_changed(ctx, mut receipt, thread_id, token, req.keep_alive)
+            }
+            let after = ctx.db.with_mutex { mut db => { try db.read_runtime_gap_and_notice(thread_id) } }
+            let notice_after = match after {
+                .Ok((_, n)) => n ?? .Null,
+                .Err(_) => {
+                    ctx.db.with_mutex { mut db => receipt.reset_tracked(mut db, ctx.unsaved_settlements) }
+                    return hostd_transport.error_response(503, "persistence_unavailable", "Runtime history is unavailable.", req.keep_alive)
+                }
+            }
+            let out = hostdb.J.object()
+            out.set_text("outcome", "applied")
+            out.set("notice", move notice_after)
+            out.set("descriptor", pre_gap ?? .Null)
+            out.set("supersededAcceptedEvents", .Int(0))
+            let raw = out.serde()
+            ctx.db.with_mutex { mut db => receipt.complete_tracked(mut db, ctx.unsaved_settlements, raw) }
+            hostd_transport.json_response(200, raw, req.keep_alive)
+        },
+        .Err((code, msg)) => {
+            ctx.db.with_mutex { mut db => receipt.fail_tracked(mut db, ctx.unsaved_settlements) }
+            hostd_transport.error_response(400, code, msg, req.keep_alive)
+        }
+    }
+}
+
+pub fn handle_runtime_truncate(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let item_id = (body.str_at("itemId") ?? "").to_owned().trim()
+    if item_id.is_empty() {
+        return hostd_transport.error_response(400, "invalid_request", "itemId is required.", req.keep_alive)
+    }
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set_text("itemId", item_id)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("truncate_thread_runtime_after", move params) }
+    match res {
+        .Ok(val) => {
+            if val.get("activeStatus") is .Some(st) && !st.is_null() {
+                return hostd_transport.error_response(409, "thread_turn_active", "Thread \"$thread_id\" cannot be truncated while a turn is active.", req.keep_alive)
+            }
+            if val.bool_at("inherited") == .Some(true) {
+                return hostd_transport.error_response(409, "inherited_fork_history", "Cannot truncate inherited fork history before this thread's fork point.", req.keep_alive)
+            }
+            let removed = val.copy_at("removedCompletedTurnAnchors")
+            let ev_inner = hostdb.J.object()
+            ev_inner.set_text("type", "runtime.truncated")
+            ev_inner.set_text("threadId", thread_id)
+            ev_inner.set_text("itemId", item_id)
+            ev_inner.set("removedCompletedTurnAnchors", if removed.is_null() { .Int(0) } else { move removed })
+            let ev = hostdb.J.object()
+            ev.set_text("type", "thread-runtime-event")
+            ev.set_text("kind", "thread-runtime-event")
+            ev.set_text("threadId", thread_id)
+            ev.set("event", move ev_inner)
+            ctx.bus.with_mutex { mut b => {
+                let _ = b.publish("thread-runtime-event", ev.serde())
+                hostd_repositories.publish_threads_changed(mut b, [thread_id.clone()], false)
+            } }
+            hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
+        },
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive),
+    }
+}

@@ -1,0 +1,122 @@
+namespace provider_child
+
+// Resolve a bare Windows program name against the admitted request's PATH,
+// PATHEXT and cwd so CreateProcessW never falls back to the host's PATH.
+priv fn has_windows_separator(program: str) -> bool {
+    program.contains("/") || program.contains("\\") || program.contains(":")
+}
+
+priv fn strip_outer_quotes(entry: str) -> str {
+    let trimmed = entry.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        return trimmed[1..trimmed.len() - 1].clone()
+    }
+    trimmed
+}
+
+priv fn lookup_env_ci(env: Vec<str>, target: str) -> Option<str> {
+    let upper_target = std.text.upper(target)
+    // Last matching spelling wins, matching merge_environment on Windows.
+    let found: Option<str> = .None
+    for entry in env {
+        let split = entry.find("=") catch { NotFound { .. } => continue }
+        if std.text.upper(entry[0..split].clone()) == upper_target {
+            found = .Some(entry[split + 1..entry.len()].clone())
+        }
+    }
+    found
+}
+
+priv fn join_windows_path(dir: str, name: str) -> str {
+    if dir.is_empty() { return name.clone() }
+    let last = dir.byte(dir.len() - 1)
+    if last == 92 || last == 47 { "$dir$name" } else { "$dir\\$name" }
+}
+
+priv fn is_rooted_windows_path(p: str) -> bool {
+    if p.is_empty() { return false }
+    if p.starts_with("/") || p.starts_with("\\") { return true }
+    p.len() >= 2 && p.byte(1) == 58
+}
+
+priv fn trim_win_trailing(name: str) -> str {
+    let end = name.len()
+    while end > 0 {
+        let b = name.byte(end - 1)
+        if b == 46 || b == 32 { end -= 1 } else { break }
+    }
+    name[0..end].clone()
+}
+
+priv fn is_batch_extension(name: str) -> bool {
+    let upper = std.text.upper(trim_win_trailing(name))
+    upper.ends_with(".BAT") || upper.ends_with(".CMD")
+}
+
+priv fn windows_program_candidates(program: str, cwd: str, env: Vec<str>) -> Vec<str> {
+    if program.is_empty() { return [] }
+    if has_windows_separator(program) {
+        if is_batch_extension(program) { return [] }
+        if !cwd.is_empty() && !is_rooted_windows_path(program) && !program.contains(":") {
+            return [join_windows_path(cwd, program)]
+        }
+        return [program.clone()]
+    }
+    let raw_path = lookup_env_ci(env, "PATH") ?? ""
+    let raw_ext = lookup_env_ci(env, "PATHEXT") ?? ".COM;.EXE"
+    let exts: Vec<str> = []
+    for piece in raw_ext.split(";") {
+        let ext = trim_win_trailing(piece.trim())
+        if ext.is_empty() { continue }
+        let up = std.text.upper(ext)
+        // Never pass .BAT/.CMD directly to CreateProcessW (CVE-2024-24576).
+        if up == ".BAT" || up == ".CMD" { continue }
+        exts.push(ext)
+    }
+    if exts.is_empty() {
+        exts = [".COM", ".EXE"]
+    }
+    let has_ext = program.contains(".")
+    let out: Vec<str> = []
+    for raw_dir in raw_path.split(";") {
+        let dir = strip_outer_quotes(raw_dir)
+        if dir.is_empty() { continue }
+        let base_dir = if !cwd.is_empty() && !is_rooted_windows_path(dir) {
+            join_windows_path(cwd, dir)
+        } else {
+            dir
+        }
+        if has_ext && !is_batch_extension(program) {
+            out.push(join_windows_path(base_dir, program))
+        }
+        for ext in exts {
+            out.push(join_windows_path(base_dir, "$program$ext"))
+        }
+        if !has_ext {
+            out.push(join_windows_path(base_dir, program))
+        }
+    }
+    out
+}
+
+priv fn pick_windows_program(program: str, cwd: str, env: Vec<str>, exists_file: fn(str) -> bool) -> Option<str> {
+    let candidates = windows_program_candidates(program, cwd, env)
+    if has_windows_separator(program) {
+        return candidates.get_cloned(0)
+    }
+    for candidate in candidates {
+        if exists_file(candidate.clone()) { return .Some(candidate.clone()) }
+    }
+    .None
+}
+
+priv fn resolve_windows_program(cmd: std.sys.Command, env: Vec<str>) -> Option<str> needs { Native } {
+    if has_windows_separator(cmd.program) {
+        let direct = windows_program_candidates(cmd.program, cmd.cwd, env)
+        return direct.get_cloned(0)
+    }
+    for candidate in windows_program_candidates(cmd.program, cmd.cwd, env) {
+        if Native.file_exists(candidate) != 0 { return .Some(candidate.clone()) }
+    }
+    .None
+}

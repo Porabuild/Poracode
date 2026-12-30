@@ -1,0 +1,71 @@
+namespace hostd_core
+
+pub const IDENTITY_FILE: str = "remote-access-identity.json"
+pub const MAX_IDENTITY_BYTES: u64 = 65536
+
+pub struct RemoteIdentity {
+    pub desktop_id: str
+    pub label: str
+}
+
+pub fn load_or_create_identity(root: str, default_label: str) -> Result<RemoteIdentity, str>
+    needs { std.sys.Fs, oscrypto.Native, SignalNative, FsNative } {
+    let path = std.path.join(root, IDENTITY_FILE)
+    let existing_id = ""
+    let existing_label = ""
+    let extra_fields = std.bytes.Bytes.new()
+    match lstat_info(path) {
+        .Err(()) => return .Err("failed to inspect remote identity file"),
+        .Ok(.Some(st)) => {
+            if st.is_symlink() || !st.is_file() {
+                return .Err("remote identity path is not a regular file")
+            }
+            let .Some(raw_bytes) = read_regular_bounded(path, MAX_IDENTITY_BYTES) else {
+                return .Err("failed to read remote identity file")
+            }
+            let doc = wire.document(raw_bytes, .LastWins) catch {
+                std.json.Bad { .. } => return .Err("remote identity file is invalid JSON")
+            }
+            let obj = doc.root()
+            if !obj.is_object() {
+                return .Err("remote identity file must be a JSON object")
+            }
+            let entries = obj.fields()
+            while entries.next(obj) is .Some(entry) {
+                let k = entry.key_str()
+                let v = entry.value
+                if k == "desktopId" {
+                    existing_id = (v.as_str() ?? "").trim()
+                } else if k == "label" {
+                    existing_label = v.as_str() ?? ""
+                } else {
+                    extra_fields.push_str(",\n  ")
+                    extra_fields.push_str(json_escape(k))
+                    extra_fields.push_str(": ")
+                    extra_fields.push_bytes(v.raw_bytes())
+                }
+            }
+        },
+        .Ok(.None) => {}
+    }
+    let changed = false
+    if existing_id.is_empty() {
+        let .Some(id) = oscrypto.uuid() else {
+            return .Err("failed to generate desktop identity UUID")
+        }
+        existing_id = id
+        changed = true
+    }
+    if existing_label.is_empty() {
+        existing_label = default_label.clone()
+        changed = true
+    }
+    if changed {
+        let extra = std.bytes.Bytes.into_str_lossy(move extra_fields)
+        let json = "{\n  \"desktopId\": ${json_escape(existing_id)},\n  \"label\": ${json_escape(existing_label)}$extra\n}\n"
+        replace_private_text(path, json) catch {
+            std.sys.IoError { .. } => return .Err("failed to persist remote identity file")
+        }
+    }
+    .Ok(RemoteIdentity { desktop_id: existing_id, label: existing_label })
+}

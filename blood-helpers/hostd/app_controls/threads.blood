@@ -1,0 +1,219 @@
+namespace hostd_app_controls
+
+priv fn list_threads(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let raw = read_db_op(env, "read_threads", hostdb.J.object())?
+    let pid_f: Option<str> = if args.str_at("projectId") is .Some(p) { .Some(p.to_owned()) } else { .None }
+    let status_f: Option<str> = if args.str_at("status") is .Some(s) { .Some(s.to_owned()) } else { .None }
+    let cur_wt = args.bool_at("currentWorktree") == .Some(true)
+    let caller_wt: Option<(str, str)> = if cur_wt {
+        let .Some(ct) = caller_thread(env, identity)? else {
+            return .Err("currentWorktree requires calling from a Poracode thread.")
+        }
+        let cpid = (ct.str_at("projectId") ?? "").to_owned()
+        let cwt = (ct.str_at("worktreePath") ?? "").to_owned()
+        .Some((cpid, cwt))
+    } else { .None }
+    let rows: Vec<hostdb.J> = []
+    if raw.is_array() {
+        for i in 0..raw.len() {
+            let .Some(t) = raw.at(i) else { continue }
+            let row = t.to_owned()
+            if pid_f is .Some(pf) && row.str_at("projectId") != .Some(pf) { continue }
+            if status_f is .Some(sf) && row.str_at("status") != .Some(sf) { continue }
+            if caller_wt is .Some((cpid, cwt)) {
+                if row.str_at("projectId") != .Some(cpid) { continue }
+                let rwt = (row.str_at("worktreePath") ?? "").to_owned()
+                if worktree_key(rwt, false) != worktree_key(cwt, false) { continue }
+            }
+            rows.push(row)
+        }
+    }
+    .Ok(page_json(args, "threads", rows, .None))
+}
+
+priv fn get_current_thread(env: AppControlsEnv, identity: McpThreadIdentity) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let .Some(tid) = identity.thread_id else {
+        return .Err("No calling thread identity is bound to this MCP request.")
+    }
+    require_thread(env, tid)
+}
+
+priv fn get_thread(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let tid = req_str(args, "threadId")?
+    require_thread(env, tid)
+}
+
+priv fn update_thread_local(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let tid = req_str(args, "threadId")?
+    let t = require_thread(env, tid)?
+    let next = t.clone()
+    if args.str_at("rename") is .Some(rn) { next.set_text("title", rn.to_owned()) }
+    if args.str_at("group") is .Some(gr) { next.set_text("groupName", gr.to_owned()) }
+    if args.bool_at("ungroup") == .Some(true) { next.drop("groupName") }
+    if args.has("workspaceId") { next.set("workspaceId", args.copy_at("workspaceId")) }
+    if args.bool_at("done") is .Some(d) { next.set("done", .Bool(d)) }
+    if args.bool_at("starred") is .Some(s) { next.set("starred", .Bool(s)) }
+    if args.bool_at("archived") is .Some(a) { next.set("archived", .Bool(a)) }
+    let wrap = hostdb.J.object()
+    wrap.set("thread", next.clone())
+    let _ = read_db_op(env, "upsert_thread", wrap)?
+    publish_threads_changed(env, [tid])
+    let out = hostdb.J.object()
+    out.set("thread", move next)
+    .Ok(out)
+}
+
+priv fn opt_cursor_str(command: hostdb.J) -> Result<Option<str>, str> {
+    opt_str(command, "cursor")
+}
+
+pub fn dispatch_search_tool(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let query = (args.str_at("query") ?? "").to_owned().trim()
+    if query.is_empty() || query.len() > 500 {
+        return .Err("query must be between 1 and 500 characters.")
+    }
+    let scope_in: Option<str> = if args.str_at("scope") is .Some(s) { .Some(s.to_owned()) } else { .None }
+    let project_id = opt_str(args, "projectId")?
+    let cursor = opt_cursor_str(args)?
+    if cursor.is_some() {
+        if scope_in is .Some(sc) && sc != "messages" && sc != "all" {
+            return .Err("Search cursors require scope 'messages' or 'all'.")
+        }
+    }
+    let include_archived = args.bool_at("includeArchived") != .Some(false)
+    let scope = if cursor.is_some() { "messages" } else { scope_in ?? "all" }
+    if scope == "files" && project_id.is_none() {
+        return .Err("A projectId is required to search files.")
+    }
+    let needle = std.text.ascii_lower_str(query)
+    let out = hostdb.J.object()
+    out.set_text("query", query)
+    out.set_text("scope", scope)
+    if scope == "all" || scope == "messages" {
+        let qobj = hostdb.J.object()
+        qobj.set_text("version", "1")
+        qobj.set_text("query", query)
+        qobj.set_text("includeArchived", if include_archived { "true" } else { "false" })
+        if project_id is .Some(pid) { qobj.set_text("projectId", pid) }
+        if cursor is .Some(cur) { qobj.set_text("cursor", cur) }
+        let _ = read_db_op(env, "index_pending_conversations", hostdb.J.object())?
+        let req_p = hostdb.J.object()
+        req_p.set("query", move qobj)
+        let page = read_db_op(env, "read_conversation_search", req_p)?
+        if page.str_at("$$poracodeCursorError") is .Some(msg) {
+            return .Err(msg.to_owned())
+        }
+        out.set("messages", move page)
+    }
+    if scope == "all" || scope == "threads" {
+        let rows = read_db_op(env, "read_threads", hostdb.J.object())?
+        let hits = hostdb.J.array()
+        if rows.is_array() {
+            for i in 0..rows.len() {
+                if rows.at(i) is .Some(tv) {
+                    let title = (tv.str_at("title") ?? "").to_owned()
+                    if std.text.ascii_lower_str(title).contains(needle) {
+                        let h = hostdb.J.object()
+                        h.set("threadId", tv.copy_at("id"))
+                        h.set_text("title", title)
+                        h.set("projectId", tv.copy_at("projectId"))
+                        h.set("status", tv.copy_at("status"))
+                        hits.push(move h)
+                    }
+                }
+            }
+        }
+        out.set("threads", move hits)
+    }
+    if scope == "all" || scope == "projects" {
+        let rows = read_db_op(env, "read_projects", hostdb.J.object())?
+        let hits = hostdb.J.array()
+        if rows.is_array() {
+            for i in 0..rows.len() {
+                if rows.at(i) is .Some(pv) {
+                    let name = (pv.str_at("name") ?? "").to_owned()
+                    let loc = pv.copy_at("location")
+                    let path = (loc.str_at(directory_key(loc)) ?? "").to_owned()
+                    if std.text.ascii_lower_str(name).contains(needle) || std.text.ascii_lower_str(path).contains(needle) {
+                        let h = hostdb.J.object()
+                        h.set("id", pv.copy_at("id"))
+                        h.set_text("name", name)
+                        h.set_text("path", path)
+                        hits.push(move h)
+                    }
+                }
+            }
+        }
+        out.set("projects", move hits)
+    }
+    if (scope == "all" || scope == "files") && project_id is .Some(pid) {
+        let proj = require_project(env, pid)?
+        let p = hostdb.J.object()
+        p.set("projectLocation", proj.copy_at("location"))
+        p.set_text("query", query)
+        p.set("limit", .Int(50))
+        out.set("files", call_supervisor(env, "searchProjectFiles", p)?)
+    }
+    .Ok(out)
+}
+
+pub fn dispatch_thread_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    match name {
+        "get_current_thread" => .Some(get_current_thread(env, identity)),
+        "list_threads" => .Some(list_threads(env, args, identity)),
+        "get_thread" => .Some(get_thread(env, args)),
+        "update_thread" => .Some(update_thread_local(env, args)),
+        "interrupt_thread" => .Some({
+            let tid = arg_str(args, "threadId")
+            match refuse_self(identity, tid, "interrupt") {
+                .Err(e) => .Err(e),
+                .Ok(()) => call_supervisor(env, "interruptThread", args),
+            }
+        }),
+        "stop_thread" => .Some({
+            let tid = arg_str(args, "threadId")
+            match refuse_self(identity, tid, "stop") {
+                .Err(e) => .Err(e),
+                .Ok(()) => call_supervisor(env, "stopThread", args),
+            }
+        }),
+        "wait_for_thread" => .Some({
+            if args.array_at("threadIds") is .Some(arr) {
+                for i in 0..arr.len() {
+                    if arr[i].as_str() is .Some(sv) {
+                        if refuse_self(identity, sv.to_owned(), "wait on") is .Err(e) {
+                            return .Some(.Err(e))
+                        }
+                    }
+                }
+            }
+            call_supervisor(env, "waitForThread", args)
+        }),
+        "read_thread" | "send_to_thread" | "list_terminals" | "read_terminal"
+        | "link_thread_pr" | "unlink_thread_pr" | "steer_thread" | "stage_thread_input"
+        | "rollback_thread" | "thread_follow_ups" | "thread_goal" | "reopen_thread"
+        | "list_thread_checkpoints" | "restore_thread_checkpoint"
+        | "thread_background_tasks" | "thread_session_actions" | "thread_context"
+        | "read_thread_history" | "create_thread" | "fork_thread" | "delete_thread"
+        | "delete_worktree_group" | "move_thread_to_worktree" | "list_importable_sessions"
+        | "import_session" | "thread_transfer" => .Some(call_supervisor(env, name, args)),
+        "list_schedules" | "create_schedule" | "update_schedule" | "run_schedule"
+        | "delete_schedule" | "list_schedule_runs" | "list_schedule_run_inbox"
+        | "mark_schedule_run_read" | "mark_schedule_run_unread" | "archive_schedule_run"
+        | "restore_schedule_run" | "cancel_schedule_run" | "pr_watch" => {
+            match env.durable_hook {
+                .Unavailable => .Some(.Err("Host schedule service is not configured on this host.")),
+            }
+        },
+        _ => .None,
+    }
+}

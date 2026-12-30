@@ -1,0 +1,75 @@
+namespace hostd_profile_owner
+
+test "validate_registry matches hostdb version and digest" {
+    provide { oscrypto.Native } {
+        let ver = std.text.show(hostdb.migrations.LATEST_SCHEMA_VERSION)
+        let dig = hostdb.migrations.registry_digest()
+        assert validate_registry(ver, dig) is .Ok(())
+        assert validate_registry("999", dig) is .Err(_)
+        assert validate_registry(ver, "0000") is .Err(_)
+    }
+}
+
+test "classify_acquire_error maps custody, owner-busy, and invalid-profile" {
+    assert classify_acquire_error("data custody held by process") == "data-busy"
+    assert classify_acquire_error("data lease for /tmp/x is held by another owner") == "data-busy"
+    assert classify_acquire_error("owner lease for /tmp/x is held by another owner") == "owner-busy"
+    assert classify_acquire_error("invalid host root") == "invalid-profile"
+}
+
+test "handle_owner_request checks generation and rejects unknown ops" {
+    provide { std.sys.SystemFs, hostd_core.FsNative, hostdb.Sqlite } {
+        let bad_gen = handle_owner_request("/nonexistent/ns.host-v1", "gen-1", std.bytes.of_str("{\"generation\":\"gen-2\",\"op\":\"checkpointPlainRootDatabase\"}\n"))
+        assert bad_gen is .Ok(r) && r.contains("desktop owner generation mismatch")
+        let bad_op = handle_owner_request("/nonexistent/ns.host-v1", "gen-1", std.bytes.of_str("{\"generation\":\"gen-1\",\"op\":\"deleteEverything\"}\n"))
+        assert bad_op is .Ok(r) && r.contains("unknown desktop owner operation")
+        let bad_json = handle_owner_request("/nonexistent/ns.host-v1", "gen-1", std.bytes.of_str("{not-json\n"))
+        assert bad_json is .Err(e) && e == "invalid desktop owner request"
+    }
+}
+
+test "checkpoint_plain_root_database enforces sibling rules and checkpoints wal" {
+    provide { std.sys.SystemFs, hostd_core.FsNative, hostdb.Sqlite } {
+        assert checkpoint_plain_root_database("relative.host-v1") is .Err(_)
+        assert checkpoint_plain_root_database("/tmp/plain") is .Err(_)
+        assert checkpoint_plain_root_database("/tmp/.host-v1") is .Err(_)
+        let ok_missing = checkpoint_plain_root_database("/tmp/poracode-no-such-profile-999.host-v1")
+        assert ok_missing is .Ok(())
+    }
+}
+
+test "host_only_env matches controls and host secrets case-insensitively" {
+    assert hostd_core.host_only_env("PORACODE_HOSTD_FRAMED_IPC_TOKEN")
+    assert hostd_core.host_only_env("poracode_secret_storage_key")
+    assert hostd_core.host_only_env("PORACODE_EXECD_BIN")
+    assert !hostd_core.host_only_env("PATH")
+    assert !hostd_core.host_only_env("PORACODE_CHANNEL")
+}
+
+test "profile_owner strips .host-v1 namespace suffix and releases data fence for delegated owner" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-prof-owner-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ns = std.path.join(tmp.path(), "profile")
+        let root = "$ns.host-v1"
+        assert derive_profile_namespace(root) == ns
+        assert derive_profile_namespace("/tmp/plain") == "/tmp/plain"
+
+        let lease = hostd_db.OwnerLease.acquire(root, ns, hostd_core.now_unix_ms(), hostd_core.SignalNative.pid()) catch {
+            _ => { assert false; return }
+        }
+        defer lease.release()
+        lease.release_data_fence()
+        let root_json_bytes = std.sys.Fs.read(std.path.join(root, "host-root.json"))?
+        let root_json = std.text.from_utf8_slice(root_json_bytes)?
+        let root_doc = hostdb.parse_json(root_json)?
+        assert root_doc.owned_at("profileNamespace") == .Some(ns.clone())
+        assert root_doc.owned_at("dataRoot") == .Some(root)
+        // Verify data fence is free for a delegated owner while owner namespace lease stays held.
+        let fence_path = "$ns.host-data.sqlite"
+        let fence_db = hostdb.Db.open(fence_path, SQLITE_OPEN_RW_NOFOLLOW)?
+        defer fence_db.close()
+        fence_db.batch("BEGIN IMMEDIATE;")?
+        fence_db.batch("ROLLBACK;")?
+    }
+}

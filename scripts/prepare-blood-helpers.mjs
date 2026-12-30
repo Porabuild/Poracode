@@ -45,6 +45,7 @@ import { spec as computerUse } from "./prepare-computer-use-helper.mjs";
 import { spec as credstore } from "./prepare-credstore.mjs";
 import { spec as git } from "./prepare-git-helper.mjs";
 import { spec as hook } from "./prepare-hook.mjs";
+import { spec as hostdSpec } from "./prepare-hostd.mjs";
 import { spec as hostdb } from "./prepare-hostdb-writer.mjs";
 import { spec as mcp } from "./prepare-mcp-relay.mjs";
 import { spec as relay } from "./prepare-relay.mjs";
@@ -80,6 +81,18 @@ function wslSpec(name, constant) {
   };
 }
 
+let cachedHostdRemoteProtocolVersion;
+function hostdRemoteProtocolVersion() {
+  if (cachedHostdRemoteProtocolVersion !== undefined) return cachedHostdRemoteProtocolVersion;
+  const sourceText = readFileSync(join(hostdSpec.crateRoot, "src/lib.rs"), "utf8");
+  const version = Number(
+    /^pub const REMOTE_PROTOCOL_VERSION:\s*u64\s*=\s*(\d+);/mu.exec(sourceText)?.[1],
+  );
+  assert(Number.isInteger(version) && version > 0, "Missing REMOTE_PROTOCOL_VERSION in hostd");
+  cachedHostdRemoteProtocolVersion = version;
+  return version;
+}
+
 const specs = {
   // The v4 handshake omits the program name. Keep the helper's bare wire
   // intact and include the identity only in the Blood artifact manifest.
@@ -111,6 +124,22 @@ const specs = {
   hook,
   "chrome-native-host": chrome,
   cli,
+  hostd: {
+    ...hostdSpec,
+    validateHello(hello, path, version) {
+      hostdSpec.validateHello(hello, path, version);
+      assert.equal(hello.remoteProtocolVersion, hostdRemoteProtocolVersion());
+    },
+    verifyManifest(manifest, version) {
+      hostdSpec.verifyManifest(manifest, version);
+      assert.equal(manifest.helperVersion, crateVersion(hostdSpec.crateRoot));
+      assert.equal(manifest.remoteProtocolVersion, hostdRemoteProtocolVersion());
+    },
+    manifestFields: (hello, version) => ({
+      ...hostdSpec.manifestFields(hello, version),
+      remoteProtocolVersion: hello.remoteProtocolVersion,
+    }),
+  },
   "hostdb-writer": hostdb,
   wslfs: wslSpec("wslfs", "WSLFS_PROTOCOL_VERSION"),
   wslexec: wslSpec("wslexec", "WSLEXEC_PROTOCOL_VERSION"),
@@ -158,7 +187,7 @@ export function validateBloodHello(slot, hello, path, platform, arch) {
   return spec.manifestFields(hello, version);
 }
 
-export function checkLinks(path, platform, arch, slot) {
+export function checkLinks(path, platform, arch, slot, filename = "") {
   if (platform === "linux") {
     const details = JSON.parse(
       execFileSync(
@@ -184,7 +213,10 @@ export function checkLinks(path, platform, arch, slot) {
     console.log(
       `linux-${arch} ${slot}: verified ${details.static ? "static musl" : "GNU loader"} ELF`,
     );
-  } else if (platform === "win32" && blood.windowsGui.has(slot)) {
+  } else if (
+    platform === "win32" &&
+    (blood.windowsGui.has(slot) || blood.windowsGuiRoles.has(filename))
+  ) {
     const bytes = readFileSync(path);
     assert(
       isWindowsGuiExecutable(bytes, "win32-x64", bytes.length),
@@ -206,8 +238,9 @@ function isWindowsX64Image(bytes) {
   );
 }
 
-function inspect(path, slot, platform, arch) {
-  checkLinks(path, platform, arch, slot);
+function inspect(path, slot, platform, arch, filename = "", role = false) {
+  checkLinks(path, platform, arch, slot, filename);
+  if (role) return null;
   const run = (file, args, options) => {
     const opts = { ...options, maxBuffer: 64 * 1024 };
     if (platform === "darwin")
@@ -238,8 +271,10 @@ function inspect(path, slot, platform, arch) {
 
 /** The manifest of one helper, from its staged files. */
 export function bloodManifest({ slot, pinned, files }, pathOf, { fields, sourceSha256, stamp }) {
+  const primaryFiles = files.filter(({ role }) => !role);
+  const roleFiles = files.filter(({ role }) => role);
   const records = Object.fromEntries(
-    files.map(({ target, filename }) => [
+    primaryFiles.map(({ target, filename }) => [
       target,
       {
         ...blood.fingerprint(pathOf(target, filename)),
@@ -247,9 +282,25 @@ export function bloodManifest({ slot, pinned, files }, pathOf, { fields, sourceS
       },
     ]),
   );
+  const roleArtifacts = roleFiles.length
+    ? {
+        roleArtifacts: Object.fromEntries(
+          roleFiles.map(({ target, filename }) => [
+            target + "/" + filename,
+            blood.fingerprint(pathOf(target, filename)),
+          ]),
+        ),
+      }
+    : {};
   return pinned
     ? { ...pinnedManifests[slot], sourceSha256, targets: records }
-    : { ...fields, ...stamp, targets: files.map(({ target }) => target), artifacts: records };
+    : {
+        ...fields,
+        ...stamp,
+        targets: primaryFiles.map(({ target }) => target),
+        artifacts: records,
+        ...roleArtifacts,
+      };
 }
 
 export function publishBlood(resources, stage) {
@@ -289,11 +340,11 @@ function assembleBlood(root, entries) {
   const stamp = { builtAt: new Date().toISOString(), gitSha: gitSha(repoRoot) };
   for (const entry of entries) {
     const { slot, dir, pinned, files } = entry;
-    const original = join(bin, "poracode-" + slot + suffix);
-    assert(lstatSync(original).isFile(), "Expected a regular Blood binary");
     const pathOf = (target, filename) => join(root, dir, target, filename);
     let fields;
-    for (const { target, filename } of files) {
+    for (const { target, filename, role } of files) {
+      const original = join(bin, role ? filename : "poracode-" + slot + suffix);
+      assert(lstatSync(original).isFile(), "Expected a regular Blood binary: " + original);
       const path = pathOf(target, filename);
       mkdirSync(join(root, dir, target), { recursive: true });
       const arch = target.split("-")[1];
@@ -321,7 +372,7 @@ function assembleBlood(root, entries) {
         execFileSync("codesign", ["--verify", "--strict", "--all-architectures", path]);
       }
       for (const cpu of arch === "universal" ? hostArches : [arch]) {
-        const checked = inspect(path, slot, platform, cpu);
+        const checked = inspect(path, slot, platform, cpu, filename, Boolean(role));
         fields ??= checked;
       }
     }
@@ -349,7 +400,7 @@ export function checkBlood(root, platform, arches) {
     }
     for (const { target, filename } of files)
       if (target === "win32-x64")
-        checkLinks(join(root, dir, target, filename), platform, "x64", slot);
+        checkLinks(join(root, dir, target, filename), platform, "x64", slot, filename);
   }
   return paths;
 }

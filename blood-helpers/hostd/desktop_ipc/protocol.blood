@@ -1,0 +1,230 @@
+namespace hostd_desktop_ipc
+
+pub const BACKEND_HOST_PROTOCOL_VERSION: u64 = 19
+pub const FRAMED_IPC_PROTOCOL_VERSION: u64 = 1
+pub const FRAMED_IPC_MAX_FRAME_BYTES: u64 = 16777216
+pub const FRAMED_IPC_MAX_HELLO_BYTES: u64 = 16384
+pub const FRAME_KIND_JSON: u8 = framing.FRAME_KIND_JSON
+
+pub struct HandshakeConfig {
+    pub local_role: str
+    pub accepted_peer_roles: Vec<str>
+    pub expected_token: Option<str>
+    pub enforce_deadline: bool
+}
+
+// Rust --desktop-ipc (Electron main) sends role="supervisor" and accepts "host"|"main".
+pub fn desktop_handshake_config(expected_token: Option<str>, is_pipe: bool) -> HandshakeConfig {
+    HandshakeConfig {
+        local_role: "supervisor",
+        accepted_peer_roles: ["host", "main"],
+        expected_token: expected_token.clone(),
+        enforce_deadline: !is_pipe,
+    }
+}
+
+// Helper --framed-ipc sends role="host" and accepts "main"|"supervisor".
+pub fn helper_handshake_config(expected_token: str) -> HandshakeConfig {
+    HandshakeConfig {
+        local_role: "host",
+        accepted_peer_roles: ["main", "supervisor"],
+        expected_token: .Some(expected_token.clone()),
+        enforce_deadline: true,
+    }
+}
+
+pub fn encode_json_frame(payload: str) -> Option<Vec<u8>> {
+    let limit = framing.FrameLimit { max_bytes: FRAMED_IPC_MAX_FRAME_BYTES }
+    let bytes = framing.encode_json_frame(limit, std.bytes.of_str(payload)) catch {
+        framing.FrameError.TooLarge { .. } | framing.FrameError.Invalid(_) => return .None
+    }
+    .Some(std.bytes.Bytes.into_vec(move bytes))
+}
+
+priv fn should_poll_ipc_conn(is_pipe: bool, is_windows: bool) -> bool {
+    !(is_pipe && is_windows)
+}
+
+priv fn read_exact_polled_with_mode(
+    conn: hostd_transport.Conn,
+    mut out: Vec<u8>,
+    shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    deadline_ms: Option<u64>,
+    poll_before_read: bool
+) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
+    let got: u64 = 0
+    let total = out.len()
+    while got < total {
+        if shutdown_opt is .Some(shutdown) {
+            if (shutdown.with_mutex { mut s => s }) { return false }
+        }
+        if deadline_ms is .Some(dl) && hostd_core.now_unix_ms() >= dl { return false }
+        if poll_before_read {
+            let mask = hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 50)
+            if mask < 0 { return false }
+            if mask == 0 { continue }
+        }
+        let n = conn.read(mut out.items.slice_mut(got, total))
+        if n == -2 { continue }
+        if n <= 0 { return false }
+        got += n.to_u64()
+    }
+    true
+}
+
+priv fn read_exact_polled(
+    conn: hostd_transport.Conn,
+    mut out: Vec<u8>,
+    shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    deadline_ms: Option<u64>
+) -> bool needs { hostd_transport.NetNative, std.sys.Clock } {
+    let poll_before_read = should_poll_ipc_conn(conn.is_pipe, std.os.target() is .Windows)
+    read_exact_polled_with_mode(conn, mut out, shutdown_opt, deadline_ms, poll_before_read)
+}
+
+priv fn read_json_frame_polled(
+    conn: hostd_transport.Conn,
+    move shutdown_opt: Option<std.sync.Shared<std.sync.Mutex<bool>>>,
+    max_bytes: u64,
+    deadline_ms: Option<u64>
+) -> Option<str> needs { hostd_transport.NetNative, std.sys.Clock } {
+    defer {
+        match move shutdown_opt {
+            .Some(sh) => std.sync.Shared.release_mutex(move sh),
+            .None => ()
+        }
+    }
+    let hdr = Vec.filled<u8>(framing.FRAME_HEADER_BYTES, 0)
+    if !read_exact_polled(conn, mut hdr, shutdown_opt, deadline_ms) { return .None }
+    let length = std.bytes.load_u32_be(hdr, 0).to_u64()
+    let kind = hdr[4]
+    if kind != FRAME_KIND_JSON || length > max_bytes { return .None }
+    let body = Vec.filled<u8>(length, 0)
+    if length > 0 && !read_exact_polled(conn, mut body, shutdown_opt, deadline_ms) { return .None }
+    (try std.text.from_utf8(body)).ok()
+}
+
+pub fn read_json_frame(conn: hostd_transport.Conn) -> Option<str> needs { hostd_transport.NetNative, std.sys.Clock } {
+    read_json_frame_polled(conn, .None, FRAMED_IPC_MAX_FRAME_BYTES, .None)
+}
+
+pub fn local_hello_frame(role: str) -> str {
+    "{\"kind\":\"hello\",\"protocolVersion\":$FRAMED_IPC_PROTOCOL_VERSION,\"role\":${hostd_core.json_escape(role)}}"
+}
+
+pub fn host_hello_frame() -> str {
+    local_hello_frame("host")
+}
+
+pub fn verify_peer_hello_with_config(raw: str, cfg: HandshakeConfig) -> bool needs { oscrypto.Native } {
+    let doc = wire.parse(std.bytes.of_str(raw)) catch { std.json.Bad { .. } => return false }
+    if !doc.is_object() { return false }
+    if wire.string(doc, "kind") != "hello" { return false }
+    if hostd_core.json_u64(doc, "protocolVersion") != .Some(FRAMED_IPC_PROTOCOL_VERSION) { return false }
+    let role = wire.string(doc, "role")
+    let role_ok = for allowed in cfg.accepted_peer_roles {
+        if allowed == role { break true }
+    } else { false }
+    if !role_ok { return false }
+    if cfg.expected_token is .Some(expected) {
+        if expected.is_empty() { return false }
+        let presented = wire.string(doc, "token")
+        return !presented.is_empty() && hostd_transport.constant_eq(expected, presented)
+    }
+    true
+}
+
+pub fn verify_peer_hello(raw: str, expected_token: str) -> bool needs { oscrypto.Native } {
+    verify_peer_hello_with_config(raw, helper_handshake_config(expected_token))
+}
+
+// Legacy helper --framed-ipc dialect (keeps media_ops.blood intact).
+pub fn handle_desktop_message(ctx: hostd_http_v3.ServerContext, raw: str) -> str
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+    let parsed = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => {
+        return "{\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"invalid JSON\"}}"
+    } }
+    if !parsed.is_object() {
+        return "{\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"invalid JSON\"}}"
+    }
+    let id = parsed.text_at("id")
+    let kind = parsed.text_at("kind")
+    if kind.is_empty() && parsed.owned_at("operation") is .Some(operation) {
+        let id_json = if parsed.get("id") is .Some(iv) { iv.serde() } else { "null" }
+        if operation == "ping" {
+            return "{\"id\":$id_json,\"ok\":true,\"result\":{\"pong\":true,\"hostRootId\":${hostd_core.json_escape(ctx.host_root_id)},\"fencingEpoch\":${ctx.fencing_epoch}}}"
+        }
+        if operation == "db.op" || operation == "db.executeOp" {
+            let payload = if parsed.get("payload") is .Some(pv) { pv.to_owned() } else { hostdb.J.Null }
+            let op_name = payload.owned_at("op") ?? ""
+            if op_name.is_empty() {
+                return "{\"id\":$id_json,\"ok\":false,\"error\":{\"code\":\"invalid_request\",\"message\":\"db.op payload.op must be a string\"}}"
+            }
+            let params = if payload.get("params") is .Some(p) { p.to_owned() } else { hostdb.J.object() }
+            let res = ctx.db.with_mutex { mut db => db.exec_op_code(op_name, move params) }
+            return match res {
+                .Ok(val) => "{\"id\":$id_json,\"ok\":true,\"result\":${val.serde()}}",
+                .Err((code, msg)) => "{\"id\":$id_json,\"ok\":false,\"error\":{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(msg)}}}"
+            }
+        }
+        return "{\"id\":$id_json,\"ok\":false,\"error\":{\"code\":\"unsupported_operation\",\"message\":${hostd_core.json_escape("unsupported framed IPC operation: $operation")}}}"
+    }
+    if kind == "hello" {
+        return "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"unexpected hello frame\"}}"
+    }
+    if kind == "dispose" {
+        ctx.shutdown.with_mutex { mut s => { s = true } }
+        return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true}"
+    }
+    if kind == "initialize" {
+        return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"protocolVersion\":$BACKEND_HOST_PROTOCOL_VERSION,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"schemaVersion\":${ctx.schema_version}}"
+    }
+    if kind == "service-request" || kind == "service" {
+        let op = parsed.text_at("op")
+        if op == "ping" {
+            return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"pong\":true}}"
+        }
+        if op == "host-describe" {
+            return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${hostd_http_v3.environment_descriptor_json(ctx)}}"
+        }
+        let params = if parsed.get("params") is .Some(p) { p.to_owned() } else { hostdb.J.object() }
+        if handle_media_service_op(ctx, id, op, params) is .Some(media_reply) {
+            return media_reply
+        }
+        return "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"unsupported\",\"message\":\"unsupported service op\"}}"
+    }
+    if kind == "db-request" || kind == "db" {
+        let op = parsed.text_at("op")
+        let params = if parsed.get("params") is .Some(p) { p.to_owned() } else { hostdb.J.object() }
+        let reply = ctx.db.with_mutex { mut db => { try db.dispatch_j(op, move params) } }
+        return match reply {
+            .Ok(j) => "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${j.serde()}}",
+            .Err(e) => "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"db_error\",\"message\":${hostd_core.json_escape(e.message)}}}"
+        }
+    }
+    "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"unknown_kind\",\"message\":\"unsupported desktop ipc kind\"}}"
+}
+
+pub fn serve_desktop_connection(
+    conn: hostd_transport.Conn,
+    token: str,
+    ctx: hostd_http_v3.ServerContext
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    defer conn.close()
+    let .Some(hello_bytes) = encode_json_frame(host_hello_frame()) else { return }
+    if !conn.write_all(hello_bytes) { return }
+    let deadline = hostd_core.now_unix_ms() + 5000
+    let .Some(peer_hello) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_HELLO_BYTES, .Some(deadline)) else { return }
+    if !verify_peer_hello(peer_hello, token) { return }
+    if !conn.is_pipe {
+        let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
+        let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
+    }
+    while true {
+        if (ctx.shutdown.with_mutex { mut s => s }) { return }
+        let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else { return }
+        let reply = handle_desktop_message(ctx, msg)
+        let .Some(frame) = encode_json_frame(reply) else { return }
+        if !conn.write_all(frame) { return }
+    }
+}

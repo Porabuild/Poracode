@@ -1,0 +1,167 @@
+namespace hostd_durable
+
+pub struct SettlementOutcome {
+    pub payload: hostdb.J
+    pub schedule_patch: Option<hostdb.J> = .None
+    pub retry: Option<PendingRetry> = .None
+}
+
+pub fn build_run_settlement(
+    run: ActiveScheduleRun,
+    status: str,
+    stop_reason: str,
+    summary: str,
+    unanswered: bool,
+    now_ms: u64
+) -> SettlementOutcome {
+    let now_iso = format_iso_ms(now_ms)
+    let maybe_retry = if status == "failed" {
+        retry_delay_ms(run.automation.retry_policy, run.attempt_index, stop_reason, unanswered)
+    } else {
+        Option<u64>.None
+    }
+    if maybe_retry is .Some(delay_ms) {
+        let payload = build_settlement_payload(SettlementPayloadArgs {
+            run_id: run.run_id.clone(), status: status.clone(), stop_reason: "retry-pending",
+            summary: summary.clone(), now_iso, unread: false,
+        })
+        let pr = PendingRetry {
+            schedule_id: run.schedule_id.clone(),
+            run_id: run.run_id.clone(),
+            due_ms: now_ms + delay_ms,
+            attempt_index: run.attempt_index + 1,
+            trigger: "retry",
+        }
+        return SettlementOutcome { payload, schedule_patch: .None, retry: .Some(pr) }
+    }
+    let payload = build_settlement_payload(SettlementPayloadArgs {
+        run_id: run.run_id.clone(), status: status.clone(), stop_reason: stop_reason.clone(),
+        summary: summary.clone(), now_iso: now_iso.clone(), unread: true,
+    })
+    let patch_body = hostdb.J.object()
+    patch_body.set_text("lastStatus", status)
+    patch_body.set_text("lastRunAt", now_iso)
+    patch_body.set_text("updatedAt", now_iso)
+    if stops_schedule(run.automation, run.iteration, status, stop_reason) {
+        patch_body.set("enabled", .Bool(false))
+        patch_body.set("nextRunAt", .Null)
+    }
+    let patch = hostdb.J.object()
+    patch.set_text("id", run.schedule_id)
+    patch.set("patch", move patch_body)
+    SettlementOutcome { payload, schedule_patch: .Some(patch), retry: .None }
+}
+
+priv fn load_schedule_run_for_event(
+    mut db: hostd_db.EmbeddedDb,
+    run_id: str,
+    fallback: hostdb.J
+) -> hostdb.J needs { hostdb.Engine } {
+    let q = hostdb.J.object()
+    q.set_text("id", run_id)
+    if db.exec_op_code("read_schedule_run", move q) is .Ok(found) && !found.is_null() {
+        return found
+    }
+    fallback.clone()
+}
+
+pub fn save_schedule_settlement(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    mut st: ScheduleLoopState,
+    move outcome: SettlementOutcome,
+    run_id: str,
+    schedule_id: str,
+    now_ms: u64
+) -> bool needs { hostdb.Engine } {
+    let saved: Result<hostdb.J, str> = match db.exec_op_code("update_schedule_run", outcome.payload.clone()) {
+        .Ok(res) => .Ok(res),
+        .Err((_, msg)) => .Err(msg),
+    }
+    match saved {
+        .Ok(_) => {
+            if outcome.schedule_patch is .Some(patch) {
+                let _ = db.exec_op_code("patch_schedule_runtime", patch)
+            }
+            let run_doc = load_schedule_run_for_event(mut db, run_id, outcome.payload)
+            let ev = hostdb.J.object()
+            ev.set_text("type", "schedule-run-updated")
+            ev.set("run", run_doc)
+            let _ = bus.publish("schedule-run-updated", ev.serde())
+            if outcome.retry is .Some(pr) {
+                st.retries.push(pr)
+            }
+            true
+        },
+        .Err(_) => {
+            st.push_unsaved(UnsavedSettlement {
+                run_id: run_id.clone(),
+                schedule_id: schedule_id.clone(),
+                payload: outcome.payload,
+                schedule_patch: outcome.schedule_patch,
+                next_try_ms: now_ms + SCHEDULE_RETRY_MS,
+            })
+            if outcome.retry is .Some(pr) {
+                st.retries.push(pr)
+            }
+            false
+        },
+    }
+}
+
+pub fn retry_unsaved_settlements(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    mut st: ScheduleLoopState,
+    now_ms: u64
+) needs { hostdb.Engine } {
+    let pending = std.mem.take(mut st.unsaved)
+    let remaining: Vec<UnsavedSettlement> = []
+    for item in pending {
+        if item.next_try_ms > now_ms {
+            remaining.push(item.clone())
+            continue
+        }
+        match db.exec_op_code("update_schedule_run", item.payload.clone()) {
+            .Ok(_) => {
+                if item.schedule_patch is .Some(patch) {
+                    let _ = db.exec_op_code("patch_schedule_runtime", patch.clone())
+                }
+                let run_doc = load_schedule_run_for_event(mut db, item.run_id, item.payload)
+                let ev = hostdb.J.object()
+                ev.set_text("type", "schedule-run-updated")
+                ev.set("run", run_doc)
+                let _ = bus.publish("schedule-run-updated", ev.serde())
+            },
+            .Err(_) => {
+                let again = item.clone()
+                again.next_try_ms = now_ms + SCHEDULE_RETRY_MS
+                remaining.push(again)
+            },
+        }
+    }
+    st.unsaved = remaining
+}
+
+pub fn cancel_schedule_run(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    mut st: ScheduleLoopState,
+    run_id: str,
+    now_ms: u64
+) -> bool needs { hostdb.Engine } {
+    let .Some(run) = st.take_active_by_run(run_id) else { return false }
+    if run.evaluating {
+        if run.evaluation_id is .Some(eid) {
+            let _ = supervisor.call(.CancelScheduleCompletionEvaluation { id: eid.clone() })
+        }
+    } else if run.shell_id is .Some(sid) {
+        let _ = supervisor.call(.CloseShell { shell_id: sid.clone() })
+    } else {
+        let _ = supervisor.call(.InterruptThread { thread_id: run.thread_id.clone() })
+    }
+    let outcome = build_run_settlement(run, "interrupted", "cancelled", "Cancelled.", false, now_ms)
+    let _ = save_schedule_settlement(mut db, mut bus, mut st, move outcome, run.run_id, run.schedule_id, now_ms)
+    true
+}

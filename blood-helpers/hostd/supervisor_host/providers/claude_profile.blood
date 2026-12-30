@@ -1,0 +1,158 @@
+namespace supervisor_host_providers
+
+// Mirrors native_supervisor/claude_profile.rs: profile home confinement,
+// local endpoint validation, and case-insensitive override precedence.
+
+pub struct ClaudeProfileLaunch {
+    pub env: Map<str, str>
+    pub model: Option<str>
+    pub context_length: Option<u64>
+}
+
+pub fn lacks_wsl_support(driver: str) -> bool {
+    driver == "claude"
+}
+
+priv fn set_env_ci(mut env: Map<str, str>, key: str, value: str) {
+    let drop_keys: Vec<str> = []
+    for existing in env.keys() {
+        if std.text.eq_ignore_ascii_case(existing, key) {
+            drop_keys.push(existing.clone())
+        }
+    }
+    for dk in drop_keys {
+        let _ = env.remove(dk)
+    }
+    env.insert(key.clone(), value.clone())
+}
+
+priv fn has_control_chars(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return true }
+    }
+    false
+}
+
+priv fn valid_local_endpoint(endpoint: str) -> bool {
+    if endpoint.is_empty() || endpoint.len() > 2048 || has_control_chars(endpoint) {
+        return false
+    }
+    let parsed = std.url.parse(endpoint) catch {
+        std.Malformed { .. } => return false
+    }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return false }
+    if parsed.host.is_empty() || !parsed.userinfo.is_empty() { return false }
+    true
+}
+
+priv fn valid_profile_id_component(id: str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains("/") && !id.contains("\\") && !id.contains("\0")
+}
+
+pub fn claude_profile_launch(
+    data_root: str,
+    id: str,
+    config: hostdb.J,
+    custom_env: Map<str, str>,
+    wsl: bool
+) -> Result<ClaudeProfileLaunch, str> {
+    if wsl {
+        return .Err("Claude profiles are not supported in WSL")
+    }
+    for key in custom_env.keys() {
+        if supervisor_host_core.is_host_only_env(key) || !supervisor_host_core.validate_env_key(key) {
+            return .Err("Invalid Claude profile environment")
+        }
+        if custom_env.get_view(key) is .Some(val) && val.contains("\0") {
+            return .Err("Invalid Claude profile environment")
+        }
+    }
+    let local_opt: Option<hostdb.J> = if config.get("local") is .Some(lv) && !lv.is_null() {
+        .Some(lv.to_owned())
+    } else {
+        .None
+    }
+    let home = if local_opt.is_some() {
+        if !valid_profile_id_component(id) {
+            return .Err("Invalid Claude profile ID")
+        }
+        "$data_root/profiles/claude/$id"
+    } else {
+        let .Some(cd) = config.str_at("configDir") else {
+            return .Err("Claude profile config directory is required")
+        }
+        let dir = cd.to_owned()
+        if dir.is_empty() || dir.contains("\0") || hostd_core.has_parent_segment(dir) {
+            return .Err("Invalid Claude profile config directory")
+        }
+        dir
+    }
+    let env = custom_env.clone()
+    let model_out: Option<str> = .None
+    let ctx_out: Option<u64> = .None
+    if local_opt is .Some(local) {
+        let endpoint = supervisor_host_core.trim_ascii_str((local.str_at("endpoint") ?? "").to_owned())
+        if !valid_local_endpoint(endpoint) {
+            return .Err("Invalid local Claude endpoint")
+        }
+        let model = supervisor_host_core.trim_ascii_str((local.str_at("model") ?? "").to_owned())
+        if model.is_empty() || model.len() > 200 || has_control_chars(model) {
+            return .Err("Invalid local Claude model")
+        }
+        let has_len = local.get("contextLength").is_some()
+        let has_base = local.get("baseModel").is_some()
+        if has_len != has_base {
+            return .Err("Invalid local Claude context configuration")
+        }
+        if has_len && has_base {
+            let base = supervisor_host_core.trim_ascii_str((local.str_at("baseModel") ?? "").to_owned())
+            if base.is_empty() || base.len() > 200 {
+                return .Err("Invalid local Claude base model")
+            }
+            let .Some(len_u64) = local.unsigned_at("contextLength") else {
+                return .Err("Invalid local Claude context length")
+            }
+            if len_u64 < 1000 || len_u64 > 10000000 {
+                return .Err("Invalid local Claude context length")
+            }
+            ctx_out = .Some(len_u64)
+        }
+        set_env_ci(mut env, "ANTHROPIC_BASE_URL", endpoint)
+        set_env_ci(mut env, "ANTHROPIC_AUTH_TOKEN", "poracode-local-profile")
+        for blank_key in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_API_KEY_HELPER",
+            "CLAUDE_CODE_API_KEY_HELPER",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "CLAUDE_CODE_USE_MANTLE",
+            "CLAUDE_CODE_USE_ANTHROPIC_AWS"
+        ] {
+            set_env_ci(mut env, blank_key, "")
+        }
+        for model_key in [
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_FABLE_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "CLAUDE_CODE_SUBAGENT_MODEL"
+        ] {
+            set_env_ci(mut env, model_key, model)
+        }
+        if ctx_out is .Some(len_val) {
+            set_env_ci(mut env, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "$len_val")
+            if len_val >= 100000 {
+                set_env_ci(mut env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "$len_val")
+            }
+        }
+        model_out = .Some(model)
+    }
+    set_env_ci(mut env, "CLAUDE_CONFIG_DIR", home)
+    .Ok(ClaudeProfileLaunch { env, model: model_out, context_length: ctx_out })
+}

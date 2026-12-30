@@ -254,3 +254,9 @@ done:
     free(fields);
     return -(int64_t)error;
 }
+
+int32_t pc_sup_file_exists(const uint8_t *path, size_t size) {
+    (void)path;
+    (void)size;
+    return 0;
+}

@@ -5,7 +5,7 @@ Package {
         symbols: [
             "pc_sup_launch", "pc_sup_pid", "pc_sup_peek", "pc_sup_read", "pc_sup_write",
             "pc_sup_end", "pc_sup_status", "pc_sup_kill", "pc_sup_close",
-            "pc_sup_spawn_streams", "pc_sup_wait", "pc_sup_host_read"
+            "pc_sup_spawn_streams", "pc_sup_wait", "pc_sup_host_read", "pc_sup_file_exists"
         ]
         macos: Link { c_sources: ["launch_posix.c", "ready_posix.c"] }
         linux: Link { c_sources: ["launch_posix.c", "ready_posix.c"] }

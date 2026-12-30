@@ -1,0 +1,327 @@
+namespace hostd_transport
+
+pub const MAX_HEAD_BYTES: u64 = 131072
+pub const MAX_BODY_BYTES: u64 = 1048576
+pub const MAX_SETTINGS_BODY_BYTES: u64 = 16777216
+pub const MAX_MEMORY_SYNC_BODY_BYTES: u64 = 16777216
+pub const MAX_UPLOAD_BODY_BYTES: u64 = 22442326
+pub const MAX_REQUESTS_PER_CONN: u64 = 100
+pub const HTTP_IDLE_MS: i32 = 65000
+
+pub struct HttpRequest {
+    pub method: str
+    pub target: str
+    pub path: str
+    pub query: str
+    pub version: str
+    pub headers: Map<str, str>
+    pub body: Vec<u8>
+    pub keep_alive: bool
+}
+
+pub fn HttpRequest.header(req: HttpRequest, name: str) -> Option<str> {
+    req.headers.lookup(std.text.ascii_lower_str(name))
+}
+
+pub fn HttpRequest.bearer_token(req: HttpRequest) -> Option<str> {
+    let raw = req.header("authorization")?
+    let trimmed = raw.trim()
+    if trimmed.len() <= 7 { return .None }
+    if std.text.eq_ignore_ascii_case(trimmed[0..7].clone(), "Bearer ") {
+        let tok = trimmed[7..trimmed.len()].trim()
+        if tok.is_empty() { .None } else { .Some(tok) }
+    } else {
+        .None
+    }
+}
+
+pub fn query_param_value(query: str, key: str) -> Option<str> {
+    if query.is_empty() { return .None }
+    for pair in query.split("&") {
+        let eq = pair.find("=") catch { NotFound { .. } => {
+            if pair == key { return .Some("") }
+            continue
+        } }
+        let k = pair[0..eq]
+        if k == key {
+            return percent_decode(pair[eq + 1..pair.len()])
+        }
+    }
+    .None
+}
+
+pub fn HttpRequest.query_param(req: HttpRequest, key: str) -> Option<str> {
+    query_param_value(req.query, key)
+}
+
+pub fn HttpRequest.unique_query_param(req: HttpRequest, key: str) -> Result<Option<str>, ()> {
+    if req.query.is_empty() { return .Ok(.None) }
+    let found: Option<str> = .None
+    for pair in req.query.split("&") {
+        let eq = pair.find("=") catch { NotFound { .. } => {
+            if pair == key {
+                if found.is_some() { return .Err(()) }
+                found = .Some("")
+            }
+            continue
+        } }
+        let k = pair[0..eq]
+        if k == key {
+            if found.is_some() { return .Err(()) }
+            let .Some(val) = percent_decode(pair[eq + 1..pair.len()]) else { return .Err(()) }
+            found = .Some(val)
+        }
+    }
+    .Ok(found)
+}
+
+pub fn percent_encode_component(s: str) -> str {
+    let result = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == 45 || b == 95 || b == 46 || b == 126 {
+            result.push_byte(b)
+        } else {
+            result.push_byte(37)
+            result.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move result)
+}
+
+pub fn percent_decode(raw: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 43 {
+            out.push_byte(32)
+            i += 1
+        } else if b == 37 && i + 2 < raw.len() {
+            let hi = std.enc.hex_nibble(raw.byte(i + 1))?
+            let lo = std.enc.hex_nibble(raw.byte(i + 2))?
+            out.push_byte((hi << 4) | lo)
+            i += 3
+        } else if b == 37 {
+            return .None
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    (try std.bytes.Bytes.into_str(move out)).ok()
+}
+
+pub fn percent_decode_segment(raw: str) -> Option<str> {
+    if raw.is_empty() { return .None }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        let decoded = if b == 37 && i + 2 < raw.len() {
+            let hi = std.enc.hex_nibble(raw.byte(i + 1))?
+            let lo = std.enc.hex_nibble(raw.byte(i + 2))?
+            i += 3
+            (hi << 4) | lo
+        } else if b == 37 {
+            return .None
+        } else {
+            i += 1
+            b
+        }
+        if decoded == 0 || decoded == 47 || decoded == 92 { return .None }
+        out.push_byte(decoded)
+    }
+    let text = (try std.bytes.Bytes.into_str(move out)).ok()?
+    if text.is_empty() || text == "." || text == ".." { .None } else { .Some(text) }
+}
+
+pub fn find_header_end(buf: [u8]) -> Option<u64> {
+    let pos = std.bytes.find(buf, 0, buf.len(), "\r\n\r\n")
+    if pos < buf.len() { .Some(pos) } else { .None }
+}
+
+priv fn split_target(target: str) -> (str, str) {
+    let q = target.find("?") catch { NotFound { .. } => return (target.clone(), "") }
+    (target[0..q].clone(), target[q + 1..target.len()].clone())
+}
+
+pub fn parse_request_head(raw: [u8]) -> Option<(HttpRequest, u64, bool)> {
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
+    let lines = text.split("\r\n")
+    if lines.is_empty() { return .None }
+    for line in lines {
+        if line.contains("\r") || line.contains("\n") || line.contains("\0") { return .None }
+    }
+    let parts = lines[0].split(" ")
+    if parts.len() != 3 || !wire.header_token(parts[0]) || !parts[1].starts_with("/") {
+        return .None
+    }
+    let version = parts[2].clone()
+    if version != "HTTP/1.1" && version != "HTTP/1.0" { return .None }
+    let headers: Map<str, str> = Map.new()
+    let content_len: Option<u64> = .None
+    let has_te = false
+    let chunked = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        if line.starts_with(" ") || line.starts_with("\t") { return .None }
+        let colon = line.find(":") catch { NotFound { .. } => return .None }
+        let raw_name = line[0..colon].clone()
+        // Reject whitespace before ':' (RFC 9112 §5.1).
+        if !wire.header_token(raw_name) { return .None }
+        let name = std.text.ascii_lower_str(raw_name)
+        let value = line[colon + 1..line.len()].trim()
+        if !is_valid_header_value(value) { return .None }
+        if name == "content-length" {
+            let n = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            if content_len is .Some(prev) && prev != n { return .None }
+            content_len = .Some(n)
+        } else if name == "transfer-encoding" {
+            if has_te { return .None }
+            has_te = true
+            let low_te = std.text.ascii_lower_str(value)
+            if low_te != "chunked" { return .None }
+            chunked = true
+        }
+        if headers.lookup(name) is .Some(old) {
+            let sep = if name == "cookie" { "; " } else { ", " }
+            headers.insert(name, "$old$sep$value")
+        } else {
+            headers.insert(name, value)
+        }
+    }
+    if content_len.is_some() && has_te { return .None }
+    let conn_hdr = std.text.ascii_lower_str(headers.lookup("connection") ?? "")
+    let keep_alive = if version == "HTTP/1.1" {
+        !header_has_token(conn_hdr, "close")
+    } else {
+        header_has_token(conn_hdr, "keep-alive")
+    }
+    let (path, query) = split_target(parts[1])
+    let req = HttpRequest {
+        method: parts[0].clone(),
+        target: parts[1].clone(),
+        path,
+        query,
+        version,
+        headers,
+        body: [],
+        keep_alive,
+    }
+    .Some((req, content_len ?? 0, chunked))
+}
+
+pub fn max_body_for_path(path: str) -> u64 {
+    if path == "/api/settings" { return MAX_SETTINGS_BODY_BYTES }
+    if path == "/api/memory/sync" { return MAX_MEMORY_SYNC_BODY_BYTES }
+    if path == "/api/v1/attachments" || path == "/api/files/attachment" { return MAX_UPLOAD_BODY_BYTES }
+    if path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk") { return MAX_UPLOAD_BODY_BYTES }
+    if path.starts_with("/api/thread-transfers/") && path.ends_with("/package") { return MAX_UPLOAD_BODY_BYTES }
+    MAX_BODY_BYTES
+}
+
+pub fn read_http_request(conn: Conn, mut leftover: std.bytes.Bytes) -> Option<HttpRequest> needs { NetNative } {
+    let scratch = Vec.filled<u8>(65536, 0)
+    read_http_request_with_buf(conn, mut leftover, mut scratch)
+}
+
+pub fn read_http_request_with_buf(conn: Conn, mut leftover: std.bytes.Bytes, mut scratch: Vec<u8>) -> Option<HttpRequest> needs { NetNative } {
+    let cap = scratch.len()
+    if cap == 0 { return .None }
+    let head_end: u64 = 0
+    loop {
+        if find_header_end(leftover) is .Some(pos) {
+            head_end = pos
+            break
+        }
+        if leftover.len() > MAX_HEAD_BYTES { return .None }
+        let n = conn.read(mut scratch.items.slice_mut(0, cap))
+        if n <= 0 { return .None }
+        leftover.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let (req, content_len, chunked) = parse_request_head(leftover.view_range(0, head_end))?
+    let body_start = head_end + 4
+    let max_body = max_body_for_path(req.path)
+    if chunked {
+        let bs = body_start
+        let body = read_chunked_body(conn, mut leftover, mut bs, max_body)?
+        req.body = body
+        return .Some(req)
+    }
+    if content_len > max_body { return .None }
+    let body_buf = std.bytes.Bytes.with_capacity(std.num.min(content_len, 65536u64))
+    let available = leftover.len() - body_start
+    let take_initial = std.num.min(available, content_len)
+    if take_initial > 0 {
+        body_buf.push_bytes(leftover.view_range(body_start, body_start + take_initial))
+    }
+    leftover.consume(body_start + take_initial)
+    while body_buf.len() < content_len {
+        let want = std.num.min(cap, content_len - body_buf.len())
+        let n = conn.read(mut scratch.items.slice_mut(0, want))
+        if n <= 0 { return .None }
+        body_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    req.body = std.bytes.Bytes.into_vec(move body_buf)
+    .Some(req)
+}
+
+priv fn read_chunked_body(
+    conn: Conn,
+    mut buf: std.bytes.Bytes,
+    mut pos: u64,
+    max_body: u64
+) -> Option<Vec<u8>> needs { NetNative } {
+    let scratch = Vec.filled<u8>(8192, 0)
+    let out = std.bytes.Bytes.new()
+    loop {
+        let line_end = std.bytes.find(buf, pos, buf.len(), "\r\n")
+        while line_end >= buf.len() {
+            if buf.len() - pos > 128 { return .None }
+            let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+            if n <= 0 { return .None }
+            buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+            line_end = std.bytes.find(buf, pos, buf.len(), "\r\n")
+        }
+        let size_line = std.text.from_utf8_slice(buf.view_range(pos, line_end)) catch { std.Malformed { .. } => return .None }
+        let semi = size_line.find(";") ?? size_line.len()
+        let chunk_size = hostd_core.parse_hex_u64_bounded(size_line[0..semi].trim(), max_body)?
+        pos = line_end + 2
+        if chunk_size == 0 {
+            while buf.len() - pos < 2 {
+                let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+                if n <= 0 { return .None }
+                buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+            }
+            if buf.byte(pos) == 13 && buf.byte(pos + 1) == 10 {
+                pos += 2
+            } else {
+                let tend = std.bytes.find(buf, pos, buf.len(), "\r\n\r\n")
+                while tend >= buf.len() {
+                    if buf.len() - pos > MAX_HEAD_BYTES { return .None }
+                    let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+                    if n <= 0 { return .None }
+                    buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+                    tend = std.bytes.find(buf, pos, buf.len(), "\r\n\r\n")
+                }
+                pos = tend + 4
+            }
+            break
+        }
+        if chunk_size > max_body || chunk_size > max_body - out.len() { return .None }
+        while buf.len() - pos < chunk_size + 2 {
+            let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+            if n <= 0 { return .None }
+            buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+        }
+        if buf.byte(pos + chunk_size) != 13 || buf.byte(pos + chunk_size + 1) != 10 {
+            return .None
+        }
+        out.push_bytes(buf.view_range(pos, pos + chunk_size))
+        pos = pos + chunk_size + 2
+    }
+    buf.consume(pos)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}

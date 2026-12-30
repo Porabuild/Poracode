@@ -1,0 +1,316 @@
+namespace hostd_bin
+
+priv fn parse_ssh_pair_args(rest: Vec<str>) -> Option<(str, Option<str>)> {
+    let root: Option<str> = .None
+    let scope: Option<str> = .None
+    let i: u64 = 0
+    while i < rest.len() {
+        let cur = rest[i]
+        if cur == "--root" {
+            let .Some(val) = rest.get_cloned(i + 1) else { return .None }
+            root = .Some(val)
+            i += 2
+        } else if cur == "--scope" {
+            let .Some(val) = rest.get_cloned(i + 1) else { return .None }
+            scope = .Some(val)
+            i += 2
+        } else {
+            return .None
+        }
+    }
+    match root {
+        .Some(r) => .Some((r, scope)),
+        .None => .None
+    }
+}
+
+priv fn print_raw(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out_no_sigpipe(text)?; 0 } catch { std.sys.IoError { .. } => 101 }
+}
+
+pub fn run_tls_probe_stdio() -> u8 needs { std.sys.Stdio, hostd_core.SignalNative, hostd_transport.NetNative } {
+    let _ = hostd_core.SignalNative.init()
+    let buf = std.bytes.Bytes.new()
+    while buf.len() <= 65536 {
+        let n = std.sys.Stdio.read_in(mut buf) catch { std.sys.IoError { .. } => break }
+        if n == 0 { break }
+    }
+    let raw = std.text.from_utf8_lossy(buf)
+    println_safe(hostd_transport.handle_tls_probe_stdio(raw))
+}
+
+pub fn non_empty_env(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(v) = std.sys.Env.var(name) else { return .None }
+    let t = v.trim()
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+pub fn format_host_endpoint(scheme: str, host: str, port: i32) -> str {
+    let formatted_host = if host.contains(":") && !host.starts_with("[") { "[$host]" } else { host.clone() }
+    "$scheme://$formatted_host:$port"
+}
+
+pub fn run_ssh_probe_cli(port: u16) -> u8 needs { std.sys.Stdio, hostd_transport.NetNative } {
+    let (code, text_opt) = hostd_managed_ssh.run_ssh_probe(port)
+    if text_opt is .Some(t) {
+        let _ = print_raw("$t\n")
+    }
+    code.to_u8()
+}
+
+pub fn run_ssh_submode(flag: str, args: Vec<str>) -> Option<u8>
+    needs {
+        std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks,
+        hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
+        hostd_core.FsNative, hostd_core.SignalNative,
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative
+    } {
+    if flag == "--upgrade-config" {
+        let opts = hostd_core.parse_serve_args(args) catch {
+            hostd_core.CliError { message } => {
+                hostd_core.log_stderr(message)
+                return .Some(1)
+            }
+        }
+        return .Some(match hostd_managed_ssh.compute_launch_sha256(opts) {
+            .Some(sha) => println_safe(sha),
+            .None => { hostd_core.log_stderr("Unsupported automatic restart configuration."); 1 }
+        })
+    }
+    if flag == "--ssh-transport" {
+        if args.is_empty() { return .Some(hostd_managed_ssh.serve_transport(false)) }
+        if args.len() == 1 && args[0] == "--cancel-on-stdin-eof" {
+            return .Some(hostd_managed_ssh.serve_transport(true))
+        }
+        hostd_core.log_stderr("invalid arguments for --ssh-transport")
+        return .Some(1)
+    }
+    if flag == "--ssh-environment-v1" {
+        if !args.is_empty() {
+            hostd_core.log_stderr("invalid arguments for --ssh-environment-v1")
+            return .Some(1)
+        }
+        return .Some(hostd_managed_ssh.serve_environment())
+    }
+    if flag == "--ssh-pick-port" {
+        if !args.is_empty() {
+            hostd_core.log_stderr("invalid arguments for --ssh-pick-port")
+            return .Some(1)
+        }
+        return .Some(match hostd_managed_ssh.run_ssh_pick_port() {
+            .Ok(p) => println_safe(p),
+            .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+        })
+    }
+    if flag == "--ssh-pair" {
+        let .Some((root, scope)) = parse_ssh_pair_args(args) else {
+            hostd_core.log_stderr("usage: --ssh-pair --root <dir> [--scope <operator|viewer>]")
+            return .Some(1)
+        }
+        return .Some(match hostd_managed_ssh.run_ssh_pair(root, scope) {
+            .Ok(line) => println_safe(line),
+            .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+        })
+    }
+    if flag == "--ssh-owner-status" {
+        if args.len() != 2 || args[0] != "--root" {
+            hostd_core.log_stderr("usage: --ssh-owner-status --root <dir>")
+            return .Some(1)
+        }
+        return .Some(match hostd_managed_ssh.run_ssh_owner_status(args[1]) {
+            .Ok(fields) => print_raw(fields),
+            .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+        })
+    }
+    if flag == "--host-stop" {
+        if args.len() == 2 && args[0] == "--root" {
+            return .Some(match hostd_managed_ssh.run_host_stop(args[1]) {
+                .Ok(line) => println_safe(line),
+                .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+            })
+        }
+        if args.len() == 4 && args[0] == "--root" && args[2] == "--owner-generation" {
+            return .Some(match hostd_managed_ssh.run_host_stop_generation(args[1], args[3]) {
+                .Ok(line) => println_safe(line),
+                .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+            })
+        }
+        hostd_core.log_stderr("usage: --host-stop --root <dir> [--owner-generation <uuid>]")
+        return .Some(1)
+    }
+    if flag == "--upgrade-status" {
+        if args.len() != 4 || args[0] != "--root" || args[2] != "--owner-generation" {
+            hostd_core.log_stderr("usage: --upgrade-status --root <dir> --owner-generation <uuid>")
+            return .Some(1)
+        }
+        return .Some(match hostd_managed_ssh.run_upgrade_control(args[1], args[3], .None) {
+            .Ok(line) => println_safe(line),
+            .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+        })
+    }
+    if flag == "--upgrade-admit" {
+        if args.len() != 8 || args[0] != "--root" || args[2] != "--owner-generation" ||
+           args[4] != "--expected-version" || args[6] != "--expected-sha256" {
+            hostd_core.log_stderr("usage: --upgrade-admit --root <dir> --owner-generation <uuid> --expected-version <v> --expected-sha256 <sha>")
+            return .Some(1)
+        }
+        return .Some(match hostd_managed_ssh.run_upgrade_control(args[1], args[3], .Some((args[5].clone(), args[7].clone()))) {
+            .Ok(line) => println_safe(line),
+            .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+        })
+    }
+    if flag == "--push-gateway-stdio" {
+        if !args.is_empty() {
+            hostd_core.log_stderr("invalid arguments for --push-gateway-stdio")
+            return .Some(1)
+        }
+        let buf = std.bytes.Bytes.new()
+        while buf.len() <= 1048576 {
+            let n = std.sys.Stdio.read_in(mut buf) catch { std.sys.IoError { .. } => break }
+            if n == 0 { break }
+        }
+        let raw = std.text.from_utf8_lossy(buf)
+        return .Some(println_safe(hostd_push.handle_push_gateway_stdio(raw)))
+    }
+    .None
+}
+
+pub struct HostControlLaunch {
+    pub root: str
+    pub db_path: str
+    pub owner_gen: str
+    pub endpoint: Option<str> = .None
+}
+
+pub fn maybe_start_host_control(
+    opts: hostd_core.ServeOptions,
+    launch: HostControlLaunch
+) -> Result<Option<hostd_managed_ssh.HostControlHandle>, str>
+    needs { std.sys.Env, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_transport.NetNative } {
+    if !opts.host_control { return .Ok(.None) }
+    let launch_sha = hostd_managed_ssh.compute_launch_sha256(opts)
+    let cfg = hostd_managed_ssh.HostControlConfig {
+        base_dir: launch.root.clone(),
+        database_path: launch.db_path.clone(),
+        owner_generation: launch.owner_gen.clone(),
+        profile_namespace: opts.profile_namespace.clone(),
+        mode: opts.host_mode.clone(),
+        endpoint: launch.endpoint.clone(),
+        staging: opts.staging,
+        build: hostd_managed_ssh.HostBuildIdentity {
+            version: opts.build_version.clone() ?? hostd_core.HELPER_VERSION,
+            source_revision: opts.build_revision.clone(),
+            entrypoint_sha256: opts.build_entrypoint_sha256.clone(),
+            root: opts.build_root.clone() ?? launch.root.clone(),
+            layout_kind: opts.build_layout_kind.clone() ?? "prefix",
+        },
+        launch_sha256: launch_sha,
+    }
+    .Ok(.Some(hostd_managed_ssh.start_host_control(move cfg)?))
+}
+
+priv struct ReadyLineInfo {
+    host: str
+    port: i32
+    owner_gen: str
+    host_root_id: str
+    fencing_epoch: u64
+    schema_ver: i64
+    ipc_port: i32
+    ipc_token_out: Option<str>
+    pairing_token: Option<str>
+    pairing_expires_at: Option<str>
+    hook_enabled: bool
+    hook_secret_out: Option<str>
+    tls_ctx: i64
+    relay_ready_json: Option<str>
+    desktop_ipc_mode: bool = false
+    experimental_runtime_json: Option<str> = .None
+}
+
+priv fn build_ready_line(info: ReadyLineInfo) -> str needs { hostd_transport.NetNative } {
+    let scheme = if info.tls_ctx != 0 { "https" } else { "http" }
+    let ready = std.bytes.Bytes.with_capacity(1024)
+    ready.push_str("{\"type\":\"ready\",\"host\":${hostd_core.json_escape(info.host)},\"port\":${info.port},\"ownerGeneration\":${hostd_core.json_escape(info.owner_gen)},\"custody\":{\"hostRootId\":${hostd_core.json_escape(info.host_root_id)},\"fencingEpoch\":${info.fencing_epoch}},\"schemaVersion\":${info.schema_ver}")
+    if info.ipc_port > 0 {
+        let ipc_key = if info.desktop_ipc_mode { "desktopIpc" } else { "framedIpc" }
+        ready.push_str(",\"$ipc_key\":{\"transport\":\"tcp\",\"host\":\"127.0.0.1\",\"port\":${info.ipc_port}")
+        if info.ipc_token_out is .Some(tok) {
+            ready.push_str(",\"token\":${hostd_core.json_escape(tok)},\"tokenGenerated\":true")
+        }
+        ready.push_str("}")
+    }
+    if info.pairing_token is .Some(pt) {
+        ready.push_str(",\"pairingToken\":${hostd_core.json_escape(pt)}")
+        if info.pairing_expires_at is .Some(exp) {
+            ready.push_str(",\"pairingExpiresAt\":${hostd_core.json_escape(exp)}")
+        }
+    }
+    if info.hook_enabled {
+        ready.push_str(",\"hookIngress\":{\"url\":${hostd_core.json_escape("$scheme://127.0.0.1:${info.port}/v1/agent-event")},\"protocolVersion\":${hostd_core.AGENT_EVENT_PROTOCOL_VERSION}")
+        if info.hook_secret_out is .Some(sec) {
+            ready.push_str(",\"secret\":${hostd_core.json_escape(sec)},\"secretGenerated\":true")
+        }
+        ready.push_str("}")
+    }
+    if info.tls_ctx != 0 {
+        ready.push_str(",\"tls\":true")
+        if hostd_transport.tls_ctx_fingerprint(info.tls_ctx) is .Some(fp) {
+            ready.push_str(",\"tlsFingerprint\":${hostd_core.json_escape(fp)}")
+        }
+    }
+    if info.relay_ready_json is .Some(rj) {
+        ready.push_str(",\"relay\":$rj")
+    }
+    if info.experimental_runtime_json is .Some(er) {
+        ready.push_str(",\"experimentalRuntime\":$er")
+    }
+    ready.push_str(",\"helpers\":{}}")
+    std.bytes.Bytes.into_str_lossy(move ready)
+}
+
+@derive(Copy, Eq)
+priv enum StagingOutcome {
+    Admitted
+    Shutdown
+    TimedOut
+}
+
+priv fn wait_staging_admission(
+    handle: hostd_managed_ssh.HostControlHandle,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>,
+    owner_gen: str,
+    schema_ver: i64,
+    exit_on_stdin_eof: bool
+) -> StagingOutcome needs { std.sys.Stdio, std.sys.Clock, hostd_core.SignalNative } {
+    let _ = println_safe("{\"type\":\"staging\",\"ownerGeneration\":${hostd_core.json_escape(owner_gen)},\"schemaVersion\":$schema_ver}")
+    let deadline = hostd_core.now_unix_ms() + 900000
+    loop {
+        if (shutdown.with_mutex { mut s => s }) { return .Shutdown }
+        let sig_or_eof = if exit_on_stdin_eof {
+            let st = hostd_core.SignalNative.stdin_poll_eof(50)
+            st == 1 || st == 2
+        } else {
+            hostd_core.SignalNative.wait(50) == 1
+        }
+        if sig_or_eof {
+            shutdown.with_mutex { mut s => { s = true } }
+            return .Shutdown
+        }
+        let (stopping, open) = handle.state.with_mutex { mut st => (st.state == "stopping", st.admission == "open") }
+        if stopping {
+            shutdown.with_mutex { mut s => { s = true } }
+            return .Shutdown
+        }
+        if open {
+            let late_stop = (shutdown.with_mutex { mut s => s })
+                || (if exit_on_stdin_eof { hostd_core.SignalNative.stdin_poll_eof(0) != 0 } else { hostd_core.SignalNative.wait(0) == 1 })
+            if late_stop {
+                shutdown.with_mutex { mut s => { s = true } }
+                return .Shutdown
+            }
+            return .Admitted
+        }
+        if hostd_core.now_unix_ms() >= deadline { return .TimedOut }
+    }
+}

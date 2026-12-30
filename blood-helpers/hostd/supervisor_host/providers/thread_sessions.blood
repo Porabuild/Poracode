@@ -1,0 +1,408 @@
+namespace supervisor_host_providers
+
+// Live thread-session orchestration service binding Wave 3B provider wire
+// adapters to SupervisorRuntime (ExecdClient admission, ExecutionGeneration
+// fencing, LaunchGuard, bounded RuntimeEventBuffer, and lazy SidecarHost).
+//
+// Exact integrator wiring contract (for repositories/thread_commands.blood):
+//   supervisor_host_providers.dispatch_live_supervisor_command(mut svc, kind, thread_id, body, now_ms)
+//     -> Result<hostdb.J, supervisor_host_core.SupervisorCommandResult>
+pub struct LiveSessionRequest {
+    pub thread_id: str
+    pub worktree_path: str
+    pub agent_kind: str
+    pub command: str
+    pub model: str = "default"
+    pub remote_session_id: Option<str> = .None
+    pub opencode_addr: Option<str> = .None
+    pub opencode_auth: Option<str> = .None
+    pub now_ms: u64 = 0
+}
+
+pub struct LiveSessionEntry {
+    pub thread_id: str
+    pub worktree_path: str
+    pub agent_kind: str
+    pub generation: custody.ExecutionGeneration
+    pub adapter: LiveProviderAdapter
+    pub active: bool = true
+}
+
+pub linear struct ThreadSessionService {
+    pub runtime: supervisor_host_core.SupervisorRuntime
+    priv entries: Vec<LiveSessionEntry> = []
+    pub pending_starts: Set<str> = Set.new()
+    pub stopped_starts: Set<str> = Set.new()
+    pub disposed: bool = false
+}
+
+pub fn ThreadSessionService.new(
+    move config: supervisor_host_core.SupervisorConfig,
+    claude_stream_enabled: bool,
+    transcript_epoch: str
+) -> Result<ThreadSessionService, str> {
+    let disp = build_dispatcher(claude_stream_enabled)?
+    let caps = capability_registry()
+    .Ok(ThreadSessionService {
+        runtime: supervisor_host_core.SupervisorRuntime.new(move config, move disp, move caps, transcript_epoch),
+    })
+}
+
+pub fn ThreadSessionService.active_count(svc: ThreadSessionService) -> u64 {
+    let n: u64 = 0
+    for entry in svc.entries {
+        if entry.active { n += 1 }
+    }
+    n
+}
+
+pub fn ThreadSessionService.has_live_sidecar_process(svc: ThreadSessionService) -> bool {
+    svc.runtime.has_live_sidecar_process()
+}
+
+pub fn ThreadSessionService.has_active_session(svc: ThreadSessionService, thread_id: str) -> bool {
+    find_entry_index(svc, thread_id).is_some()
+}
+
+pub fn ThreadSessionService.active_generation(svc: ThreadSessionService, thread_id: str) -> Option<custody.ExecutionGeneration> {
+    let idx = find_entry_index(svc, thread_id)?
+    .Some(svc.entries[idx].generation)
+}
+
+priv fn find_entry_index(svc: ThreadSessionService, thread_id: str) -> Option<u64> {
+    for i in 0..svc.entries.len() {
+        if svc.entries[i].active && svc.entries[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn retire_entry_at(mut svc: ThreadSessionService, idx: u64) {
+    svc.entries[idx].active = false
+    svc.entries[idx].adapter.close_adapter()
+    svc.entries[idx].adapter.lane = .NodeSidecar
+}
+
+pub fn ThreadSessionService.open_session(
+    mut svc: ThreadSessionService,
+    req: LiveSessionRequest
+) -> Result<(custody.ExecutionGeneration, Option<str>), supervisor_host_core.SupervisorError> {
+    if svc.disposed {
+        return .Err(supervisor_host_core.sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
+    }
+    if svc.runtime.launch_guard.check("thread-session-open") is .Err(msg) {
+        return .Err(supervisor_host_core.sup_err(403, "launch_refused", msg))
+    }
+    if find_entry_index(svc, req.thread_id).is_some() {
+        return .Err(supervisor_host_core.sup_err(409, "session_already_open", "Thread already has an active session."))
+    }
+    let plan = svc.runtime.dispatcher.resolve(req.agent_kind) catch {
+        err => return .Err(supervisor_host_core.sup_err(400, "unknown_provider", err.message()))
+    }
+    let spec = AdapterLaunchSpec {
+        provider_id: plan.provider_id.clone(),
+        cwd: req.worktree_path.clone(),
+        client_version: svc.runtime.config.client_version.clone(),
+        model: req.model.clone(),
+        remote_session_id: req.remote_session_id.clone(),
+        opencode_addr: req.opencode_addr.clone(),
+        opencode_auth: req.opencode_auth.clone(),
+    }
+    // Validate adapter lane + loopback constraints before admitting or registering.
+    let adapter = match open_adapter_for_plan(plan, spec) {
+        .Ok(a) => a,
+        .Err(msg) => return .Err(supervisor_host_core.sup_err(400, "adapter_invalid", msg)),
+    }
+    let session = svc.runtime.open_session(supervisor_host_core.OpenSessionRequest {
+        thread_id: req.thread_id.clone(),
+        provider_id: req.agent_kind.clone(),
+        command: req.command.clone(),
+        cwd: req.worktree_path.clone(),
+        now_ms: req.now_ms,
+    })?
+    let init_frame = match adapter.begin_initialize(spec, req.now_ms) {
+        .Ok(frame) => frame,
+        .Err(msg) => {
+            let _ = svc.runtime.close_session(req.thread_id, session.generation)
+            adapter.close_adapter()
+            return .Err(supervisor_host_core.sup_err(500, "adapter_init_failed", msg))
+        },
+    }
+    svc.entries.push(LiveSessionEntry {
+        thread_id: req.thread_id.clone(),
+        worktree_path: req.worktree_path.clone(),
+        agent_kind: req.agent_kind.clone(),
+        generation: session.generation,
+        adapter,
+    })
+    .Ok((session.generation, init_frame))
+}
+
+priv fn check_session_gen(
+    svc: ThreadSessionService,
+    thread_id: str,
+    expected: custody.ExecutionGeneration
+) -> Result<u64, supervisor_host_core.SupervisorError> {
+    if svc.disposed {
+        return .Err(supervisor_host_core.sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
+    }
+    let .Some(idx) = find_entry_index(svc, thread_id) else {
+        return .Err(supervisor_host_core.sup_err(404, "session_not_found", "No active session for thread."))
+    }
+    if svc.entries[idx].generation != expected {
+        return .Err(supervisor_host_core.sup_err(409, "generation_mismatch", "Stale execution generation."))
+    }
+    .Ok(idx)
+}
+
+pub fn ThreadSessionService.ack_outbound_write(
+    mut svc: ThreadSessionService,
+    thread_id: str,
+    expected: custody.ExecutionGeneration
+) -> Result<(), supervisor_host_core.SupervisorError> {
+    let idx = check_session_gen(svc, thread_id, expected)?
+    if svc.entries[idx].adapter.ack_outbound_write() is .Err(msg) {
+        return .Err(supervisor_host_core.sup_err(409, "adapter_ack_failed", msg))
+    }
+    .Ok(())
+}
+
+pub fn ThreadSessionService.begin_prompt(
+    mut svc: ThreadSessionService,
+    thread_id: str,
+    expected: custody.ExecutionGeneration,
+    prompt: str,
+    now_ms: u64
+) -> Result<str, supervisor_host_core.SupervisorError> needs { oscrypto.Native } {
+    let idx = check_session_gen(svc, thread_id, expected)?
+    let frame = match svc.entries[idx].adapter.begin_prompt(prompt, now_ms) {
+        .Ok(f) => f,
+        .Err(msg) => return .Err(supervisor_host_core.sup_err(409, "prompt_rejected", msg)),
+    }
+    let _ = svc.runtime.transition_session(thread_id, expected, .Working, .None, now_ms)?
+    .Ok(frame)
+}
+
+pub fn ThreadSessionService.interrupt(
+    mut svc: ThreadSessionService,
+    thread_id: str,
+    expected: custody.ExecutionGeneration
+) -> Result<Option<str>, supervisor_host_core.SupervisorError> needs { oscrypto.Native } {
+    let idx = check_session_gen(svc, thread_id, expected)?
+    match svc.entries[idx].adapter.begin_interrupt() {
+        .Ok(frame) => .Ok(frame),
+        .Err(msg) => .Err(supervisor_host_core.sup_err(409, "interrupt_rejected", msg)),
+    }
+}
+
+pub fn ThreadSessionService.feed_inbound_line(
+    mut svc: ThreadSessionService,
+    thread_id: str,
+    expected: custody.ExecutionGeneration,
+    line: str,
+    now_ms: u64
+) -> Result<Vec<str>, supervisor_host_core.SupervisorError> {
+    let idx = check_session_gen(svc, thread_id, expected)?
+    let events = match svc.entries[idx].adapter.feed_inbound_line(line, now_ms) {
+        .Ok(evs) => evs,
+        .Err(msg) => return .Err(supervisor_host_core.sup_err(422, "wire_parse_error", msg)),
+    }
+    for ev in events {
+        let _ = svc.runtime.record_runtime_event(thread_id, ev)?
+    }
+    .Ok(events)
+}
+
+pub fn ThreadSessionService.stop(
+    mut svc: ThreadSessionService,
+    thread_id: str,
+    expected: custody.ExecutionGeneration
+) -> Result<(), supervisor_host_core.SupervisorError> {
+    let idx = check_session_gen(svc, thread_id, expected)?
+    let _ = svc.runtime.close_session(thread_id, expected)?
+    retire_entry_at(mut svc, idx)
+    .Ok(())
+}
+
+pub fn ThreadSessionService.close_worktree_sessions(
+    mut svc: ThreadSessionService,
+    worktree_path: str
+) -> u64 {
+    let targets: Vec<(str, custody.ExecutionGeneration)> = []
+    for entry in svc.entries {
+        if entry.active && entry.worktree_path == worktree_path {
+            targets.push((entry.thread_id.clone(), entry.generation))
+        }
+    }
+    let closed: u64 = 0
+    for (tid, gen) in targets {
+        if svc.stop(tid, gen) is .Ok(()) { closed += 1 }
+    }
+    closed
+}
+
+pub fn ThreadSessionService.close_agent_sessions(
+    mut svc: ThreadSessionService,
+    agent_kind: str
+) -> u64 {
+    let base = match supervisor.split_provider_instance(agent_kind) {
+        .Some((b, _)) => b,
+        .None => agent_kind.clone(),
+    }
+    let targets: Vec<(str, custody.ExecutionGeneration)> = []
+    for entry in svc.entries {
+        if !entry.active { continue }
+        let eb = match supervisor.split_provider_instance(entry.agent_kind) {
+            .Some((b, _)) => b,
+            .None => entry.agent_kind.clone(),
+        }
+        if entry.agent_kind == agent_kind || eb == base {
+            targets.push((entry.thread_id.clone(), entry.generation))
+        }
+    }
+    let closed: u64 = 0
+    for (tid, gen) in targets {
+        if svc.stop(tid, gen) is .Ok(()) { closed += 1 }
+    }
+    closed
+}
+
+pub fn ThreadSessionService.dispose(move svc: ThreadSessionService)
+    needs { std.sys.Process, provider_child.Native } {
+    let ThreadSessionService { runtime, entries, .. } = move svc
+    for entry in move entries {
+        entry.adapter.close_adapter()
+    }
+    supervisor_host_core.SupervisorRuntime.dispose(move runtime)
+}
+
+priv fn parse_gen_hex(raw: str) -> Option<custody.ExecutionGeneration> {
+    if raw.len() != 32 || !std.enc.is_lower_hex(raw) { return .None }
+    let bytes = [0u8; 16]
+    let i: u64 = 0
+    while i < 16 {
+        let pair = raw[i * 2..i * 2 + 2].clone()
+        let v = (try std.num.parse_u64_radix(pair, 16)).ok()?
+        bytes[i] = v.to_u8()
+        i += 1
+    }
+    .Some(custody.ExecutionGeneration { bytes })
+}
+
+priv fn cmd_err(move err: supervisor_host_core.SupervisorError) -> supervisor_host_core.SupervisorCommandResult {
+    supervisor_host_core.SupervisorCommandResult {
+        status: err.status,
+        code: err.code,
+        message: err.message,
+    }
+}
+
+// Honest SupervisorHook dispatch: never emits a fake "launching" ACK without
+// actually admitting and registering a live session.
+pub fn dispatch_live_supervisor_command(
+    mut svc: ThreadSessionService,
+    kind: str,
+    thread_id: str,
+    body: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, supervisor_host_core.SupervisorCommandResult> needs { oscrypto.Native } {
+    if svc.disposed {
+        return .Err(supervisor_host_core.SupervisorCommandResult {
+            status: 503,
+            code: "supervisor_unavailable",
+            message: "The supervisor is not available.",
+        })
+    }
+    match kind {
+        "start" => {
+            let agent = supervisor_host_core.trim_ascii_str((body.str_at("agentKind") ?? "").to_owned())
+            let cwd = supervisor_host_core.trim_ascii_str((body.str_at("worktreePath") ?? "").to_owned())
+            let command = supervisor_host_core.trim_ascii_str((body.str_at("command") ?? agent).to_owned())
+            if agent.is_empty() || cwd.is_empty() {
+                return .Err(supervisor_host_core.SupervisorCommandResult {
+                    status: 400,
+                    code: "invalid_request",
+                    message: "agentKind and worktreePath are required.",
+                })
+            }
+            let (gen, init_opt) = match svc.open_session(LiveSessionRequest {
+                thread_id: thread_id.clone(),
+                worktree_path: cwd,
+                agent_kind: agent,
+                command,
+                model: (body.str_at("model") ?? "default").to_owned(),
+                opencode_addr: match body.str_at("opencodeAddr") {
+                    .Some(s) => .Some(s.to_owned()),
+                    .None => .None,
+                },
+                now_ms,
+            }) {
+                .Ok((g, i)) => (g, i),
+                .Err(err) => return .Err(cmd_err(move err)),
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set_text("threadId", thread_id)
+            out.set_text("status", "admitted")
+            out.set_text("generationHex", std.enc.hex_str(gen.bytes))
+            if init_opt is .Some(frame) { out.set_text("initFrame", frame) }
+            .Ok(out)
+        },
+        "stop" => {
+            let .Some(gen) = parse_gen_hex((body.str_at("generationHex") ?? "").to_owned()) else {
+                return .Err(supervisor_host_core.SupervisorCommandResult {
+                    status: 400,
+                    code: "invalid_request",
+                    message: "generationHex is required.",
+                })
+            }
+            if svc.stop(thread_id, gen) is .Err(err) { return .Err(cmd_err(move err)) }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set_text("threadId", thread_id)
+            .Ok(out)
+        },
+        "interrupt" => {
+            let .Some(gen) = parse_gen_hex((body.str_at("generationHex") ?? "").to_owned()) else {
+                return .Err(supervisor_host_core.SupervisorCommandResult {
+                    status: 400,
+                    code: "invalid_request",
+                    message: "generationHex is required.",
+                })
+            }
+            let cancel_opt = match svc.interrupt(thread_id, gen) {
+                .Ok(c) => c,
+                .Err(err) => return .Err(cmd_err(move err)),
+            }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set_text("threadId", thread_id)
+            if cancel_opt is .Some(frame) { out.set_text("cancelFrame", frame) }
+            .Ok(out)
+        },
+        "close-worktree" => {
+            let wt = supervisor_host_core.trim_ascii_str((body.str_at("worktreePath") ?? "").to_owned())
+            if wt.is_empty() {
+                return .Err(supervisor_host_core.SupervisorCommandResult {
+                    status: 400,
+                    code: "invalid_request",
+                    message: "worktreePath is required.",
+                })
+            }
+            let count = svc.close_worktree_sessions(wt)
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("closedCount", .Int(count.to_i64()))
+            .Ok(out)
+        },
+        "prepare-worktree" | "import-session" => .Err(supervisor_host_core.SupervisorCommandResult {
+            status: 503,
+            code: "supervisor_unavailable",
+            message: "The supervisor handler for $kind requires live workspace executor wiring.",
+        }),
+        _ => .Err(supervisor_host_core.SupervisorCommandResult {
+            status: 503,
+            code: "supervisor_bridge_not_configured",
+            message: "The supervisor bridge is not configured.",
+        }),
+    }
+}

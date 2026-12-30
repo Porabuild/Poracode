@@ -1,0 +1,423 @@
+namespace hostd_device_workspace
+
+pub const DUO_DEVICE_TYPE: str = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+
+pub fn valid_android_emulator(serial: str) -> bool {
+    if !serial.starts_with("emulator-") { return false }
+    let port = serial[9..serial.len()].clone()
+    if port.is_empty() || port.len() > 5 { return false }
+    for i in 0..port.len() {
+        let b = port.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+pub fn valid_avd_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 256 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let alpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        let digit = b >= 48 && b <= 57
+        let sym = b == 46 || b == 95 || b == 45
+        if !alpha && !digit && !sym { return false }
+    }
+    true
+}
+
+pub fn valid_transport_id(id: str) -> bool {
+    if id.is_empty() { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    let parsed = (try std.num.parse_u64(id)).ok() ?? 0
+    parsed != 0
+}
+
+pub fn android_avd_name(output: str) -> Option<str> {
+    let lines = output.split("\n")
+    if lines.is_empty() { return .None }
+    let name = lines[0].trim()
+    if valid_avd_name(name) { .Some(name) } else { .None }
+}
+
+priv fn split_ascii_ws(line: str) -> Vec<str> {
+    hostd_core.split_ascii_ws(line)
+}
+
+pub fn android_transports(output: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let lines = output.split("\n")
+    let i: u64 = 1
+    while i < lines.len() && out.len() < 128 {
+        let line = lines[i].trim()
+        i += 1
+        if line.is_empty() { continue }
+        let fields = split_ascii_ws(line)
+        if fields.len() < 2 || fields[1] != "device" { continue }
+        let serial = fields[0].clone()
+        if !valid_android_emulator(serial) { continue }
+        let transport: Option<str> = .None
+        for j in 2..fields.len() {
+            if fields[j].starts_with("transport_id:") {
+                let raw = fields[j][13..fields[j].len()].clone()
+                if valid_transport_id(raw) {
+                    transport = .Some(raw)
+                    break
+                }
+            }
+        }
+        if transport is .Some(tid) { out.push((serial, tid)) }
+    }
+    out
+}
+
+pub fn merge_android_avds(mut devices: Vec<hostdb.J>, output: str, starting: Vec<str>) {
+    let seen_valid: u64 = 0
+    for raw_line in output.split("\n") {
+        if seen_valid >= 128 { break }
+        let name = raw_line.trim()
+        if !valid_avd_name(name) || name.starts_with("-") { continue }
+        seen_valid += 1
+        let id = "android:$name"
+        let exists = for d in devices {
+            if d.str_at("id") == .Some(id) { break true }
+        } else { false }
+        if exists { continue }
+        let state = if starting.contains(name) { "starting" } else { "stopped" }
+        let obj = hostdb.J.object()
+        obj.set_text("id", id)
+        obj.set_text("name", name)
+        obj.set_text("platform", "android")
+        obj.set_text("state", state)
+        obj.set("input", .Bool(true))
+        obj.set("accessibility", .Bool(true))
+        devices.push(move obj)
+    }
+}
+
+pub fn retain_unique_android_devices(mut devices: Vec<hostdb.J>) {
+    let counts: Map<str, u64> = Map.new()
+    for d in devices {
+        if d.str_at("id") is .Some(id) {
+            let owned = id.to_owned()
+            let cur = counts.lookup(owned) ?? 0
+            counts.insert(owned, cur + 1)
+        }
+    }
+    let kept: Vec<hostdb.J> = []
+    for d in devices {
+        let keep = if d.str_at("id") is .Some(id) {
+            (counts.lookup(id.to_owned()) ?? 0) == 1
+        } else { false }
+        if keep { kept.push(d.clone()) }
+    }
+    devices = kept
+}
+
+pub fn android_platform(installed: bool, failure: Option<str>) -> hostdb.J {
+    let p = hostdb.J.object()
+    p.set_text("platform", "android")
+    if !installed {
+        p.set_text("status", "missing_sdk")
+        return p
+    }
+    match failure {
+        .None => p.set_text("status", "ready"),
+        .Some(err) => {
+            p.set_text("status", "unavailable")
+            p.set_text("diagnostic", truncate_chars(err, 2000))
+        }
+    }
+    p
+}
+
+pub fn append_android_failures(mut platforms: Vec<hostdb.J>, failures: Vec<str>) {
+    if failures.is_empty() { return }
+    let joined = std.bytes.Bytes.new()
+    for i in 0..failures.len() {
+        if i > 0 { joined.push_byte(10) }
+        joined.push_str(failures[i])
+    }
+    let diag = truncate_chars(std.bytes.Bytes.into_str_lossy(move joined), 2000)
+    for i in 0..platforms.len() {
+        if platforms[i].str_at("platform") == .Some("android") {
+            platforms[i].set_text("diagnostic", diag)
+            break
+        }
+    }
+}
+
+pub fn ios_platform(idb: bool, duo_runtime: Option<bool>, devices: Vec<hostdb.J>) -> hostdb.J {
+    let p = hostdb.J.object()
+    p.set_text("platform", "ios")
+    p.set_text("status", if idb { "ready" } else { "missing_idb" })
+    if duo_runtime is .Some(available) {
+        let has_duo = for d in devices {
+            if d.bool_at("foldable") == .Some(true) { break true }
+        } else { false }
+        p.set("foldableRuntimeAvailable", .Bool(available))
+        p.set("foldableDeviceExists", .Bool(has_duo))
+        if !available {
+            p.set_text("diagnostic", "iPhone Duo needs Xcode 27.1 or newer with its own iOS runtime, installed from Xcode Settings > Components.")
+        }
+    }
+    p
+}
+
+pub fn missing_xcode_platform(err: str) -> hostdb.J {
+    let p = hostdb.J.object()
+    p.set_text("platform", "ios")
+    p.set_text("status", "missing_xcode")
+    p.set_text("diagnostic", truncate_chars(err, 2000))
+    p
+}
+
+pub fn truncate_chars(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(max_len)
+    let count: u64 = 0
+    for ch in s.chars() {
+        if count >= max_len { break }
+        let cp = ch.to_u64().to_u32()
+        if cp < 128 { out.push_byte(cp.to_u8()) }
+        else if cp < 2048 {
+            out.push_byte((192 | (cp >> 6)).to_u8())
+            out.push_byte((128 | (cp & 63)).to_u8())
+        } else if cp < 65536 {
+            out.push_byte((224 | (cp >> 12)).to_u8())
+            out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+            out.push_byte((128 | (cp & 63)).to_u8())
+        } else {
+            out.push_byte((240 | (cp >> 18)).to_u8())
+            out.push_byte((128 | ((cp >> 12) & 63)).to_u8())
+            out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+            out.push_byte((128 | (cp & 63)).to_u8())
+        }
+        count += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    if st is .Ok(meta) { meta.kind is .File } else { false }
+}
+
+pub fn android_tool_path(env: DeviceToolEnv, name: str, directory: str) -> Option<str> needs { std.sys.Fs } {
+    let exe = if std.os.target() is .Windows { "$name.exe" } else { name.clone() }
+    let roots: Vec<str> = []
+    if env.android_home is .Some(v) { if !v.is_empty() { roots.push(v.clone()) } }
+    if env.android_sdk_root is .Some(v) { if !v.is_empty() { roots.push(v.clone()) } }
+    if env.home is .Some(h) {
+        if !h.is_empty() {
+            if std.os.target() is .Windows {
+                let local = env.local_appdata.clone() ?? std.path.join(h, "AppData/Local")
+                roots.push(std.path.join(local, "Android/Sdk"))
+            } else if std.os.target() is .MacOs {
+                roots.push(std.path.join(h, "Library/Android/sdk"))
+            } else {
+                roots.push(std.path.join(h, "Android/Sdk"))
+            }
+        }
+    }
+    for root in roots {
+        let cand = std.path.join(std.path.join(root, directory), exe)
+        if std.path.is_abs(cand) && is_regular_file(cand) { return .Some(cand) }
+    }
+    let sep = if std.os.target() is .Windows { ";" } else { ":" }
+    if env.path_env is .Some(path_env) {
+        for dir in path_env.split(sep) {
+            if dir.is_empty() { continue }
+            let cand = std.path.join(dir, exe)
+            if std.path.is_abs(cand) && is_regular_file(cand) { return .Some(cand) }
+        }
+    }
+    .None
+}
+
+pub fn probe_android_avd(
+    env: DeviceToolEnv,
+    transport: str,
+    timeout_ms: u64,
+    probe_permits: std.sync.Shared<std.sync.Mutex<u64>>
+) -> Option<str> needs { std.sys.Fs, DeviceNative } {
+    if !try_acquire_permit(probe_permits) { return .None }
+    defer release_permit(probe_permits)
+    let bin = android_tool_path(env, "adb", "platform-tools") ?? "adb"
+    let res = run_device_cmd(
+        bin,
+        ["-t", transport.clone(), "emu", "avd", "name"],
+        DeviceCmdOpts { timeout_ms, max_stdout: 1024, max_stderr: 65536 }
+    )
+    match res {
+        .Ok(bytes) => {
+            let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => return .None }
+            android_avd_name(text)
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn lookup_avd_cache(cache: Vec<AvdCacheEntry>, serial: str, tid: str) -> Option<str> {
+    for e in cache {
+        if e.serial == serial && e.transport_id == tid { return .Some(e.avd_name.clone()) }
+    }
+    .None
+}
+
+priv fn upsert_avd_cache(mut cache: Vec<AvdCacheEntry>, serial: str, tid: str, name: str) {
+    let exists = for i in 0..cache.len() {
+        if cache[i].serial == serial && cache[i].transport_id == tid {
+            cache[i].avd_name = name.clone()
+            break true
+        }
+    } else { false }
+    if exists { return }
+    if cache.len() >= 128 { cache = [] }
+    cache.push(AvdCacheEntry { serial: serial.clone(), transport_id: tid.clone(), avd_name: name.clone() })
+}
+
+pub struct DiscoveryPlan {
+    pub env: DeviceToolEnv
+    pub starting: Vec<str>
+    pub failures: Vec<str>
+    pub avd_cache: Vec<AvdCacheEntry>
+}
+
+pub struct DiscoveryResult {
+    pub devices: Vec<hostdb.J>
+    pub platforms: Vec<hostdb.J>
+    pub avd_cache: Vec<AvdCacheEntry>
+}
+
+pub fn discover_host_devices_full(
+    plan: DiscoveryPlan,
+    probe_permits: std.sync.Shared<std.sync.Mutex<u64>>,
+    ios_boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>,
+    duo_cache: std.sync.Shared<std.sync.Mutex<DuoCacheState>>,
+    now_ms: u64
+) -> DiscoveryResult needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, DeviceNative } {
+    let env = plan.env
+    let devices: Vec<hostdb.J> = []
+    let platforms: Vec<hostdb.J> = []
+    let adb = android_tool_path(env, "adb", "platform-tools")
+    let emulator = android_tool_path(env, "emulator", "emulator")
+    let installed = adb.is_some() && emulator.is_some()
+    let failure: Option<str> = .None
+    let next_cache: Vec<AvdCacheEntry> = []
+    if adb is .Some(adb_bin) {
+        match run_device_cmd(adb_bin, ["devices", "-l"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 1048576 }) {
+            .Ok(raw_out) => {
+                let text = std.text.from_utf8_lossy(raw_out)
+                let cands = android_transports(text)
+                for e in plan.avd_cache {
+                    let keep = for (s, t) in cands {
+                        if s == e.serial && t == e.transport_id { break true }
+                    } else { false }
+                    if keep { next_cache.push(e.clone()) }
+                }
+                let deadline = std.num.max(std.sys.Clock.wall().ns, 0i64).to_u64() / 1000000u64 + 5000
+                for (serial, tid) in cands {
+                    let name_opt = lookup_avd_cache(next_cache, serial, tid)
+                    if name_opt.is_none() {
+                        let cur = std.num.max(std.sys.Clock.wall().ns, 0i64).to_u64() / 1000000u64
+                        if cur < deadline {
+                            let rem = std.num.min(deadline - cur, 2000)
+                            name_opt = probe_android_avd(env, tid, rem, probe_permits)
+                            if name_opt is .Some(resolved) {
+                                upsert_avd_cache(mut next_cache, serial, tid, resolved)
+                            }
+                        }
+                    }
+                    if name_opt is .Some(name) {
+                        let obj = hostdb.J.object()
+                        obj.set_text("id", "android:$name")
+                        obj.set_text("name", name)
+                        obj.set_text("platform", "android")
+                        obj.set_text("state", "running")
+                        obj.set("input", .Bool(true))
+                        obj.set("accessibility", .Bool(true))
+                        obj.set_text("_androidTransportId", tid)
+                        obj.set_text("_androidSerial", serial)
+                        devices.push(move obj)
+                    }
+                }
+            },
+            .Err(err) => { failure = .Some(err) }
+        }
+    }
+    if emulator is .Some(emu_bin) {
+        match run_device_cmd(emu_bin, ["-list-avds"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 65536 }) {
+            .Ok(raw_out) => merge_android_avds(mut devices, std.text.from_utf8_lossy(raw_out), plan.starting),
+            .Err(err) => { failure = .Some(err) }
+        }
+    }
+    platforms.push(android_platform(installed, failure))
+    append_android_failures(mut platforms, plan.failures)
+    retain_unique_android_devices(mut devices)
+    if std.os.target() is .MacOs {
+        let listed = run_device_cmd("/usr/bin/xcrun", ["simctl", "list", "devices", "available", "-j"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 4194304 })
+        match listed {
+            .Ok(raw_bytes) => {
+                let raw = std.text.from_utf8_lossy(raw_bytes)
+                let parsed = hostdb.parse_json(raw) catch {
+                    hostdb.Unreadable { .. } => {
+                        platforms.push(missing_xcode_platform("Xcode returned an unreadable simulator list."))
+                        return DiscoveryResult { devices, platforms, avd_cache: next_cache }
+                    }
+                }
+                let has_idb = ios_tools_available(env)
+                if parsed.get("devices") is .Some(runtimes) {
+                    if runtimes.is_object() {
+                        collect_ios_simulators(runtimes, has_idb, ios_boots, mut devices)
+                    }
+                    let duo_opt = duo_runtime_available(duo_cache, now_ms, 0).ok()
+                    platforms.push(ios_platform(has_idb, duo_opt, devices))
+                } else {
+                    platforms.push(missing_xcode_platform("Xcode returned an unreadable simulator list."))
+                }
+            },
+            .Err(err) => platforms.push(missing_xcode_platform(err))
+        }
+    } else {
+        let ios = hostdb.J.object()
+        ios.set_text("platform", "ios")
+        ios.set_text("status", "unsupported_host")
+        platforms.push(move ios)
+    }
+    DiscoveryResult { devices, platforms, avd_cache: next_cache }
+}
+
+priv fn collect_ios_simulators(
+    runtimes: hostdb.J,
+    has_idb: bool,
+    ios_boots: std.sync.Shared<std.sync.Mutex<Vec<IosBootEntry>>>,
+    mut devices: Vec<hostdb.J>
+) needs { oscrypto.Native } {
+    for runtime in runtimes.keys() {
+        if !runtime.contains(".iOS-") { continue }
+        let .Some(list_val) = runtimes.get(runtime) else { continue }
+        let .Some(items) = list_val.as_array() else { continue }
+        for sim in items {
+            if devices.len() >= 128 { return }
+            if sim.bool_at("isAvailable") == .Some(false) { continue }
+            let .Some(udid) = sim.str_at("udid") else { continue }
+            if !is_valid_ir_uuid(udid) { continue }
+            let name = truncate_chars(sim.owned_at("name") ?? "iOS Simulator", 256)
+            let state = if sim.str_at("state") == .Some("Booted") { "running" } else { "stopped" }
+            let foldable = sim.str_at("deviceTypeIdentifier") == .Some(DUO_DEVICE_TYPE)
+            let dev = hostdb.J.object()
+            dev.set_text("id", "ios:$udid")
+            dev.set_text("name", name)
+            dev.set_text("platform", "ios")
+            dev.set_text("state", state)
+            dev.set("input", .Bool(has_idb))
+            dev.set("accessibility", .Bool(has_idb))
+            dev.set("foldable", .Bool(foldable))
+            ios_fold_advertise(ios_boots, mut dev)
+            devices.push(move dev)
+        }
+    }
+}

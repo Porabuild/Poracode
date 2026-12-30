@@ -1,0 +1,137 @@
+namespace supervisor_host_crossagent
+
+// Mirrors native_supervisor/crossagent_report.rs + crossagent_continue.rs
+// role limits and continuation identity checks.
+pub const REPORT_RUNNING_TAIL: u64 = 1000
+pub const REPORT_SETTLED_TAIL: u64 = 16000
+pub const REPORT_ATTEMPT_TAIL: u64 = 2000
+
+@derive(Copy, Eq)
+pub struct ReportReadOptions {
+    pub full: bool = false
+    pub progress: bool = false
+    pub after: u64 = 0
+    pub trace: bool = false
+}
+
+pub fn parse_report_read_options(args: hostdb.J, run_id: Option<str>) -> Result<ReportReadOptions, str> {
+    let progress = match args.get("output_mode") {
+        .None => false,
+        .Some(v) => match v.as_str() {
+            .Some("quiet") => false,
+            .Some("progress") => true,
+            _ => return .Err("output_mode must be quiet or progress"),
+        },
+    }
+    if args.get("include_trace") is .Some(tv) && !tv.is_bool() {
+        return .Err("include_trace must be a boolean")
+    }
+    let full = args.bool_at("full_output") == .Some(true)
+    let after: u64 = if full {
+        0
+    } else {
+        let per_run: Option<u64> = if run_id is .Some(rid) && args.get("after_output_chars_by_run") is .Some(m) {
+            m.unsigned_at(rid)
+        } else { .None }
+        per_run ?? (args.unsigned_at("after_output_chars") ?? 0)
+    }
+    .Ok(ReportReadOptions {
+        full,
+        progress,
+        after,
+        trace: args.bool_at("include_trace") == .Some(true),
+    })
+}
+
+pub fn utf16_tail(text: str, max_units: u64) -> (str, u64) {
+    let units = hostd_core.utf16_len(text)
+    if units <= max_units { return (text.clone(), units) }
+    let skip = units - max_units
+    let seen: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && seen < skip {
+        let b = text.byte(i)
+        let (char_len, u): (u64, u64) = if b < 128 { (1, 1) }
+            else if (b & 224) == 192 { (2, 1) }
+            else if (b & 240) == 224 { (3, 1) }
+            else { (4, 2) }
+        seen += u
+        i += char_len
+    }
+    (text[i..text.len()].clone(), units - seen)
+}
+
+pub fn clip_report_output(text: str, max_units: u64) -> str {
+    let total = hostd_core.utf16_len(text)
+    let (shown, units) = utf16_tail(text, max_units)
+    if units < total {
+        "[…${total - units} earlier chars omitted — pass full_output=true for the complete output]\n$shown"
+    } else {
+        shown
+    }
+}
+
+pub fn format_run_report(
+    run_id: str,
+    status: subagents.Status,
+    transcript_tail: str,
+    truncated: bool,
+    pending: u64,
+    options: ReportReadOptions,
+    budget: u64
+) -> hostdb.J {
+    let running = status == .Running
+    let retained_units = hostd_core.utf16_len(transcript_tail)
+    let out = hostdb.J.object()
+    out.set_text("run_id", run_id)
+    out.set_text("status", status.as_str())
+    let quiet = !options.full && !options.progress && running
+    if quiet {
+        out.set_text("output", "")
+        out.set("total_output_chars", .Int(std.num.min(options.after, retained_units).to_i64()))
+    } else if options.full {
+        let cap = std.num.max(1u64, budget)
+        let text = clip_report_output(transcript_tail, cap)
+        if truncated && retained_units <= cap {
+            text = "[Earlier output is no longer retained.]\n$text"
+        }
+        out.set_text("output", text)
+    } else {
+        let tail_cap = if running { REPORT_RUNNING_TAIL } else { REPORT_SETTLED_TAIL }
+        let cap = std.num.min(budget, tail_cap)
+        let wanted = if options.after == 0 { retained_units } else { retained_units.saturating_sub(options.after) }
+        let (shown, units) = utf16_tail(transcript_tail, std.num.min(cap, wanted))
+        let rendered = if units < wanted {
+            "[…${wanted - units} earlier chars omitted — pass full_output=true for the complete output]\n$shown"
+        } else {
+            shown
+        }
+        out.set_text("output", rendered)
+        out.set("total_output_chars", .Int(retained_units.to_i64()))
+    }
+    if pending > 0 {
+        out.set("pending_requests", .Int(pending.to_i64()))
+    }
+    out
+}
+
+pub fn check_role_parallel_limit(
+    role: CrewRole,
+    running_count: u64,
+    asked_count: u64
+) -> Result<(), str> {
+    if asked_count > role.parallel {
+        return .Err("Role ${role.label} allows ${role.parallel} run(s) at once; this call asked for $asked_count.")
+    }
+    if running_count + asked_count > role.parallel {
+        return .Err("Role ${role.label} allows ${role.parallel} run(s) at once and $running_count are running. Wait for one to finish.")
+    }
+    .Ok(())
+}
+
+pub fn selection_identity_matches(a: CrewSelection, b: CrewSelection) -> bool {
+    a.provider == b.provider
+        && a.model == b.model
+        && a.runtime_variant == b.runtime_variant
+        && a.context_size == b.context_size
+}

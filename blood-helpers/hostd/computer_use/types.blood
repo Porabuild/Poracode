@@ -1,0 +1,215 @@
+namespace hostd_computer_use
+
+pub const COMPUTER_USE_HELPER_PROTOCOL_VERSION: u64 = 4
+pub const STANDARD_REQUEST_TIMEOUT_MS: u64 = 25000
+pub const LOCKED_USE_REQUEST_TIMEOUT_MS: u64 = 45000
+pub const MAX_STDOUT_BUFFER_BYTES: u64 = 67108864
+pub const STDOUT_READ_CHUNK_BYTES: u64 = 65536
+pub const STDOUT_BUFFER_SHRINK_CAPACITY_BYTES: u64 = 65536
+pub const STDOUT_BUFFER_SHRINK_TARGET_BYTES: u64 = 16384
+pub const MAX_STDERR_TAIL_BYTES: u64 = 4096
+pub const OBSERVATION_SETTLE_MS: u64 = 500
+pub const MAX_PERFORM_STEPS: u64 = 32
+pub const MCP_PROTOCOL_VERSION: str = "2025-03-26"
+pub const MCP_SERVER_NAME: str = "computer_use"
+pub const MCP_SERVER_VERSION: str = "0.2.0"
+pub const MAX_MCP_HEAD_BYTES: u64 = 32768
+pub const MAX_MCP_BODY_BYTES: u64 = 1048576
+pub const MCP_IO_TIMEOUT_MS: u64 = 10000
+pub const LOCKED_USE_IDLE_MS: u64 = 300000
+pub const LOCKED_USE_CACHE_MS: u64 = 30000
+pub const LOCKED_USE_PROBE_TIMEOUT_MS: u64 = 5000
+pub const MAX_INSTALLER_STDOUT_BYTES: u64 = 1048576
+pub const MAX_AUDIT_BYTES: u64 = 1048576
+pub const MAX_HELPER_THREAD_ID_LEN: u64 = 128
+
+pub const LOCKED_USE_BUNDLE_PATH: str = "/Library/Security/SecurityAgentPlugins/PoracodeLockedUse.bundle"
+pub const LOCKED_USE_STATE_PATH: str = "/Library/Application Support/Poracode/LockedComputerUse/state.json"
+pub const LOCKED_USE_OVERLAY_TITLE: str = "Poracode is using this Mac"
+pub const LOCKED_USE_OVERLAY_SUBTITLE: str = "Press any key to stop and lock it again"
+
+pub const INVOCABLE_ELEMENT_ACTIONS: Vec<str> = [
+    "invoke", "toggle", "select", "expand", "collapse", "scroll", "context_menu", "click"
+]
+
+pub const REFUSAL_CODES: Vec<str> = [
+    "background_unavailable", "capability_unavailable", "window_not_found",
+    "window_minimized", "window_occluded", "element_not_found", "snapshot_stale",
+    "action_not_supported", "permission_denied", "input_rejected", "target_mismatch",
+    "foreground_required", "interrupted", "internal_error"
+]
+
+pub const WINDOW_FIELD_NAMES: Vec<str> = [
+    "app", "id", "title", "x", "y", "width", "height", "pid", "displayName", "minimized", "source"
+]
+
+pub struct ComputerUseEnvSnapshot {
+    pub helper_path: Option<str> = .None
+    pub helper_root: Option<str> = .None
+    pub exe_dir: Option<str> = .None
+    pub path_env: Option<str> = .None
+    pub home: Option<str> = .None
+    pub tmpdir: Option<str> = .None
+    pub user: Option<str> = .None
+    pub inherited_env: Vec<str> = []
+}
+
+pub fn ComputerUseEnvSnapshot.capture() -> ComputerUseEnvSnapshot needs { std.sys.Env } {
+    let argv = std.os.args_bytes()
+    let exe_dir: Option<str> = if !argv.is_empty() {
+        match try argv[0].to_str() {
+            .Ok(p) => if std.path.is_abs(p) { (try std.path.parent(p)).ok() } else { .None },
+            .Err(_) => .None,
+        }
+    } else { .None }
+    let home: Option<str> = if std.sys.Env.var("HOME") is .Some(h) { .Some(h) } else { std.sys.Env.var("USERPROFILE") }
+    let inherited = provider_child.environment(Map.new(), std.sys.Env.vars(), .None)
+    ComputerUseEnvSnapshot {
+        helper_path: std.sys.Env.var("PORACODE_COMPUTER_USE_HELPER_PATH"),
+        helper_root: std.sys.Env.var("PORACODE_COMPUTER_USE_HELPER_ROOT"),
+        exe_dir,
+        path_env: std.sys.Env.var("PATH"),
+        home,
+        tmpdir: std.sys.Env.var("TMPDIR"),
+        user: std.sys.Env.var("USER"),
+        inherited_env: inherited,
+    }
+}
+
+pub struct ComputerUseConfig {
+    pub helper_root_dir: Option<str> = .None
+    pub state_dir: str = ""
+    pub locked_use_resources_dir: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub struct LockedComputerUseStatus {
+    pub platform_supported: bool = false
+    pub installed: bool = false
+    pub needs_repair: bool = false
+    pub signed: bool = false
+    pub paused: bool = false
+    pub active: bool = false
+}
+
+pub fn LockedComputerUseStatus.to_json(s: LockedComputerUseStatus) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set("platformSupported", .Bool(s.platform_supported))
+    out.set("installed", .Bool(s.installed))
+    out.set("needsRepair", .Bool(s.needs_repair))
+    out.set("signed", .Bool(s.signed))
+    out.set("paused", .Bool(s.paused))
+    out.set("active", .Bool(s.active))
+    out
+}
+
+pub struct ComputerUseDriverStatus {
+    pub available: bool = false
+    pub backend: str = "unavailable"
+    pub notes: Vec<str> = []
+    pub capabilities: hostdb.J = hostdb.J.object()
+}
+
+pub fn ComputerUseDriverStatus.to_json(s: ComputerUseDriverStatus) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set("available", .Bool(s.available))
+    out.set_text("backend", s.backend)
+    let arr = hostdb.J.array()
+    for n in s.notes { arr.push(.Str(n.clone())) }
+    out.set("notes", move arr)
+    out.set("capabilities", s.capabilities.clone())
+    out
+}
+
+@derive(Copy, Eq)
+pub enum DriverErrorKind {
+    Unavailable
+    Action
+}
+
+pub struct DriverError {
+    pub kind: DriverErrorKind
+    pub code: str
+    pub message: str
+}
+
+pub fn driver_unavailable(code: str, message: str) -> DriverError {
+    DriverError { kind: .Unavailable, code: code.clone(), message: message.clone() }
+}
+
+pub fn driver_action_err(code: str, message: str) -> DriverError {
+    DriverError { kind: .Action, code: code.clone(), message: message.clone() }
+}
+
+pub struct SessionPolicy {
+    pub sequence: u64 = 0
+    pub disabled: bool = false
+    pub disabled_tools: Vec<str> = []
+}
+
+pub struct McpThreadIdentity {
+    pub thread_id: Option<str> = .None
+    pub pooled: bool = false
+    pub disabled_tools: Vec<str> = []
+}
+
+pub struct ComputerUseMcpInfo {
+    pub url: str
+    pub token: str
+    pub port: u16
+}
+
+@derive(Copy, Eq)
+pub struct LockedUseFlags {
+    pub enabled: bool = false
+    pub dim_display: bool = false
+}
+
+pub fn is_finite_f64(n: f64) -> bool {
+    n - n == 0.0
+}
+
+pub fn json_number_whole(n: f64) -> hostdb.J {
+    if !is_finite_f64(n) { return .Null }
+    let limit: f64 = 9007199254740992.0
+    if n > -limit && n < limit {
+        let i = n.to_i64()
+        if i.to_f64() == n { return .Int(i) }
+    }
+    .Real(n)
+}
+
+pub fn normalize_window_json(w: hostdb.J) -> hostdb.J {
+    if !w.is_object() { return w.clone() }
+    let out = hostdb.J.object()
+    for k in w.keys() {
+        if w.get(k) is .Some(v) {
+            if k == "id" || k == "x" || k == "y" || k == "width" || k == "height" {
+                if v.as_real() is .Some(n) {
+                    out.set(k, json_number_whole(n))
+                    continue
+                }
+            }
+            out.set(k, v.to_owned())
+        }
+    }
+    out
+}
+
+pub fn leaf_app_name(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let last_slash: Option<u64> = .None
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 47 || b == 92 { last_slash = .Some(i) }
+    }
+    let base = if last_slash is .Some(idx) { trimmed[idx + 1..trimmed.len()].clone() } else { trimmed }
+    if base.is_empty() { return .None }
+    let last_dot: Option<u64> = .None
+    for i in 1..base.len() {
+        if base.byte(i) == 46 { last_dot = .Some(i) }
+    }
+    let stripped = if last_dot is .Some(d) { base[0..d].clone() } else { base }
+    if stripped.is_empty() { .None } else { .Some(stripped) }
+}

@@ -1,0 +1,74 @@
+namespace hostd_admin
+
+priv fn validate_run_prompt(command: hostdb.J) -> Result<(), str> {
+    if command.get("prompt") is .Some(pv) {
+        let .Some(s_view) = pv.as_str() else { return .Err("Invalid run prompt.") }
+        let s = s_view.to_owned().trim()
+        if s.is_empty() || hostd_core.utf16_len(s) > 16384 || s.starts_with("/") {
+            return .Err("Run prompt must be 1 to 16384 characters and must not start with '/'.")
+        }
+    }
+    .Ok(())
+}
+
+priv fn is_wsl_path(p: str) -> bool {
+    p.starts_with("\\\\wsl.localhost\\") || p.starts_with("\\\\wsl$\\")
+}
+
+pub fn handle_runs_stub(action: str, command: hostdb.J) -> Result<hostdb.J, str> {
+    match action {
+        "run-read" | "run-cancel" => {
+            let _ = validate_uuid(req_nonempty_str(command, "runId", 64)?, "runId")?
+            .Err(UNKNOWN_RUN_ERR)
+        },
+        "run-request-read" => {
+            let _ = validate_uuid(req_nonempty_str(command, "requestId", 64)?, "requestId")?
+            .Err(UNKNOWN_INTERACTIVE_ERR)
+        },
+        "run-request-respond" => {
+            let _ = validate_uuid(req_nonempty_str(command, "requestId", 64)?, "requestId")?
+            if command.get("response") is .Some(rv) {
+                if rv.to_owned().serde().len() > HOST_RUN_REQUEST_BYTES {
+                    return .Err("Interactive response exceeds 24 KiB limit.")
+                }
+            }
+            .Err(UNKNOWN_INTERACTIVE_ERR)
+        },
+        "run-repositories" => {
+            .Err("This owner cannot make folders with several repositories.")
+        },
+        "run-repositories-prepare" => {
+            let repos_ok = match command.array_at("repositories") {
+                .Some(arr) => !arr.is_empty(),
+                .None => false,
+            }
+            if !repos_ok { return .Err("Name at least one repository.") }
+            .Err("This owner cannot make folders with several repositories.")
+        },
+        "run-directory-options" | "run-directory-prepare" | "run-directory-files-prepare" => {
+            if opt_str(command, "directory") is .Some(dir) {
+                if is_wsl_path(dir) {
+                    return .Err("WSL directories are not supported for directory runs.")
+                }
+            }
+            validate_run_prompt(command)?
+            .Err(supervisor_unavailable("probeSelectedAgent"))
+        },
+        "run-files-prepare" | "run-resume-files-prepare" => {
+            if command.get("files") is .Some(fv) {
+                let .Some(arr) = fv.as_array() else { return .Err("files must be an array.") }
+                if arr.len() > HOST_RUN_MAX_FILES { return .Err("Too many attached files.") }
+            }
+            validate_run_prompt(command)?
+            .Err(supervisor_unavailable("probeSelectedAgent"))
+        },
+        "run-options" | "run-prepare" | "run-resume-prepare" | "run-interactive-prepare" | "run-tool-events-prepare" => {
+            validate_run_prompt(command)?
+            .Err(supervisor_unavailable("probeSelectedAgent"))
+        },
+        "run-start" => {
+            .Err(supervisor_unavailable("reserveThreadExecution"))
+        },
+        _ => .Err("Unsupported run action '$action'."),
+    }
+}

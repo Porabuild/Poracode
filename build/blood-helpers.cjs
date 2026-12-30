@@ -12,6 +12,13 @@ const slots = [
   { slot: "relay", dir: "relay", platforms: everywhere },
   // Staged for qualification only. The Rust host retains its existing default.
   { slot: "computer-use", dir: "computer-use-helper", platforms: everywhere },
+  // Staged for qualification only. The Rust host retains its existing default.
+  {
+    slot: "hostd",
+    dir: "hostd",
+    platforms: everywhere,
+    winRoles: ["poracode-profile-owner", "poracode-shell-listener"],
+  },
   { slot: "git-helper", dir: "wsl-helpers/git-helper", platforms: everywhere },
   { slot: "mcp-relay", dir: "wsl-helpers/mcp-relay", platforms: everywhere },
   { slot: "execd", dir: "execd", platforms: everywhere },
@@ -35,6 +42,8 @@ const windowsGui = new Set([
   "service-launcher",
   "pty-job-owner",
 ]);
+// Windows desktop role executables staged next to poracode-hostd.exe run without a console.
+const windowsGuiRoles = new Set(["poracode-profile-owner.exe", "poracode-shell-listener.exe"]);
 // These manifests pin a path for each target instead of naming a helper.
 const pinnedSlots = new Set(["execd", "service-launcher", "pty-job-owner"]);
 const stems = { execd: "execd-v1", "service-launcher": "service-launcher-v1" };
@@ -74,6 +83,9 @@ function entries(list, platform, arches, wsl) {
         target,
         filename: stem + (platform === "win32" ? ".exe" : ""),
       }));
+      if (platform === "win32" && entry.winRoles)
+        for (const role of entry.winRoles)
+          files.push({ target: "win32-x64", filename: role + ".exe", role: true });
       if (wsl && entry.wsl)
         for (const target of ["linux-x64", "linux-arm64"]) files.push({ target, filename: stem });
       return { slot: entry.slot, dir: entry.dir, pinned: pinnedSlots.has(entry.slot), files };
@@ -114,7 +126,9 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
   const expected = [];
   const binaries = [];
   for (const { slot, dir, pinned, files } of contents(root, platform, arches)) {
-    const targets = files.map(({ target }) => target);
+    const primaryFiles = files.filter(({ role }) => !role);
+    const roleFiles = files.filter(({ role }) => role);
+    const targets = primaryFiles.map(({ target }) => target);
     const manifestPath = join(root, dir, "manifest.json");
     expected.push(join(dir, "manifest.json"));
     assert(lstatSync(manifestPath).isFile(), "Missing Blood manifest: " + dir);
@@ -133,16 +147,39 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
       [...targets].sort(),
       "Wrong Blood targets for " + slot,
     );
-    for (const { target, filename } of files) {
+    const verifyEntry = (target, filename, record, checkRelativePath) => {
       expected.push(join(dir, target, filename));
       const path = join(root, dir, target, filename);
-      const record = records[target];
       const current = fingerprint(path);
-      if (pinned) assert.equal(record.relativePath, target + "/" + filename);
+      if (checkRelativePath) assert.equal(record.relativePath, target + "/" + filename);
       if (refresh) Object.assign(record, current);
       assert.equal(record.bytes, current.bytes, "Wrong Blood size: " + path);
       assert.equal(record.sha256, current.sha256, "Wrong Blood digest: " + path);
       binaries.push(path);
+    };
+    for (const { target, filename } of primaryFiles) {
+      verifyEntry(target, filename, records[target], pinned);
+    }
+    if (roleFiles.length) {
+      assert(
+        manifest.roleArtifacts && typeof manifest.roleArtifacts === "object",
+        "Missing Blood role artifacts for " + slot,
+      );
+      const roleKeys = roleFiles.map(({ target, filename }) => target + "/" + filename);
+      assert.deepEqual(
+        Object.keys(manifest.roleArtifacts).sort(),
+        [...roleKeys].sort(),
+        "Wrong Blood role artifacts for " + slot,
+      );
+      for (const { target, filename } of roleFiles) {
+        verifyEntry(target, filename, manifest.roleArtifacts[target + "/" + filename], false);
+      }
+    } else {
+      assert.equal(
+        manifest.roleArtifacts,
+        undefined,
+        "Unexpected Blood role artifacts for " + slot,
+      );
     }
     if (refresh) writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   }
@@ -160,6 +197,7 @@ module.exports = {
   cliLayout,
   contents,
   windowsGui,
+  windowsGuiRoles,
   fingerprint,
   hasWsl,
   verifyBlood,

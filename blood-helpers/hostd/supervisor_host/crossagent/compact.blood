@@ -1,0 +1,201 @@
+namespace supervisor_host_crossagent
+
+// Mirrors native_supervisor/crossagent_compact.rs: strict fenced
+// ```crossagents-result JSON parser with duplicate-key rejection and
+// continuation gating.
+pub const COMPACT_MAX_CHARS: u64 = 16000
+pub const COMPACT_MAX_ITEMS: u64 = 64
+pub const COMPACT_MAX_SUMMARY: u64 = 4000
+pub const COMPACT_MAX_TEXT: u64 = 2000
+priv const COMPACT_FENCE: str = "```crossagents-result"
+
+priv fn has_duplicate_keys(json: str) -> bool {
+    let stack_is_obj: Vec<bool> = []
+    let stack_keys: Vec<Set<str>> = []
+    let i: u64 = 0
+    while i < json.len() {
+        let b = json.byte(i)
+        if b == 123 {
+            stack_is_obj.push(true)
+            stack_keys.push(Set.new())
+        } else if b == 91 {
+            stack_is_obj.push(false)
+            stack_keys.push(Set.new())
+        } else if b == 125 || b == 93 {
+            if !stack_is_obj.is_empty() {
+                let _ = stack_is_obj.try_pop()
+                let _ = stack_keys.try_pop()
+            }
+        } else if b == 34 {
+            let end = i + 1
+            while end < json.len() && json.byte(end) != 34 {
+                end += if json.byte(end) == 92 { 2 } else { 1 }
+            }
+            let after_pos = end + 1
+            while after_pos < json.len() && std.text.is_ascii_space(json.byte(after_pos)) {
+                after_pos += 1
+            }
+            if after_pos < json.len() && json.byte(after_pos) == 58 {
+                let depth = stack_is_obj.len()
+                if depth > 0 && stack_is_obj[depth - 1] {
+                    let raw_key = json[i..end + 1].clone()
+                    let parsed_key = hostdb.parse_json(raw_key) catch {
+                        hostdb.Unreadable { .. } => return true
+                    }
+                    let .Some(decoded_key) = parsed_key.as_str() else {
+                        return true
+                    }
+                    if !stack_keys[depth - 1].insert(decoded_key.to_owned()) {
+                        return true
+                    }
+                }
+            }
+            i = end
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn validate_keys(
+    obj: hostdb.J,
+    path: str,
+    required: Vec<str>,
+    optional: Vec<str>
+) -> Result<(), str> {
+    if !obj.is_object() { return .Err("$path: expected an object") }
+    for key in obj.keys() {
+        if !required.contains(key) && !optional.contains(key) {
+            return .Err("$path: unrecognized key \"$key\"")
+        }
+    }
+    for req in required {
+        if !obj.has(req) { return .Err("$path: missing \"$req\"") }
+    }
+    .Ok(())
+}
+
+priv fn validate_text_str(node: hostdb.J, path: str, max_units: u64) -> Result<(), str> {
+    let .Some(sv) = node.as_str() else { return .Err("$path: expected a string") }
+    let s = supervisor_host_core.trim_ascii_str(sv.to_owned())
+    if s.is_empty() || hostd_core.utf16_len(sv.to_owned()) > max_units {
+        return .Err("$path: must be 1..=$max_units nonblank chars")
+    }
+    .Ok(())
+}
+
+priv fn validate_str_array(obj: hostdb.J, field: str) -> Result<(), str> {
+    let .Some(arr) = obj.array_at(field) else { return .Err("$field: expected an array") }
+    if arr.len() > COMPACT_MAX_ITEMS { return .Err("$field: exceeds $COMPACT_MAX_ITEMS entries") }
+    for i in 0..arr.len() {
+        validate_text_str(arr[i].clone(), "$field[$i]", COMPACT_MAX_TEXT)?
+    }
+    .Ok(())
+}
+
+pub fn validate_compact_result(val: hostdb.J) -> Result<(), str> {
+    validate_keys(
+        val,
+        "result",
+        ["version", "outcome", "summary", "changes", "checks", "findings", "risks", "evidence"],
+        []
+    )?
+    if val.unsigned_at("version") != .Some(1) {
+        return .Err("version: expected 1")
+    }
+    match val.str_at("outcome") {
+        .Some("completed") | .Some("blocked") => (),
+        _ => return .Err("outcome: expected completed or blocked"),
+    }
+    validate_text_str(val.copy_at("summary"), "summary", COMPACT_MAX_SUMMARY)?
+    validate_str_array(val, "changes")?
+    validate_str_array(val, "risks")?
+    validate_str_array(val, "evidence")?
+    let .Some(checks) = val.array_at("checks") else { return .Err("checks: expected an array") }
+    if checks.len() > COMPACT_MAX_ITEMS { return .Err("checks: exceeds $COMPACT_MAX_ITEMS entries") }
+    for i in 0..checks.len() {
+        let ch = checks[i].clone()
+        validate_keys(ch, "checks[$i]", ["command", "result"], ["details"])?
+        validate_text_str(ch.copy_at("command"), "checks[$i].command", COMPACT_MAX_TEXT)?
+        match ch.str_at("result") {
+            .Some("passed") | .Some("failed") | .Some("not_run") => (),
+            _ => return .Err("checks[$i].result: expected passed, failed, or not_run"),
+        }
+        if ch.has("details") {
+            validate_text_str(ch.copy_at("details"), "checks[$i].details", COMPACT_MAX_TEXT)?
+        }
+    }
+    let .Some(findings) = val.array_at("findings") else { return .Err("findings: expected an array") }
+    if findings.len() > COMPACT_MAX_ITEMS { return .Err("findings: exceeds $COMPACT_MAX_ITEMS entries") }
+    for i in 0..findings.len() {
+        let fi = findings[i].clone()
+        validate_keys(fi, "findings[$i]", ["severity", "message"], ["reference"])?
+        match fi.str_at("severity") {
+            .Some("important") | .Some("nit") => (),
+            _ => return .Err("findings[$i].severity: expected important or nit"),
+        }
+        validate_text_str(fi.copy_at("message"), "findings[$i].message", COMPACT_MAX_TEXT)?
+        if fi.has("reference") {
+            validate_text_str(fi.copy_at("reference"), "findings[$i].reference", COMPACT_MAX_TEXT)?
+        }
+    }
+    .Ok(())
+}
+
+pub fn parse_compact_result(output: str) -> Result<hostdb.J, str> {
+    let missing = "Missing final crossagents-result envelope or envelope exceeds $COMPACT_MAX_CHARS characters."
+    let last_open: Option<u64> = .None
+    let pos: u64 = 0
+    while pos < output.len() {
+        let hit = std.bytes.find(std.bytes.of_str(output), pos, output.len(), COMPACT_FENCE)
+        if hit >= output.len() { break }
+        let at_line_start = hit == 0 || output.byte(hit - 1) == 10
+        let nl = std.bytes.find_byte(std.bytes.of_str(output), hit + COMPACT_FENCE.len(), output.len(), 10)
+        if at_line_start && nl < output.len() {
+            let rest = supervisor_host_core.trim_ascii_str(output[hit + COMPACT_FENCE.len()..nl].clone())
+            if rest.is_empty() { last_open = .Some(hit) }
+        }
+        pos = hit + COMPACT_FENCE.len()
+    }
+    let .Some(opening) = last_open else { return .Err(missing) }
+    let envelope = output[opening..output.len()].clone()
+    if hostd_core.utf16_len(envelope) > COMPACT_MAX_CHARS {
+        return .Err("Compact result envelope exceeds $COMPACT_MAX_CHARS characters.")
+    }
+    let first_nl = std.bytes.find_byte(std.bytes.of_str(envelope), 0, envelope.len(), 10)
+    if first_nl >= envelope.len() {
+        return .Err("Malformed final crossagents-result envelope; it must end the output.")
+    }
+    let body = supervisor_host_core.trim_ascii_str(envelope[first_nl + 1..envelope.len()].clone())
+    if !body.ends_with("```") {
+        return .Err("Malformed final crossagents-result envelope; it must end the output.")
+    }
+    let inner = body[0..body.len() - 3].clone()
+    if !inner.ends_with("\n") {
+        return .Err("Malformed final crossagents-result envelope; it must end the output.")
+    }
+    let json_text = supervisor_host_core.trim_ascii_str(inner[0..inner.len() - 1].clone())
+    let doc = hostdb.parse_json(json_text) catch {
+        hostdb.Unreadable { .. } => return .Err("Malformed compact result JSON.")
+    }
+    if has_duplicate_keys(json_text) {
+        return .Err("Compact result JSON contains duplicate object keys.")
+    }
+    validate_compact_result(doc)?
+    .Ok(doc)
+}
+
+pub fn compact_can_continue(result: hostdb.J) -> bool {
+    if result.str_at("outcome") != .Some("completed") { return false }
+    if result.array_at("findings") is .Some(findings) {
+        for f in findings {
+            if f.str_at("severity") == .Some("important") { return false }
+        }
+    } else { return false }
+    if result.array_at("checks") is .Some(checks) {
+        for ch in checks {
+            if ch.str_at("result") != .Some("passed") { return false }
+        }
+    } else { return false }
+    true
+}

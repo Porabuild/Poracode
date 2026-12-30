@@ -1,0 +1,102 @@
+namespace hostd_durable
+
+priv fn choose_first_listed(allowed: Vec<str>, preference: [str]) -> Option<str> {
+    for want in preference {
+        for cand in allowed {
+            if cand == want { return .Some(want.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn str_vec_from_j(arr_opt: Option<[hostdb.J]>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(arr) = arr_opt else { return out }
+    for item in arr {
+        if item.as_str() is .Some(s) { out.push(s.to_owned()) }
+    }
+    out
+}
+
+priv fn merge_gui_capabilities(base: hostdb.J, gui: hostdb.J) -> hostdb.J {
+    let merged = base.clone()
+    if !gui.is_object() { return merged }
+    for k in gui.keys() {
+        merged.set(k, gui.copy_at(k))
+    }
+    merged
+}
+
+pub fn effective_gui_capabilities(status_doc: hostdb.J, runtime_variant: Option<str>) -> Result<hostdb.J, str> {
+    if runtime_variant is .Some(variant) {
+        let variants = status_doc.copy_at("runtimeVariants")
+        let entry = variants.copy_at(variant)
+        if !entry.is_object() { return .Err("Selected runtime variant is unavailable.") }
+        if entry.str_at("presentationMode") != .Some("gui") || !(entry.bool_at("installed") ?? false) {
+            return .Err("Selected runtime variant does not support installed GUI execution.")
+        }
+        return .Ok(entry.copy_at("capabilities"))
+    }
+    let base = status_doc.copy_at("capabilities")
+    let gui = base.copy_at("presentationCapabilities").copy_at("gui")
+    .Ok(merge_gui_capabilities(base, gui))
+}
+
+pub fn unrestricted_from(caps: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    let approvals = str_vec_from_j(caps.array_at("approvalPolicies"))
+    let prefer_declared = caps.bool_at("preferDeclaredApprovalPolicy") ?? false
+    if prefer_declared && caps.str_at("approvalPolicy") is .Some(decl) {
+        out.set_text("approvalPolicy", decl)
+    } else if choose_first_listed(approvals, ["bypassPermissions", "yolo", "never", "dontAsk"]) is .Some(ap) {
+        out.set_text("approvalPolicy", ap)
+    }
+    let sandboxes = str_vec_from_j(caps.array_at("sandboxModes"))
+    if choose_first_listed(sandboxes, ["danger-full-access", "yolo"]) is .Some(sb) {
+        out.set_text("sandboxMode", sb)
+    }
+    out
+}
+
+pub fn unrestricted_permissions(status_doc: hostdb.J, runtime_variant: Option<str>) -> Result<hostdb.J, str> {
+    let caps = effective_gui_capabilities(status_doc, runtime_variant)?
+    .Ok(unrestricted_from(caps))
+}
+
+pub fn can_run_gui(status_doc: hostdb.J) -> bool {
+    if !(status_doc.bool_at("installed") ?? false) { return false }
+    if status_doc.str_at("authStatus") == .Some("missing") || status_doc.str_at("auth") == .Some("missing") {
+        return false
+    }
+    let caps = status_doc.copy_at("capabilities")
+    if caps.copy_at("presentationCapabilities").get("gui").is_some() { return true }
+    if caps.str_at("presentationMode") == .Some("gui") { return true }
+    caps.bool_at("supportsGui") ?? false
+}
+
+pub fn agent_status(statuses: hostdb.J, agent_kind: str) -> Option<hostdb.J> {
+    if statuses.is_array() {
+        for item in statuses.as_array() ?? [] {
+            if item.str_at("kind") == .Some(agent_kind) || item.str_at("agentKind") == .Some(agent_kind) || item.str_at("id") == .Some(agent_kind) {
+                return .Some(item.clone())
+            }
+        }
+        return .None
+    }
+    if statuses.is_object() {
+        let entry = statuses.copy_at(agent_kind)
+        if entry.is_object() { return .Some(entry) }
+    }
+    .None
+}
+
+pub fn project_statuses(statuses: hostdb.J, project: hostdb.J) -> hostdb.J {
+    let loc = project.copy_at("location")
+    if loc.str_at("kind") == .Some("wsl") {
+        if loc.str_at("distro") is .Some(distro) {
+            let wsl = statuses.copy_at("wsl").copy_at(distro)
+            if wsl.is_object() || wsl.is_array() { return wsl }
+        }
+    }
+    statuses.clone()
+}

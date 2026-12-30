@@ -1,0 +1,199 @@
+namespace hostd_http_v3
+
+test "OPTIONS 204, If-None-Match 304, /ws/ 400, host/describe, and experimentalRuntime settings" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v1-cond-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+    ctx.experimental_runtime_json = .Some("{\"requestedBackend\":\"rust\",\"activeBackend\":\"rust\",\"available\":false,\"environmentOverride\":false,\"experimentalBuild\":false,\"frontendAvailable\":false,\"helpers\":[]}")
+    defer {
+        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+        ServerContext.release(move ctx)
+    }
+    let tok = ctx.auth.with_mutex { mut a => {
+        let .Some(p) = a.mint_pairing(hostd_transport.operator_scopes(), .Some("op"), 1000, .None) else { return Result.Err(hostd_transport.auth_err(500, "mint", "mint")) }
+        try a.exchange_pairing(p, 1001)
+    } }?
+    let hdrs: Map<str, str> = Map.new()
+    hdrs.insert("authorization", "Bearer ${tok.access_token}")
+
+    // Pre-auth OPTIONS returns 204 for allowed origins with full CORS headers; disallowed origins fail 403 without ACAO.
+    let oh: Map<str, str> = Map.new()
+    oh.insert("origin", "http://127.0.0.1:5173")
+    let opt_r = route_request(ctx, mk_test_req("OPTIONS", "/api/projects", "/api/projects", "", oh.clone(), []), true, 1002)
+    assert opt_r.status == 204 && opt_r.body.is_empty()
+    assert resp_hdr(opt_r, "access-control-allow-origin") == .Some("http://127.0.0.1:5173")
+    assert resp_hdr(opt_r, "vary") == .Some("Origin")
+    assert (resp_hdr(opt_r, "access-control-allow-methods") ?? "").contains("PATCH")
+    assert (resp_hdr(opt_r, "access-control-allow-headers") ?? "").contains("x-poracode-environment-authorization")
+    assert resp_hdr(opt_r, "access-control-expose-headers") == .Some("x-poracode-environment-auth-authority")
+    let get_cors = route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", oh, []), true, 1002)
+    assert get_cors.status == 200 && resp_hdr(get_cors, "access-control-allow-origin") == .Some("http://127.0.0.1:5173")
+    assert resp_hdr(get_cors, "access-control-expose-headers") == .Some("x-poracode-environment-auth-authority")
+    let evil_h: Map<str, str> = Map.new()
+    evil_h.insert("origin", "https://evil.example")
+    let evil_opt = route_request(ctx, mk_test_req("OPTIONS", "/api/projects", "/api/projects", "", evil_h.clone(), []), true, 1002)
+    assert evil_opt.status == 403 && std.text.from_utf8_lossy(evil_opt.body).contains("origin_not_allowed") && resp_hdr(evil_opt, "access-control-allow-origin").is_none()
+    let evil_get = route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", evil_h, []), true, 1002)
+    assert evil_get.status == 403 && resp_hdr(evil_get, "access-control-allow-origin").is_none()
+    let cap_h: Map<str, str> = Map.new()
+    cap_h.insert("origin", "capacitor://localhost")
+    assert route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", cap_h, []), false, 1002).status == 200
+    let file_h: Map<str, str> = Map.new()
+    file_h.insert("origin", "file://")
+    assert route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", file_h.clone(), []), true, 1002).status == 200
+    assert route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", file_h, []), false, 1002).status == 403
+
+    // Auto-ETag + If-None-Match: * and exact ETag -> 304 Not Modified on GET /healthz.
+    let hz1 = route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", Map.new(), []), true, 1002)
+    assert hz1.status == 200
+    let .Some(etag) = resp_hdr(hz1, "etag") else { assert false; return }
+    assert etag.starts_with("\"") && etag.ends_with("\"")
+    let inm_star: Map<str, str> = Map.new()
+    inm_star.insert("if-none-match", "*")
+    let hz304 = route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", inm_star, []), true, 1002)
+    assert hz304.status == 304 && hz304.body.is_empty() && hz304.omit_content_length
+    assert resp_hdr(hz304, "etag") == .Some(etag.clone())
+    let inm_exact: Map<str, str> = Map.new()
+    inm_exact.insert("if-none-match", etag)
+    let hz304b = route_request(ctx, mk_test_req("GET", "/healthz", "/healthz", "", inm_exact, []), true, 1002)
+    assert hz304b.status == 304 && hz304b.body.is_empty()
+
+    // /ws and /ws/ without upgrade headers return 400 invalid_websocket_upgrade.
+    let ws1 = route_request(ctx, mk_test_req("GET", "/ws", "/ws", "", Map.new(), []), true, 1002)
+    assert ws1.status == 400 && std.text.from_utf8_lossy(ws1.body).contains("invalid_websocket_upgrade")
+    let ws2 = route_request(ctx, mk_test_req("GET", "/ws/", "/ws/", "", Map.new(), []), true, 1002)
+    assert ws2.status == 400 && std.text.from_utf8_lossy(ws2.body).contains("invalid_websocket_upgrade")
+
+    // GET /api/host/describe omits ownerGeneration.
+    let desc = route_request(ctx, mk_test_req("GET", "/api/host/describe", "/api/host/describe", "", hdrs.clone(), []), true, 1002)
+    let desc_txt = std.text.from_utf8_lossy(desc.body)
+    assert desc.status == 200 && desc_txt.contains("\"capabilities\":{") && !desc_txt.contains("ownerGeneration")
+
+    // experimentalRuntime injected into GET/PUT /api/settings and stripped from persisted DB.
+    let sg = route_request(ctx, mk_test_req("GET", "/api/settings", "/api/settings", "", hdrs.clone(), []), true, 1003)
+    assert sg.status == 200 && std.text.from_utf8_lossy(sg.body).contains("\"experimentalRuntime\":{\"requestedBackend\":\"rust\"")
+    let sp = route_request(ctx, mk_test_req("PUT", "/api/settings", "/api/settings", "", hdrs.clone(), std.bytes.of_str("{\"settings\":{\"theme\":\"dark\",\"experimentalRuntime\":{\"activeBackend\":\"spoofed\"}}}")), true, 1004)
+    let sp_txt = std.text.from_utf8_lossy(sp.body)
+    assert sp.status == 200 && sp_txt.contains("\"activeBackend\":\"rust\"") && !sp_txt.contains("spoofed")
+    let raw_saved = ctx.db.with_mutex { mut db => { (try db.read_settings_json()).ok() } }
+    assert raw_saved is .Some((raw_s, _)) && !raw_s.contains("experimentalRuntime")
+    }
+}
+
+test "v1 CRUD projects, notes, threads, schedules, pr-watches, memory, usage, legacy reads & FTS5 search" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v1-crud-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+    defer {
+        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+        ServerContext.release(move ctx)
+    }
+    let tok = ctx.auth.with_mutex { mut a => {
+        let .Some(p) = a.mint_pairing(hostd_transport.operator_scopes(), .Some("op"), 1000, .None) else { return Result.Err(hostd_transport.auth_err(500, "mint", "mint")) }
+        try a.exchange_pairing(p, 1001)
+    } }?
+    let no_term_tok = ctx.auth.with_mutex { mut a => {
+        let .Some(p) = a.mint_pairing(["session:read", "session:operate"], .Some("nt"), 1000, .None) else { return Result.Err(hostd_transport.auth_err(500, "mint", "mint")) }
+        try a.exchange_pairing(p, 1001)
+    } }?
+    let hdrs: Map<str, str> = Map.new()
+    hdrs.insert("authorization", "Bearer ${tok.access_token}")
+    let nt_hdrs: Map<str, str> = Map.new()
+    nt_hdrs.insert("authorization", "Bearer ${no_term_tok.access_token}")
+
+    // 1. Projects: POST requires projects:manage; PUT notes guarded CAS & conflict; DELETE idempotent.
+    let proj_body = "{\"project\":{\"id\":\"p-v1\",\"name\":\"V1 Proj\",\"location\":{\"kind\":\"posix\",\"path\":\"/tmp/p-v1\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}"
+    assert route_request(ctx, mk_test_req("POST", "/api/v1/projects", "/api/v1/projects", "", nt_hdrs.clone(), std.bytes.of_str(proj_body)), true, 1002).status == 403
+    let pr_ok = route_request(ctx, mk_test_req("POST", "/api/v1/projects", "/api/v1/projects", "", hdrs.clone(), std.bytes.of_str(proj_body)), true, 1002)
+    assert pr_ok.status == 200 && std.text.from_utf8_lossy(pr_ok.body).contains("\"p-v1\"")
+
+    let n1 = route_request(ctx, mk_test_req("PUT", "/api/v1/projects/p-v1/notes", "/api/v1/projects/p-v1/notes", "", hdrs.clone(), std.bytes.of_str("{\"doc\":\"first\",\"todos\":[]}")), true, 1003)
+    assert n1.status == 200 && std.text.from_utf8_lossy(n1.body).contains("\"projectId\":\"p-v1\"")
+    // Guarded write with omitted baseRevision uses current revision (last-writer-wins) and succeeds.
+    let n_lww = route_request(ctx, mk_test_req("PUT", "/api/v1/projects/p-v1/notes", "/api/v1/projects/p-v1/notes", "", hdrs.clone(), std.bytes.of_str("{\"replacement\":{\"doc\":\"lww-second\",\"todos\":[]}}")), true, 1003)
+    assert n_lww.status == 200 && std.text.from_utf8_lossy(n_lww.body).contains("lww-second")
+    // Explicit null baseRevision against an existing revisioned row returns 409 project_notes_conflict.
+    let n_null_conf = route_request(ctx, mk_test_req("PUT", "/api/v1/projects/p-v1/notes", "/api/v1/projects/p-v1/notes", "", hdrs.clone(), std.bytes.of_str("{\"baseRevision\":null,\"replacement\":{\"doc\":\"stale-null\",\"todos\":[]}}")), true, 1004)
+    assert n_null_conf.status == 409 && std.text.from_utf8_lossy(n_null_conf.body).contains("project_notes_conflict")
+    let n_conf = route_request(ctx, mk_test_req("PUT", "/api/v1/projects/p-v1/notes", "/api/v1/projects/p-v1/notes", "", hdrs.clone(), std.bytes.of_str("{\"baseRevision\":\"stale-rev\",\"replacement\":{\"doc\":\"second\",\"todos\":[]}}")), true, 1004)
+    assert n_conf.status == 409 && std.text.from_utf8_lossy(n_conf.body).contains("project_notes_conflict")
+    // Legacy write colliding with a revisioned row returns 409 project_notes_conflict (not 500).
+    let n_leg_conf = route_request(ctx, mk_test_req("PUT", "/api/v1/projects/p-v1/notes", "/api/v1/projects/p-v1/notes", "", hdrs.clone(), std.bytes.of_str("{\"doc\":\"legacy-collide\",\"todos\":[]}")), true, 1004)
+    assert n_leg_conf.status == 409 && std.text.from_utf8_lossy(n_leg_conf.body).contains("project_notes_conflict")
+
+    // 2. Threads: POST upsert, PATCH metadata + removing guard, POST runtime-events, legacy items/turns/search.
+    let th_body = "{\"thread\":{\"id\":\"t-v1\",\"projectId\":\"p-v1\",\"title\":\"Needle Alpha\",\"agentKind\":\"generic\",\"config\":{},\"status\":\"inactive\",\"attention\":\"none\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}"
+    let th_ok = route_request(ctx, mk_test_req("POST", "/api/v1/threads", "/api/v1/threads", "", hdrs.clone(), std.bytes.of_str(th_body)), true, 1005)
+    assert th_ok.status == 200 && std.text.from_utf8_lossy(th_ok.body).contains("\"t-v1\"")
+    assert route_request(ctx, mk_test_req("PATCH", "/api/v1/threads/t-v1", "/api/v1/threads/t-v1", "", hdrs.clone(), std.bytes.of_str("{}")), true, 1006).status == 400
+    let tp_ok = route_request(ctx, mk_test_req("PATCH", "/api/v1/threads/t-v1", "/api/v1/threads/t-v1", "", hdrs.clone(), std.bytes.of_str("{\"title\":\"Needle Updated\"}")), true, 1006)
+    assert tp_ok.status == 200 && std.text.from_utf8_lossy(tp_ok.body).contains("Needle Updated")
+    let re_empty = route_request(ctx, mk_test_req("POST", "/api/v1/threads/t-v1/runtime-events", "/api/v1/threads/t-v1/runtime-events", "", hdrs.clone(), std.bytes.of_str("{\"events\":[]}")), true, 1007)
+    assert re_empty.status == 200 && std.text.from_utf8_lossy(re_empty.body).contains("\"count\":0")
+    let re_one = route_request(ctx, mk_test_req("POST", "/api/v1/threads/t-v1/runtime-events", "/api/v1/threads/t-v1/runtime-events", "", hdrs.clone(), std.bytes.of_str("{\"events\":[{\"type\":\"item.started\",\"itemId\":\"it-1\",\"itemType\":\"assistant_message\",\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":\"UniqueNeedleToken42\"}]}},{\"type\":\"item.completed\",\"itemId\":\"it-1\"}]}")), true, 1008)
+    assert re_one.status == 200 && std.text.from_utf8_lossy(re_one.body).contains("\"count\":2")
+
+    // Legacy /items, /history/item/{id}, /history/turns, and /api/search/conversations
+    let li = route_request(ctx, mk_test_req("GET", "/api/threads/t-v1/items", "/api/threads/t-v1/items", "", hdrs.clone(), []), true, 1009)
+    assert li.status == 200 && std.text.from_utf8_lossy(li.body).contains("UniqueNeedleToken42")
+    let l1 = route_request(ctx, mk_test_req("GET", "/api/threads/t-v1/history/item/it-1", "/api/threads/t-v1/history/item/it-1", "", hdrs.clone(), []), true, 1009)
+    assert l1.status == 200 && std.text.from_utf8_lossy(l1.body).contains("\"itemId\":\"it-1\"")
+    assert route_request(ctx, mk_test_req("GET", "/api/threads/t-v1/history/item/missing", "/api/threads/t-v1/history/item/missing", "", hdrs.clone(), []), true, 1009).status == 404
+    let lt = route_request(ctx, mk_test_req("GET", "/api/threads/t-v1/history/turns", "/api/threads/t-v1/history/turns", "", hdrs.clone(), []), true, 1009)
+    assert lt.status == 200 && std.text.from_utf8_lossy(lt.body).contains("\"turns\":[]")
+    let bad_s = route_request(ctx, mk_test_req("GET", "/api/search/conversations?q=Needle", "/api/search/conversations", "q=Needle", hdrs.clone(), []), true, 1010)
+    assert bad_s.status == 400 && std.text.from_utf8_lossy(bad_s.body).contains("invalid_search_query")
+    let ok_s = route_request(ctx, mk_test_req("GET", "/api/search/conversations?version=1&query=UniqueNeedleToken42", "/api/search/conversations", "version=1&query=UniqueNeedleToken42", hdrs.clone(), []), true, 1010)
+    assert ok_s.status == 200 && std.text.from_utf8_lossy(ok_s.body).contains("t-v1")
+
+    // 3. Schedules (shell requires terminal:operate), GET /api/schedules, DELETE.
+    let sch_shell = "{\"task\":{\"id\":\"s-shell\",\"name\":\"Sh\",\"prompt\":\"echo hi\",\"agentKind\":\"shell\",\"config\":{\"model\":\"shell\"},\"recurrence\":{\"kind\":\"interval\",\"every\":1,\"unit\":\"hours\"},\"automation\":{\"version\":1,\"mode\":{\"kind\":\"new-thread\"},\"action\":\"shell\",\"maxRuntimeSeconds\":60,\"maxIterations\":null,\"stopOnError\":false,\"misfirePolicy\":\"coalesce\",\"retryPolicy\":{\"kind\":\"none\"},\"completionPolicy\":{\"kind\":\"none\"}},\"enabled\":true,\"projectId\":\"p-v1\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}"
+    assert route_request(ctx, mk_test_req("POST", "/api/v1/schedules", "/api/v1/schedules", "", nt_hdrs.clone(), std.bytes.of_str(sch_shell)), true, 1011).status == 403
+    let sc_ok = route_request(ctx, mk_test_req("POST", "/api/v1/schedules", "/api/v1/schedules", "", hdrs.clone(), std.bytes.of_str(sch_shell)), true, 1011)
+    assert sc_ok.status == 200 && std.text.from_utf8_lossy(sc_ok.body).contains("\"s-shell\"")
+    let sc_list = route_request(ctx, mk_test_req("GET", "/api/schedules", "/api/schedules", "", hdrs.clone(), []), true, 1012)
+    assert sc_list.status == 200 && std.text.from_utf8_lossy(sc_list.body).contains("\"schedules\":[")
+    let sc_del = route_request(ctx, mk_test_req("DELETE", "/api/v1/schedules/s-shell", "/api/v1/schedules/s-shell", "", hdrs.clone(), []), true, 1013)
+    assert sc_del.status == 200 && std.text.from_utf8_lossy(sc_del.body).contains("\"deleted\":true")
+
+    // 4. PR watches: POST, GET legacy list vs v3 single-watch, DELETE.
+    let pw_body = "{\"watch\":{\"projectId\":\"p-v1\",\"prNumber\":42,\"headBranch\":\"b\",\"watchEnabled\":true,\"autoMerge\":false}}"
+    let pw_ok = route_request(ctx, mk_test_req("POST", "/api/v1/pr-watches", "/api/v1/pr-watches", "", hdrs.clone(), std.bytes.of_str(pw_body)), true, 1014)
+    assert pw_ok.status == 200 && std.text.from_utf8_lossy(pw_ok.body).contains("\"prNumber\":42")
+    let pw_leg = route_request(ctx, mk_test_req("GET", "/api/pr-watches", "/api/pr-watches", "", hdrs.clone(), []), true, 1015)
+    assert pw_leg.status == 200 && std.text.from_utf8_lossy(pw_leg.body).contains("\"prWatches\":[") && std.text.from_utf8_lossy(pw_leg.body).contains("\"watchEnabled\":true")
+    let pw_v3 = route_request(ctx, mk_test_req("GET", "/api/pr-watches?projectId=p-v1&prNumber=42", "/api/pr-watches", "projectId=p-v1&prNumber=42", hdrs.clone(), []), true, 1015)
+    assert pw_v3.status == 200 && std.text.from_utf8_lossy(pw_v3.body).contains("\"watch\":{")
+    let pw_del = route_request(ctx, mk_test_req("DELETE", "/api/v1/pr-watches/p-v1:42", "/api/v1/pr-watches/p-v1:42", "", hdrs.clone(), []), true, 1016)
+    assert pw_del.status == 200 && std.text.from_utf8_lossy(pw_del.body).contains("\"deleted\":true")
+
+    // 5. Memory entries & usage events / summary.
+    let mem_body = "{\"entry\":{\"id\":\"m-1\",\"scope\":\"global\",\"category\":\"preference\",\"summary\":\"Style\",\"body\":\"Keep it simple\",\"polarity\":\"positive\",\"source\":\"user\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}}"
+    let m_ok = route_request(ctx, mk_test_req("POST", "/api/v1/memory/entries", "/api/v1/memory/entries", "", hdrs.clone(), std.bytes.of_str(mem_body)), true, 1017)
+    assert m_ok.status == 200
+    let m_list = route_request(ctx, mk_test_req("GET", "/api/v1/memory/entries", "/api/v1/memory/entries", "", hdrs.clone(), []), true, 1018)
+    assert m_list.status == 200 && std.text.from_utf8_lossy(m_list.body).contains("\"count\":1")
+    let m_del = route_request(ctx, mk_test_req("DELETE", "/api/v1/memory/entries/m-1", "/api/v1/memory/entries/m-1", "", hdrs.clone(), []), true, 1019)
+    assert m_del.status == 200 && std.text.from_utf8_lossy(m_del.body).contains("\"deleted\":true")
+
+    let u_ok = route_request(ctx, mk_test_req("POST", "/api/v1/usage/events", "/api/v1/usage/events", "", hdrs.clone(), std.bytes.of_str("{\"events\":[{\"ts\":1000,\"kind\":\"turn\",\"provider\":\"generic\",\"value\":1}]}")), true, 1020)
+    assert u_ok.status == 200 && std.text.from_utf8_lossy(u_ok.body).contains("\"count\":1")
+    let u_sum = route_request(ctx, mk_test_req("GET", "/api/v1/usage/summary?offset=0&todayIndex=1", "/api/v1/usage/summary", "offset=0&todayIndex=1", hdrs.clone(), []), true, 1021)
+    assert u_sum.status == 200 && std.text.from_utf8_lossy(u_sum.body).contains("\"coreRollup\":") && std.text.from_utf8_lossy(u_sum.body).contains("\"tokenRollup\":")
+
+    // 6. Contamination gate blocks legacy /items, /history/item/{id}, /history/turns with 503; then clean delete.
+    assert ctx.db.with_mutex { mut db => {
+        try db.conn.batch("INSERT INTO thread_runtime_gaps(thread_id,reason,refused_events,refused_bytes,epoch,created_at,episode_id) VALUES('t-v1','age',1,50,1,10,'6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f71');")
+    } } is .Ok(())
+    assert route_request(ctx, mk_test_req("GET", "/api/threads/t-v1/items", "/api/threads/t-v1/items", "", hdrs.clone(), []), true, 1021).status == 503
+    assert route_request(ctx, mk_test_req("GET", "/api/threads/t-v1/history/item/it-1", "/api/threads/t-v1/history/item/it-1", "", hdrs.clone(), []), true, 1021).status == 503
+    assert route_request(ctx, mk_test_req("GET", "/api/threads/t-v1/history/turns", "/api/threads/t-v1/history/turns", "", hdrs.clone(), []), true, 1021).status == 503
+
+    let td = route_request(ctx, mk_test_req("DELETE", "/api/v1/threads/t-v1", "/api/v1/threads/t-v1", "", hdrs.clone(), []), true, 1022)
+    assert td.status == 200 && std.text.from_utf8_lossy(td.body).contains("\"deleted\":true")
+    let pd = route_request(ctx, mk_test_req("DELETE", "/api/v1/projects/p-v1", "/api/v1/projects/p-v1", "", hdrs, []), true, 1023)
+    assert pd.status == 200 && std.text.from_utf8_lossy(pd.body).contains("\"deleted\":true")
+    }
+}

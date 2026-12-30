@@ -1,0 +1,359 @@
+namespace hostd_managed_ssh
+
+test "ssh target, quoting, base args, target config, and host key parsing" {
+    provide { oscrypto.Native } {
+        assert valid_ssh_target("alice@example.test")
+        assert valid_ssh_target("buildbox")
+        assert !valid_ssh_target("-oProxyCommand=x")
+        assert !valid_ssh_target("a/b")
+        assert !valid_ssh_target("a:b")
+        assert !valid_ssh_target("a@b@c")
+        assert !valid_ssh_target("a b")
+
+        let .Ok(quoted) = posix_quote_remote_argument("it's ok") else { assert false }
+        assert quoted == "'it'\\''s ok'"
+        assert posix_quote_remote_argument("a\0b") is .Err(_)
+
+        let pin_no_kh = hostdb.parse_json("{\"target\":\"host\",\"hostKeyFingerprint\":\"SHA256:abc\"}")?
+        assert ssh_base_args(pin_no_kh, false) is .Err(_)
+        let non_strict = hostdb.parse_json("{\"target\":\"host\",\"knownHosts\":{\"strict\":false,\"userKnownHostsFile\":\"/tmp/kh\"}}")?
+        assert ssh_base_args(non_strict, false) is .Err(_)
+        let strict_ok = hostdb.parse_json("{\"target\":\"alice@host\",\"port\":2222,\"knownHosts\":{\"strict\":true,\"userKnownHostsFile\":\"/tmp/kh\"}}")?
+        let .Ok(args) = ssh_base_args(strict_ok, false) else { assert false }
+        assert args.contains("StrictHostKeyChecking=yes") && args.contains("2222") && args.contains("-p")
+
+        let .Some(cfg) = parse_target_config("hostname 10.0.0.7\nport 2222\nhostkeyalias build\n") else { assert false }
+        assert cfg.owned_at("lookupName") == .Some("build") && cfg.unsigned_at("port") == .Some(2222)
+        let .Some(cfg2) = parse_target_config("hostname 10.0.0.8\nport 2222\n") else { assert false }
+        assert cfg2.owned_at("lookupName") == .Some("[10.0.0.8]:2222")
+
+        let rsa = std.enc.base64_str(std.bytes.of_str("fixture rsa key"), .Standard)
+        let ed = std.enc.base64_str(std.bytes.of_str("fixture ed key"), .Standard)
+        let input = "host ssh-rsa $rsa\nhost ssh-ed25519 $ed\n@revoked host ssh-ed25519 $ed\n"
+        let .Ok(keys) = parse_keys(input) else { assert false }
+        assert keys.len() == 2
+        let .Some(k0) = keys.at(0) else { assert false }
+        assert k0.owned_at("keyType") == .Some("ssh-ed25519")
+        let exp_fp = "SHA256:${std.enc.base64_str(oscrypto.sha256(std.bytes.of_str("fixture ed key")) ?? [], .StandardNoPad)}"
+        assert k0.owned_at("fingerprint") == .Some(exp_fp)
+    }
+}
+
+test "custody resolves only regular non-symlink slots under home/.ssh" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-custody-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ssh_dir = std.path.join(tmp.path(), ".ssh")
+        std.sys.Fs.make_dir_all(ssh_dir)?
+        let key_path = std.path.join(ssh_dir, "work-key")
+        std.sys.Fs.write(key_path, std.bytes.of_str("synthetic"))?
+        let dir_path = std.path.join(ssh_dir, "subdir")
+        std.sys.Fs.make_dir_all(dir_path)?
+        assert resolve_in_home(.None, tmp.path()) is .Ok(.None)
+        assert resolve_in_home(.Some("system"), tmp.path()) is .Ok(.None)
+        assert resolve_in_home(.Some("file:work-key"), tmp.path()) == .Ok(.Some(key_path.clone()))
+        assert verify_file(key_path) is .Ok(())
+        assert verify_file(std.path.join(ssh_dir, "missing")) is .Err(_)
+        assert verify_file(dir_path) is .Err(_)
+        for bad in ["agent:default", "file:../key", "file:..", "file:", "file:.hidden", "file:a/b", "file:a..b"] {
+            assert resolve_in_home(.Some(bad.clone()), tmp.path()) == .Err(MISSING_CREDENTIAL_ERR)
+        }
+    }
+}
+
+test "release validates version and https base url and parses SHA256SUMS" {
+    provide { oscrypto.Native } {
+        assert Release.with_base_url("1.2.3", "http://example.test") is .Err(_)
+        assert Release.with_base_url("../bad", "https://example.test") is .Err(_)
+        let .Ok(rel) = Release.with_base_url("1.2.3", "https://example.test/rel/") else { assert false }
+        assert rel.url("SHA256SUMS") == "https://example.test/rel/v1.2.3/SHA256SUMS"
+        let h1 = rel.runtime_hash()
+        let h2 = rel.runtime_hash()
+        assert h1.len() == 64 && h1 == h2
+        let digest = std.enc.hex_str(Vec.filled<u8>(32, 171))
+        let sums = "# comment\n$digest  *poracode-1.2.3-linux-x64.tar.gz\n"
+        assert parse_sha256sums(sums, "poracode-1.2.3-linux-x64.tar.gz") == .Some(digest)
+        assert parse_sha256sums(sums, "other.tar.gz").is_none()
+    }
+}
+
+test "bundle ustar tar and gzip round-trip and verified upload copy" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-bundle-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok(tar_bytes) = encode_tar_ustar([TarEntry { path: "package.json", data: std.bytes.of_str("{\"name\":\"x\"}"), mode: 420 }]) else { assert false }
+        assert tar_bytes.len() == 2048
+        assert tar_bytes[257] == 117 && tar_bytes[258] == 115 && tar_bytes[259] == 116
+        let .Ok(gz) = gzip_bytes(tar_bytes) else { assert false }
+        assert gz.len() > 2 && gz[0] == 31 && gz[1] == 139
+
+        // Decompress back with hostdb.Gzip.reader() and confirm exact equality.
+        let rd = hostdb.Gzip.reader()?
+        defer rd.close()
+        let out: Vec<u8> = []
+        let scratch = Vec.filled<u8>(4096, 0)
+        let pos: u64 = 0
+        loop {
+            let flow = rd.run(gz[pos..gz.len()], mut scratch.items.slice_mut(0, 4096), true)?
+            pos += flow.used
+            for i in 0..flow.made { out.push(scratch[i]) }
+            if flow.ended { break }
+        }
+        assert std.bytes.eq(out, tar_bytes)
+
+        let src = std.path.join(tmp.path(), "src.tar.gz")
+        std.sys.Fs.write(src, gz)?
+        let sha = std.enc.hex_str(oscrypto.sha256(gz) ?? [])
+        let .Ok(staged) = verified_upload_copy(src, sha, tmp.path()) else { assert false }
+        assert hostd_core.read_regular_bounded(staged, 65536).is_some()
+        assert verified_upload_copy(src, std.enc.hex_str(Vec.filled<u8>(32, 0)), tmp.path()) is .Err(_)
+    }
+}
+
+test "parse_ssh_config_hosts ignores comments wildcards negations and sorts unique" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative } {
+        let cfg = "# comment\nHost zed alpha alpha * ? !bad -flag # inline\n  HostName 1.2.3.4\nhost beta\n"
+        let parsed = parse_ssh_config_hosts(cfg)
+        assert parsed.len() == 3
+        let .Some(a0) = parsed.at(0) else { assert false }
+        let .Some(a1) = parsed.at(1) else { assert false }
+        let .Some(a2) = parsed.at(2) else { assert false }
+        assert a0.owned_at("alias") == .Some("alpha")
+        assert a1.owned_at("alias") == .Some("beta")
+        assert a2.owned_at("alias") == .Some("zed")
+
+        let svc = ManagedSshService.new()
+        defer svc.release()
+        assert !svc.is_configured()
+        assert svc.discover_hosts() is .Err(_)
+        svc.begin_shutdown()
+        assert svc.discover_hosts() is .Err(_)
+    }
+}
+
+test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdown" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-ctrl-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.join(tmp.path(), "profile.host-v1")
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write(std.path.join(root, "state.sqlite"), [])?
+        let gen = "11111111-1111-4111-8111-111111111111"
+        let wrong_gen = "22222222-2222-4222-8222-222222222222"
+        let sha_good = std.enc.hex_str(Vec.filled<u8>(32, 170))
+        let sha_bad = std.enc.hex_str(Vec.filled<u8>(32, 187))
+        let cfg = HostControlConfig {
+            base_dir: root.clone(),
+            database_path: std.path.join(root, "state.sqlite"),
+            owner_generation: gen.clone(),
+            profile_namespace: std.path.join(tmp.path(), "profile"),
+            mode: "headless",
+            endpoint: .Some("http://127.0.0.1:49210"),
+            staging: true,
+            build: HostBuildIdentity { version: "2.0.0", source_revision: .Some("deadbeef"), entrypoint_sha256: .Some(sha_good.clone()), root: root.clone() },
+        }
+        let opened_db = hostd_db.EmbeddedDb.open(std.path.join(root, "state.sqlite"))?
+        let .Ok(handle) = start_host_control(move cfg) else { opened_db.clean_shutdown(); assert false; return }
+        let disc_path = handle.discovery_path.clone()
+        let auth = std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(root))
+        let db = std.sync.Shared.new_mutex(opened_db)
+        let bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+        let settings = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root))
+        let .Ok(admin) = hostd_admin.HostAdminService.new(
+            root, .None, .None, false, auth.share(), db.share(), bus.share(), settings.share()
+        ) else { assert false }
+        let shutdown = std.sync.Shared.new_mutex<bool>(false)
+
+        // Request MAC verification rejects stale or tampered proof.
+        let now_ms = hostd_core.now_unix_ms()
+        let nonce = std.enc.base64_str(Vec.filled<u8>(32, 3), .UrlNoPad)
+        let body = std.bytes.of_str("{}")
+        let req_target = ControlRequestTarget { method: "POST", path: "/control", authority: handle.authority.clone() }
+        let .Some(good_hdr) = sign_control_request(handle.secret, req_target, now_ms, nonce, body) else { assert false }
+        assert verify_control_request_proof(handle.secret, good_hdr, req_target, body, now_ms)
+        assert !verify_control_request_proof(handle.secret, good_hdr, req_target, std.bytes.of_str("{\"x\":1}"), now_ms)
+        assert !verify_control_request_proof(handle.secret, good_hdr, req_target, body, now_ms + 10000)
+
+        scope {
+            let srv = fork {
+                let h = handle.share()
+                let a = auth.share()
+                let ad = admin.share()
+                let s = shutdown.share()
+                defer HostControlHandle.release(move h)
+                defer std.sync.Shared.release_mutex(move a)
+                defer hostd_admin.HostAdminService.release(move ad)
+                defer std.sync.Shared.release_mutex(move s)
+                serve_control_loop(h, a, ad, s)
+            }
+            let sibling = std.path.join(tmp.path(), "profile")
+            assert run_host_stop_generation(root, wrong_gen) is .Err(_)
+            let .Ok(status_text) = run_ssh_owner_status(sibling) else { assert false }
+            assert status_text.contains("ok=1\n") && status_text.contains("port=49210\n") && status_text.contains("generation=$gen\n")
+
+            assert run_ssh_pair(root, .Some("viewer")) is .Err(_)
+            let .Ok(upg_before) = run_upgrade_control(root, gen, .None) else { assert false }
+            assert upg_before.contains("\"admission\":\"held\"") && upg_before.contains("\"usesDefaultDatabase\":true")
+            assert run_upgrade_control(root, gen, .Some(("2.0.0", sha_bad))) is .Err(_)
+            let .Ok(admitted) = run_upgrade_control(root, gen, .Some(("2.0.0", sha_good.clone()))) else { assert false }
+            assert admitted.contains("\"admission\":\"open\"")
+            handle.set_ready("http://127.0.0.1:49210")
+
+            let .Ok(pair_json) = run_ssh_pair(root, .Some("viewer")) else { assert false }
+            assert pair_json.contains("http://127.0.0.1:49210/#token=")
+            match run_ssh_pair(root, .Some("admin")) {
+                .Err(msg) => assert msg.contains("Invalid pairing scope"),
+                .Ok(_) => assert false
+            }
+            match run_host_stop_generation(root, "not-a-uuid") {
+                .Err(msg) => assert msg == "Invalid host owner generation.",
+                .Ok(_) => assert false
+            }
+
+            // Once stopping, set_ready must not resurrect state and admit must refuse with "stopping".
+            handle.state.with_mutex { mut st => { st.state = "stopping" } }
+            handle.set_ready("http://127.0.0.1:49210")
+            assert handle.state.with_mutex { mut st => st.state == "stopping" }
+            match run_upgrade_control(root, gen, .Some(("2.0.0", sha_good))) {
+                .Err(msg) => assert msg.contains("stopping"),
+                .Ok(_) => assert false
+            }
+            let .Ok(stopped) = run_host_stop_generation(root, gen) else { assert false }
+            assert stopped == "stopped"
+            std.tasks.Task.join_ok(move srv)
+        }
+        stop_host_control(move handle)
+        hostd_admin.HostAdminService.release(move admin)
+        db.with_mutex { mut d => d.clean_shutdown() }
+        std.sync.Shared.release_mutex(move settings)
+        std.sync.Shared.release_mutex(move bus)
+        std.sync.Shared.release_mutex(move db)
+        std.sync.Shared.release_mutex(move auth)
+        std.sync.Shared.release_mutex(move shutdown)
+        assert hostd_core.lstat_info(disc_path) is .Ok(.None)
+    }
+}
+
+test "ssh probe exit codes, pick port, owner status IPv6, and transport dispatch" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, std.tasks.PoolTasks } {
+        let .Ok(picked) = run_ssh_pick_port() else { assert false }
+        let p_num = std.num.parse_u64(picked) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        assert p_num >= 1 && p_num <= 65535
+        assert sanitize_app_version("2.0.0-beta.1+sha_bad!") == "2.0.0-beta.1+shabad"
+
+        let ipv6_doc = hostdb.parse_json("{\"ownerGeneration\":\"g1\",\"result\":{\"profileNamespace\":\"/p\",\"dataRoot\":\"/r\",\"endpoint\":\"https://[::1]:443\"}}")?
+        let .Ok(v6_out) = format_owner_status_fields(ipv6_doc) else { assert false }
+        assert v6_out.contains("port=443\n")
+
+        let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd >= 0
+        let lport = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+        scope {
+            let srv = fork {
+                let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+                hostd_transport.NetNative.tcp_close(lfd)
+                if cfd >= 0 {
+                    let c = hostd_transport.Conn { fd: cfd }
+                    let left = std.bytes.Bytes.new()
+                    if hostd_transport.read_http_request(c, mut left) is .Some(_) {
+                        let _ = hostd_transport.write_response(c, hostd_transport.json_response(200, "{\"protocolVersion\":17,\"hostMode\":\"helper\",\"appVersion\":\"2.0.0!\"}", false))
+                    }
+                    c.close()
+                }
+            }
+            let (code, text_opt) = run_ssh_probe(lport)
+            std.tasks.Task.join_ok(move srv)
+            assert code == 0
+            assert text_opt == .Some("ownerProtocolVersion=17\nownerAppVersion=2.0.0")
+        }
+        let (closed_code, _) = run_ssh_probe(lport)
+        assert closed_code == 1
+
+        let mfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert mfd >= 0
+        let mport = hostd_transport.NetNative.tcp_port(mfd).to_u16()
+        scope {
+            let msrv = fork {
+                let cfd = hostd_transport.NetNative.tcp_accept(mfd, 3000)
+                hostd_transport.NetNative.tcp_close(mfd)
+                if cfd >= 0 {
+                    let c = hostd_transport.Conn { fd: cfd }
+                    let left = std.bytes.Bytes.new()
+                    if hostd_transport.read_http_request(c, mut left) is .Some(_) {
+                        let _ = hostd_transport.write_response(c, hostd_transport.json_response(200, "{\"protocolVersion\":18,\"hostMode\":\"helper\",\"appVersion\":\"2.0.0\"}", false))
+                    }
+                    c.close()
+                }
+            }
+            let (bad_proto_code, _) = run_ssh_probe(mport)
+            std.tasks.Task.join_ok(move msrv)
+            assert bad_proto_code == 2
+        }
+
+        match dispatch_ssh_op("host.ssh.unknown", hostdb.J.object()) {
+            .Err(m) => assert m == "Unknown native SSH trust operation.",
+            _ => assert false
+        }
+        let bad_exec = hostdb.parse_json("{\"target\":\"-bad\",\"script\":\"echo hi\",\"args\":[]}")?
+        assert dispatch_ssh_op("host.ssh.execScript", bad_exec) is .Err(_)
+        let bad_res = hostdb.parse_json("{\"target\":\"-oProxyCommand=x\"}")?
+        assert dispatch_ssh_op("host.ssh.resolveTarget", bad_res) is .Err(_)
+        let bad_probe = hostdb.parse_json("{\"host\":\"-oProxyCommand=x\",\"port\":22}")?
+        assert dispatch_ssh_op("host.ssh.probe", bad_probe) is .Err(_)
+        let bad_kh_ws = hostdb.parse_json("{\"target\":\"host\",\"knownHosts\":{\"strict\":true,\"userKnownHostsFile\":\"/tmp/a b\"}}")?
+        assert ssh_base_args(bad_kh_ws, false) is .Err(_)
+        let bad_kh_nl = hostdb.parse_json("{\"target\":\"host\",\"knownHosts\":{\"strict\":true,\"userKnownHostsFile\":\"/tmp/a\\nb\"}}")?
+        assert ssh_base_args(bad_kh_nl, false) is .Err(_)
+        let bad_kh_q = hostdb.parse_json("{\"target\":\"host\",\"knownHosts\":{\"strict\":true,\"userKnownHostsFile\":\"/tmp/a\\\"b\"}}")?
+        assert ssh_base_args(bad_kh_q, false) is .Err(_)
+
+        let caps = hostd_core.capabilities()
+        assert caps.contains("ssh-transport-v1")
+        assert caps.contains("ssh-environment-v1")
+        assert caps.contains("upgrade-admission-v1")
+    }
+}
+
+test "non-staging host control starts in starting state and rejects concurrent duplicate requestId" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, oscrypto.Native, oscrypto.Digests, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-start-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.join(tmp.path(), "profile.host-v1")
+        std.sys.Fs.make_dir_all(root)?
+        let gen = "33333333-3333-4333-8333-333333333333"
+        let cfg = HostControlConfig {
+            base_dir: root.clone(),
+            database_path: std.path.join(root, "state.sqlite"),
+            owner_generation: gen,
+            profile_namespace: tmp.path(),
+            mode: "headless",
+            staging: false,
+            build: HostBuildIdentity { version: "2.0.0", root: root.clone() },
+        }
+        let opened_db = hostd_db.EmbeddedDb.open(std.path.join(root, "state.sqlite"))?
+        let .Ok(handle) = start_host_control(move cfg) else { opened_db.clean_shutdown(); assert false; return }
+        let auth = std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(root))
+        let db = std.sync.Shared.new_mutex(opened_db)
+        let bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+        let settings = std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(root))
+        let .Ok(admin) = hostd_admin.HostAdminService.new(
+            root, .None, .None, false, auth.share(), db.share(), bus.share(), settings.share()
+        ) else { assert false }
+        defer {
+            stop_host_control(move handle)
+            hostd_admin.HostAdminService.release(move admin)
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move settings)
+            std.sync.Shared.release_mutex(move bus)
+            std.sync.Shared.release_mutex(move db)
+            std.sync.Shared.release_mutex(move auth)
+        }
+        assert handle.state.with_mutex { mut st => st.state == "starting" }
+        let (not_ready, _) = dispatch_control_op(handle, auth, admin, "44444444-4444-4444-8444-444444444444", "issue-pairing", hostdb.J.object(), 1000)
+        assert not_ready.contains("not-ready")
+        let dup_id = "55555555-5555-4555-8555-555555555555"
+        handle.state.with_mutex { mut st => { st.pending_ids.insert(dup_id.clone()) } }
+        let (dup_reply, _) = dispatch_control_op(handle, auth, admin, dup_id, "issue-pairing", hostdb.J.object(), 1000)
+        assert dup_reply.contains("invalid-request")
+    }
+}

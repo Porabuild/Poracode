@@ -1,0 +1,23 @@
+namespace hostd_app_controls
+
+pub fn format_handoff_inline(text: str) -> (str, bool) {
+    utf8_byte_prefix(text, INLINE_HANDOFF_MAX_CHARS)
+}
+
+pub fn dispatch_handoff_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    if name != "handoff_thread" { return .None }
+    let tid = arg_str(args, "threadId")
+    if refuse_self(identity, tid, "hand off") is .Err(e) {
+        return .Some(.Err(e))
+    }
+    if require_thread(env, tid) is .Err(e) {
+        return .Some(.Err(e))
+    }
+    .Some(call_supervisor(env, "handoffThread", args))
+}

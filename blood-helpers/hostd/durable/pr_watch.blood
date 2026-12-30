@@ -1,0 +1,137 @@
+namespace hostd_durable
+
+pub const WATCH_CHANGED: str = "Pull request watch changed while checking."
+pub const AUTO_FIX_UNAVAILABLE: str = "Selected agent cannot run automatic pull request fixes."
+pub const AUTO_MERGE_UNAVAILABLE: str = "Repository forge does not support expected-head auto-merge."
+
+pub struct PrWatchState {
+    pub active_fixes: Vec<(str, i64, str)> = []
+    pub finishing: Vec<str> = []
+    pub merged_bases: Set<str> = Set.new()
+}
+
+pub fn PrWatchState.new() -> PrWatchState {
+    PrWatchState {}
+}
+
+pub fn merge_receipt(head_sha: str) -> str {
+    "forge-merge-v1:$head_sha"
+}
+
+pub fn excerpt(raw: str, max_chars: u64) -> str {
+    let trimmed = raw.trim()
+    let len = hostd_core.utf16_len(trimmed)
+    if len <= max_chars { return trimmed }
+    let limit = if max_chars > 3 { max_chars - 3 } else { max_chars }
+    let seen: u64 = 0
+    let idx: u64 = 0
+    while idx < trimmed.len() && seen < limit {
+        let b = trimmed.byte(idx)
+        if b < 128 { seen += 1; idx += 1 }
+        else if (b & 224) == 192 { seen += 1; idx += 2 }
+        else if (b & 240) == 224 { seen += 1; idx += 3 }
+        else { seen += 2; idx += 4 }
+    }
+    "${trimmed[0..idx]}..."
+}
+
+pub fn fix_prompt(pr_number: i64, title: str, failures: Vec<str>, comments: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    parts.push("Fix PR #$pr_number: $title")
+    if !failures.is_empty() {
+        parts.push("Failing checks:")
+        for f in failures { parts.push("- ${excerpt(f, 500)}") }
+    }
+    if !comments.is_empty() {
+        parts.push("Review feedback:")
+        for c in comments { parts.push("- ${excerpt(c, 500)}") }
+    }
+    join_strs(parts.view_of(), "\n")
+}
+
+pub fn PrWatchState.has_active_fix(st: PrWatchState, project_id: str, pr_number: i64) -> bool {
+    for (p, n, _) in st.active_fixes {
+        if p == project_id && n == pr_number { return true }
+    }
+    false
+}
+
+pub fn PrWatchState.mark_fix_active(mut st: PrWatchState, project_id: str, pr_number: i64, thread_id: str) {
+    if !st.has_active_fix(project_id, pr_number) {
+        st.active_fixes.push((project_id.clone(), pr_number, thread_id.clone()))
+    }
+}
+
+pub fn PrWatchState.release_thread(mut st: PrWatchState, thread_id: str) {
+    let kept: Vec<(str, i64, str)> = []
+    for i in 0..st.active_fixes.len() {
+        let p = st.active_fixes[i].0.clone()
+        let n = st.active_fixes[i].1
+        let t = st.active_fixes[i].2.clone()
+        if t != thread_id { kept.push((p, n, t)) }
+    }
+    st.active_fixes = kept
+    let fin: Vec<str> = []
+    for t in st.finishing {
+        if t != thread_id { fin.push(t.clone()) }
+    }
+    st.finishing = fin
+}
+
+pub enum PrCheckAction {
+    NoChange
+    DeleteWatch { reason: str }
+    SubmitMerge { head_sha: str, method: str }
+    RecordQueueEjection { message: str }
+    BlockWatch { reason: str, message: str }
+    LaunchFix { prompt: str }
+    Merged { head_sha: str }
+}
+
+// Evaluates a PR observation while preserving merge-queue ejection & monotonicity rules.
+pub fn evaluate_pr_watch(watch: hostdb.J, details: hostdb.J, merge_method: str) -> PrCheckAction {
+    let state = std.text.ascii_lower_str((details.str_at("state") ?? "").to_owned())
+    let head_sha = details.owned_at("headSha") ?? ""
+    if state == "merged" { return .Merged { head_sha } }
+    if state == "closed" { return .DeleteWatch { reason: "pr-closed" } }
+
+    let auto_merge = watch.bool_at("autoMerge") ?? false
+    let last_key = watch.str_at("lastCheckKey") ?? ""
+    let submitted = if !head_sha.is_empty() { merge_receipt(head_sha) } else { "" }
+    let removal = details.str_at("mergeQueueRemovalReason") ?? (details.str_at("queueRemovalReason") ?? "")
+    if !submitted.is_empty() && last_key == submitted && !removal.is_empty() {
+        // Do NOT re-enqueue automatically after a merge queue ejection.
+        return .RecordQueueEjection { message: "Pull request was removed from the merge queue: $removal" }
+    }
+    let checks_ok = details.bool_at("checksPassing") ?? false
+    let approved = details.bool_at("approved") ?? false
+    if auto_merge && checks_ok && approved && !head_sha.is_empty() && last_key != submitted {
+        let method = if merge_method.is_empty() { "squash" } else { merge_method.clone() }
+        return .SubmitMerge { head_sha, method }
+    }
+    if !(watch.bool_at("autoFix") ?? false) { return .NoChange }
+    let failures: Vec<str> = []
+    for item in details.array_at("failingChecks") ?? [] {
+        if item.as_str() is .Some(s) { failures.push(s.to_owned()) }
+        else if item.str_at("name") is .Some(n) { failures.push(n.to_owned()) }
+    }
+    let comments: Vec<str> = []
+    for item in details.array_at("unresolvedComments") ?? [] {
+        if item.as_str() is .Some(s) { comments.push(s.to_owned()) }
+        else if item.str_at("body") is .Some(b) { comments.push(b.to_owned()) }
+    }
+    if failures.is_empty() && comments.is_empty() { return .NoChange }
+    let pr_num = watch.int_at("prNumber") ?? 0
+    let title = details.owned_at("title") ?? ""
+    .LaunchFix { prompt: fix_prompt(pr_num, title, failures, comments) }
+}
+
+pub fn publish_pr_status(mut bus: hostd_transport.EventBusData, project_id: str, pr_number: i64, status: str, detail: str) {
+    let ev = hostdb.J.object()
+    ev.set_text("type", "pr-watch-status")
+    ev.set_text("projectId", project_id)
+    ev.set("prNumber", .Int(pr_number))
+    ev.set_text("status", status)
+    if !detail.is_empty() { ev.set_text("message", detail) }
+    let _ = bus.publish("pr-watch-status", ev.serde())
+}

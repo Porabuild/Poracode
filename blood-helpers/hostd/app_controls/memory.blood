@@ -1,0 +1,21 @@
+namespace hostd_app_controls
+
+pub fn dispatch_memory_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    if name != "search_memory" && name != "manage_memory" { return .None }
+    if !identity.verified || identity.thread_id.is_none() {
+        return .Some(.Err("Memory tools require a verified calling thread."))
+    }
+    let tid = identity.thread_id ?? ""
+    if require_thread(env, tid) is .Err(e) {
+        return .Some(.Err(e))
+    }
+    match env.durable_hook {
+        .Unavailable => .Some(.Err("Memory service is not configured on this host.")),
+    }
+}

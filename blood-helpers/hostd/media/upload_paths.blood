@@ -1,0 +1,199 @@
+namespace hostd_media
+
+pub fn push_utf8_char(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 128 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 2048 {
+        out.push_byte((192 | (cp >> 6)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    } else if cp < 65536 {
+        out.push_byte((224 | (cp >> 12)).to_u8())
+        out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    } else {
+        out.push_byte((240 | (cp >> 18)).to_u8())
+        out.push_byte((128 | ((cp >> 12) & 63)).to_u8())
+        out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    }
+}
+
+priv fn is_bad_name_char(c: u32) -> bool {
+    c == 60 || c == 62 || c == 58 || c == 34 || c == 47 || c == 92 || c == 124 || c == 63 || c == 42
+}
+
+pub fn thread_dir_name(thread_id: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(16)
+    let count: u64 = 0
+    for ch in thread_id.chars() {
+        let code = ch.to_u64().to_u32()
+        let units: u64 = if code > 65535 { 2 } else { 1 }
+        if count + units > 12 { break }
+        if is_bad_name_char(code) { out.push_byte(45) } else { push_utf8_char(mut out, code) }
+        count += units
+    }
+    let safe = std.bytes.Bytes.into_str_lossy(move out)
+    if safe.is_empty() || safe == "." || safe == ".." { "--" } else { safe }
+}
+
+pub fn sanitized_name(input: str) -> (str, str, str) {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    for ch in input.chars() {
+        let code = ch.to_u64().to_u32()
+        if is_bad_name_char(code) || code < 32 { out.push_byte(45) } else { push_utf8_char(mut out, code) }
+    }
+    let cleaned = std.bytes.Bytes.into_str_lossy(move out)
+    let end = cleaned.len()
+    while end > 0 && (cleaned.byte(end - 1) == 46 || cleaned.byte(end - 1) == 32) { end -= 1 }
+    let trimmed = cleaned[0..end].clone()
+    let capped = std.bytes.Bytes.with_capacity(trimmed.len())
+    let units: u64 = 0
+    for ch in trimmed.chars() {
+        let code = ch.to_u64().to_u32()
+        let u: u64 = if code > 65535 { 2 } else { 1 }
+        if units + u > 160 { break }
+        push_utf8_char(mut capped, code)
+        units += u
+    }
+    let name = std.bytes.Bytes.into_str_lossy(move capped)
+    if name.is_empty() { name = "attachment" }
+    let ext_idx: Option<u64> = .None
+    for i in 1..name.len() {
+        if name.byte(i) == 46 {
+            let has_non_dot = for j in 0..i {
+                if name.byte(j) != 46 { break true }
+            } else {
+                false
+            }
+            if has_non_dot { ext_idx = .Some(i) }
+        }
+    }
+    if ext_idx is .Some(idx) {
+        let stem = name[0..idx].clone()
+        let ext = name[idx..name.len()].clone()
+        (name, if stem.is_empty() { "attachment" } else { stem }, ext)
+    } else {
+        (name.clone(), name, "")
+    }
+}
+
+pub fn is_uuid_like(s: str) -> bool {
+    hostd_core.is_uuid_layout(s)
+}
+
+pub fn valid_utf16_len(s: str, max_units: u64) -> bool {
+    hostd_core.valid_utf16_bounded(s, max_units)
+}
+
+pub fn ensure_thread_dir(attachments: str, thread_id: str) -> Result<(str, str), str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    if hostd_core.lstat_info(attachments) is .Ok(.Some(st)) {
+        if st.is_symlink() { return .Err("Attachment root must not be a symlink") }
+    }
+    std.sys.Fs.make_dir_all(attachments) catch { std.sys.IoError { .. } => return .Err("Unable to create attachment root") }
+    let root_meta = match hostd_core.lstat_info(attachments) {
+        .Ok(.Some(s)) => s,
+        _ => return .Err("Attachment root unavailable")
+    }
+    let .Some(root_real) = hostd_core.canonicalize_path(attachments) else { return .Err("Attachment root unavailable") }
+    if root_meta.is_symlink() || !root_meta.is_dir() { return .Err("Attachment root is unsafe") }
+    let thread_dir = std.path.join(attachments, thread_dir_name(thread_id))
+    std.sys.Fs.make_dir_all(thread_dir) catch { std.sys.IoError { .. } => return .Err("Unable to create attachment directory") }
+    let dir_meta = match hostd_core.lstat_info(thread_dir) {
+        .Ok(.Some(s)) => s,
+        _ => return .Err("Attachment directory unavailable")
+    }
+    let .Some(dir_real) = hostd_core.canonicalize_path(thread_dir) else { return .Err("Attachment directory unavailable") }
+    if dir_meta.is_symlink() || !dir_meta.is_dir() || !hostd_core.is_contained_path(root_real, dir_real) {
+        return .Err("Attachment directory escapes storage root")
+    }
+    .Ok((root_real, dir_real))
+}
+
+pub fn validate_contained_file(root: str, thread_dir: str, path: str) -> bool
+    needs { hostd_core.FsNative } {
+    let .Some(root_real) = hostd_core.canonicalize_path(root) else { return false }
+    if root_real != root { return false }
+    let dir_meta = match hostd_core.lstat_info(thread_dir) { .Ok(.Some(s)) => s, _ => return false }
+    let .Some(dir_real) = hostd_core.canonicalize_path(thread_dir) else { return false }
+    let file_meta = match hostd_core.lstat_info(path) { .Ok(.Some(s)) => s, _ => return false }
+    let .Some(file_real) = hostd_core.canonicalize_path(path) else { return false }
+    !dir_meta.is_symlink() && dir_meta.is_dir() && dir_real == thread_dir
+        && hostd_core.is_contained_path(root_real, dir_real) && !file_meta.is_symlink()
+        && file_meta.is_file() && hostd_core.is_contained_path(dir_real, file_real)
+}
+
+pub fn remove_contained_file(root: str, thread_dir: str, path: str)
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    if validate_contained_file(root, thread_dir, path) {
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+pub fn validate_open_part(root: str, thread_dir: str, path: str, fd: i64) -> bool
+    needs { hostd_core.FsNative } {
+    if !validate_contained_file(root, thread_dir, path) { return false }
+    let .Some(opened) = hostd_core.fstat_info(fd) else { return false }
+    let current = match hostd_core.lstat_info(path) { .Ok(.Some(s)) => s, _ => return false }
+    if !opened.is_file() || current.is_symlink() || !current.is_file() { return false }
+    opened.dev == current.dev && opened.ino == current.ino && opened.nlink == 1
+}
+
+pub struct ClaimTarget {
+    pub root_real: str
+    pub thread_real: str
+    pub part_path: str
+    pub input: str
+}
+
+priv fn claim_at(t: ClaimTarget, target: str) -> Result<Option<str>, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let rc = hostd_core.FsNative.hardlink(std.bytes.of_str(t.part_path), std.bytes.of_str(target))
+    if rc == 1 {
+        let _ = try { std.sys.Fs.remove(t.part_path)?; true } catch { std.sys.IoError { .. } => false }
+        return .Ok(.Some(target.clone()))
+    }
+    if rc == 0 { return .Ok(.None) }
+    let .Some(data) = hostd_core.read_regular_bounded(t.part_path, MAX_UPLOAD_BYTES) else { return .Err("Failed reading upload part") }
+    let dst_fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(target), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
+    if dst_fd == -2 { return .Ok(.None) }
+    if dst_fd < 0 { return .Err("Failed creating attachment file") }
+    let synced = hostd_core.write_all_at(dst_fd, 0, data) && hostd_core.FsNative.fsync(dst_fd) == 1
+    let _ = hostd_core.FsNative.close(dst_fd)
+    if !synced {
+        let _ = try { std.sys.Fs.remove(target)?; true } catch { std.sys.IoError { .. } => false }
+        return .Err("Failed writing attachment file")
+    }
+    let _ = try { std.sys.Fs.remove(t.part_path)?; true } catch { std.sys.IoError { .. } => false }
+    .Ok(.Some(target.clone()))
+}
+
+pub fn claim_name(t: ClaimTarget) -> Result<str, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    if !validate_contained_file(t.root_real, t.thread_real, t.part_path) { return .Err("Invalid attachment part") }
+    let (name, stem, ext) = sanitized_name(t.input)
+    if claim_at(t, std.path.join(t.thread_real, name))? is .Some(saved) { return .Ok(saved) }
+    let suffix: u64 = 2
+    while suffix <= 10000 {
+        let target = std.path.join(t.thread_real, "$stem ($suffix)$ext")
+        if claim_at(t, target)? is .Some(saved) { return .Ok(saved) }
+        suffix += 1
+    }
+    .Err("Too many colliding attachment filenames")
+}
+
+pub fn remove_stale_parts(thread_dir: str, active_parts: Vec<str>, now_ms: u64, ttl_ms: u64)
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let entries = std.sys.Fs.list(thread_dir) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        let name = entry.name
+        if !name.starts_with(".upload-") || !name.ends_with(".part") { continue }
+        let path = std.path.join(thread_dir, name)
+        if active_parts.contains(path) { continue }
+        if hostd_core.lstat_info(path) is .Ok(.Some(st)) {
+            if st.is_file() && !st.is_symlink() && now_ms.saturating_sub(st.mtime_ns / 1000000) > ttl_ms {
+                let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+            }
+        }
+    }
+}

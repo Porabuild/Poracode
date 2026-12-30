@@ -1,0 +1,49 @@
+namespace hostd_app_controls
+
+pub fn dispatch_git_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    let method = match name {
+        "list_repositories" => "describeRepositories",
+        "add_repository" => "addRepository",
+        "git_status" => "gitStatus",
+        "git_diff" => "gitDiff",
+        "git_log" => "gitLog",
+        "git_range_diff" => "gitRangeDiff",
+        "git_file_content" => "gitFileContent",
+        "git_stage" => "gitStage",
+        "git_commit" => "gitCommit",
+        "git_discard" => "gitDiscard",
+        "list_worktrees" => "gitListWorktrees",
+        "create_worktree" => "gitCreateWorktree",
+        "remove_worktree" => "gitRemoveWorktree",
+        "merge_worktree" => "gitMergeWorktree",
+        _ => return .None,
+    }
+    if name == "add_repository" {
+        return .Some(call_supervisor(env, method, args))
+    }
+    let chk = match resolve_checkout(env, args, identity) {
+        .Ok(c) => c,
+        .Err(e) => return .Some(.Err(e)),
+    }
+    let extra = args.clone()
+    extra.drop("projectId")
+    extra.drop("worktreePath")
+    if name == "git_discard" {
+        let has_paths = args.has("paths")
+        let has_all = args.bool_at("all") == .Some(true)
+        if has_paths == has_all {
+            return .Some(.Err("Pass either paths or all:true — never both, and never neither."))
+        }
+    }
+    let resp = match call_supervisor(env, method, chk.request(extra)) {
+        .Ok(r) => r,
+        .Err(e) => return .Some(.Err(e)),
+    }
+    .Some(.Ok(chk.answer(resp)))
+}

@@ -1,0 +1,307 @@
+namespace hostd_relay_client
+
+pub const MAX_CHANNELS: u64 = 32
+pub const MAX_CHANNEL_MESSAGE: u64 = 8388608
+pub const MAX_CHANNEL_QUEUED: u64 = 8388608
+pub const MAX_TOTAL_QUEUED: u64 = 16777216
+
+pub fn valid_channel_id(id: str) -> bool {
+    !id.is_empty() && id.len() <= 128
+}
+
+pub fn valid_local_ws_path(path: str) -> bool {
+    if !path.starts_with("/ws?") || path.len() <= 4 || path.len() > MAX_FORWARD_PATH_BYTES {
+        return false
+    }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b < 33 || b > 126 || b == 35 || b == 92 { return false }
+    }
+    true
+}
+
+pub fn decode_binary_envelope(payload: [u8]) -> Option<(str, Vec<u8>)> {
+    if payload.len() < 3 || payload[0] != 1 { return .None }
+    let id_len = std.bytes.load_u16_be(payload, 1).to_u64()
+    if id_len == 0 || id_len > 128 || payload.len() < 3 + id_len { return .None }
+    let id = std.text.from_utf8_slice(payload[3..3 + id_len]) catch {
+        std.Malformed { .. } => return .None
+    }
+    let data = Vec.with_capacity<u8>(payload.len() - (3 + id_len))
+    for i in (3 + id_len)..payload.len() { data.push(payload[i]) }
+    .Some((id, data))
+}
+
+pub fn encode_binary_envelope(id: str, data: [u8]) -> Option<Vec<u8>> {
+    if !valid_channel_id(id) { return .None }
+    let out = std.bytes.Bytes.with_capacity(3 + id.len() + data.len())
+    out.push_byte(1)
+    out.push_u16_be(id.len().to_u16())
+    out.push_str(id)
+    out.push_bytes(data)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+pub struct ChannelSlot {
+    pub id: str
+    pub conn: hostd_transport.Conn
+    pub reader: ClientFrameReader
+    pub forward_id: Option<str> = .None
+    pub frag_opcode: Option<u8> = .None
+    pub frag_buf: std.bytes.Bytes
+}
+
+pub struct RelayChannels {
+    pub slots: Vec<ChannelSlot> = []
+}
+
+pub fn RelayChannels.new() -> RelayChannels { RelayChannels {} }
+
+pub fn RelayChannels.is_empty(rc: RelayChannels) -> bool { rc.slots.is_empty() }
+
+priv fn ws_close_json(id: str) -> str {
+    "{\"t\":\"ws-close\",\"id\":${hostd_core.json_escape(id)}}"
+}
+
+priv fn ws_data_json(id: str, data: str) -> str {
+    "{\"t\":\"ws-data\",\"id\":${hostd_core.json_escape(id)},\"data\":${hostd_core.json_escape(data)}}"
+}
+
+priv fn connect_local_ws(target: RelayLocalTarget, path: str) -> Option<(hostd_transport.Conn, Vec<u8>)>
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let conn = match hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: "127.0.0.1",
+        port: target.port,
+        tls: target.tls_fingerprint.is_some(),
+        verify_ca: false,
+        expected_fp: target.tls_fingerprint.clone(),
+        timeout_ms: HANDSHAKE_TIMEOUT_MS,
+    }) {
+        .Ok(c) => c,
+        .Err(_) => return .None
+    }
+    let hs = match hostd_transport.ws_client_handshake(conn, hostd_transport.WsClientHandshakeOpts {
+        authority: "127.0.0.1:${target.port}",
+        path: path.clone(),
+        extra_headers: [("X-Poracode-Relay-Request", target.hop.clone())],
+        max_head_bytes: MAX_HANDSHAKE_HEAD_BYTES,
+    }) {
+        .Ok(v) => v,
+        .Err(_) => {
+            conn.close()
+            return .None
+        }
+    }
+    .Some((conn, hs.leftover))
+}
+
+priv fn RelayChannels.remove_id(mut rc: RelayChannels, id: str) needs { hostd_transport.NetNative } {
+    let kept: Vec<ChannelSlot> = []
+    for s in rc.slots {
+        if s.id == id { s.conn.close() } else { kept.push(s.clone()) }
+    }
+    rc.slots = kept
+}
+
+pub fn RelayChannels.close_all(mut rc: RelayChannels) needs { hostd_transport.NetNative } {
+    for s in rc.slots { s.conn.close() }
+    rc.slots = []
+}
+
+pub fn RelayChannels.handle_binary(mut rc: RelayChannels, control_conn: hostd_transport.Conn, payload: [u8])
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let .Some((id, data)) = decode_binary_envelope(payload) else { return }
+    if data.len() > MAX_CHANNEL_MESSAGE {
+        rc.remove_id(id)
+        let _ = write_text_frame(control_conn, ws_close_json(id))
+        return
+    }
+    for s in rc.slots {
+        if s.id == id {
+            if !write_masked_frame(s.conn, OP_BINARY, data) {
+                rc.remove_id(id)
+                let _ = write_text_frame(control_conn, ws_close_json(id))
+            }
+            return
+        }
+    }
+}
+
+pub fn RelayChannels.handle_frame(
+    mut rc: RelayChannels,
+    control_conn: hostd_transport.Conn,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    doc: hostdb.J,
+    now_ms: u64
+) needs { hostd_transport.NetNative, oscrypto.Native } {
+    let kind = doc.owned_at("t") ?? ""
+    let .Some(id) = doc.owned_at("id") else { return }
+    if !valid_channel_id(id) { return }
+
+    if kind == "ws-close" {
+        rc.remove_id(id)
+        return
+    }
+    if kind == "ws-data" {
+        let .Some(data) = doc.owned_at("data") else { return }
+        if data.len() > MAX_CHANNEL_MESSAGE {
+            rc.remove_id(id)
+            let _ = write_text_frame(control_conn, ws_close_json(id))
+            return
+        }
+        for s in rc.slots {
+            if s.id == id {
+                if !write_text_frame(s.conn, data) {
+                    rc.remove_id(id)
+                    let _ = write_text_frame(control_conn, ws_close_json(id))
+                }
+                return
+            }
+        }
+        return
+    }
+    if kind == "ws-open" {
+        rc.remove_id(id)
+        let .Some(path) = doc.owned_at("path") else {
+            let _ = write_text_frame(control_conn, ws_close_json(id))
+            return
+        }
+        if rc.slots.len() >= MAX_CHANNELS {
+            let _ = write_text_frame(control_conn, ws_close_json(id))
+            return
+        }
+        let opened: Option<(hostd_transport.Conn, Vec<u8>)> = .None
+        let forward_id: Option<str> = .None
+        if doc.get("forward") is .Some(raw_fwd) {
+            if !raw_fwd.is_object() {
+                let _ = write_text_frame(control_conn, ws_close_json(id))
+                return
+            }
+            let fid = raw_fwd.owned_at("forwardId") ?? ""
+            let orig = raw_fwd.owned_at("origin") ?? ""
+            let cookie = doc.owned_at("cookie") ?? ""
+            if fid.is_empty() || orig.is_empty() || cookie.is_empty() {
+                let _ = write_text_frame(control_conn, ws_close_json(id))
+                return
+            }
+            let .Some(fwd) = authorize_forward_ws(forwards, RelayForwardContext { forward_id: fid.clone(), origin: orig }, cookie, path, now_ms) else {
+                let _ = write_text_frame(control_conn, ws_close_json(id))
+                return
+            }
+            forward_id = .Some(fid)
+            opened = connect_forward_ws(fwd, path)
+        } else {
+            if !valid_local_ws_path(path) {
+                let _ = write_text_frame(control_conn, ws_close_json(id))
+                return
+            }
+            opened = connect_local_ws(target, path)
+        }
+        let .Some((ch_conn, initial)) = opened else {
+            let _ = write_text_frame(control_conn, ws_close_json(id))
+            return
+        }
+        let _ = hostd_transport.NetNative.tcp_set_write_timeout(ch_conn.fd, 15000)
+        let _ = hostd_transport.NetNative.tcp_set_read_timeout(ch_conn.fd, 50)
+        let reader = ClientFrameReader.with_initial(initial)
+        reader.max_message = MAX_CHANNEL_MESSAGE
+        rc.slots.push(ChannelSlot { id, conn: ch_conn, reader, forward_id, frag_buf: std.bytes.Bytes.new() })
+    }
+}
+
+priv fn forward_to_control(
+    control_conn: hostd_transport.Conn,
+    id: str,
+    opcode: u8,
+    data: [u8]
+) -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
+    if opcode == OP_TEXT {
+        let text = std.text.from_utf8_slice(data) catch { std.Malformed { .. } => return false }
+        return write_text_frame(control_conn, ws_data_json(id, text))
+    }
+    if opcode == OP_BINARY {
+        let .Some(env) = encode_binary_envelope(id, data) else { return false }
+        return write_masked_frame(control_conn, OP_BINARY, env)
+    }
+    true
+}
+
+pub fn RelayChannels.poll_all(
+    mut rc: RelayChannels,
+    control_conn: hostd_transport.Conn,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let to_close: Vec<str> = []
+    for i in 0..rc.slots.len() {
+        if rc.slots[i].forward_id is .Some(fid) {
+            let live = forwards.with_mutex { mut f => f.is_live(fid) }
+            if !live {
+                to_close.push(rc.slots[i].id.clone())
+                continue
+            }
+        }
+        let wr = if rc.slots[i].conn.has_pending() || rc.slots[i].reader.pos < rc.slots[i].reader.buf.len() {
+            1
+        } else {
+            rc.slots[i].conn.wait_readable(0)
+        }
+        if wr < 0 {
+            to_close.push(rc.slots[i].id.clone())
+            continue
+        }
+        if wr == 0 {
+            continue
+        }
+        let keep = true
+        let steps: u64 = 0
+        while keep && steps < 16 {
+            steps += 1
+            match rc.slots[i].reader.read_frame(rc.slots[i].conn) {
+                .Timeout => break,
+                .Closed | .ProtocolError(_) => { keep = false; break },
+                .Frame(frame) => {
+                    if frame.opcode == OP_CLOSE {
+                        let _ = write_masked_frame(rc.slots[i].conn, OP_CLOSE, frame.payload)
+                        keep = false
+                    } else if frame.opcode == OP_PING {
+                        if !write_pong_frame(rc.slots[i].conn, frame.payload) { keep = false }
+                    } else if frame.opcode == OP_PONG {
+                        // Heartbeat acknowledged.
+                    } else if frame.opcode == OP_TEXT || frame.opcode == OP_BINARY {
+                        if rc.slots[i].frag_opcode.is_some() { keep = false; break }
+                        if frame.fin {
+                            if !forward_to_control(control_conn, rc.slots[i].id, frame.opcode, frame.payload) {
+                                keep = false
+                            }
+                        } else {
+                            rc.slots[i].frag_opcode = .Some(frame.opcode)
+                            rc.slots[i].frag_buf = std.bytes.Bytes.new()
+                            rc.slots[i].frag_buf.push_bytes(frame.payload)
+                        }
+                    } else if frame.opcode == OP_CONT {
+                        let .Some(op) = rc.slots[i].frag_opcode else { keep = false; break }
+                        if frame.payload.len() > MAX_CHANNEL_MESSAGE || frame.payload.len() > MAX_CHANNEL_MESSAGE - rc.slots[i].frag_buf.len() {
+                            keep = false; break
+                        }
+                        rc.slots[i].frag_buf.push_bytes(frame.payload)
+                        if frame.fin {
+                            let whole = std.mem.replace(mut rc.slots[i].frag_buf, std.bytes.Bytes.new())
+                            rc.slots[i].frag_opcode = .None
+                            if !forward_to_control(control_conn, rc.slots[i].id, op, whole) {
+                                keep = false
+                            }
+                        }
+                    } else {
+                        keep = false
+                    }
+                }
+            }
+        }
+        if !keep { to_close.push(rc.slots[i].id.clone()) }
+    }
+    for id in to_close {
+        rc.remove_id(id)
+        let _ = write_text_frame(control_conn, ws_close_json(id))
+    }
+}

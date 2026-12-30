@@ -1,0 +1,291 @@
+namespace hostd_app_controls
+
+priv fn read_scope_mcp_servers(env: AppControlsEnv, project_id: Option<str>) -> Result<Vec<hostdb.J>, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let raw_arr: hostdb.J = match project_id {
+        .None => read_settings_field(env, "mcpServers")?,
+        .Some(pid) => {
+            let proj = require_project(env, pid)?
+            if proj.has("mcpServers") { proj.copy_at("mcpServers") } else { hostdb.J.array() }
+        },
+    }
+    let out: Vec<hostdb.J> = []
+    if raw_arr.is_array() {
+        for i in 0..raw_arr.len() {
+            if raw_arr.at(i) is .Some(it) { out.push(it.to_owned()) }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn write_scope_mcp_servers(env: AppControlsEnv, project_id: Option<str>, servers: [hostdb.J]) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let arr = hostdb.J.array()
+    for s in servers { arr.push(s.clone()) }
+    match project_id {
+        .None => {
+            let patch = hostdb.J.object()
+            patch.set("mcpServers", move arr)
+            let saved: Result<(str, i64), hostd_db.SettingsWriteErr> = env.settings.with_mutex { mut sa => env.db.with_mutex { mut db => {
+                sa.patch_object(mut db, patch, false)
+            } } }
+            match saved {
+                .Ok((_, ver)) => {
+                    let view_res = read_redacted_settings(env)
+                    let view_str = match view_res { .Ok(v) => v.serde(), .Err(_) => "{}" }
+                    env.bus.with_mutex { mut b => {
+                        let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$view_str,\"version\":$ver}")
+                    } }
+                    .Ok(())
+                },
+                .Err(.Conflict(c)) => .Err("Settings version conflict; current version is $c."),
+                .Err(.PrivacyForbidden) => .Err("Privacy settings are write-protected."),
+                .Err(.Invalid(m)) => .Err(m),
+                .Err(.Io(m)) => .Err(m),
+            }
+        },
+        .Some(pid) => {
+            let proj = require_project(env, pid)?
+            proj.set("mcpServers", move arr)
+            let wrap = hostdb.J.object()
+            wrap.set("project", move proj)
+            let _ = read_db_op(env, "upsert_project", wrap)?
+            publish_projects_changed(env)
+            .Ok(())
+        },
+    }
+}
+
+priv fn list_mcp_servers(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let pid = opt_str(args, "projectId")?
+    let srvs = read_scope_mcp_servers(env, pid)?
+    let out_arr = hostdb.J.array()
+    for s in srvs {
+        out_arr.push(hostd_repositories.redact_mcp_server(s))
+    }
+    let out = hostdb.J.object()
+    out.set("count", hostdb.J.unsigned(out_arr.len()))
+    out.set("servers", move out_arr)
+    .Ok(out)
+}
+
+priv fn validate_mcp_transport(tr: hostdb.J) -> Result<(), str> {
+    if !tr.is_object() { return .Err("transport must be an object.") }
+    let kind = (tr.str_at("type") ?? "").to_owned()
+    if kind == "stdio" {
+        if (tr.str_at("command") ?? "").to_owned().trim().is_empty() {
+            return .Err("stdio transport requires a non-empty command.")
+        }
+        return .Ok(())
+    }
+    if kind == "http" || kind == "sse" {
+        let u = (tr.str_at("url") ?? "").to_owned()
+        if !hostd_repositories.valid_mcp_url(u) {
+            return .Err("Invalid MCP server URL.")
+        }
+        return .Ok(())
+    }
+    .Err("transport.type must be stdio, http, or sse.")
+}
+
+priv fn same_mcp_name(a: str, b: str) -> bool {
+    std.text.eq_ignore_ascii_case(a.trim(), b.trim())
+}
+
+priv fn add_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let name = req_str(args, "name")?
+    if !hostd_repositories.valid_mcp_name(name) {
+        return .Err("Invalid or reserved MCP server name.")
+    }
+    let tr = args.copy_at("transport")
+    if contains_mcp_redaction(tr) {
+        return .Err("The MCP server change is invalid.")
+    }
+    validate_mcp_transport(tr)?
+    let pid = opt_str(args, "projectId")?
+    let srvs = read_scope_mcp_servers(env, pid)?
+    for s in srvs {
+        if s.str_at("name") is .Some(en) && same_mcp_name(en.to_owned(), name) {
+            return .Err("An MCP server with that name already exists.")
+        }
+    }
+    let .Some(new_id) = oscrypto.uuid() else {
+        return .Err("Failed to generate MCP server id.")
+    }
+    let srv = hostdb.J.object()
+    srv.set_text("id", new_id)
+    srv.set_text("name", name)
+    srv.set("transport", move tr)
+    srv.set("enabled", .Bool(args.bool_at("enabled") != .Some(false)))
+    srvs.push(srv.clone())
+    write_scope_mcp_servers(env, pid, srvs)?
+    let out = hostdb.J.object()
+    out.set("server", hostd_repositories.redact_mcp_server(srv))
+    .Ok(out)
+}
+
+priv fn update_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let sid = req_str(args, "serverId")?
+    let pid = opt_str(args, "projectId")?
+    let srvs = read_scope_mcp_servers(env, pid)?
+    let found_idx: Option<u64> = .None
+    for i in 0..srvs.len() {
+        if srvs[i].str_at("id") == .Some(sid) { found_idx = .Some(i); break }
+    }
+    let .Some(idx) = found_idx else { return .Err("MCP server not found.") }
+    let next = srvs[idx].clone()
+    if args.str_at("name") is .Some(nv) {
+        let nm = nv.to_owned()
+        if !hostd_repositories.valid_mcp_name(nm) {
+            return .Err("Invalid or reserved MCP server name.")
+        }
+        for i in 0..srvs.len() {
+            if i != idx && srvs[i].str_at("name") is .Some(en) && same_mcp_name(en.to_owned(), nm) {
+                return .Err("An MCP server with that name already exists.")
+            }
+        }
+        next.set_text("name", nm)
+    }
+    if args.bool_at("enabled") is .Some(en) { next.set("enabled", .Bool(en)) }
+    if args.has("transport") {
+        let tr = args.copy_at("transport")
+        let next_t = (tr.str_at("type") ?? "").to_owned()
+        let prev_arr = hostdb.J.array()
+        prev_arr.push(srvs[idx].clone())
+        let prev_tr = hostd_repositories.find_compatible_prev_transport(prev_arr, sid, next_t)
+        if hostd_repositories.restore_single_mcp_transport(mut tr, prev_tr) is .Err(e) {
+            return .Err(e.message.clone())
+        }
+        validate_mcp_transport(tr)?
+        next.set("transport", move tr)
+    }
+    srvs[idx] = next.clone()
+    write_scope_mcp_servers(env, pid, srvs)?
+    let out = hostdb.J.object()
+    out.set("server", hostd_repositories.redact_mcp_server(next))
+    .Ok(out)
+}
+
+priv fn remove_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let sid = req_str(args, "serverId")?
+    let pid = opt_str(args, "projectId")?
+    let srvs = read_scope_mcp_servers(env, pid)?
+    let next: Vec<hostdb.J> = []
+    let removed = false
+    for s in srvs {
+        if s.str_at("id") == .Some(sid) { removed = true } else { next.push(s.clone()) }
+    }
+    if !removed { return .Err("MCP server not found.") }
+    write_scope_mcp_servers(env, pid, next)?
+    let out = hostdb.J.object()
+    out.set("removed", .Bool(true))
+    out.set_text("serverId", sid)
+    .Ok(out)
+}
+
+priv fn move_mcp_server(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let sid = req_str(args, "serverId")?
+    let src_pid = opt_str(args, "sourceProjectId")?
+    let dest = req_str(args, "destination")?
+    let dst_pid: Option<str> = if dest == "project" {
+        match opt_str(args, "destinationProjectId")? {
+            .Some(p) => .Some(p),
+            .None => return .Err("destinationProjectId is required when destination is project."),
+        }
+    } else { .None }
+    if src_pid == dst_pid { return .Err("The MCP server change is invalid.") }
+    let src_list = read_scope_mcp_servers(env, src_pid)?
+    let srv_opt: Option<hostdb.J> = .None
+    for s in src_list {
+        if s.str_at("id") == .Some(sid) { srv_opt = .Some(s.clone()); break }
+    }
+    let .Some(srv) = srv_opt else { return .Err("MCP server not found.") }
+    if srv.has("transport") && contains_mcp_redaction(srv.copy_at("transport")) {
+        return .Err("The MCP server change is invalid.")
+    }
+    let dst_list = read_scope_mcp_servers(env, dst_pid)?
+    let sname = (srv.str_at("name") ?? "").to_owned()
+    for d in dst_list {
+        if d.str_at("id") == .Some(sid) { return .Err("The MCP server change is invalid.") }
+        if d.str_at("name") is .Some(dn) && same_mcp_name(dn.to_owned(), sname) {
+            return .Err("An MCP server with that name already exists.")
+        }
+    }
+    let dst_prev: Vec<hostdb.J> = []
+    for d in dst_list { dst_prev.push(d.clone()) }
+    dst_list.push(srv.clone())
+    write_scope_mcp_servers(env, dst_pid, dst_list)?
+    let src_now = match read_scope_mcp_servers(env, src_pid) {
+        .Ok(v) => v,
+        .Err(msg) => {
+            let _ = write_scope_mcp_servers(env, dst_pid, dst_prev)
+            return .Err(msg)
+        },
+    }
+    let still_same = true
+    let present = false
+    let next_src: Vec<hostdb.J> = []
+    for s in src_now {
+        if s.str_at("id") == .Some(sid) {
+            present = true
+            if s.serde() != srv.serde() { still_same = false }
+        } else {
+            next_src.push(s.clone())
+        }
+    }
+    if present && !still_same {
+        let _ = write_scope_mcp_servers(env, dst_pid, dst_prev)
+        return .Err("The source MCP server changed during the move.")
+    }
+    if present {
+        if write_scope_mcp_servers(env, src_pid, next_src) is .Err(msg) {
+            let _ = write_scope_mcp_servers(env, dst_pid, dst_prev)
+            return .Err(msg)
+        }
+    }
+    let out = hostdb.J.object()
+    out.set("moved", .Bool(true))
+    out.set("server", hostd_repositories.redact_mcp_server(srv))
+    .Ok(out)
+}
+
+pub fn merged_plugin_overrides(project: Option<hostdb.J>, thread: Option<hostdb.J>) -> hostdb.J {
+    let out = hostdb.J.object()
+    if project is .Some(p) && p.get("pluginOverrides") is .Some(po) && po.is_object() {
+        for k in po.keys() { out.set(k, po.copy_at(k)) }
+    }
+    if thread is .Some(t) && t.get("pluginOverrides") is .Some(to) && to.is_object() {
+        for k in to.keys() { out.set(k, to.copy_at(k)) }
+    }
+    out
+}
+
+pub fn dispatch_mcp_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    _identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    match name {
+        "list_mcp_servers" => .Some(list_mcp_servers(env, args)),
+        "add_mcp_server" => .Some(add_mcp_server(env, args)),
+        "update_mcp_server" => .Some(update_mcp_server(env, args)),
+        "remove_mcp_server" => .Some(remove_mcp_server(env, args)),
+        "move_mcp_server" => .Some(move_mcp_server(env, args)),
+        "probe_mcp_server" | "authenticate_mcp_server" | "discover_mcp_servers"
+        | "import_mcp_server" | "list_plugins" | "configure_plugin"
+        | "manage_plugin_accounts" | "list_plugin_catalogs" | "manage_plugin_catalog"
+        | "inspect_plugin_package" | "install_plugin" | "remove_plugin_package"
+        | "list_skills" | "read_skill" | "set_skill_enabled" | "list_skill_marketplace"
+        | "install_marketplace_skill" | "import_skill" | "remove_skill" => {
+            .Some(call_supervisor(env, name, args))
+        },
+        _ => .None,
+    }
+}

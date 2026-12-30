@@ -1,0 +1,226 @@
+namespace hostd_computer_use
+
+priv fn make_req(
+    method: str,
+    path: str,
+    query: str,
+    headers: Vec<(str, str)>,
+    body: str
+) -> hostd_transport.HttpRequest {
+    let hdr_map: Map<str, str> = Map.new()
+    for (k, v) in headers { hdr_map.insert(std.text.ascii_lower_str(k), v.clone()) }
+    hostd_transport.HttpRequest {
+        method: method.clone(),
+        target: if query.is_empty() { path.clone() } else { "$path?$query" },
+        path: path.clone(),
+        query: query.clone(),
+        version: "HTTP/1.1",
+        headers: hdr_map,
+        body: std.bytes.of_str(body),
+        keep_alive: false,
+    }
+}
+
+test "MCP HTTP enforces Host/Origin/CORS/auth/404/405/503, IPv6 loopback, and protocol 2025-03-26" {
+    provide { hostd_core.FsNative, oscrypto.Native, provider_child.Native, std.sys.Host, std.sys.ProcSys } {
+        // RFC 4291 IPv6 loopback & case-insensitive Origin w/ trailing slash & strict pooled=1.
+        assert is_valid_ipv6_loopback("::1")
+        assert is_valid_ipv6_loopback("0:0::1")
+        assert is_valid_ipv6_loopback("0000:0000:0000:0000:0000:0000:0000:0001")
+        assert is_valid_ipv6_loopback("::ffff:127.0.0.1")
+        assert is_valid_ipv6_loopback("::ffff:7f00:1")
+        assert !is_valid_ipv6_loopback("::::")
+        assert !is_valid_ipv6_loopback("1::2::3")
+        assert !is_valid_ipv6_loopback("0:0:0:0:0:0:0:0:1")
+        assert is_allowed_origin_header("HTTP://127.0.0.1:3000/")
+        assert is_allowed_origin_header("HTTPS://[::1]:4321/")
+        assert !parse_query_identity("pooled=true").pooled
+        assert parse_query_identity("pooled=1").pooled
+
+        let .Some(mcp_init) = McpServerState.new(4321) else { assert false; return }
+        let master = mcp_init.master_token.clone()
+        let mcp = std.sync.Shared.new_mutex(mcp_init)
+        let disp = std.sync.Shared.new_mutex(DispatcherState { settle_ms: 0 })
+        let lu = std.sync.Shared.new_mutex(LockedUseState {})
+        let driver = DriverClient.new_mock(MockDriver.new())
+
+        // Non-loopback Host -> 403
+        let r_host = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", [("Host", "evil.example:4321")], "{}"), 1000)
+        assert r_host.status == 403
+        // Wrong port on loopback Host -> 403
+        let r_port = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", [("Host", "127.0.0.1:9999")], "{}"), 1000)
+        assert r_port.status == 403
+        // Malformed IPv6 Host -> 403
+        let r_v6 = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", [("Host", "[::::]:4321")], "{}"), 1000)
+        assert r_v6.status == 403
+        // OPTIONS preflight with loopback Origin -> 204 with ACAO
+        let r_opt_ok = handle_mcp_http_request(mcp, disp, driver, lu, make_req("OPTIONS", "/mcp", "", [("Host", "localhost:4321"), ("Origin", "http://127.0.0.1:3000")], ""), 1000)
+        assert r_opt_ok.status == 204
+        let has_acao = for (k, _) in r_opt_ok.extra_headers { if k == "Access-Control-Allow-Origin" { break true } } else { false }
+        assert has_acao
+        // Non-OPTIONS evil Origin -> 403
+        let r_orig = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", [("Host", "localhost:4321"), ("Origin", "https://evil.com")], "{}"), 1000)
+        assert r_orig.status == 403
+        // Missing auth -> 401
+        let r_unauth = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", [("Host", "127.0.0.1:4321")], "{}"), 1000)
+        assert r_unauth.status == 401
+        // Wrong path -> 404; wrong method -> 405 with Allow: POST
+        let auth_hdrs: Vec<(str, str)> = [("Host", "127.0.0.1:4321"), ("Authorization", "bearer $master")]
+        assert handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/other", "", auth_hdrs, "{}"), 1000).status == 404
+        let r_405 = handle_mcp_http_request(mcp, disp, driver, lu, make_req("GET", "/mcp", "", auth_hdrs, ""), 1000)
+        assert r_405.status == 405
+        // initialize -> 200 with protocolVersion 2025-03-26; initialized notification -> 202
+        let init_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+        let r_init = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", auth_hdrs, init_body), 1000)
+        assert r_init.status == 200
+        let init_str = std.text.from_utf8_lossy(r_init.body)
+        assert init_str.contains("\"protocolVersion\":\"2025-03-26\"")
+        let r_notif = handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", auth_hdrs, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), 1000)
+        assert r_notif.status == 202
+        // Stopping -> 503
+        mcp.with_mutex { mut s => { s.stopping = true } }
+        assert handle_mcp_http_request(mcp, disp, driver, lu, make_req("POST", "/mcp", "", auth_hdrs, init_body), 1000).status == 503
+
+        DriverClient.release(move driver)
+        std.sync.Shared.release_mutex(move disp)
+        std.sync.Shared.release_mutex(move lu)
+        std.sync.Shared.release_mutex(move mcp)
+    }
+}
+
+test "MCP session token ignores query params, enforces policy disabled, blocks perform steps, revokes" {
+    provide { hostd_core.FsNative, oscrypto.Native, provider_child.Native, std.sys.Host, std.sys.ProcSys } {
+        let .Some(mcp_init) = McpServerState.new(5555) else { assert false; return }
+        let master = mcp_init.master_token.clone()
+        let mcp = std.sync.Shared.new_mutex(mcp_init)
+        let disp = std.sync.Shared.new_mutex(DispatcherState { settle_ms: 0 })
+        let lu = std.sync.Shared.new_mutex(LockedUseState {})
+        let driver = DriverClient.new_mock(MockDriver.new())
+
+        let issued = mcp.with_mutex { mut s => {
+            s.issue_session_token(McpThreadIdentity {
+                thread_id: .Some("thread-a"),
+                pooled: false,
+                disabled_tools: ["type_text"],
+            })
+        } }
+        let .Some((_, sess_tok)) = issued else { assert false; return }
+
+        // Impersonation attempt: query string tries ?thread=thread-b&pooled=1&disable=enable — MUST be ignored!
+        let call_enable = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"enable\",\"arguments\":{}}}"
+        let r_imp = handle_mcp_http_request(
+            mcp, disp, driver, lu,
+            make_req("POST", "/mcp", "thread=thread-b&pooled=1&disable=enable", [("Host", "127.0.0.1:5555"), ("X-Poracode-Token", sess_tok.clone())], call_enable),
+            1000
+        )
+        assert r_imp.status == 200
+        assert std.text.from_utf8_lossy(r_imp.body).contains("\\\"enabled\\\":true")
+        let acts = disp.with_mutex { mut d => d.activities.clone() }
+        assert acts.len() == 1 && acts[0].thread_id == "thread-a"
+
+        // Nested perform step calling disabled tool (type_text) MUST be rejected!
+        let call_perf = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"perform\",\"arguments\":{\"window\":{\"app\":\"Notes\",\"id\":1},\"steps\":[{\"action\":\"type_text\",\"text\":\"hi\"}]}}}"
+        let r_perf = handle_mcp_http_request(
+            mcp, disp, driver, lu,
+            make_req("POST", "/mcp", "", [("Host", "127.0.0.1:5555"), ("Authorization", "Bearer $sess_tok")], call_perf),
+            1000
+        )
+        assert r_perf.status == 200
+        let perf_body = std.text.from_utf8_lossy(r_perf.body)
+        assert perf_body.contains("\"isError\":true") && perf_body.contains("Tool disabled by Poracode: type_text")
+
+        // Pooled master call resolves via pooled_map and fails closed when unmapped.
+        mcp.with_mutex { mut s => {
+            s.pooled_map.push(PooledMapping {
+                key: "pool-1",
+                identity: McpThreadIdentity { thread_id: .Some("thread-pooled"), disabled_tools: [] },
+            })
+        } }
+        let call_pool_miss = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"api\",\"arguments\":{},\"_meta\":{\"sessionId\":\"unknown\"}}}"
+        let r_pmiss = handle_mcp_http_request(
+            mcp, disp, driver, lu,
+            make_req("POST", "/mcp", "pooled=1", [("Host", "127.0.0.1:5555"), ("Authorization", "Bearer $master")], call_pool_miss),
+            1000
+        )
+        assert std.text.from_utf8_lossy(r_pmiss.body).contains("Pooled MCP session could not be resolved.")
+
+        // Policy change revokes session token (401); duplicate sequence is rejected; disabled=true blocks tools & token issuance.
+        let changed = mcp.with_mutex { mut s => s.set_policy(SessionPolicy { sequence: 1, disabled: false, disabled_tools: ["click"] }) }
+        assert changed
+        assert !(mcp.with_mutex { mut s => s.set_policy(SessionPolicy { sequence: 1, disabled: true, disabled_tools: [] }) })
+        let r_rev = handle_mcp_http_request(
+            mcp, disp, driver, lu,
+            make_req("POST", "/mcp", "", [("Host", "127.0.0.1:5555"), ("Authorization", "Bearer $sess_tok")], call_enable),
+            1000
+        )
+        assert r_rev.status == 401
+        let r_master = handle_mcp_http_request(
+            mcp, disp, driver, lu,
+            make_req("POST", "/mcp", "", [("Host", "127.0.0.1:5555"), ("Authorization", "Bearer $master")], "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}"),
+            1000
+        )
+        assert r_master.status == 200
+        // Disabling server via sequence 2 blocks issue_session_token, tools/list, and tools/call.
+        assert (mcp.with_mutex { mut s => s.set_policy(SessionPolicy { sequence: 2, disabled: true, disabled_tools: [] }) })
+        assert (mcp.with_mutex { mut s => s.issue_session_token(McpThreadIdentity { thread_id: .Some("t") }) }).is_none()
+        let r_dis_list = handle_mcp_http_request(
+            mcp, disp, driver, lu,
+            make_req("POST", "/mcp", "", [("Host", "127.0.0.1:5555"), ("Authorization", "Bearer $master")], "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}"),
+            1000
+        )
+        assert std.text.from_utf8_lossy(r_dis_list.body).contains("\"tools\":[]")
+        let r_dis_call = handle_mcp_http_request(
+            mcp, disp, driver, lu,
+            make_req("POST", "/mcp", "", [("Host", "127.0.0.1:5555"), ("Authorization", "Bearer $master")], "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"api\",\"arguments\":{}}}"),
+            1000
+        )
+        assert std.text.from_utf8_lossy(r_dis_call.body).contains("Computer Use is disabled by Poracode.")
+
+        DriverClient.release(move driver)
+        std.sync.Shared.release_mutex(move disp)
+        std.sync.Shared.release_mutex(move lu)
+        std.sync.Shared.release_mutex(move mcp)
+    }
+}
+
+test "McpHttpListener serves real loopback TCP /mcp request cleanly" {
+    provide { hostd_core.FsNative, hostd_transport.NetNative, oscrypto.Native, provider_child.Native, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        let listener = match McpHttpListener.bind() {
+            .Ok(l) => l,
+            .Err(_) => { assert false; return }
+        }
+        let port = listener.port
+        let .Some(svc) = ComputerUseService.new(
+            ComputerUseEnvSnapshot {},
+            ComputerUseConfig {},
+            move DriverClient.new_mock(MockDriver.new())
+        ) else { listener.close(); assert false; return }
+        let tok = svc.mcp.with_mutex { mut m => { m.bound_port = port; m.master_token.clone() } }
+        scope {
+            let srv_task = fork {
+                let svc_srv = svc.share()
+                defer ComputerUseService.release(move svc_srv)
+                let _ = serve_one_mcp_connection(listener, svc_srv, 5000, 1000)
+            }
+            let conn = match hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+                host: "127.0.0.1", port, tls: false, timeout_ms: 5000,
+            }) {
+                .Ok(c) => c,
+                .Err(_) => { assert false; return }
+            }
+            let payload = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}"
+            let req_wire = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $tok\r\nContent-Type: application/json\r\nContent-Length: ${payload.len()}\r\nConnection: close\r\n\r\n$payload"
+            assert conn.write_all(std.bytes.of_str(req_wire))
+            let resp = hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts {})
+            conn.close()
+            std.tasks.Task.join_ok(move srv_task)
+            assert resp is .Ok(_)
+            if resp is .Ok(r) {
+                assert r.status == 200
+                assert std.text.from_utf8_lossy(r.body).contains("\"result\":{}")
+            }
+        }
+        listener.close()
+        ComputerUseService.release(move svc)
+    }
+}

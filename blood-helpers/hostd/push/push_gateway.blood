@@ -1,0 +1,95 @@
+namespace hostd_push
+
+priv const MAX_GW_STDIN_BYTES: u64 = 1048576
+priv const MAX_GW_POST_BODY_BYTES: u64 = 524288
+priv const MAX_GW_GET_BODY_BYTES: u64 = 16384
+priv const MAX_GW_REPLY_BYTES: u64 = 32768
+
+priv fn gw_err(code: str) -> str {
+    "{\"ok\":false,\"error\":${hostd_core.json_escape(code)}}"
+}
+
+priv fn is_loopback_ipv4(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let first: u64 = 0
+    for i in 0..4 {
+        let .Some(n) = (try std.num.parse_u64(parts[i])).ok() else { return false }
+        if n > 255 { return false }
+        if i == 0 { first = n }
+    }
+    first == 127
+}
+
+priv fn validate_gateway_url(raw: str) -> Result<PushEndpoint, ()> {
+    if raw.contains("?") || raw.contains("#") { return .Err(()) }
+    let (ep, _) = match parse_push_url(raw, .Gateway) {
+        .Ok(v) => v,
+        .Err(_) => return .Err(()),
+    }
+    if ep.path != "/api/push" { return .Err(()) }
+    if ep.scheme == "http" {
+        if !is_loopback_ipv4(ep.host) && ep.host != "[::1]" && ep.host != "::1" {
+            return .Err(())
+        }
+    }
+    .Ok(ep)
+}
+
+pub fn handle_push_gateway_stdio(raw: str) -> str needs { hostd_transport.NetNative } {
+    if raw.is_empty() || raw.len() > MAX_GW_STDIN_BYTES { return gw_err("invalid-request") }
+    let doc = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => return gw_err("invalid-request") }
+    if !doc.is_object() { return gw_err("invalid-request") }
+    for k in doc.keys() {
+        if k != "url" && k != "method" && k != "body" && k != "timeoutMs" {
+            return gw_err("invalid-request")
+        }
+    }
+    let .Some(url) = doc.owned_at("url") else { return gw_err("invalid-request") }
+    let .Ok(ep) = validate_gateway_url(url) else { return gw_err("invalid-request") }
+    let method = doc.owned_at("method") ?? ""
+    if method != "GET" && method != "POST" { return gw_err("invalid-request") }
+    let timeout_ms = doc.unsigned_at("timeoutMs") ?? 0
+    if timeout_ms < 1 || timeout_ms > 30000 { return gw_err("invalid-request") }
+    let body_bytes: Vec<u8> = []
+    if method == "POST" {
+        let .Some(b) = doc.owned_at("body") else { return gw_err("invalid-request") }
+        let raw_b = std.bytes.of_str(b)
+        if raw_b.len() > MAX_GW_POST_BODY_BYTES { return gw_err("invalid-request") }
+        body_bytes = raw_b
+    } else if doc.get("body") is .Some(bnode) && !bnode.is_null() {
+        return gw_err("invalid-request")
+    }
+    let conn_res = hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: ep.host.clone(), port: ep.port, tls: ep.scheme == "https",
+        verify_ca: ep.scheme == "https", timeout_ms: timeout_ms.to_i32(),
+    })
+    let .Ok(conn) = conn_res else { return gw_err("request-failed") }
+    defer conn.close()
+    let req = std.bytes.Bytes.with_capacity(256 + body_bytes.len())
+    req.push_str("$method ${ep.path} HTTP/1.1\r\nHost: ${format_authority(ep)}\r\n")
+    if method == "POST" {
+        req.push_str("Content-Type: application/json\r\nContent-Length: ${body_bytes.len()}\r\n")
+    }
+    req.push_str("Connection: close\r\n\r\n")
+    if !body_bytes.is_empty() { req.push_bytes(body_bytes) }
+    if !conn.write_all(req) { return gw_err("request-failed") }
+    let resp = match hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts {
+        max_head_bytes: 32768,
+        max_body_bytes: MAX_GW_GET_BODY_BYTES,
+        is_head: false,
+    }) {
+        .Ok(r) => r,
+        .Err(err) => {
+            return if err.kind is .TooLarge { gw_err("response-too-large") } else { gw_err("request-failed") }
+        }
+    }
+    let reply = if method == "GET" {
+        let b64 = std.enc.base64_str(resp.body, .Standard)
+        "{\"ok\":true,\"status\":${resp.status},\"bodyBase64\":${hostd_core.json_escape(b64)}}"
+    } else {
+        "{\"ok\":true,\"status\":${resp.status}}"
+    }
+    if reply.len() > MAX_GW_REPLY_BYTES { return gw_err("response-too-large") }
+    reply
+}

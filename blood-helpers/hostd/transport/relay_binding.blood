@@ -1,0 +1,71 @@
+namespace hostd_transport
+
+priv const RELAY_BINDING_PREFIX: str = "lcb1_"
+priv const RELAY_BINDING_INFO: str = "poracode relay channel binding v1"
+priv const RELAY_BINDING_AAD_PREFIX: str = "poracode-relay-bound-access-token:v1:"
+priv const RELAY_BINDING_NONCE_BYTES: u64 = 12
+priv const RELAY_BINDING_TAG_BYTES: u64 = 16
+
+pub struct RelayBinding {
+    key: Vec<u8>
+    aad: Vec<u8>
+}
+
+pub fn RelayBinding.clone_binding(rb: RelayBinding) -> RelayBinding {
+    RelayBinding { key: rb.key.clone(), aad: rb.aad.clone() }
+}
+
+pub fn RelayBinding.new(server_id: str, secret: str) -> Result<RelayBinding, str>
+    needs { hostd_core.CryptoNative } {
+    if server_id.is_empty() || secret.is_empty() {
+        return .Err("Missing relay binding identity.")
+    }
+    let .Some(key) = hostd_core.hkdf_sha256(
+        std.bytes.of_str(server_id),
+        std.bytes.of_str(secret),
+        std.bytes.of_str(RELAY_BINDING_INFO),
+        32
+    ) else {
+        return .Err("Failed to derive relay binding key.")
+    }
+    .Ok(RelayBinding {
+        key,
+        aad: std.bytes.of_str("$RELAY_BINDING_AAD_PREFIX$server_id"),
+    })
+}
+
+pub fn RelayBinding.bind(rb: RelayBinding, raw: str) -> Result<str, str>
+    needs { oscrypto.Native, hostd_core.CryptoNative } {
+    if raw.is_empty() {
+        return .Err("Cannot bind an empty relay credential.")
+    }
+    let .Some(nonce) = oscrypto.random(RELAY_BINDING_NONCE_BYTES) else {
+        return .Err("Failed to generate relay binding nonce.")
+    }
+    let .Some(sealed) = hostd_core.aes_gcm_seal(rb.key, nonce, rb.aad, std.bytes.of_str(raw)) else {
+        return .Err("Failed to bind relay credential.")
+    }
+    let payload = std.bytes.Bytes.with_capacity(RELAY_BINDING_NONCE_BYTES + sealed.ciphertext.len() + RELAY_BINDING_TAG_BYTES)
+    payload.push_bytes(nonce)
+    payload.push_bytes(sealed.ciphertext)
+    payload.push_bytes(sealed.tag)
+    .Ok("$RELAY_BINDING_PREFIX${std.enc.base64_str(payload, .UrlNoPad)}")
+}
+
+pub fn RelayBinding.unbind(rb: RelayBinding, presented: str) -> Option<str>
+    needs { hostd_core.CryptoNative } {
+    if !presented.starts_with(RELAY_BINDING_PREFIX) { return .None }
+    let encoded = presented[RELAY_BINDING_PREFIX.len()..presented.len()].clone()
+    let payload = std.enc.base64_decode_vec_with(std.bytes.of_str(encoded), .UrlNoPad, .Strict) catch {
+        std.Malformed { .. } => return .None
+    }
+    if payload.len() < RELAY_BINDING_NONCE_BYTES + RELAY_BINDING_TAG_BYTES + 1 {
+        return .None
+    }
+    let ct_end = payload.len() - RELAY_BINDING_TAG_BYTES
+    let nonce = payload.view_range(0, RELAY_BINDING_NONCE_BYTES)
+    let ct = payload.view_range(RELAY_BINDING_NONCE_BYTES, ct_end)
+    let tag = payload.view_range(ct_end, payload.len())
+    let pt = hostd_core.aes_gcm_open(rb.key, nonce, rb.aad, ct, tag)?
+    (try std.text.from_utf8(pt)).ok()
+}

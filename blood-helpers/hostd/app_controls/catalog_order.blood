@@ -1,0 +1,194 @@
+namespace hostd_app_controls
+
+priv const ORDER_ROUTE: str = "app-controls:catalog-order"
+priv const DRAFT_ROUTE: str = "app-controls:project-draft-config"
+
+priv fn map_reordered(result: hostdb.J) -> Result<bool, str> {
+    let status = (result.str_at("status") ?? "").to_owned()
+    let ids = if result.has("threadIds") { result.copy_at("threadIds").serde() } else { "[]" }
+    match status {
+        "applied" => .Ok(true),
+        "noop" => .Ok(false),
+        "project_missing" => .Err("Project not found."),
+        "target_missing" => .Err("The target of the move was not found."),
+        "thread_missing" => .Err("Threads not found: $ids"),
+        "project_mismatch" => .Err("Threads belong to another project: $ids"),
+        "anchor_mismatch" => .Err("threadIds must start with threadId."),
+        "block_duplicate" => .Err("threadIds must not repeat."),
+        _ => .Err("The order could not be changed."),
+    }
+}
+
+priv fn claim_order_receipt(
+    env: AppControlsEnv,
+    route: str,
+    args: hostdb.J
+) -> Result<(Option<hostd_db.CommandReceipt>, Option<hostdb.J>), str>
+    needs { hostdb.Engine, oscrypto.Native } {
+    let op_key = arg_str(args, "operationKey")
+    let cmd_id = "$route:$op_key"
+    let outcome = env.db.with_mutex { mut db => {
+        hostd_db.claim_command(mut db, .Some(cmd_id), route, .Some("app-controls"), args)
+    } }
+    match outcome {
+        .Ok(rcpt) => .Ok((.Some(rcpt), .None)),
+        .Err(rej) => {
+            if rej.status == 200 {
+                let raw = rej.raw_json ?? "{}"
+                let parsed = hostdb.parse_json(raw) catch {
+                    hostdb.Unreadable { message } => return .Err(message),
+                }
+                return .Ok((.None, .Some(parsed)))
+            }
+            .Err(rej.message.clone())
+        },
+    }
+}
+
+priv fn reorder_project(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, oscrypto.Native } {
+    let (rcpt_opt, replay) = claim_order_receipt(env, ORDER_ROUTE, args)?
+    if replay is .Some(val) { return .Ok(val) }
+    let intent = hostdb.J.object()
+    intent.set_text("kind", "reorder-project")
+    intent.set("projectId", args.copy_at("projectId"))
+    intent.set("targetProjectId", args.copy_at("targetProjectId"))
+    intent.set("placement", args.copy_at("placement"))
+    let res = catalog_intent(env, intent)
+    let changed = match res {
+        .Ok(r) => match map_reordered(r) {
+            .Ok(c) => c,
+            .Err(e) => {
+                if rcpt_opt is .Some(rcpt) {
+                    env.db.with_mutex { mut db => rcpt.reset(mut db) }
+                }
+                return .Err(e)
+            },
+        },
+        .Err(e) => {
+            if rcpt_opt is .Some(rcpt) {
+                env.db.with_mutex { mut db => rcpt.reset(mut db) }
+            }
+            return .Err(e)
+        },
+    }
+    if changed { publish_projects_changed(env) }
+    let answer = hostdb.J.object()
+    answer.set("changed", .Bool(changed))
+    if rcpt_opt is .Some(rcpt) {
+        let body = answer.serde()
+        env.db.with_mutex { mut db => rcpt.complete(mut db, body) }
+    }
+    .Ok(answer)
+}
+
+priv fn reorder_thread(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, oscrypto.Native } {
+    let (rcpt_opt, replay) = claim_order_receipt(env, ORDER_ROUTE, args)?
+    if replay is .Some(val) { return .Ok(val) }
+    let thread = arg_str(args, "threadId")
+    let flat = args.str_at("scope") == .Some("catalog")
+    if flat && args.has("threadIds") {
+        if rcpt_opt is .Some(rcpt) { env.db.with_mutex { mut db => rcpt.reset(mut db) } }
+        return .Err("Flat catalog order moves a single thread. Omit threadIds.")
+    }
+    let ids = if args.has("threadIds") { args.copy_at("threadIds") } else { hostdb.J.strings([thread.clone()]) }
+    let id_strs: Vec<str> = []
+    if ids.as_array() is .Some(arr) {
+        for i in 0..arr.len() {
+            if arr[i].as_str() is .Some(s) { id_strs.push(s.to_owned()) }
+        }
+    }
+    let intent = hostdb.J.object()
+    intent.set_text("kind", "reorder-threads")
+    intent.set("projectId", args.copy_at("projectId"))
+    intent.set_text("anchorThreadId", thread)
+    intent.set("threadIds", move ids)
+    intent.set("targetThreadId", args.copy_at("targetThreadId"))
+    intent.set("placement", args.copy_at("placement"))
+    intent.set_text("scope", if flat { "catalog" } else { "project" })
+    let res = catalog_intent(env, intent)
+    let changed = match res {
+        .Ok(r) => match map_reordered(r) {
+            .Ok(c) => c,
+            .Err(e) => {
+                if rcpt_opt is .Some(rcpt) { env.db.with_mutex { mut db => rcpt.reset(mut db) } }
+                return .Err(e)
+            },
+        },
+        .Err(e) => {
+            if rcpt_opt is .Some(rcpt) { env.db.with_mutex { mut db => rcpt.reset(mut db) } }
+            return .Err(e)
+        },
+    }
+    if changed { publish_threads_changed(env, id_strs) }
+    let answer = hostdb.J.object()
+    answer.set("changed", .Bool(changed))
+    if rcpt_opt is .Some(rcpt) {
+        let body = answer.serde()
+        env.db.with_mutex { mut db => rcpt.complete(mut db, body) }
+    }
+    .Ok(answer)
+}
+
+priv fn validate_optional_thread_mode(cfg: hostdb.J, label: str) -> Result<(), str> {
+    if !cfg.is_object() || !cfg.has("mode") { return .Ok(()) }
+    let m = cfg.copy_at("mode")
+    if m.is_null() { return .Ok(()) }
+    let .Some(s) = m.as_str() else { return .Err("$label must be agent, plan, or autopilot.") }
+    let ms = s.to_owned()
+    if ms != "agent" && ms != "plan" && ms != "autopilot" {
+        return .Err("$label must be agent, plan, or autopilot.")
+    }
+    .Ok(())
+}
+
+priv fn set_project_draft_config(env: AppControlsEnv, args: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine, oscrypto.Native } {
+    let (rcpt_opt, replay) = claim_order_receipt(env, DRAFT_ROUTE, args)?
+    if replay is .Some(val) { return .Ok(val) }
+    let id = arg_str(args, "projectId")
+    if require_project(env, id) is .Err(e) {
+        if rcpt_opt is .Some(rcpt) { env.db.with_mutex { mut db => rcpt.reset(mut db) } }
+        return .Err(e)
+    }
+    let cfg = args.copy_at("lastDraftConfig")
+    if cfg.is_object() && cfg.has("importedFrom") {
+        if rcpt_opt is .Some(rcpt) { env.db.with_mutex { mut db => rcpt.reset(mut db) } }
+        return .Err("lastDraftConfig cannot carry imported transcript fields.")
+    }
+    if validate_optional_thread_mode(cfg, "lastDraftConfig.mode") is .Err(e) {
+        if rcpt_opt is .Some(rcpt) { env.db.with_mutex { mut db => rcpt.reset(mut db) } }
+        return .Err(e)
+    }
+    let intent = hostdb.J.object()
+    intent.set_text("kind", "project-draft")
+    intent.set_text("projectId", id)
+    intent.set("lastDraftConfig", move cfg)
+    let changed_val = match catalog_intent(env, intent) {
+        .Ok(v) => v,
+        .Err(e) => {
+            if rcpt_opt is .Some(rcpt) { env.db.with_mutex { mut db => rcpt.reset(mut db) } }
+            return .Err(e)
+        },
+    }
+    let changed = changed_val.as_bool() == .Some(true)
+    if changed { publish_projects_changed(env) }
+    let answer = hostdb.J.object()
+    answer.set("changed", .Bool(changed))
+    if rcpt_opt is .Some(rcpt) {
+        let body = answer.serde()
+        env.db.with_mutex { mut db => rcpt.complete(mut db, body) }
+    }
+    .Ok(answer)
+}
+
+pub fn dispatch_catalog_order_tool(env: AppControlsEnv, name: str, args: hostdb.J) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine, oscrypto.Native } {
+    match name {
+        "reorder_project" => .Some(reorder_project(env, args)),
+        "reorder_thread" => .Some(reorder_thread(env, args)),
+        "set_project_draft_config" => .Some(set_project_draft_config(env, args)),
+        _ => .None,
+    }
+}

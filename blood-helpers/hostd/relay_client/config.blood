@@ -1,0 +1,374 @@
+namespace hostd_relay_client
+
+pub const RELAY_PROTOCOL_VERSION: u64 = 3
+pub const MAX_MESSAGE_BYTES: u64 = 134217728
+pub const MAX_HANDSHAKE_HEAD_BYTES: u64 = 16384
+pub const HANDSHAKE_TIMEOUT_MS: i32 = 10000
+pub const REGISTRATION_TIMEOUT_MS: u64 = 15000
+pub const CONTROL_HEARTBEAT_MS: u64 = 30000
+pub const RELAY_FORWARD_MAX_RESPONSE_BYTES: u64 = 67108864
+pub const MAX_FORWARD_PATH_BYTES: u64 = 130048
+pub const MAX_COOKIE_BYTES: u64 = 16384
+pub const RELAY_SECRET_FILE: str = "relay-secret"
+pub const ORIGIN_SECRET_FILE: str = "forward-origin-secret.v1.json"
+
+pub struct RelayClientConfig {
+    pub relay_addr: str
+    pub server_id: str
+    pub secret: str
+    pub origin_secret: Option<str> = .None
+}
+
+pub struct RelayEndpoint {
+    pub host: str
+    pub port: u16
+    pub authority: str
+    pub path: str
+    pub tls: bool
+}
+
+pub struct RelayRegistration {
+    pub server_id: str
+    pub public_url: str
+    pub forward_origin: Option<hostd_environment_proxy.RelayForwardOrigin> = .None
+    pub http_streaming: bool = false
+}
+
+pub struct RelayForwardContext {
+    pub forward_id: str
+    pub origin: str
+}
+
+pub struct RelayRequest {
+    pub id: str
+    pub method: str
+    pub path: str
+    pub headers: Vec<(str, str)>
+    pub client_id: Option<str> = .None
+    pub forward: Option<RelayForwardContext> = .None
+    pub body: Vec<u8> = []
+}
+
+pub struct RelayResponse {
+    pub status: u64
+    pub headers: Vec<(str, str)>
+    pub set_cookies: Vec<str> = []
+    pub body: Vec<u8> = []
+}
+
+pub struct RelayResolveInput {
+    pub framed_ipc: bool = false
+    pub relay_url: Option<str> = .None
+    pub relay_addr: Option<str> = .None
+    pub relay_server_id: Option<str> = .None
+    pub relay_secret: Option<str> = .None
+    pub relay_origin_secret: Option<str> = .None
+    pub env_relay_url: Option<str> = .None
+    pub env_relay_addr: Option<str> = .None
+    pub env_relay_server_id: Option<str> = .None
+    pub env_relay_secret: Option<str> = .None
+    pub env_relay_origin_secret: Option<str> = .None
+    pub env_remote_relay_secret: Option<str> = .None
+}
+
+pub struct RelayLocalTarget {
+    pub port: u16
+    pub tls_fingerprint: Option<str> = .None
+    pub hop: str
+}
+
+priv fn non_empty_opt(v: Option<str>) -> Option<str> {
+    let .Some(s) = v else { return .None }
+    let t = s.trim()
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+pub fn parse_relay_endpoint(raw: str) -> Result<RelayEndpoint, str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .Err("invalid relay URL") }
+    let input = if trimmed.contains("://") { trimmed.clone() } else { "ws://$trimmed" }
+    let .Some(sep) = (try input.find("://")).ok() else { return .Err("invalid relay URL") }
+    let scheme = std.text.ascii_lower_str(input[0..sep].clone())
+    let tls = if scheme == "wss" || scheme == "https" {
+        true
+    } else if scheme == "ws" || scheme == "http" {
+        false
+    } else {
+        return .Err("unsupported relay URL scheme")
+    }
+    let rest = input[sep + 3..input.len()].clone()
+    if rest.contains("?") || rest.contains("#") {
+        return .Err("relay URL must not contain credentials, query, or fragment")
+    }
+    let slash = (try rest.find("/")).ok() ?? rest.len()
+    let authority_raw = rest[0..slash].clone()
+    if authority_raw.contains("@") {
+        return .Err("relay URL must not contain credentials, query, or fragment")
+    }
+    let raw_path = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    let default_port: u16 = if tls { 443 } else { 80 }
+    let host = ""
+    let port = default_port
+    let has_port = false
+    let auth_host = ""
+    if authority_raw.starts_with("[") {
+        let .Some(rb) = (try authority_raw.find("]")).ok() else { return .Err("invalid relay URL") }
+        auth_host = authority_raw[0..rb + 1].clone()
+        host = authority_raw[1..rb].clone()
+        let after = authority_raw[rb + 1..authority_raw.len()].clone()
+        if after.starts_with(":") {
+            let .Some(p) = (try std.num.parse_u64(after[1..after.len()].clone())).ok() else {
+                return .Err("invalid relay URL")
+            }
+            if p == 0 || p > 65535 { return .Err("invalid relay URL") }
+            port = p.to_u16()
+            has_port = true
+        } else if !after.is_empty() {
+            return .Err("invalid relay URL")
+        }
+    } else if (try authority_raw.find(":")) is .Ok(ci) {
+        auth_host = authority_raw[0..ci].clone()
+        host = auth_host.clone()
+        let .Some(p) = (try std.num.parse_u64(authority_raw[ci + 1..authority_raw.len()].clone())).ok() else {
+            return .Err("invalid relay URL")
+        }
+        if p == 0 || p > 65535 { return .Err("invalid relay URL") }
+        port = p.to_u16()
+        has_port = true
+    } else {
+        auth_host = authority_raw.clone()
+        host = authority_raw.clone()
+    }
+    if host.is_empty() { return .Err("missing relay host") }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if b <= 32 || b == 127 || b == 92 { return .Err("invalid relay URL") }
+    }
+    let authority = if has_port { "$auth_host:$port" } else { auth_host }
+    let path = if raw_path == "/" { "/host" } else { raw_path }
+    .Ok(RelayEndpoint { host, port, authority, path, tls })
+}
+
+priv fn read_or_create_relay_secret(root: str, injected_opt: Option<str>) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    let injected = non_empty_opt(injected_opt)
+    if injected is .Some(s) {
+        if s.len() > 4096 { return .Err("Invalid explicit relay credential") }
+    }
+    let path = std.path.join(root, RELAY_SECRET_FILE)
+    let st_res = hostd_core.lstat_info(path)
+    if st_res is .Err(_) { return .Err("Cannot read relay credential") }
+    if st_res is .Ok(.Some(st)) {
+        if !st.is_file() || st.size > 4096 || st.nlink != 1 {
+            return .Err("Invalid stored relay credential")
+        }
+        let .Some(raw) = hostd_core.read_private_text(path, 4096) else {
+            return .Err("Invalid stored relay credential")
+        }
+        let stored = raw.trim()
+        if stored.is_empty() { return .Err("Invalid stored relay credential") }
+        if injected is .Some(inj) {
+            if inj != stored {
+                return .Err("Relay credential change requires explicit activation")
+            }
+        }
+        return .Ok(stored)
+    }
+    if injected is .Some(inj) { return .Ok(inj) }
+    std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => return .Err("Cannot create relay credential") }
+    let .Some(key) = oscrypto.random(32) else { return .Err("Cannot create relay credential") }
+    let secret = std.enc.base64_str(key, .UrlNoPad)
+    hostd_core.replace_private_text(path, secret) catch {
+        std.sys.IoError { .. } => return .Err("Cannot save relay credential")
+    }
+    .Ok(secret)
+}
+
+priv fn valid_canonical_origin_secret(secret: str) -> bool {
+    if secret.len() != 43 { return false }
+    let raw = std.enc.base64_decode_vec_with(std.bytes.of_str(secret), .UrlNoPad, .Strict) catch {
+        std.Malformed { .. } => return false
+    }
+    raw.len() == 32
+}
+
+priv fn read_existing_origin_secret(path: str) -> Result<Option<str>, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let st_res = hostd_core.lstat_info(path)
+    if st_res is .Err(_) { return .Err("The forward origin secret file could not be read.") }
+    let .Ok(.Some(st)) = st_res else { return .Ok(.None) }
+    if !st.is_file() || st.size > 65536 {
+        return .Err("The forward origin secret file is corrupt.")
+    }
+    let .Some(text) = hostd_core.read_private_text(path, 65536) else {
+        return .Err("The forward origin secret file could not be read.")
+    }
+    let doc = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err("The forward origin secret file is corrupt.")
+    }
+    if (doc.unsigned_at("version") ?? 0) != 1 {
+        return .Err("The forward origin secret file has an unsupported format.")
+    }
+    let .Some(secret) = doc.owned_at("originSecret") else {
+        return .Err("The forward origin secret file is corrupt.")
+    }
+    if !valid_canonical_origin_secret(secret) {
+        return .Err("The forward origin secret file does not hold a canonical 32-byte origin secret.")
+    }
+    .Ok(.Some(secret))
+}
+
+priv fn read_or_create_origin_secret(root: str) -> Result<str, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    let path = std.path.join(root, ORIGIN_SECRET_FILE)
+    if read_existing_origin_secret(path)? is .Some(existing) {
+        return .Ok(existing)
+    }
+    std.sys.Fs.make_dir_all(root) catch {
+        std.sys.IoError { .. } => return .Err("The forward origin secret file could not be read.")
+    }
+    let .Some(key) = oscrypto.random(32) else {
+        return .Err("The forward origin secret file could not be created securely.")
+    }
+    let secret = std.enc.base64_str(key, .UrlNoPad)
+    let doc = hostdb.J.object()
+    doc.set("version", .Int(1))
+    doc.set_text("originSecret", secret)
+    let content = "${doc.serde()}\n"
+    let .Some(nonce_bytes) = oscrypto.random(8) else {
+        return .Err("The forward origin secret file could not be created securely.")
+    }
+    let tmp = "$path.tmp-${std.enc.hex_str(nonce_bytes)}"
+    if hostd_core.SignalNative.write_private(std.bytes.of_str(tmp), std.bytes.of_str(content)) != 1 {
+        return .Err("The forward origin secret file could not be created securely.")
+    }
+    let linked = hostd_core.FsNative.hardlink(std.bytes.of_str(tmp), std.bytes.of_str(path))
+    let _ = try { std.sys.Fs.remove(tmp)?; true } catch { std.sys.IoError { .. } => false }
+    if linked == 1 { return .Ok(secret) }
+    if linked == 0 {
+        if read_existing_origin_secret(path)? is .Some(winner) { return .Ok(winner) }
+    }
+    .Err("The forward origin secret file could not be created securely.")
+}
+
+priv fn first_opt(a: Option<str>, b: Option<str>) -> Option<str> {
+    if non_empty_opt(a) is .Some(v) { .Some(v) } else { non_empty_opt(b) }
+}
+
+pub fn resolve_relay_config(input: RelayResolveInput, root: str, desktop_id: str) -> Result<Option<RelayClientConfig>, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    let addr = first_opt(input.relay_addr, input.env_relay_addr)
+    let server_id = first_opt(input.relay_server_id, input.env_relay_server_id)
+    let secret = first_opt(input.relay_secret, input.env_relay_secret)
+    let origin_secret = first_opt(input.relay_origin_secret, input.env_relay_origin_secret)
+    let relay_url = non_empty_opt(input.relay_url)
+    if relay_url.is_none() && !input.framed_ipc && addr.is_none() {
+        relay_url = non_empty_opt(input.env_relay_url)
+    }
+    if relay_url is .Some(url) {
+        if addr.is_some() || server_id.is_some() || secret.is_some() || origin_secret.is_some() {
+            return .Err("--relay-url cannot be combined with explicit relay credentials")
+        }
+        let ep = parse_relay_endpoint(url)?
+        if !ep.tls {
+            return .Err("Relay URL must use wss:// or https:// without credentials, query, or fragment")
+        }
+        let sid = desktop_id.trim()
+        if sid.is_empty() { return .Err("Missing persisted host identity") }
+        let rs = read_or_create_relay_secret(root, input.env_remote_relay_secret)?
+        let os = read_or_create_origin_secret(root)?
+        return .Ok(.Some(RelayClientConfig {
+            relay_addr: url,
+            server_id: sid,
+            secret: rs,
+            origin_secret: .Some(os),
+        }))
+    }
+    if addr.is_none() && server_id.is_none() && secret.is_none() {
+        if origin_secret.is_some() {
+            return .Err("--relay-origin-secret requires --relay-addr, --relay-server-id, and --relay-secret")
+        }
+        return .Ok(.None)
+    }
+    let .Some(a) = addr else {
+        return .Err("relay host link requires --relay-addr along with its other relay settings")
+    }
+    let .Some(sid) = server_id else {
+        return .Err("relay host link requires --relay-server-id along with its other relay settings")
+    }
+    let .Some(sec) = secret else {
+        return .Err("relay host link requires --relay-secret along with its other relay settings")
+    }
+    .Ok(.Some(RelayClientConfig {
+        relay_addr: a,
+        server_id: sid,
+        secret: sec,
+        origin_secret,
+    }))
+}
+
+priv fn loopback_percent_decode(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let i: u64 = 0
+    while i < input.len() {
+        let b = input.byte(i)
+        if b == 37 && i + 2 < input.len() {
+            let hi = std.enc.hex_nibble(input.byte(i + 1))
+            let lo = std.enc.hex_nibble(input.byte(i + 2))
+            if hi is .Some(h) && lo is .Some(l) {
+                out.push_byte((h << 4) | l)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn is_loopback_only_relay_path(path: str) -> bool {
+    let cut = path.len()
+    if (try path.find("?")) is .Ok(qi) { cut = std.num.min(cut, qi) }
+    if (try path.find("#")) is .Ok(hi) { cut = std.num.min(cut, hi) }
+    let decoded = loopback_percent_decode(path[0..cut].clone())
+    let segs: Vec<str> = []
+    for seg in decoded.split("/") {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." {
+            if !segs.is_empty() {
+                segs = segs.slice(0, segs.len() - 1)
+            }
+        } else {
+            segs.push(seg.clone())
+        }
+    }
+    if segs.is_empty() { return false }
+    let norm = std.bytes.Bytes.new()
+    for seg in segs {
+        norm.push_byte(47)
+        norm.push_str(seg)
+    }
+    let normalized = std.bytes.Bytes.into_str_lossy(move norm)
+    normalized == "/metrics" || normalized == "/v1/agent-event"
+}
+
+pub fn valid_ws_target(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("//") || path.len() > MAX_FORWARD_PATH_BYTES {
+        return false
+    }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b < 33 || b > 126 || b == 35 || b == 92 { return false }
+    }
+    true
+}
+
+pub fn valid_request_path(path: str) -> bool {
+    if !path.starts_with("/") || path.len() > MAX_FORWARD_PATH_BYTES { return false }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b <= 32 || b >= 127 { return false }
+    }
+    true
+}

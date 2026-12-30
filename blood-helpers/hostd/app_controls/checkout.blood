@@ -1,0 +1,144 @@
+namespace hostd_app_controls
+
+pub struct Checkout {
+    pub project_id: str
+    pub worktree_path: Option<str>
+    pub location: hostdb.J
+    pub repository: Option<str>
+}
+
+pub fn Checkout.request(c: Checkout, extra: hostdb.J) -> hostdb.J {
+    let payload = hostdb.J.object()
+    payload.set("projectLocation", c.location.clone())
+    if extra.is_object() {
+        for k in extra.keys() {
+            payload.set(k, extra.copy_at(k))
+        }
+    }
+    payload
+}
+
+pub fn Checkout.answer(c: Checkout, result: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    out.set_text("projectId", c.project_id)
+    if c.worktree_path is .Some(p) { out.set_text("worktreePath", p) }
+    if c.repository is .Some(r) { out.set_text("repository", r) }
+    if result.is_object() {
+        for k in result.keys() {
+            out.set(k, result.copy_at(k))
+        }
+    }
+    out
+}
+
+pub fn Checkout.in_repository(c: Checkout, wanted: str, known: [hostdb.J]) -> Result<Checkout, str> {
+    let hit: Option<hostdb.J> = .None
+    for entry in known {
+        if entry.str_at("repository") == .Some(wanted) {
+            hit = .Some(entry.clone())
+            break
+        }
+    }
+    if hit.is_none() {
+        let name_hits: u64 = 0
+        let first: Option<hostdb.J> = .None
+        for entry in known {
+            if entry.str_at("name") == .Some(wanted) {
+                name_hits += 1
+                if name_hits == 1 { first = .Some(entry.clone()) }
+            }
+        }
+        if name_hits == 1 { hit = first }
+    }
+    let .Some(found) = hit else {
+        return .Err("\"$wanted\" is not one repository of this checkout. Call list_repositories for the ids.")
+    }
+    if !found.has("location") || found.copy_at("location").is_null() {
+        return .Err("The repository \"$wanted\" is not available.")
+    }
+    .Ok(Checkout {
+        project_id: c.project_id.clone(),
+        worktree_path: c.worktree_path.clone(),
+        location: found.copy_at("location"),
+        repository: if found.str_at("repository") is .Some(r) { .Some(r.to_owned()) } else { .None },
+    })
+}
+
+pub fn worktree_key(path: str, windows: bool) -> str {
+    let norm = std.text.replace(path, "\\", "/")
+    let trimmed = norm.trim()
+    while trimmed.len() > 1 && trimmed.ends_with("/") {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    if windows { std.text.ascii_lower_str(trimmed) } else { trimmed }
+}
+
+pub fn thread_location(base: hostdb.J, wt_path: str) -> hostdb.J {
+    let out = base.clone()
+    let kind = (out.str_at("kind") ?? "").to_owned()
+    if kind == "wsl" {
+        out.set_text("linuxPath", wt_path)
+    } else {
+        out.set_text("path", wt_path)
+    }
+    out
+}
+
+pub fn directory_key(location: hostdb.J) -> str {
+    if location.str_at("kind") == .Some("wsl") { "linuxPath" } else { "path" }
+}
+
+pub fn checkout_at(env: AppControlsEnv, project_id: str, worktree_path: Option<str>) -> Result<Checkout, str>
+    needs { hostdb.Engine } {
+    let project = require_project(env, project_id)?
+    let location = project.copy_at("location")
+    if worktree_path is .Some(wp) {
+        let windows = location.str_at("kind") == .Some("windows")
+        let wanted = worktree_key(wp, windows)
+        let listed = call_supervisor(env, "gitListWorktrees", {
+            let p = hostdb.J.object()
+            p.set("projectLocation", location.clone())
+            p
+        })?
+        let .Some(wts) = listed.array_at("worktrees") else {
+            return .Err("Git worktrees could not be listed.")
+        }
+        let matched: Option<hostdb.J> = .None
+        for i in 0..wts.len() {
+            if wts[i].str_at("path") is .Some(tp) && worktree_key(tp.to_owned(), windows) == wanted {
+                matched = .Some(wts[i].clone())
+                break
+            }
+        }
+        let .Some(wt) = matched else {
+            return .Err("No worktree found at $wp. Call list_worktrees to see the project's worktrees.")
+        }
+        if wt.bool_at("isMain") != .Some(true) {
+            location = thread_location(location, wp)
+        }
+    }
+    .Ok(Checkout { project_id: project_id.clone(), worktree_path: worktree_path.clone(), location, repository: .None })
+}
+
+pub fn resolve_checkout(env: AppControlsEnv, args: hostdb.J, identity: McpThreadIdentity) -> Result<Checkout, str>
+    needs { hostdb.Engine } {
+    let requested_path: Option<str> = if args.str_at("worktreePath") is .Some(wp) {
+        let s = wp.to_owned()
+        if s.is_empty() { .None } else { .Some(s) }
+    } else { .None }
+    if args.str_at("projectId") is .Some(pid) && !pid.to_owned().is_empty() {
+        return checkout_at(env, pid.to_owned(), requested_path)
+    }
+    let .Some(thread) = caller_thread(env, identity)? else {
+        return .Err("Supply projectId when calling outside a Poracode thread.")
+    }
+    let pid = (thread.str_at("projectId") ?? "").to_owned()
+    let path: Option<str> = match requested_path {
+        .Some(p) => .Some(p),
+        .None => if thread.str_at("worktreePath") is .Some(tp) {
+            let s = tp.to_owned()
+            if s.is_empty() { .None } else { .Some(s) }
+        } else { .None },
+    }
+    checkout_at(env, pid, path)
+}

@@ -1,0 +1,115 @@
+namespace hostd_desktop_ipc
+
+pub struct PendingNativeRequest {
+    pub id: str
+    pub operation: str
+    pub deadline_ms: u64
+    pub resolved: bool = false
+    pub ok: bool = false
+    pub data_json: str = "null"
+    pub error: str = ""
+}
+
+pub struct NativeRequestManager {
+    pub pending: Vec<PendingNativeRequest> = []
+    pub disposed: bool = false
+    pub attached: bool = false
+}
+
+pub fn NativeRequestManager.new() -> NativeRequestManager {
+    NativeRequestManager {}
+}
+
+pub fn NativeRequestManager.set_attached(mut m: NativeRequestManager, attached: bool) {
+    m.attached = attached
+}
+
+// Registers a reverse host->Electron native-request and returns (request_id, wire_frame_json).
+pub fn NativeRequestManager.begin_request(
+    mut m: NativeRequestManager,
+    operation: str,
+    payload_json: str,
+    now_ms: u64
+) -> Result<(str, str), str> needs { oscrypto.Native } {
+    if m.disposed {
+        return .Err("Backend host is disposing.")
+    }
+    if !m.attached {
+        return .Err("Desktop native request channel is not attached.")
+    }
+    if !is_native_request_operation(operation) {
+        return .Err("Unsupported native request operation: $operation")
+    }
+    let .Some(id) = oscrypto.uuid() else {
+        return .Err("Failed to generate native request id.")
+    }
+    let timeout = native_request_timeout_ms(operation)
+    m.pending.push(PendingNativeRequest {
+        id: id.clone(),
+        operation: operation.clone(),
+        deadline_ms: now_ms + timeout,
+    })
+    let frame = format_native_request(id, operation, payload_json)
+    .Ok((id, frame))
+}
+
+pub fn NativeRequestManager.resolve(
+    mut m: NativeRequestManager,
+    request_id: str,
+    ok: bool,
+    data_json: str,
+    error: str
+) -> bool {
+    for i in 0..m.pending.len() {
+        if m.pending[i].id == request_id && !m.pending[i].resolved {
+            m.pending[i].resolved = true
+            m.pending[i].ok = ok
+            m.pending[i].data_json = data_json.clone()
+            m.pending[i].error = error.clone()
+            return true
+        }
+    }
+    false
+}
+
+pub fn NativeRequestManager.take_resolved(mut m: NativeRequestManager, request_id: str) -> Option<Result<str, str>> {
+    let found: Option<Result<str, str>> = .None
+    let kept: Vec<PendingNativeRequest> = []
+    for p in m.pending {
+        if p.id == request_id && p.resolved {
+            found = if p.ok { .Some(.Ok(p.data_json.clone())) } else { .Some(.Err(p.error.clone())) }
+        } else {
+            kept.push(p.clone())
+        }
+    }
+    m.pending = kept
+    found
+}
+
+pub fn NativeRequestManager.cancel_all(mut m: NativeRequestManager, reason: str) -> u64 {
+    let cancelled: u64 = 0
+    m.disposed = true
+    m.attached = false
+    for i in 0..m.pending.len() {
+        if !m.pending[i].resolved {
+            m.pending[i].resolved = true
+            m.pending[i].ok = false
+            m.pending[i].error = reason.clone()
+            cancelled += 1
+        }
+    }
+    cancelled
+}
+
+pub fn NativeRequestManager.expire_overdue(mut m: NativeRequestManager, now_ms: u64) -> u64 {
+    let expired: u64 = 0
+    for i in 0..m.pending.len() {
+        if !m.pending[i].resolved && now_ms >= m.pending[i].deadline_ms {
+            m.pending[i].resolved = true
+            m.pending[i].ok = false
+            m.pending[i].error = "Native request timed out."
+            expired += 1
+        }
+    }
+    expired
+}

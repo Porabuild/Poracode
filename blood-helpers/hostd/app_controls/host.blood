@@ -1,0 +1,225 @@
+namespace hostd_app_controls
+
+pub fn read_db_op(env: AppControlsEnv, name: str, params: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    env.db.with_mutex { mut db => {
+        match db.exec_op_code(name, params.clone()) {
+            .Ok(v) => .Ok(v),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+}
+
+pub fn require_thread(env: AppControlsEnv, id: str) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let p = hostdb.J.object()
+    p.set_text("id", id)
+    let thread = read_db_op(env, "read_thread", p)?
+    if thread.is_null() {
+        return .Err("Thread not found: $id. Call list_threads to see valid thread ids.")
+    }
+    .Ok(thread)
+}
+
+pub fn require_project(env: AppControlsEnv, id: str) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let p = hostdb.J.object()
+    p.set_text("id", id)
+    let project = read_db_op(env, "read_project", p)?
+    if project.is_null() {
+        return .Err("Project not found: $id. Call list_projects to see valid project ids.")
+    }
+    .Ok(project)
+}
+
+pub fn caller_thread(env: AppControlsEnv, identity: McpThreadIdentity) -> Result<Option<hostdb.J>, str>
+    needs { hostdb.Engine } {
+    let .Some(tid) = identity.thread_id else { return .Ok(.None) }
+    let p = hostdb.J.object()
+    p.set_text("id", tid)
+    let t = read_db_op(env, "read_thread", p)?
+    if t.is_null() { .Ok(.None) } else { .Ok(.Some(t)) }
+}
+
+pub fn refuse_self(identity: McpThreadIdentity, thread_id: str, action: str) -> Result<(), str> {
+    if identity.thread_id == .Some(thread_id.clone()) {
+        return .Err("You cannot $action your own thread — it is the thread making this call, so the action would deadlock. Target a different thread.")
+    }
+    .Ok(())
+}
+
+pub fn catalog_intent(env: AppControlsEnv, intent: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    read_db_op(env, "catalog_intent_v2", intent)
+}
+
+pub fn publish_threads_changed(env: AppControlsEnv, thread_ids: [str]) {
+    let msg = hostdb.J.object()
+    msg.set_text("type", "remote-threads-changed")
+    msg.set("threadIds", hostdb.J.strings(thread_ids))
+    let payload = msg.serde()
+    env.bus.with_mutex { mut b => {
+        let _ = b.publish("remote-threads-changed", payload)
+    } }
+}
+
+pub fn publish_projects_changed(env: AppControlsEnv) {
+    env.bus.with_mutex { mut b => {
+        let _ = b.publish("remote-projects-changed", "{\"type\":\"remote-projects-changed\"}")
+    } }
+}
+
+pub fn app_info(env: AppControlsEnv) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let settings = read_redacted_settings(env)?
+    let projects = read_db_op(env, "read_projects", hostdb.J.object())?
+    let threads = read_db_op(env, "read_threads", hostdb.J.object())?
+    let p_count: u64 = if projects.is_array() { projects.len() } else { 0 }
+    let t_count: u64 = if threads.is_array() { threads.len() } else { 0 }
+    let open: u64 = 0
+    if threads.is_array() {
+        for i in 0..threads.len() {
+            if threads.at(i) is .Some(t) {
+                let arch = t.bool_at("archived") ?? false
+                let done = t.bool_at("done") ?? false
+                if !arch && !done { open += 1 }
+            }
+        }
+    }
+    let out = hostdb.J.object()
+    out.set_text("version", env.app_version)
+    out.set_text("helperVersion", hostd_core.HELPER_VERSION)
+    out.set_text("platform", hostd_core.platform_name())
+    out.set_text("arch", hostd_core.arch_name())
+    out.set("locale", if settings.has("locale") { settings.copy_at("locale") } else { hostdb.J.Null })
+    out.set("projectCount", hostdb.J.unsigned(p_count))
+    out.set("threadCount", hostdb.J.unsigned(t_count))
+    out.set("openThreadCount", hostdb.J.unsigned(open))
+    let srv = hostdb.J.object()
+    srv.set_text("name", "poracode")
+    srv.set_text("version", env.app_version)
+    out.set("mcpServer", move srv)
+    .Ok(out)
+}
+
+pub fn arg_str(args: hostdb.J, key: str) -> str {
+    (args.str_at(key) ?? "").to_owned()
+}
+
+pub fn has_untrusted_launch_overrides(method: str, payload: hostdb.J) -> bool {
+    if !payload.is_object() { return false }
+    let suspicious = match method {
+        "spawnAgent" | "startThread" | "createThread" | "runOneShot"
+        | "executeShell" | "startTerminal" | "openTerminal" => true,
+        _ => false,
+    }
+    if !suspicious { return false }
+    for key in ["binaryPath", "executablePath", "commandOverride", "shellOverride", "envOverride", "spawnArgs"] {
+        if payload.has(key) && !payload.copy_at(key).is_null() {
+            return true
+        }
+    }
+    false
+}
+
+pub fn call_supervisor(env: AppControlsEnv, method: str, payload: hostdb.J) -> Result<hostdb.J, str> {
+    if has_untrusted_launch_overrides(method, payload) {
+        return .Err("Process launch overrides are not allowed.")
+    }
+    match env.supervisor_hook {
+        .Unavailable => .Err("Supervisor bridge is not configured on this host."),
+    }
+}
+
+pub fn utf8_byte_prefix(s: str, max_chars: u64) -> (str, bool) {
+    let chars: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 128 || b >= 192 {
+            if chars == max_chars {
+                return (s[0..i].clone(), true)
+            }
+            chars += 1
+        }
+    }
+    (s.clone(), false)
+}
+
+// Counts UTF-16 code units without splitting surrogate pairs (matches Rust host.rs::page_text).
+pub fn page_text(text: str, offset: u64, max_chars: u64) -> hostdb.J {
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b0 = text.byte(i).to_u64()
+        let cp: u64 = 0
+        let step: u64 = 1
+        if b0 < 128 {
+            cp = b0
+        } else if b0 >= 192 && b0 < 224 && i + 1 < text.len() {
+            cp = ((b0 & 31) * 64) | (text.byte(i + 1).to_u64() & 63)
+            step = 2
+        } else if b0 >= 224 && b0 < 240 && i + 2 < text.len() {
+            cp = ((b0 & 15) * 4096) | ((text.byte(i + 1).to_u64() & 63) * 64) | (text.byte(i + 2).to_u64() & 63)
+            step = 3
+        } else if b0 >= 240 && i + 3 < text.len() {
+            cp = ((b0 & 7) * 262144) | ((text.byte(i + 1).to_u64() & 63) * 4096) | ((text.byte(i + 2).to_u64() & 63) * 64) | (text.byte(i + 3).to_u64() & 63)
+            step = 4
+        } else {
+            cp = 65533
+        }
+        i += step
+        if cp <= 65535 {
+            units.push(cp.to_u16())
+        } else {
+            let v = cp - 65536
+            units.push((55296 + (v / 1024)).to_u16())
+            units.push((56320 + (v % 1024)).to_u16())
+        }
+    }
+    let total = units.len()
+    let start = if offset < total { offset } else { total }
+    let sum = start.saturating_add(max_chars)
+    let end = if sum < total { sum } else { total }
+    if end < total && end > start + 1 {
+        let last = units[end - 1].to_u64()
+        if last >= 55296 && last < 56320 { end -= 1 }
+    }
+    let out_bytes = std.bytes.Bytes.new()
+    let j = start
+    while j < end {
+        let u = units[j].to_u64()
+        let cp: u64 = u
+        if u >= 55296 && u < 56320 && j + 1 < end {
+            let lo = units[j + 1].to_u64()
+            if lo >= 56320 && lo < 57344 {
+                cp = 65536 + ((u - 55296) * 1024) + (lo - 56320)
+                j += 1
+            }
+        }
+        if cp < 128 {
+            out_bytes.push_byte(cp.to_u8())
+        } else if cp < 2048 {
+            out_bytes.push_byte((192 | (cp / 64)).to_u8())
+            out_bytes.push_byte((128 | (cp & 63)).to_u8())
+        } else if cp < 65536 {
+            out_bytes.push_byte((224 | (cp / 4096)).to_u8())
+            out_bytes.push_byte((128 | ((cp / 64) & 63)).to_u8())
+            out_bytes.push_byte((128 | (cp & 63)).to_u8())
+        } else {
+            out_bytes.push_byte((240 | (cp / 262144)).to_u8())
+            out_bytes.push_byte((128 | ((cp / 4096) & 63)).to_u8())
+            out_bytes.push_byte((128 | ((cp / 64) & 63)).to_u8())
+            out_bytes.push_byte((128 | (cp & 63)).to_u8())
+        }
+        j += 1
+    }
+    let page = hostdb.J.object()
+    page.set_text("content", std.bytes.Bytes.into_str_lossy(move out_bytes))
+    if offset > 0 { page.set("offset", hostdb.J.unsigned(offset)) }
+    if end < total {
+        page.set("truncated", .Bool(true))
+        page.set("nextOffset", hostdb.J.unsigned(end))
+        page.set_text("note", "Use nextOffset for the next page.")
+    }
+    page
+}

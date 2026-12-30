@@ -1,0 +1,42 @@
+namespace hostd_app_controls
+
+pub fn dispatch_git_remote_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    match name {
+        "git_repository" | "git_branch" | "git_sync" => {
+            let chk = match resolve_checkout(env, args, identity) {
+                .Ok(c) => c,
+                .Err(e) => return .Some(.Err(e)),
+            }
+            let extra = args.clone()
+            extra.drop("projectId")
+            extra.drop("worktreePath")
+            let method = if name == "git_repository" { "gitRepository" } else if name == "git_branch" { "gitBranch" } else { "gitSync" }
+            match call_supervisor(env, method, chk.request(extra)) {
+                .Ok(r) => .Some(.Ok(chk.answer(r))),
+                .Err(e) => .Some(.Err(e)),
+            }
+        },
+        "gh_list_prs" | "review_list_prs" | "gh_get_pr" | "review_get_pr"
+        | "gh_create_pr" | "review_create_pr" | "gh_attach_pr_files" | "review_attach_pr_files"
+        | "gh_pr_comment" | "review_comment" | "gh_merge_pr" | "review_merge_pr"
+        | "gh_update_pr" | "review_update_pr" | "review_repository" | "review_threads"
+        | "review_submit" | "review_edit" | "review_manage" | "github_actions" => {
+            let payload = args.clone()
+            if !payload.has("projectId") {
+                if caller_thread(env, identity) is .Ok(.Some(ct)) {
+                    if ct.str_at("projectId") is .Some(pid) {
+                        payload.set_text("projectId", pid.to_owned())
+                    }
+                }
+            }
+            .Some(call_supervisor(env, name, payload))
+        },
+        _ => .None,
+    }
+}

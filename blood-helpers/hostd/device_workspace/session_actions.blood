@@ -1,0 +1,443 @@
+namespace hostd_device_workspace
+
+priv fn start_android_avd(
+    mut st: WorkspaceState,
+    device_id: str
+) -> Result<str, str> needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    if !device_id.starts_with("android:") { return .Err("Invalid Android device") }
+    let name = device_id[8..device_id.len()].clone()
+    if !valid_avd_name(name) || name.starts_with("-") { return .Err("Invalid Android device") }
+    let found_state: Option<str> = .None
+    if st.inventory is .Some(inv) {
+        for d in inv {
+            if d.str_at("id") == .Some(device_id) { found_state = d.owned_at("state"); break }
+        }
+    }
+    let .Some(cur_state) = found_state else { return .Err("Refresh the device inventory") }
+    if cur_state == "running" { return .Ok("running") }
+    if cur_state == "starting" { return .Ok("starting") }
+    if cur_state != "stopped" { return .Err("Invalid Android device state") }
+    for avd in st.android_starting { if avd.name == name { return .Ok("starting") } }
+    let .Some(exe) = android_tool_path(st.tool_env, "emulator", "emulator") else {
+        return .Err("Android SDK Emulator is unavailable")
+    }
+    let frame = match encode_argv_frame(exe, ["-avd", name.clone(), "-no-window"]) {
+        .Ok(f) => f,
+        .Err(e) => return .Err(e),
+    }
+    let .Some(token) = oscrypto.uuid() else { return .Err("Unable to generate emulator start token") }
+    let proc_handle = DeviceNative.spawn_detached(frame)
+    if proc_handle <= 0 { return .Err("Android emulator could not be started") }
+    st.android_starting.push(StartingAvd { name: name.clone(), token, proc_handle })
+    let kept_f: Vec<AvdFailure> = []
+    for f in st.android_start_failures { if f.name != name { kept_f.push(f.clone()) } }
+    st.android_start_failures = kept_f
+    if st.inventory is .Some(inv) {
+        let next_inv: Vec<hostdb.J> = []
+        for entry in inv {
+            let item = entry.clone()
+            if item.str_at("id") == .Some(device_id) { item.set_text("state", "starting") }
+            next_inv.push(move item)
+        }
+        st.inventory = .Some(next_inv)
+    }
+    .Ok("starting")
+}
+
+priv fn run_android_checked_step(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    env: DeviceToolEnv,
+    target: AndroidTarget,
+    req: DeviceRouteReq,
+    now_ms: u64,
+    cptr: i64,
+    args: Vec<str>
+) -> Result<Vec<u8>, str> needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    let boot = match android_boot_id(env, target.transport_id, cptr) { .Ok(b) => b, .Err(e) => return .Err(e) }
+    if verify_android_boot(target, boot) is .Err(e) { return .Err(e) }
+    if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(_) { return .Err("Device access revoked") }
+    let lres = st_shared.with_mutex { mut st => {
+        st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: true, renew: req.caller.renews }, now_ms)
+    } }
+    if lres is .Err(_) { return .Err("Device lease expired") }
+    let full: Vec<str> = ["-t", target.transport_id.clone()]
+    for a in args { full.push(a.clone()) }
+    run_device_cmd(android_adb_bin(env), full, DeviceCmdOpts { timeout_ms: 15000, max_stdout: 1048576, cancel_ptr: cptr })
+}
+
+priv fn handle_android_control_action(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    op: OpContext,
+    body: hostdb.J,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    if body.unsigned_at("version") != .Some(1) || !body.is_object() || body.len() != 3 {
+        return err_reply(400, "invalid_request", "Invalid device control.")
+    }
+    let .Some(ctrl) = body.get("control") else { return err_reply(400, "invalid_request", "Invalid device control.") }
+    if !ctrl.is_object() { return err_reply(400, "invalid_request", "Invalid device control.") }
+    let .Some(target) = op.android_target else {
+        return err_reply(501, "device_control_unavailable", "This control is unavailable.")
+    }
+    let adv = op.controls.copy_at("actions")
+    let plan = match plan_android_control(ctrl.to_owned(), adv) {
+        .Ok(p) => p,
+        .Err(msg) => {
+            if msg == "Android control is unavailable" { return err_reply(501, "device_control_unavailable", msg) }
+            return err_reply(400, "invalid_request", msg)
+        }
+    }
+    let cptr = cancel_flag_ptr(op.cancel)
+    let res: Result<Option<hostdb.J>, str> = match plan {
+        .Read => {
+            let night = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "cmd", "uimode", "night"]) { .Ok(b) => std.text.from_utf8_lossy(b).trim(), .Err(e) => return map_android_err(e) }
+            let font = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "settings", "get", "system", "font_scale"]) { .Ok(b) => std.text.from_utf8_lossy(b).trim(), .Err(e) => return map_android_err(e) }
+            let anim = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "settings", "get", "global", "animator_duration_scale"]) { .Ok(b) => std.text.from_utf8_lossy(b).trim(), .Err(e) => return map_android_err(e) }
+            let trans = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "settings", "get", "global", "transition_animation_scale"]) { .Ok(b) => std.text.from_utf8_lossy(b).trim(), .Err(e) => return map_android_err(e) }
+            let win = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "settings", "get", "global", "window_animation_scale"]) { .Ok(b) => std.text.from_utf8_lossy(b).trim(), .Err(e) => return map_android_err(e) }
+            let wifi = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "settings", "get", "global", "wifi_on"]) { .Ok(b) => std.text.from_utf8_lossy(b).trim(), .Err(e) => return map_android_err(e) }
+            let data = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "settings", "get", "global", "mobile_data"]) { .Ok(b) => std.text.from_utf8_lossy(b).trim(), .Err(e) => return map_android_err(e) }
+            .Ok(.Some(parse_android_read_state(AndroidReadOutputs { night, font, anim, trans, win, wifi, data })))
+        },
+        .Steps(steps) => {
+            for step in steps {
+                if run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, step) is .Err(e) { return map_android_err(e) }
+            }
+            .Ok(.None)
+        },
+        .Permission { app, permission, decision } => {
+            let sdk_bytes = match run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, ["shell", "getprop", "ro.build.version.sdk"]) { .Ok(b) => b, .Err(e) => return map_android_err(e) }
+            let steps = match resolve_android_permission_steps(AndroidPermReq { app, permission, decision }, std.text.from_utf8_lossy(sdk_bytes)) { .Ok(s) => s, .Err(e) => return map_android_err(e) }
+            for step in steps {
+                if run_android_checked_step(st_shared, auth, op.env, target, req, now_ms, cptr, step) is .Err(e) { return map_android_err(e) }
+            }
+            .Ok(.None)
+        },
+    }
+    if ctrl.str_at("type") == .Some("powerOff") {
+        st_shared.with_mutex { mut st => revoke_device_leases(mut st, op.device_id, now_ms) }
+    }
+    let resp = hostdb.J.object()
+    resp.set("version", .Int(1))
+    resp.set("delivered", .Bool(true))
+    if res is .Ok(.Some(cs)) { resp.set("controls", move cs) }
+    json_reply(200, resp.serde())
+}
+
+priv fn map_android_err(msg: str) -> DeviceHttpReply {
+    if msg == "Android control is unavailable" { return err_reply(501, "device_control_unavailable", msg) }
+    if msg == "Invalid Android control" { return err_reply(400, "invalid_request", msg) }
+    if msg == "Device identity changed" { return err_reply(409, "device_identity_changed", msg) }
+    err_reply(502, "device_action_failed", msg)
+}
+
+priv fn handle_start_action(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    op: OpContext,
+    body: hostdb.J,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    if body.len() != 1 { return err_reply(400, "invalid_request", "Invalid start action.") }
+    if op.platform == "android" {
+        if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+        return st_shared.with_mutex { mut st => {
+            let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: true, renew: req.caller.renews }, now_ms) {
+                .Ok(i) => i,
+                .Err(r) => return r,
+            }
+            if !st.injected_devices.is_empty() {
+                let d = st.leases[lidx].session.copy_at("device")
+                d.set_text("state", "running")
+                st.leases[lidx].session.set("device", move d)
+                return json_reply(200, "{\"version\":1,\"delivered\":true}")
+            }
+            match start_android_avd(mut st, op.device_id) {
+                .Ok(state) => {
+                    let d = st.leases[lidx].session.copy_at("device")
+                    d.set_text("state", state)
+                    st.leases[lidx].session.set("device", move d)
+                    json_reply(200, "{\"version\":1,\"delivered\":true}")
+                },
+                .Err(e) => err_reply(502, "device_action_failed", e),
+            }
+        } }
+    }
+    let start_args = match ios_start_args(op.platform, op.device_id) {
+        .Ok(a) => a,
+        .Err(_) => return err_reply(501, "device_control_unavailable", "Simulator start is unavailable."),
+    }
+    if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+    let cptr = cancel_flag_ptr(op.cancel)
+    let next_state = if op.mock.is_some() {
+        "running"
+    } else if !(std.os.target() is .MacOs) {
+        return err_reply(502, "device_action_failed", "iOS simulator start requires macOS")
+    } else {
+        let cur_out = match run_device_cmd("/usr/bin/xcrun", ["simctl", "list", "devices", "available", "-j"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 4194304, cancel_ptr: cptr }) {
+            .Ok(b) => b,
+            .Err(e) => return err_reply(502, "device_action_failed", e),
+        }
+        let cur_json = hostdb.parse_json(std.text.from_utf8_lossy(cur_out)) catch {
+            hostdb.Unreadable { .. } => return err_reply(502, "device_action_failed", "Invalid simulator inventory")
+        }
+        let cur = match ios_simulator_state(cur_json, op.device_id) { .Ok(s) => s, .Err(e) => return err_reply(502, "device_action_failed", e) }
+        if cur == "stopped" {
+            if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+            if run_device_cmd("/usr/bin/xcrun", start_args, DeviceCmdOpts { timeout_ms: 30000, max_stdout: 65536, cancel_ptr: cptr }) is .Err(e) {
+                return err_reply(502, "device_action_failed", e)
+            }
+            let after_out = match run_device_cmd("/usr/bin/xcrun", ["simctl", "list", "devices", "available", "-j"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 4194304, cancel_ptr: cptr }) {
+                .Ok(b) => b,
+                .Err(e) => return err_reply(502, "device_action_failed", e),
+            }
+            let after_json = hostdb.parse_json(std.text.from_utf8_lossy(after_out)) catch {
+                hostdb.Unreadable { .. } => return err_reply(502, "device_action_failed", "Invalid simulator inventory")
+            }
+            match ios_simulator_state(after_json, op.device_id) { .Ok(s) => s, .Err(e) => return err_reply(502, "device_action_failed", e) }
+        } else { cur }
+    }
+    st_shared.with_mutex { mut st => {
+        let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: true, renew: req.caller.renews }, now_ms) {
+            .Ok(i) => i,
+            .Err(r) => return r,
+        }
+        let d = st.leases[lidx].session.copy_at("device")
+        d.set_text("state", next_state.clone())
+        if op.mock.is_none() { ios_fold_advertise(st.ios_boots, mut d) }
+        st.leases[lidx].session.set("device", move d)
+        if st.inventory is .Some(inv) {
+            let next_inv: Vec<hostdb.J> = []
+            for entry in inv {
+                let item = entry.clone()
+                if item.str_at("id") == .Some(op.device_id) {
+                    item.set_text("state", next_state.clone())
+                    if op.mock.is_none() { ios_fold_advertise(st.ios_boots, mut item) }
+                }
+                next_inv.push(move item)
+            }
+            st.inventory = .Some(next_inv)
+        }
+        json_reply(200, "{\"version\":1,\"delivered\":true}")
+    } }
+}
+
+pub fn handle_action_op(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move op: OpContext,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, oscrypto.Native, DeviceNative } {
+    defer OpContext.release(move op)
+    let .Some(body) = req.body else { return err_reply(400, "invalid_request", "Invalid JSON body.") }
+    let kind = body.str_at("kind") ?? ""
+    if kind == "fold" || (kind == "control" && op.platform == "ios") { return ios_fold_respond(op.device_id, op.controls, body) }
+    if kind == "control" { return handle_android_control_action(st_shared, auth, op, body, req, now_ms) }
+    if kind == "start" { return handle_start_action(st_shared, auth, op, body, req, now_ms) }
+    if op.platform == "ios" && op.ios_target.is_none() && op.mock.is_none() {
+        return err_reply(409, "device_control_unavailable", "This host does not provide input for the selected device.")
+    }
+    let frame_opt: Option<DeviceFrame> = if kind == "tap" || kind == "swipe" {
+        let .Some(fid) = body.str_at("frameId") else { return err_reply(400, "invalid_request", "Frame ID is required.") }
+        let found = st_shared.with_mutex { mut st => {
+            let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: true, renew: req.caller.renews }, now_ms) {
+                .Ok(i) => i,
+                .Err(r) => return Result.Err(r),
+            }
+            for f in st.leases[lidx].frames { if f.id == fid { return Result.Ok(Option.Some(f.frame)) } }
+            Result.Ok(Option.None)
+        } }
+        let f_opt = match found { .Ok(v) => v, .Err(r) => return r }
+        let .Some(f) = f_opt else { return err_reply(409, "stale_frame", "Capture a fresh frame.") }
+        if now_ms.saturating_sub(f.captured_ms) > FRAME_STALE_MS { return err_reply(409, "stale_frame", "Capture a fresh frame.") }
+        .Some(f)
+    } else { .None }
+    if op.mock.is_some() { return json_reply(200, "{\"version\":1,\"delivered\":true}") }
+    let cptr = cancel_flag_ptr(op.cancel)
+    if frame_opt is .Some(frame) {
+        if frame.display.is_none() {
+            if !try_acquire_permit(op.frame_permits) { return err_reply(429, "device_busy", "Too many concurrent device frames.") }
+            let raw = capture_device_frame(op.env, op.platform, op.device_id, .None, op.android_target, cptr)
+            release_permit(op.frame_permits)
+            let bytes = match raw { .Ok(b) => b, .Err(msg) => return err_reply(502, "device_frame_failed", msg) }
+            if png_dimensions(bytes) != .Some((frame.source_w, frame.source_h)) {
+                return err_reply(409, "stale_frame", "The device rotated. Capture a fresh frame.")
+            }
+        }
+    }
+    let geom = frame_opt.map { move f => (f.geom_w, f.geom_h) }
+    if op.ios_target is .Some(it) {
+        let iargs = match ios_input_args(body, geom) { .Ok(a) => a, .Err(e) => return err_reply(502, "device_action_failed", e) }
+        if geom is .Some((gw, gh)) {
+            if it.foldable {
+                let .Some(f) = frame_opt else { return err_reply(409, "stale_frame", "Capture a fresh frame.") }
+                let .Some(disp) = f.display else { return err_reply(409, "stale_frame", "Capture a fresh frame.") }
+                let cur = ios_active_display(op.device_id, cptr)
+                let match_ok = match cur { .Ok(c) => IosDisplay.eq(c, disp) && c.width == gw && c.height == gh, .Err(_) => false }
+                if !match_ok { return err_reply(409, "stale_frame", "Capture a fresh frame.") }
+            } else {
+                let cur_g = ios_screen_geometry(it, op.cancel, now_ms)
+                let ok_g = match cur_g { .Ok((uw, uh)) => ios_same_screen(uw, uh, gw, gh), .Err(_) => false }
+                if !ok_g { return err_reply(409, "stale_frame", "Capture a fresh frame.") }
+            }
+        }
+        if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+        let full: Vec<str> = ["ui"]
+        for a in iargs { full.push(a.clone()) }
+        return match ios_companion_run(it, full, 65536, op.cancel, now_ms) {
+            .Ok(_) => json_reply(200, "{\"version\":1,\"delivered\":true}"),
+            .Err(msg) => err_reply(502, "device_action_failed", msg),
+        }
+    }
+    let aargs = match device_action_args(op.platform, op.device_id, body, geom) { .Ok(a) => a, .Err(e) => return err_reply(502, "device_action_failed", e) }
+    let .Some(target) = op.android_target else { return err_reply(502, "device_action_failed", "Device identity unavailable") }
+    if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+    match run_android_target_cmd(op.env, target, aargs, 65536, cptr) {
+        .Ok(_) => json_reply(200, "{\"version\":1,\"delivered\":true}"),
+        .Err(msg) => err_reply(502, "device_action_failed", msg),
+    }
+}
+
+pub fn execute_session_op_unlocked(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    route_id: str,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, DeviceNative } {
+    let need_ctl = route_id == "device-action"
+    let lane_res = st_shared.with_mutex { mut st => {
+        let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: need_ctl, renew: req.caller.renews }, now_ms) {
+            .Ok(i) => i, .Err(r) => return Result.Err(r),
+        }
+        Result.Ok(st.leases[lidx].lane.share())
+    } }
+    let lane = match move lane_res { .Ok(l) => l, .Err(r) => return r }
+    acquire_bool_lock(lane)
+    defer { release_bool_lock(lane); std.sync.Shared.release_mutex(move lane) }
+    if check_device_auth(auth, req.caller.principal, need_ctl, now_ms) is .Err(r) { return r }
+    let is_start = need_ctl && (if req.body is .Some(b) { b.str_at("kind") == .Some("start") } else { false })
+    let bind_plan = st_shared.with_mutex { mut st => {
+        let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: need_ctl, renew: req.caller.renews }, now_ms) {
+            .Ok(i) => i, .Err(r) => return Result.Err(r),
+        }
+        let dev = st.leases[lidx].session.copy_at("device")
+        let plat = dev.owned_at("platform") ?? ""
+        let did = dev.owned_at("id") ?? ""
+        let need_bind = plat == "android" && st.leases[lidx].android_target.is_none() && st.injected_devices.is_empty() && !is_start
+        if need_bind {
+            let cur: Option<hostdb.J> = .None
+            if st.inventory is .Some(inv) {
+                for d in inv {
+                    if d.str_at("id") == .Some(did) && d.str_at("state") == .Some("running") { cur = .Some(d.clone()); break }
+                }
+            }
+            let .Some(cd) = cur else {
+                return Result.Err(err_reply(409, "device_not_running", "Refresh the inventory after the emulator starts."))
+            }
+            Result.Ok(Option.Some((cd, st.tool_env.clone(), st.bind_permits.share(), st.probe_permits.share())))
+        } else { Result.Ok(Option.None) }
+    } }
+    match move bind_plan {
+        .Err(r) => return r,
+        .Ok(.None) => (),
+        .Ok(.Some((cd, env, bp, pp))) => {
+            defer { std.sync.Shared.release_mutex(move bp); std.sync.Shared.release_mutex(move pp) }
+            let target = match bind_android_target(env, cd, bp, pp, st_shared) {
+                .Ok(t) => t,
+                .Err(_) => return err_reply(409, "device_identity_changed", "Refresh the device inventory and attach again."),
+            }
+            let commit_res = st_shared.with_mutex { mut st => {
+                let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: need_ctl, renew: req.caller.renews }, now_ms) {
+                    .Ok(i) => i, .Err(r) => return Result.Err(r),
+                }
+                let next_d = cd.clone()
+                advertise_android_controls(mut next_d, target)
+                st.leases[lidx].session.set("device", move next_d)
+                st.leases[lidx].android_target = .Some(target)
+                Result.Ok(())
+            } }
+            if commit_res is .Err(r) { return r }
+        }
+    }
+    let op_res = st_shared.with_mutex { mut st => {
+        let lidx = match st.checked_lease(req.thread_id, req.session_id, req.caller.principal, LeaseCheckOpts { require_control: need_ctl, renew: req.caller.renews }, now_ms) {
+            .Ok(i) => i, .Err(r) => return Result.Err(r),
+        }
+        let dev = st.leases[lidx].session.copy_at("device")
+        Result.Ok(OpContext {
+            platform: dev.owned_at("platform") ?? "",
+            device_id: dev.owned_at("id") ?? "",
+            env: st.tool_env.clone(),
+            mock: st.leases[lidx].mock_frame_png.clone(),
+            foldable: dev.bool_at("foldable") == .Some(true),
+            accessibility: dev.bool_at("accessibility") == .Some(true),
+            android_target: st.leases[lidx].android_target.clone(),
+            ios_target: if st.leases[lidx].ios_target is .Some(ih) { .Some(ih.share()) } else { .None },
+            cancel: st.leases[lidx].cancel.share(),
+            frame_permits: st.frame_permits.share(),
+            probe_permits: st.probe_permits.share(),
+            bind_permits: st.bind_permits.share(),
+            controls: dev.copy_at("controls"),
+        })
+    } }
+    let op = match move op_res { .Ok(v) => v, .Err(r) => return r }
+    if route_id == "device-frame" { return handle_frame_op(st_shared, auth, move op, req, now_ms) }
+    if route_id == "device-inspect" { return handle_inspect_op(st_shared, auth, move op, req, now_ms) }
+    handle_action_op(st_shared, auth, move op, req, now_ms)
+}
+
+pub fn handle_create_duo_unlocked(
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    req: DeviceRouteReq,
+    now_ms: u64
+) -> DeviceHttpReply needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, DeviceNative } {
+    if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+    let gate = st_shared.with_mutex { mut st => {
+        st.ensure_init(now_ms)
+        if !(std.os.target() is .MacOs) || !st.injected_devices.is_empty() {
+            return Result.Err(err_reply(501, "duo_unavailable", "iPhone Duo simulators require a macOS host with Xcode 27.1 or newer."))
+        }
+        Result.Ok((st.duo_lock.share(), st.duo_cache.share()))
+    } }
+    let (duo_lock, duo_cache) = match move gate { .Ok((l, c)) => (l, c), .Err(r) => return r }
+    acquire_bool_lock(duo_lock)
+    defer { release_bool_lock(duo_lock); std.sync.Shared.release_mutex(move duo_lock); std.sync.Shared.release_mutex(move duo_cache) }
+    duo_cache.with_mutex { mut c => { c.valid = false } }
+    let inv_b = match run_device_cmd("/usr/bin/xcrun", ["simctl", "list", "devices", "available", "-j"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 4194304 }) {
+        .Ok(b) => b, .Err(e) => return err_reply(502, "duo_unavailable", e),
+    }
+    let inv_j = hostdb.parse_json(std.text.from_utf8_lossy(inv_b)) catch {
+        hostdb.Unreadable { .. } => return err_reply(502, "duo_unavailable", "Invalid simulator inventory")
+    }
+    let exists = match duo_exists(inv_j) { .Ok(v) => v, .Err(e) => return err_reply(502, "duo_unavailable", e) }
+    if !exists {
+        let rt_b = match run_device_cmd("/usr/bin/xcrun", ["simctl", "list", "runtimes", "--json"], DeviceCmdOpts { timeout_ms: 15000, max_stdout: 4194304 }) {
+            .Ok(b) => b, .Err(e) => return err_reply(502, "duo_unavailable", e),
+        }
+        let rt_j = hostdb.parse_json(std.text.from_utf8_lossy(rt_b)) catch {
+            hostdb.Unreadable { .. } => return err_reply(502, "duo_unavailable", "Invalid simulator runtimes")
+        }
+        let rt_opt = match duo_runtime_id(rt_j) { .Ok(v) => v, .Err(e) => return err_reply(502, "duo_unavailable", e) }
+        let .Some(rt_id) = rt_opt else { return err_reply(400, "duo_runtime_unavailable", NO_DUO_RUNTIME) }
+        if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+        if run_device_cmd("/usr/bin/xcrun", ["simctl", "create", "iPhone Duo", DUO_DEVICE_TYPE, rt_id], DeviceCmdOpts { timeout_ms: 60000, max_stdout: 4194304 }) is .Err(e) {
+            return err_reply(502, "duo_unavailable", e)
+        }
+    }
+    if check_device_auth(auth, req.caller.principal, true, now_ms) is .Err(r) { return r }
+    let plan = st_shared.with_mutex { mut st => prepare_inventory(mut st, now_ms) }
+    let disc: Option<DiscoveryResult> = if plan is .Some(p) {
+        let (pp, ib, dc) = st_shared.with_mutex { mut st => (st.probe_permits.share(), st.ios_boots.share(), st.duo_cache.share()) }
+        let out = discover_host_devices_full(p, pp, ib, dc, now_ms)
+        std.sync.Shared.release_mutex(move pp); std.sync.Shared.release_mutex(move ib); std.sync.Shared.release_mutex(move dc)
+        .Some(out)
+    } else { .None }
+    st_shared.with_mutex { mut st => finish_inventory(mut st, disc, req.caller.has_current_proto, now_ms) }
+}

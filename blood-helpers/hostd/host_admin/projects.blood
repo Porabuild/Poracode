@@ -1,0 +1,184 @@
+namespace hostd_admin
+
+priv const PROJECT_CURSOR_PREFIX: str = "pi1."
+
+priv fn encode_project_cursor(last_id: str, frontier: Option<str>) -> str {
+    let obj = hostdb.J.object()
+    obj.set_text("i", last_id)
+    if frontier is .Some(f) { obj.set_text("f", f) }
+    "$PROJECT_CURSOR_PREFIX${std.enc.base64_str(std.bytes.of_str(obj.serde()), .UrlNoPad)}"
+}
+
+priv fn decode_project_cursor(raw: str) -> Result<hostdb.J, str> {
+    if !raw.starts_with(PROJECT_CURSOR_PREFIX) { return .Err("Invalid project cursor.") }
+    let b64 = raw[PROJECT_CURSOR_PREFIX.len()..raw.len()].clone()
+    let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(b64), .UrlNoPad, .Strict) catch {
+        std.Malformed { .. } => return .Err("Invalid project cursor."),
+    }
+    let text = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => return .Err("Invalid project cursor."),
+    }
+    let doc = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err("Invalid project cursor."),
+    }
+    if !doc.is_object() || (doc.str_at("i") ?? "").is_empty() {
+        return .Err("Invalid project cursor.")
+    }
+    .Ok(doc)
+}
+
+priv fn normalize_project_summary(summary: hostdb.J) -> Result<hostdb.J, str> {
+    if !summary.is_object() { return .Err("Invalid persisted project record.") }
+    let out = hostdb.J.object()
+    out.set_text("id", summary.owned_at("id") ?? "")
+    out.set_text("name", summary.owned_at("name") ?? "")
+    out.set("location", summary.copy_at("location"))
+    out.set("disabled", .Bool(summary.bool_at("disabled") == .Some(true)))
+    out.set_text("createdAt", summary.owned_at("createdAt") ?? "")
+    .Ok(out)
+}
+
+priv fn derive_location(input_path: str) -> hostdb.J {
+    let loc = hostdb.J.object()
+    if input_path.starts_with("\\\\wsl.localhost\\") || input_path.starts_with("\\\\wsl$\\") {
+        let rest = if input_path.starts_with("\\\\wsl.localhost\\") {
+            input_path[16..input_path.len()].clone()
+        } else {
+            input_path[7..input_path.len()].clone()
+        }
+        let (distro, tail) = match (try rest.find("\\")).ok() {
+            .Some(pos) => (rest[0..pos].clone(), rest[pos + 1..rest.len()].clone()),
+            .None => (rest, ""),
+        }
+        let lp = "/${std.text.replace(tail, "\\", "/")}"
+        loc.set_text("kind", "wsl")
+        loc.set_text("distro", distro)
+        loc.set_text("linuxPath", lp)
+        loc.set_text("uncPath", input_path)
+        return loc
+    }
+    loc.set_text("kind", if std.os.target() is .Windows { "windows" } else { "posix" })
+    loc.set_text("path", input_path)
+    loc
+}
+
+pub fn handle_projects_list(mut db: hostd_db.EmbeddedDb, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let limit = command.unsigned_at("limit") ?? 50
+    if limit < 1 || limit > 100 { return .Err("Project list limit must be between 1 and 100.") }
+    let cursor_val: hostdb.J = if command.str_at("cursor") is .Some(raw) {
+        decode_project_cursor(raw.to_owned())?
+    } else { hostdb.J.Null }
+    let query = hostdb.J.object()
+    query.set_text("mode", "inventory")
+    query.set("limit", .Int(limit.to_i64()))
+    query.set("cursor", move cursor_val)
+    let params = hostdb.J.object()
+    params.set("query", move query)
+    let phase1 = match db.exec_op_code("read_catalog_project_phase1", move params) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    let ids: Vec<str> = []
+    if phase1.array_at("rows") is .Some(rows) {
+        for r in rows {
+            if r.str_at("id") is .Some(id) { ids.push(id.to_owned()) }
+        }
+    }
+    let projects = hostdb.J.array()
+    let last_id = ""
+    if !ids.is_empty() {
+        let s_req = hostdb.J.object()
+        s_req.set("ids", hostdb.J.strings(ids))
+        let sums = match db.exec_op_code("read_catalog_project_summaries", move s_req) {
+            .Ok(v) => v,
+            .Err((_, msg)) => return .Err(msg),
+        }
+        if sums.as_array() is .Some(arr) {
+            for s in arr {
+                let norm = normalize_project_summary(s)?
+                last_id = norm.owned_at("id") ?? last_id
+                projects.push(move norm)
+            }
+        }
+    }
+    let more = phase1.bool_at("moreBeyondWindow") == .Some(true)
+    let frontier: Option<str> = if phase1.str_at("frontier") is .Some(f) { .Some(f.to_owned()) } else { .None }
+    let next_cursor: hostdb.J = if more && !last_id.is_empty() {
+        .Str(encode_project_cursor(last_id, frontier))
+    } else { .Null }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_PROJECT_INVENTORY_VERSION.to_i64()))
+    out.set_text("scope", "persisted-profile")
+    out.set("projects", move projects)
+    out.set("nextCursor", move next_cursor)
+    .Ok(out)
+}
+
+pub fn handle_projects_inspect(mut db: hostd_db.EmbeddedDb, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { hostdb.Engine } {
+    let pid = req_nonempty_str(command, "projectId", 512)?
+    let p = hostdb.J.object()
+    p.set_text("id", pid)
+    let raw = match db.exec_op_code("read_project", move p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if raw.is_null() { return .Err("Persisted project not found in this profile. Run projects list.") }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_PROJECT_INVENTORY_VERSION.to_i64()))
+    out.set_text("scope", "persisted-profile")
+    out.set("project", normalize_project_summary(raw)?)
+    .Ok(out)
+}
+
+pub fn handle_projects_add(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    command: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { hostdb.Engine, std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    let input_path = req_nonempty_str(command, "path", 32768)?
+    if input_path.contains("\0") { return .Err("Project path contains invalid NUL bytes.") }
+    let location = derive_location(input_path)
+    if location.str_at("kind") != .Some("wsl") {
+        let is_abs = input_path.starts_with("/") || (std.os.target() is .Windows && input_path.len() >= 3 && std.text.is_ascii_alpha(input_path.byte(0)) && input_path.byte(1) == 58)
+        if !is_abs { return .Err("Project path must be absolute.") }
+        match hostd_core.lstat_info(input_path) {
+            .Ok(.Some(m)) => { if !m.is_dir() { return .Err("Project path must be an existing directory.") } },
+            _ => return .Err("Project path does not exist."),
+        }
+    }
+    let look = hostdb.J.object()
+    look.set("location", location.clone())
+    let existing = db.exec_op_code("read_project_by_location", move look)
+    if existing is .Ok(ev) && !ev.is_null() {
+        let out = hostdb.J.object()
+        out.set("formatVersion", .Int(HOST_PROJECT_INVENTORY_VERSION.to_i64()))
+        out.set_text("scope", "persisted-profile")
+        out.set("project", normalize_project_summary(ev)?)
+        out.set("created", .Bool(false))
+        return .Ok(out)
+    }
+    let base_name = if opt_str(command, "name") is .Some(n) {
+        n.trim()
+    } else {
+        std.path.file_name_in(std.path.host_flavor(), input_path) ?? "Project"
+    }
+    let proj = hostdb.J.object()
+    proj.set_text("id", oscrypto.uuid() ?? "proj-$now_ms")
+    proj.set_text("name", base_name)
+    proj.set("location", move location)
+    proj.set_text("createdAt", hostd_core.now_iso(now_ms))
+    let params = hostdb.J.object()
+    params.set("project", proj.clone())
+    params.set("sortOrder", .Int(0 - now_ms.to_i64()))
+    if db.exec_op_code("register_project", move params) is .Err((_, msg)) { return .Err(msg) }
+    let _ = bus.publish("remote-projects-changed", "{\"type\":\"remote-projects-changed\"}")
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_PROJECT_INVENTORY_VERSION.to_i64()))
+    out.set_text("scope", "persisted-profile")
+    out.set("project", normalize_project_summary(proj)?)
+    out.set("created", .Bool(true))
+    .Ok(out)
+}

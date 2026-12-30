@@ -1,0 +1,121 @@
+namespace hostd_admin
+
+pub fn req_nonempty_str(obj: hostdb.J, key: str, max_len: u64) -> Result<str, str> {
+    let .Some(v) = obj.str_at(key) else { return .Err("Missing or invalid '$key'.") }
+    let s = v.to_owned().trim()
+    if s.is_empty() || hostd_core.utf16_len(s) > max_len {
+        return .Err("Invalid '$key'.")
+    }
+    .Ok(s)
+}
+
+pub fn opt_str(obj: hostdb.J, key: str) -> Option<str> {
+    let .Some(v) = obj.str_at(key) else { return .None }
+    let s = v.to_owned()
+    if s.is_empty() { .None } else { .Some(s) }
+}
+
+pub fn req_sha256_hex(obj: hostdb.J, key: str) -> Result<str, str> {
+    let s = req_nonempty_str(obj, key, 64)?
+    if !hostd_core.is_valid_sha256_hex(s) { return .Err("Invalid '$key'.") }
+    .Ok(s)
+}
+
+pub fn validate_uuid(raw: str, label: str) -> Result<str, str> {
+    if !hostd_core.valid_uuid_ir(raw) { return .Err("Invalid $label.") }
+    .Ok(raw.clone())
+}
+
+pub fn validate_env_name(name: str) -> Result<str, str> {
+    if name.is_empty() || name.len() > 256 || name == "__proto__" || name == "constructor" || name == "prototype" {
+        return .Err("Invalid environment variable name.")
+    }
+    let first = name.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return .Err("Invalid environment variable name.")
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+            return .Err("Invalid environment variable name.")
+        }
+    }
+    .Ok(name.clone())
+}
+
+pub fn validate_env_value(value: str) -> Result<str, str> {
+    if value.contains("\0") || hostd_core.utf16_len(value) > 16384 {
+        return .Err("Invalid environment value.")
+    }
+    .Ok(value.clone())
+}
+
+pub fn hmac_revision(secret: [u8], domain_prefix: str, value: hostdb.J) -> Result<str, str>
+    needs { oscrypto.Native } {
+    let canonical = hostd_db.canonical_json(value).serde()
+    let msg = std.bytes.Bytes.with_capacity(domain_prefix.len() + 1 + canonical.len())
+    msg.push_str(domain_prefix)
+    msg.push_byte(0)
+    msg.push_str(canonical)
+    let .Some(mac) = oscrypto.hmac(secret, msg) else {
+        return .Err("Failed computing revision signature.")
+    }
+    .Ok(std.enc.hex_str(mac))
+}
+
+pub fn url_encode_component(raw: str) -> str {
+    hostd_transport.percent_encode_component(raw)
+}
+
+priv fn is_plugin_edge_char(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+}
+
+pub fn is_valid_plugin_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.contains("--") || name.contains("..") {
+        return false
+    }
+    if !is_plugin_edge_char(name.byte(0)) || !is_plugin_edge_char(name.byte(name.len() - 1)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(is_plugin_edge_char(b) || b == 46 || b == 45) { return false }
+    }
+    true
+}
+
+pub fn is_valid_http_header_name(name: str) -> bool {
+    !name.is_empty() && wire.header_token(name)
+}
+
+pub fn is_valid_http_header_value(value: str) -> bool {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == 0 || b == 10 || b == 13 { return false }
+    }
+    true
+}
+
+pub fn valid_http_mcp_url(raw: str) -> bool {
+    if raw.is_empty() || raw.contains("#") { return false }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 { return false }
+    }
+    let parsed = std.url.parse(raw) catch { std.Malformed { .. } => return false }
+    if parsed.scheme != "http" && parsed.scheme != "https" { return false }
+    if parsed.host.is_empty() { return false }
+    let tail = raw[parsed.scheme.len() + 3..raw.len()].clone()
+    let auth_end = match (try tail.find("/")).ok() {
+        .Some(sl) => sl,
+        .None => match (try tail.find("?")).ok() { .Some(q) => q, .None => tail.len() },
+    }
+    !tail[0..auth_end].contains("@")
+}
+
+pub fn opt_copy(obj: hostdb.J, key: str) -> Option<hostdb.J> {
+    if obj.get(key) is .Some(v) { .Some(v.to_owned()) } else { .None }
+}
+
+pub fn format_auth_error(err: hostd_transport.AuthError) -> str {
+    err.message.clone()
+}

@@ -1,0 +1,88 @@
+namespace hostd_admin
+
+priv fn has_auth_header(server: hostdb.J) -> bool {
+    if server.get("transport") is .Some(tr) && tr.is_object() {
+        if tr.get("headers") is .Some(hv) && hv.is_object() {
+            for k in hv.keys() {
+                if std.text.eq_ignore_ascii_case(k, "authorization") { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn validate_mcp_auth_target(svc: HostAdminService, command: hostdb.J, check_rev: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let sid = req_nonempty_str(command, "serverId", 200)?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let matches: Vec<hostdb.J> = []
+    for s in read_mcp_servers(settings)? {
+        if s.owned_at("id") == .Some(sid.clone()) { matches.push(s.clone()) }
+    }
+    if matches.len() != 1 { return .Err("MCP server '$sid' not found.") }
+    let srv = matches[0].clone()
+    let tr_type = if srv.get("transport") is .Some(tr) { tr.owned_at("type") ?? (tr.owned_at("kind") ?? "") } else { "" }
+    if tr_type != "http" && tr_type != "sse" {
+        return .Err("MCP OAuth requires an HTTP or SSE server transport.")
+    }
+    if check_rev {
+        let exp = req_sha256_hex(command, "expectedServerRevision")?
+        let cur = mcp_auth_revision(svc.hmac_secret, srv)?
+        if !oscrypto.same(std.bytes.of_str(cur), std.bytes.of_str(exp)) {
+            return .Err("MCP server configuration changed. Check status again.")
+        }
+    }
+    .Ok(srv)
+}
+
+pub fn handle_integrations_stub(svc: HostAdminService, action: str, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    match action {
+        "plugin-accounts-list" => {
+            let pname = req_nonempty_str(command, "pluginName", 64)?
+            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
+            .Err(supervisor_unavailable("pluginAccounts"))
+        },
+        "plugin-account-select" | "plugin-account-logout" => {
+            load_keyring(svc)?.assert_can_persist_secrets()?
+            let pname = req_nonempty_str(command, "pluginName", 64)?
+            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
+            let _ = validate_uuid(req_nonempty_str(command, "accountId", 64)?, "accountId")?
+            .Err(supervisor_unavailable("pluginAccounts"))
+        },
+        "plugin-account-start" | "plugin-account-wait" => {
+            load_keyring(svc)?.assert_can_persist_secrets()?
+            let pname = req_nonempty_str(command, "pluginName", 64)?
+            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
+            if action == "plugin-account-wait" {
+                let _ = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
+            }
+            .Err(supervisor_unavailable("pluginAccounts"))
+        },
+        "mcp-auth-status" => {
+            let _ = validate_mcp_auth_target(svc, command, false)?
+            .Err(supervisor_unavailable("getMcpOauthStatus"))
+        },
+        "mcp-auth-logout" => {
+            load_keyring(svc)?.assert_can_persist_secrets()?
+            let _ = validate_mcp_auth_target(svc, command, true)?
+            .Err(supervisor_unavailable("clearMcpServerOauth"))
+        },
+        "mcp-auth-start" | "mcp-auth-wait" => {
+            load_keyring(svc)?.assert_can_persist_secrets()?
+            let srv = validate_mcp_auth_target(svc, command, true)?
+            if has_auth_header(srv) {
+                return .Err("MCP server uses a static Authorization header and cannot start OAuth login.")
+            }
+            if action == "mcp-auth-wait" {
+                let _ = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
+            }
+            .Err(supervisor_unavailable("controlMcpAuthentication"))
+        },
+        "integration-auth-cancel" => {
+            let _ = validate_uuid(req_nonempty_str(command, "operationId", 64)?, "operationId")?
+            .Err(supervisor_unavailable("controlMcpAuthentication"))
+        },
+        _ => .Err("Unsupported integration action '$action'."),
+    }
+}

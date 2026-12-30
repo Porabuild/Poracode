@@ -1,0 +1,291 @@
+namespace hostd_durable
+
+pub const MAX_COMMAND_CHARS: u64 = 8000
+pub const MAX_NAME_CHARS: u64 = 120
+pub const MAX_PROMPT_CHARS: u64 = 50000
+pub const MAX_CRON_CHARS: u64 = 120
+pub const MAX_STOP_WHEN_CHARS: u64 = 2000
+
+@derive(Copy)
+pub enum ScheduleAction {
+    Agent
+    Shell
+}
+
+@derive(Copy)
+pub enum ExecutionMode {
+    NewThread
+    Heartbeat
+}
+
+@derive(Copy)
+pub enum MisfirePolicy {
+    Skip
+    Coalesce
+    RunLatest
+}
+
+@derive(Copy)
+pub enum RetryPolicy {
+    None
+    Fixed { max_attempts: u64, delay_ms: u64 }
+    Exponential { max_attempts: u64, initial_delay_ms: u64, max_delay_ms: u64 }
+}
+
+pub enum CompletionPolicy {
+    None
+    AiEvaluated { stop_when: str, confidence_threshold: f64 }
+}
+
+pub struct AutomationConfig {
+    pub action: ScheduleAction = .Agent
+    pub execution_mode: ExecutionMode = .NewThread
+    pub misfire_policy: MisfirePolicy = .Coalesce
+    pub retry_policy: RetryPolicy = .None
+    pub completion_policy: CompletionPolicy = .None
+    pub max_runtime_ms: Option<u64> = .None
+    pub max_iterations: Option<u64> = .None
+    pub stop_on_error: bool = false
+    pub ends_at_ms: Option<i64> = .None
+}
+
+pub struct ScheduleInput {
+    pub name: str
+    pub prompt: str
+    pub agent_kind: str
+    pub enabled: bool
+    pub config: hostdb.J
+    pub recurrence: hostdb.J
+    pub repositories: Option<hostdb.J> = .None
+    pub project_id: Option<str> = .None
+    pub automation: AutomationConfig
+    pub automation_json: Option<str> = .None
+    pub target_thread_id: Option<str> = .None
+}
+
+pub fn script_lines(prompt: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in prompt.replace("\r\n", "\n").split("\n") {
+        let t = raw.trim()
+        if !t.is_empty() { out.push(t) }
+    }
+    out
+}
+
+pub fn parse_action(raw: str) -> Option<ScheduleAction> {
+    match raw {
+        "agent" => .Some(.Agent),
+        "shell" => .Some(.Shell),
+        _ => .None,
+    }
+}
+
+pub fn parse_execution_mode(raw: str) -> Option<ExecutionMode> {
+    match raw {
+        "new-thread" | "new_thread" => .Some(.NewThread),
+        "heartbeat" => .Some(.Heartbeat),
+        _ => .None,
+    }
+}
+
+pub fn parse_misfire_policy(raw: str) -> Option<MisfirePolicy> {
+    match raw {
+        "skip" => .Some(.Skip),
+        "coalesce" => .Some(.Coalesce),
+        "run-latest" | "run_latest" => .Some(.RunLatest),
+        _ => .None,
+    }
+}
+
+pub fn parse_automation(raw_opt: Option<hostdb.J>) -> Result<AutomationConfig, str> {
+    let .Some(doc) = raw_opt else { return .Ok(AutomationConfig {}) }
+    if doc.is_null() { return .Ok(AutomationConfig {}) }
+    if !doc.is_object() { return .Err("Invalid schedule automation.") }
+    if doc.unsigned_at("version") is .Some(v) && v != 1 {
+        return .Err("Unsupported schedule automation version.")
+    }
+    let cfg = AutomationConfig {}
+    if doc.str_at("action") is .Some(a) {
+        let .Some(parsed) = parse_action(a) else { return .Err("Invalid schedule action.") }
+        cfg.action = parsed
+    }
+    if doc.str_at("executionMode") is .Some(m) {
+        let .Some(parsed) = parse_execution_mode(m) else { return .Err("Invalid execution mode.") }
+        cfg.execution_mode = parsed
+    }
+    if doc.str_at("misfirePolicy") is .Some(mp) {
+        let .Some(parsed) = parse_misfire_policy(mp) else { return .Err("Invalid misfire policy.") }
+        cfg.misfire_policy = parsed
+    }
+    if doc.unsigned_at("maxRuntimeSeconds") is .Some(secs) {
+        if secs < 60 || secs > 86400 { return .Err("maxRuntimeSeconds must be between 60 and 86400.") }
+        cfg.max_runtime_ms = .Some(secs * 1000)
+    }
+    if doc.unsigned_at("maxIterations") is .Some(iters) {
+        if iters < 1 || iters > 100 { return .Err("maxIterations must be between 1 and 100.") }
+        cfg.max_iterations = .Some(iters)
+    }
+    if doc.bool_at("stopOnError") is .Some(soe) { cfg.stop_on_error = soe }
+    if doc.str_at("endsAt") is .Some(ea) {
+        let .Some(ms) = parse_rfc3339_ms(ea) else { return .Err("Invalid endsAt timestamp.") }
+        cfg.ends_at_ms = .Some(ms)
+    }
+    if doc.get("retryPolicy") is .Some(rp) && !rp.is_null() {
+        if !rp.is_object() { return .Err("Invalid retryPolicy.") }
+        let kind = rp.str_at("kind") ?? "none"
+        match kind {
+            "none" => { cfg.retry_policy = .None },
+            "fixed" => {
+                let .Some(attempts) = rp.unsigned_at("maxAttempts") else { return .Err("Invalid retry maxAttempts.") }
+                let .Some(delay_s) = rp.unsigned_at("delaySeconds") else { return .Err("Invalid retry delaySeconds.") }
+                if attempts < 2 || attempts > 6 || delay_s < 1 || delay_s > 3600 {
+                    return .Err("Invalid fixed retry policy bounds.")
+                }
+                cfg.retry_policy = .Fixed { max_attempts: attempts, delay_ms: delay_s * 1000 }
+            },
+            "exponential" => {
+                let .Some(attempts) = rp.unsigned_at("maxAttempts") else { return .Err("Invalid retry maxAttempts.") }
+                let .Some(init_s) = rp.unsigned_at("initialDelaySeconds") else { return .Err("Invalid retry initialDelaySeconds.") }
+                let .Some(max_s) = rp.unsigned_at("maxDelaySeconds") else { return .Err("Invalid retry maxDelaySeconds.") }
+                if attempts < 2 || attempts > 6 || init_s < 1 || init_s > 3600 || max_s < init_s || max_s > 3600 {
+                    return .Err("Invalid exponential retry policy bounds.")
+                }
+                cfg.retry_policy = .Exponential {
+                    max_attempts: attempts,
+                    initial_delay_ms: init_s * 1000,
+                    max_delay_ms: max_s * 1000,
+                }
+            },
+            _ => return .Err("Invalid retryPolicy kind."),
+        }
+    }
+    if doc.get("completionPolicy") is .Some(cp) && !cp.is_null() {
+        if !cp.is_object() { return .Err("Invalid completionPolicy.") }
+        let kind = cp.str_at("kind") ?? "none"
+        match kind {
+            "none" => { cfg.completion_policy = .None },
+            "ai-evaluated" | "ai_evaluated" => {
+                if !(cfg.execution_mode is .Heartbeat) {
+                    return .Err("AI completion evaluation requires heartbeat execution mode.")
+                }
+                let stop_when = (cp.str_at("stopWhen") ?? "").trim()
+                if stop_when.is_empty() || hostd_core.utf16_len(stop_when) > MAX_STOP_WHEN_CHARS {
+                    return .Err("Invalid completion stopWhen condition.")
+                }
+                let threshold = cp.real_at("confidenceThreshold") ?? 0.8
+                if threshold < 0.0 || threshold > 1.0 {
+                    return .Err("confidenceThreshold must be between 0.0 and 1.0.")
+                }
+                cfg.completion_policy = .AiEvaluated { stop_when, confidence_threshold: threshold }
+            },
+            _ => return .Err("Invalid completionPolicy kind."),
+        }
+    }
+    .Ok(cfg)
+}
+
+pub fn validate_repositories(raw_opt: Option<hostdb.J>) -> Result<Option<hostdb.J>, str> {
+    let .Some(val) = raw_opt else { return .Ok(.None) }
+    if val.is_null() { return .Ok(.None) }
+    let .Some(arr) = val.as_array() else { return .Err("repositories must be an array.") }
+    if arr.is_empty() { return .Err("repositories cannot be empty.") }
+    let seen: Set<str> = Set.new()
+    for item in arr {
+        if !item.is_object() { return .Err("Invalid schedule repository entry.") }
+        let rid = (item.str_at("repositoryId") ?? "").trim()
+        if rid.is_empty() || hostd_core.utf16_len(rid) > 4096 {
+            return .Err("Invalid repositoryId.")
+        }
+        if !seen.insert(rid) { return .Err("Duplicate repositoryId in schedule.") }
+        if item.str_at("baseBranch") is .Some(br) {
+            if br.trim().is_empty() || hostd_core.utf16_len(br) > 1024 {
+                return .Err("Invalid repository baseBranch.")
+            }
+        }
+    }
+    .Ok(.Some(val.clone()))
+}
+
+pub fn parse_schedule_input(raw: hostdb.J, previous: Option<hostdb.J>) -> Result<ScheduleInput, str>
+    needs { std.sys.Fs } {
+    if !raw.is_object() { return .Err("Invalid schedule payload.") }
+    let name = (raw.str_at("name") ?? "").trim()
+    if !hostd_core.valid_utf16_bounded(name, MAX_NAME_CHARS) {
+        return .Err("Schedule name must be 1 to 120 characters.")
+    }
+    let prompt = (raw.str_at("prompt") ?? "").trim()
+    if prompt.is_empty() || hostd_core.utf16_len(prompt) > MAX_PROMPT_CHARS {
+        return .Err("Schedule prompt must be 1 to 50000 characters.")
+    }
+    let enabled = raw.bool_at("enabled") ?? true
+    let recurrence = raw.copy_at("recurrence")
+    if recurrence.str_at("kind") == .Some("cron") {
+        let expr = recurrence.str_at("expression") ?? ""
+        if hostd_core.utf16_len(expr) > MAX_CRON_CHARS {
+            return .Err("Cron expression exceeds 120 characters.")
+        }
+    }
+    let _ = Recurrence.parse(recurrence)?
+
+    let auto_val: Option<hostdb.J> = if raw.get("automation").is_some() {
+        .Some(raw.copy_at("automation"))
+    } else {
+        .None
+    }
+    let automation = parse_automation(auto_val)?
+    let raw_agent = (raw.str_at("agentKind") ?? "").trim()
+    // Legacy clients omitting action preserve shell only if previous schedule was shell.
+    if auto_val.is_none() && raw_agent == SHELL_AGENT_KIND {
+        if previous is .Some(prev) && prev.str_at("agentKind") == .Some(SHELL_AGENT_KIND) {
+            automation.action = .Shell
+        }
+    }
+
+    let agent_kind = raw_agent
+    let config = raw.copy_at("config")
+    match automation.action {
+        .Shell => {
+            if !(automation.execution_mode is .NewThread) {
+                return .Err("Shell schedules require new-thread execution mode.")
+            }
+            if hostd_core.utf16_len(prompt) > MAX_COMMAND_CHARS || script_lines(prompt).is_empty() {
+                return .Err("Shell command must contain 1 to 8000 characters.")
+            }
+            agent_kind = SHELL_AGENT_KIND
+            config = hostdb.J.object()
+            config.set_text("model", SHELL_AGENT_KIND)
+        },
+        .Agent => {
+            if agent_kind.is_empty() || agent_kind == SHELL_AGENT_KIND {
+                return .Err("Schedule agentKind is required.")
+            }
+            if !config.is_object() { return .Err("Schedule config must be an object.") }
+            let model = (config.str_at("model") ?? "").trim()
+            if model.is_empty() { return .Err("Schedule config requires a model.") }
+            if config.str_at("runtimeVariant") is .Some(rv) && rv.trim().is_empty() {
+                return .Err("Schedule runtimeVariant cannot be empty.")
+            }
+            if config.get("selectionBinding").is_some() {
+                if !hostdb.is_known_binding(config.copy_at("selectionBinding")) {
+                    return .Err(hostdb.UNSUPPORTED_SELECTION)
+                }
+            }
+        },
+    }
+    let repos_raw: Option<hostdb.J> = if raw.get("repositories").is_some() { .Some(raw.copy_at("repositories")) } else { .None }
+    let repositories = validate_repositories(repos_raw)?
+    let automation_json: Option<str> = if auto_val is .Some(av) && !av.is_null() { .Some(av.serde()) } else { .None }
+    .Ok(ScheduleInput {
+        name,
+        prompt,
+        agent_kind,
+        enabled,
+        config,
+        recurrence,
+        repositories,
+        project_id: raw.owned_at("projectId"),
+        automation,
+        automation_json,
+        target_thread_id: raw.owned_at("targetThreadId"),
+    })
+}

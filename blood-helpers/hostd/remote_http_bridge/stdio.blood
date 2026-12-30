@@ -1,0 +1,225 @@
+namespace hostd_remote_http_bridge
+
+priv fn write_line_stdout(line: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out_no_sigpipe("$line\n")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn stdin_reader_task(event_ch: std.sync.Channel<EngineMsg>) needs { hostd_transport.NetNative } {
+    let reader = hostd_transport.FdLineReader.new()
+    loop {
+        let .Some((line, oversized)) = reader.read_line(0, MAX_STDIN_LINE_BYTES) else {
+            let _ = event_ch.send(.StdinEof)
+            return
+        }
+        if oversized {
+            if event_ch.send(.StdinOversized) is .Err(_) { return }
+        } else if !line.is_empty() {
+            if event_ch.send(.StdinLine(line)) is .Err(_) { return }
+        }
+    }
+}
+
+priv fn bridge_worker(
+    worker_id: u64,
+    work_ch: std.sync.Channel<WorkItem>,
+    move signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    move pool: std.sync.Shared<std.sync.Mutex<HttpPool>>,
+    credit_wake: std.sync.Channel<bool>,
+    event_ch: std.sync.Channel<EngineMsg>
+) needs { std.sys.Clock, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+    defer std.sync.Shared.release_mutex(move pool)
+    defer std.sync.Shared.release_mutex(move signals)
+    loop {
+        let item = work_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let rid = item.descriptor.request_id.clone()
+        let gen = item.descriptor.generation
+        let res = execute_http_request(item, signals, pool, worker_id, credit_wake, event_ch)
+        let err_opt: Option<BridgeErr> = match res {
+            .Ok(()) => .None,
+            .Err(be) => .Some(be)
+        }
+        if event_ch.send(.TaskFinished { request_id: rid, generation: gen, err: err_opt }) is .Err(_) {
+            return
+        }
+    }
+}
+
+priv fn wake_credit_slot(
+    wid: u64,
+    wk0: std.sync.Channel<bool>, wk1: std.sync.Channel<bool>, wk2: std.sync.Channel<bool>, wk3: std.sync.Channel<bool>,
+    wk4: std.sync.Channel<bool>, wk5: std.sync.Channel<bool>, wk6: std.sync.Channel<bool>, wk7: std.sync.Channel<bool>,
+    wk8: std.sync.Channel<bool>, wk9: std.sync.Channel<bool>, wk10: std.sync.Channel<bool>, wk11: std.sync.Channel<bool>,
+    wk12: std.sync.Channel<bool>, wk13: std.sync.Channel<bool>, wk14: std.sync.Channel<bool>, wk15: std.sync.Channel<bool>
+) {
+    match wid {
+        0 => { let _ = wk0.try_send(true) },
+        1 => { let _ = wk1.try_send(true) },
+        2 => { let _ = wk2.try_send(true) },
+        3 => { let _ = wk3.try_send(true) },
+        4 => { let _ = wk4.try_send(true) },
+        5 => { let _ = wk5.try_send(true) },
+        6 => { let _ = wk6.try_send(true) },
+        7 => { let _ = wk7.try_send(true) },
+        8 => { let _ = wk8.try_send(true) },
+        9 => { let _ = wk9.try_send(true) },
+        10 => { let _ = wk10.try_send(true) },
+        11 => { let _ = wk11.try_send(true) },
+        12 => { let _ = wk12.try_send(true) },
+        13 => { let _ = wk13.try_send(true) },
+        14 => { let _ = wk14.try_send(true) },
+        15 => { let _ = wk15.try_send(true) },
+        _ => (),
+    }
+}
+
+pub fn serve_stdio(timeout_ms: u64) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostd_core.SignalNative, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+    let _ = hostd_core.SignalNative.init()
+    let eff_timeout = if timeout_ms > 0 { timeout_ms } else { REQUEST_TIMEOUT_MS }
+    let tick_ms = std.num.clamp(eff_timeout / 4, 10, 250).to_i32()
+    let cfg = BridgeConfig { timeout_ms: eff_timeout }
+    let engine = BridgeEngine.new(cfg)
+    if !write_line_stdout(fmt_ready()) { return 0 }
+
+    let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(512)
+    let event_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(1024)
+    let wk0: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk1: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk2: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk3: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk4: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk5: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk6: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk7: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk8: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk9: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk10: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk11: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk12: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk13: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk14: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let wk15: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
+    let stop_tick = std.sync.Shared.new_mutex<bool>(false)
+
+    scope {
+        let stdin_task = fork { stdin_reader_task(event_ch) }
+        let tick_task = fork {
+            let st = stop_tick.share()
+            defer std.sync.Shared.release_mutex(move st)
+            while !(st.with_mutex { mut b => b }) {
+                let wr = hostd_core.SignalNative.wait(tick_ms)
+                if (st.with_mutex { mut b => b }) { break }
+                if wr != 0 {
+                    let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, tick_ms)
+                    if (st.with_mutex { mut b => b }) { break }
+                }
+                let _ = event_ch.try_send(.Tick)
+            }
+        }
+        let w1 = fork { bridge_worker(0, work_ch, move signals.share(), move pool.share(), wk0, event_ch) }
+        let w2 = fork { bridge_worker(1, work_ch, move signals.share(), move pool.share(), wk1, event_ch) }
+        let w3 = fork { bridge_worker(2, work_ch, move signals.share(), move pool.share(), wk2, event_ch) }
+        let w4 = fork { bridge_worker(3, work_ch, move signals.share(), move pool.share(), wk3, event_ch) }
+        let w5 = fork { bridge_worker(4, work_ch, move signals.share(), move pool.share(), wk4, event_ch) }
+        let w6 = fork { bridge_worker(5, work_ch, move signals.share(), move pool.share(), wk5, event_ch) }
+        let w7 = fork { bridge_worker(6, work_ch, move signals.share(), move pool.share(), wk6, event_ch) }
+        let w8 = fork { bridge_worker(7, work_ch, move signals.share(), move pool.share(), wk7, event_ch) }
+        let w9 = fork { bridge_worker(8, work_ch, move signals.share(), move pool.share(), wk8, event_ch) }
+        let w10 = fork { bridge_worker(9, work_ch, move signals.share(), move pool.share(), wk9, event_ch) }
+        let w11 = fork { bridge_worker(10, work_ch, move signals.share(), move pool.share(), wk10, event_ch) }
+        let w12 = fork { bridge_worker(11, work_ch, move signals.share(), move pool.share(), wk11, event_ch) }
+        let w13 = fork { bridge_worker(12, work_ch, move signals.share(), move pool.share(), wk12, event_ch) }
+        let w14 = fork { bridge_worker(13, work_ch, move signals.share(), move pool.share(), wk13, event_ch) }
+        let w15 = fork { bridge_worker(14, work_ch, move signals.share(), move pool.share(), wk14, event_ch) }
+        let w16 = fork { bridge_worker(15, work_ch, move signals.share(), move pool.share(), wk15, event_ch) }
+
+        loop {
+            let msg = event_ch.recv() catch { std.sync.ChannelClosed { .. } => break }
+            let now_ms = hostd_core.now_unix_ms()
+            match msg {
+                .StdinLine(bytes) => {
+                    for line in engine.handle_line(bytes, now_ms, signals, work_ch) {
+                        let _ = write_line_stdout(line)
+                    }
+                    if engine.pool_clear_requested {
+                        engine.pool_clear_requested = false
+                        pool.with_mutex { mut p => p.clear_all() }
+                    }
+                },
+                .StdinOversized => {
+                    engine.stats.protocol_violations += 1
+                },
+                .StdinEof => break,
+                .OutLine(line) => {
+                    let _ = write_line_stdout(line)
+                },
+                .TaskFinished { request_id, generation, err } => {
+                    for line in engine.handle_finished(request_id, generation, err, signals) {
+                        let _ = write_line_stdout(line)
+                    }
+                },
+                .Tick => {
+                    for line in engine.check_timeouts(now_ms, signals) {
+                        let _ = write_line_stdout(line)
+                    }
+                }
+            }
+            if !engine.credit_wake_ids.is_empty() {
+                let ids = std.mem.replace(mut engine.credit_wake_ids, [])
+                for wid in ids {
+                    wake_credit_slot(wid, wk0, wk1, wk2, wk3, wk4, wk5, wk6, wk7, wk8, wk9, wk10, wk11, wk12, wk13, wk14, wk15)
+                }
+            }
+        }
+
+        for line in engine.abort_all(signals) {
+            let _ = write_line_stdout(line)
+        }
+        stop_tick.with_mutex { mut b => { b = true } }
+        hostd_core.SignalNative.wake()
+        wk0.close(); wk1.close(); wk2.close(); wk3.close()
+        wk4.close(); wk5.close(); wk6.close(); wk7.close()
+        wk8.close(); wk9.close(); wk10.close(); wk11.close()
+        wk12.close(); wk13.close(); wk14.close(); wk15.close()
+        work_ch.close()
+        event_ch.close()
+        std.tasks.Task.join_ok(move w1)
+        std.tasks.Task.join_ok(move w2)
+        std.tasks.Task.join_ok(move w3)
+        std.tasks.Task.join_ok(move w4)
+        std.tasks.Task.join_ok(move w5)
+        std.tasks.Task.join_ok(move w6)
+        std.tasks.Task.join_ok(move w7)
+        std.tasks.Task.join_ok(move w8)
+        std.tasks.Task.join_ok(move w9)
+        std.tasks.Task.join_ok(move w10)
+        std.tasks.Task.join_ok(move w11)
+        std.tasks.Task.join_ok(move w12)
+        std.tasks.Task.join_ok(move w13)
+        std.tasks.Task.join_ok(move w14)
+        std.tasks.Task.join_ok(move w15)
+        std.tasks.Task.join_ok(move w16)
+        std.tasks.Task.join_ok(move tick_task)
+        std.tasks.Task.join_ok(move stdin_task)
+    }
+    pool.with_mutex { mut p => p.clear_all() }
+    std.sync.Shared.release_mutex(move pool)
+    std.sync.Shared.release_mutex(move signals)
+    std.sync.Shared.release_mutex(move stop_tick)
+    std.sync.Channel.release(move wk0); std.sync.Channel.release(move wk1)
+    std.sync.Channel.release(move wk2); std.sync.Channel.release(move wk3)
+    std.sync.Channel.release(move wk4); std.sync.Channel.release(move wk5)
+    std.sync.Channel.release(move wk6); std.sync.Channel.release(move wk7)
+    std.sync.Channel.release(move wk8); std.sync.Channel.release(move wk9)
+    std.sync.Channel.release(move wk10); std.sync.Channel.release(move wk11)
+    std.sync.Channel.release(move wk12); std.sync.Channel.release(move wk13)
+    std.sync.Channel.release(move wk14); std.sync.Channel.release(move wk15)
+    std.sync.Channel.release(move work_ch)
+    std.sync.Channel.release(move event_ch)
+    0
+}

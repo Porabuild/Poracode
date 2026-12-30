@@ -1,0 +1,37 @@
+namespace supervisor_host_forges
+
+test "forge_remote_parsing_and_forge_http_validation" {
+    assert(ForgeKind.from_str("forgejo") == .Some(.Gitea))
+    assert(ForgeKind.from_str("azure-devops") == .Some(.Azure))
+    assert(ForgeKind.from_str("unknown").is_none())
+
+    let .Some(ssh) = parse_forge_remote_url("git@Example.com:org/repo.git", "origin") else {
+        assert(false); return
+    }
+    assert(ssh.host == "example.com" && ssh.path == "org/repo" && ssh.remote == "origin")
+    let .Some(https) = parse_forge_remote_url("https://github.com/org/repo.git", "upstream") else {
+        assert(false); return
+    }
+    assert(https.host == "github.com" && https.path == "org/repo")
+
+    assert(validate_forge_https_request("https://api.github.com/repos/a/b", "GET", Map.new(), .None) is .Ok(_))
+    assert(validate_forge_https_request("http://api.github.com/repos/a/b", "GET", Map.new(), .None) is .Err(_))
+    assert(validate_forge_https_request("https://api.github.com/repos/a/b", "GET", Map.new(), .Some("body")) is .Err(_))
+
+    assert(map_pr_state("DECLINED") == "closed")
+    assert(map_pr_state("completed") == "merged")
+    assert(forge_poll_backoff_secs(0) == 30 && forge_poll_backoff_secs(10) == 300)
+}
+
+test "bitbucket_and_azure_url_builders" {
+    assert(bitbucket_pr_base("https://api.bitbucket.org/2.0", "my ws/my repo", .Some(42))
+        == "https://api.bitbucket.org/2.0/repositories/my%20ws/my%20repo/pullrequests/42")
+    assert(azure_project_and_repo("onlyone") is .Err(_))
+    assert(azure_project_and_repo("a/b/c") is .Err(_))
+    let .Ok((_, _, proj, prefix)) = azure_project_and_repo("My Proj/My Repo") else {
+        assert(false); return
+    }
+    assert(proj == "My Proj" && prefix == "My%20Proj/_apis/git/repositories/My%20Repo")
+    let url = azure_api_url("https://dev.azure.com/org/", "/$prefix/pullrequests", [("status", "active")])
+    assert(url.contains("api-version=7.1") && url.contains("status=active"))
+}

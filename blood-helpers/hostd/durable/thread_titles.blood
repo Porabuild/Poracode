@@ -1,0 +1,77 @@
+namespace hostd_durable
+
+pub struct UntitledThread {
+    pub thread_id: str
+    pub initial_title: str
+    pub prompt: str
+    pub project_id: Option<str> = .None
+    pub is_wsl: bool = false
+    pub locale: Option<str> = .None
+}
+
+pub fn strip_title_command(prompt: str) -> str {
+    let trimmed = prompt.trim()
+    if !trimmed.starts_with("/") { return trimmed }
+    match try trimmed.find(" ") {
+        .Ok(pos) => trimmed[pos + 1..trimmed.len()].trim(),
+        .Err(NotFound { .. }) => "",
+    }
+}
+
+pub fn generate_and_apply_title(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    job: UntitledThread,
+    mode: str,
+    candidates: Vec<str>,
+    now_ms: u64
+) -> Result<Option<str>, str> needs { hostdb.Engine } {
+    if mode == "disabled" { return .Ok(.None) }
+    let cleaned = strip_title_command(job.prompt)
+    if cleaned.is_empty() { return .Ok(.None) }
+    let chosen_title: Option<str> = .None
+    for candidate in candidates {
+        let req = hostdb.J.object()
+        req.set_text("threadId", job.thread_id)
+        req.set_text("agentKind", candidate)
+        req.set_text("prompt", cleaned)
+        if job.locale is .Some(loc) { req.set_text("locale", loc) }
+        match supervisor.call(.GenerateTitle { payload: req }) {
+            .Ok { data } => {
+                let raw_t = (data.str_at("title") ?? "").trim()
+                if !raw_t.is_empty() {
+                    chosen_title = .Some(raw_t)
+                    break
+                }
+            },
+            _ => continue,
+        }
+    }
+    let .Some(title) = chosen_title else { return .Ok(.None) }
+    // Re-read thread so a concurrent user rename wins over the generated title.
+    let rq = hostdb.J.object()
+    rq.set_text("id", job.thread_id)
+    let row = match db.exec_op_code("read_thread", move rq) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    if row.is_null() { return .Ok(.None) }
+    let current = row.owned_at("title") ?? ""
+    if current != job.initial_title { return .Ok(.None) }
+
+    let edit = hostdb.J.object()
+    edit.set_text("id", job.thread_id)
+    edit.set_text("title", title)
+    edit.set_text("updatedAt", format_iso_ms(now_ms))
+    match db.exec_op_code("catalog_thread_edit", move edit) {
+        .Ok(_) => {
+            let ev = hostdb.J.object()
+            ev.set_text("type", "remote-threads-changed")
+            ev.set_text("threadId", job.thread_id)
+            let _ = bus.publish("remote-threads-changed", ev.serde())
+            .Ok(.Some(title))
+        },
+        .Err((_, msg)) => .Err(msg),
+    }
+}

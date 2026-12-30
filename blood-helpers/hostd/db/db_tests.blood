@@ -1,0 +1,196 @@
+namespace hostd_db
+
+test "exclusive owner lease refuses concurrent owner and advances fencing epoch" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-owner-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = std.path.join(tmp.path(), "owner")
+    let lease = OwnerLease.acquire(root, "default", 1735689600000, 1234)?
+    let first_epoch = lease.fencing_epoch
+    assert first_epoch == 1
+    assert std.sys.Fs.exists(std.path.join(root, OWNER_JSON_FILE))?
+    assert std.sys.Fs.exists(std.path.join(root, HOST_ROOT_MANIFEST_FILE))?
+
+    let second = try OwnerLease.acquire(root, "default", 1735689601000, 1235)
+    assert second.is_err()
+
+    lease.release()
+    assert !(std.sys.Fs.exists(std.path.join(root, OWNER_JSON_FILE))?)
+
+    let reacquired = OwnerLease.acquire(root, "default", 1735689602000, 1236)?
+    assert reacquired.fencing_epoch == 2
+    assert reacquired.owner_generation != lease.owner_generation
+    reacquired.release()
+    }
+}
+
+test "release_data_fence unlocks data db while owner lease stays held" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-fence-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = std.path.join(tmp.path(), "owner")
+    let lease = OwnerLease.acquire(root, "default", 1735689600000, 2234)?
+    let data_path = std.path.join(root, DATA_DB_FILE)
+    let owner_path = std.path.join(root, OWNER_DB_FILE)
+
+    // While held, both data fence and owner lease reject a second exclusive opener.
+    assert (try open_exclusive_lease(data_path, "probe-data")).is_err()
+    assert (try open_exclusive_lease(owner_path, "probe-owner")).is_err()
+
+    // Releasing the data fence unlocks data while keeping owner exclusively held.
+    lease.release_data_fence()
+    let data_probe = open_exclusive_lease(data_path, "probe-data")?
+    let _ = try { data_probe.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+    data_probe.close()
+    assert (try open_exclusive_lease(owner_path, "probe-owner")).is_err()
+
+    lease.release()
+    let owner_probe = open_exclusive_lease(owner_path, "probe-owner")?
+    let _ = try { owner_probe.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+    owner_probe.close()
+    }
+}
+
+test "embedded hostdb opens migrated state.sqlite and persists settings" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-db-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db_path = std.path.join(tmp.path(), "state.sqlite")
+    let db = EmbeddedDb.open(db_path)?
+    assert db.schema_version == latest_schema_version()
+    assert db.schema_version > 0
+
+    let saved = db.save_settings_json("{\"theme\":\"dark\"}", .Some(0))?
+    assert saved == .Ok(1)
+    let conflict = db.save_settings_json("{\"theme\":\"light\"}", .Some(0))?
+    assert conflict == .Err(1)
+    let (raw, ver) = db.read_settings_json()?
+    assert ver == 1
+    assert raw.contains("\"dark\"")
+    db.write_settings_json_atomic("{\"theme\":\"light\"}", 5)?
+    let (raw2, ver2) = db.read_settings_json()?
+    assert ver2 == 5
+    assert raw2.contains("\"light\"")
+    db.clean_shutdown()
+    }
+}
+
+test "host-v1 owner lease acquires sibling namespace locks and owner record" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v1-own-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = std.path.join(tmp.path(), "profile.host-v1")
+    let sib_owner = std.path.join(tmp.path(), "profile.host-owner.sqlite")
+    let sib_writer = std.path.join(tmp.path(), "profile.host-data.sqlite")
+    let sib_json = std.path.join(tmp.path(), "profile.host-owner.json")
+    let lease = OwnerLease.acquire(root, "profile", 1735689600000, 4321)?
+    assert std.sys.Fs.exists(sib_owner)?
+    assert std.sys.Fs.exists(sib_writer)?
+    assert std.sys.Fs.exists(sib_json)?
+    let meta_txt = std.sys.Fs.read_text(sib_json)?
+    assert meta_txt.contains("\"managedHostProtocol\": 1")
+    assert meta_txt.contains("\"phase\": \"ready\"")
+    assert (try OwnerLease.acquire(root, "profile", 1735689601000, 4322)).is_err()
+    lease.release()
+    assert !(std.sys.Fs.exists(sib_json)?)
+    }
+}
+
+test "read_runtime_gap_and_notice reads exact gaps, notices, and fails closed on invalid episode" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-gap-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db_path = std.path.join(tmp.path(), "state.sqlite")
+    let db = EmbeddedDb.open(db_path)?
+    let (g0, n0) = db.read_runtime_gap_and_notice("t1")?
+    assert g0.is_none() && n0.is_none()
+    db.conn.batch("INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p1','P','posix','/p','2026-01-01'); INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at) VALUES('t1','p1','T1','generic','{}','inactive','none',0,'2026-01-01','2026-01-01'),('t2','p1','T2','generic','{}','inactive','none',1,'2026-01-01','2026-01-01');")?
+    db.conn.batch("INSERT INTO thread_runtime_gaps (thread_id, reason, refused_events, refused_bytes, epoch, created_at, episode_id) VALUES ('t1', 'age', 3, 128, 1, 1000, '6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70');")?
+    let (g1, n1) = db.read_runtime_gap_and_notice("t1")?
+    assert n1.is_none()
+    let .Some(gap) = g1 else { assert false; return }
+    assert gap.str_at("token") == .Some("gap2:e6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70")
+    assert gap.str_at("source") == .Some("exact")
+    assert gap.str_at("reason") == .Some("age")
+    assert gap.int_at("refusedEvents") == .Some(3)
+    let .Some(inp) = db.read_runtime_gap_ack_inputs("t1", 2000)? else { assert false; return }
+    assert inp.current_epoch == 1
+    let ack = hostdb.J.object()
+    ack.set_text("threadId", "t1"); ack.set_text("episodeId", inp.episode_id)
+    ack.set("currentEpoch", .Int(inp.current_epoch)); ack.set_text("reason", inp.reason)
+    ack.set("refusedEvents", .Int(inp.refused_events)); ack.set("refusedBytes", .Int(inp.refused_bytes))
+    ack.set("extraEvents", .Int(0)); ack.set("extraBytes", .Int(0)); ack.set("now", .Int(2000))
+    let _ = db.exec_op("acknowledge_runtime_gap", move ack)?
+    let (g2, n2) = db.read_runtime_gap_and_notice("t1")?
+    assert g2.is_none()
+    let .Some(notice) = n2 else { assert false; return }
+    assert notice.str_at("kind") == .Some("history-incomplete")
+    assert notice.int_at("acknowledgedCount") == .Some(1)
+    db.conn.batch("INSERT INTO thread_runtime_gaps (thread_id, reason, refused_events, refused_bytes, epoch, created_at, episode_id) VALUES ('t2', 'age', 1, 1, 1, 1000, 'not-a-uuid');")?
+    assert (try db.read_runtime_gap_and_notice("t2")).is_err()
+    db.clean_shutdown()
+    }
+}
+
+test "SettingsAuthority migrates legacy SQLite settings and enforces privacy guard" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-sa-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db_path = std.path.join(tmp.path(), "state.sqlite")
+    let db = EmbeddedDb.open(db_path)?
+    db.write_settings_json_atomic("{\"theme\":\"dark\",\"privacy\":{\"usage\":false}}", 2)?
+    let sa = SettingsAuthority.new(tmp.path())
+    let (raw, ver) = match sa.read(mut db) {
+        .Ok(pair) => pair,
+        .Err(_) => { db.clean_shutdown(); assert false; return },
+    }
+    assert ver == 2 && raw.contains("\"dark\"")
+    assert std.sys.Fs.exists(std.path.join(tmp.path(), SETTINGS_FILE_NAME))?
+    let mut_priv = hostdb.parse_json("{\"theme\":\"light\",\"privacy\":{\"usage\":true}}")?
+    match sa.write_full(mut db, mut_priv, .None, false) {
+        .Err(.PrivacyForbidden) => (),
+        _ => { db.clean_shutdown(); assert false; return },
+    }
+    let ok_doc = hostdb.parse_json("{\"theme\":\"light\",\"privacy\":{\"usage\":false}}")?
+    assert sa.write_full(mut db, ok_doc, .Some(2), false).is_ok()
+    assert sa.write_full(mut db, hostdb.parse_json("{\"theme\":\"dark\"}")?, .Some(2), true) is .Err(.Conflict(3))
+    db.clean_shutdown()
+    }
+}
+
+test "host-root manifest validates dataRoot, profileNamespace, activation, and offline-backup" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-manifest-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let ns = std.path.join(tmp.path(), "profile")
+    let root = std.path.join(tmp.path(), "profile.host-v1")
+    let other = std.path.join(tmp.path(), "other.host-v1")
+    std.sys.Fs.make_dir_all(root)?
+    let manifest_path = std.path.join(root, HOST_ROOT_MANIFEST_FILE)
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    // 1. Misplaced dataRoot must be refused with "host root manifest refused".
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":1,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(other)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"empty\",\"activation\":\"ready\"}}")?
+    match try OwnerLease.acquire(root, ns, 1735689600000, 5001) {
+        .Err(.Busy { message }) => assert message.contains("host root manifest refused"),
+        _ => assert false,
+    }
+    assert !(std.sys.Fs.exists(std.path.join(root, "state.sqlite"))?)
+
+    // 2. Unactivated offline-backup (activation: "required") must be refused.
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":1,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(root)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"offline-backup\",\"activation\":\"required\",\"receiptSha256\":\"$sha\"}}")?
+    match try OwnerLease.acquire(root, ns, 1735689600000, 5002) {
+        .Err(.Busy { message }) => assert message.contains("host root manifest refused"),
+        _ => assert false,
+    }
+
+    // 3. Mismatched profileNamespace must be refused.
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":1,\"profileNamespace\":${hostd_core.json_escape(other)},\"dataRoot\":${hostd_core.json_escape(root)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"empty\",\"activation\":\"ready\"}}")?
+    assert (try validate_host_root_manifest(root, ns)).is_err()
+
+    // 4. Activated offline-backup (layoutVersion 2, activationVersion 1, valid sha256) succeeds.
+    hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":2,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(root)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"offline-backup\",\"activation\":\"ready\",\"activationVersion\":1,\"activatedAt\":\"2026-07-27T18:00:00.000Z\",\"receiptSha256\":\"$sha\"}}")?
+    let lease = OwnerLease.acquire(root, ns, 1735689600000, 5003)?
+    lease.release()
+    }
+}

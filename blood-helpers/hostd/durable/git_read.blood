@@ -1,0 +1,140 @@
+namespace hostd_durable
+
+pub const GIT_POLL_MS: u64 = 30000
+pub const GIT_FETCH_MS: u64 = 180000
+pub const GIT_TURN_FETCH_MS: u64 = 30000
+pub const GIT_STOP_GRACE_MS: u64 = 2000
+pub const GIT_SUMMARY_DEBOUNCE_MS: u64 = 500
+pub const GIT_TURN_QUIET_MS: u64 = 5000
+pub const GIT_TURN_COOLDOWN_MS: u64 = 15000
+pub const GIT_MAX_TRACKED_CHECKOUTS: u64 = 512
+pub const GIT_PREWARM_MAX_TARGETS: u64 = 4
+pub const GIT_RECONCILE_RETRY_MS: u64 = 300000
+pub const GIT_RECONCILE_TERMINAL_RETRY_MS: u64 = 1800000
+pub const GIT_RECONCILE_MAX_ATTEMPTS: u64 = 256
+
+pub struct CheckoutTurnEntry {
+    pub key: str
+    pub quiet_at_ms: u64
+    pub last_fetch_ms: u64 = 0
+}
+
+pub struct TurnRefreshState {
+    pub entries: Vec<CheckoutTurnEntry> = []
+}
+
+pub fn TurnRefreshState.new() -> TurnRefreshState {
+    TurnRefreshState {}
+}
+
+pub fn TurnRefreshState.mark_turn_ended(mut st: TurnRefreshState, key: str, now_ms: u64) {
+    for i in 0..st.entries.len() {
+        if st.entries[i].key == key {
+            st.entries[i].quiet_at_ms = now_ms + GIT_TURN_QUIET_MS
+            return
+        }
+    }
+    if st.entries.len() >= GIT_MAX_TRACKED_CHECKOUTS {
+        let kept: Vec<CheckoutTurnEntry> = []
+        for i in 1..st.entries.len() { kept.push(st.entries[i].clone()) }
+        st.entries = kept
+    }
+    st.entries.push(CheckoutTurnEntry { key: key.clone(), quiet_at_ms: now_ms + GIT_TURN_QUIET_MS })
+}
+
+pub fn TurnRefreshState.take_ready(mut st: TurnRefreshState, now_ms: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..st.entries.len() {
+        if st.entries[i].quiet_at_ms > 0 && st.entries[i].quiet_at_ms <= now_ms {
+            if st.entries[i].last_fetch_ms == 0 || now_ms.saturating_sub(st.entries[i].last_fetch_ms) >= GIT_TURN_COOLDOWN_MS {
+                out.push(st.entries[i].key.clone())
+                st.entries[i].quiet_at_ms = 0
+                st.entries[i].last_fetch_ms = now_ms
+            }
+        }
+    }
+    out
+}
+
+pub struct PullRecord {
+    pub key: str
+    pub state: str
+    pub data: hostdb.J
+    pub has_bundle: bool = false
+    pub merged_emitted: bool = false
+}
+
+pub struct GitReadState {
+    pub pulls: Vec<PullRecord> = []
+    pub reconcile_attempts: Vec<(str, u64, u64)> = []
+    pub summary_due_ms: Option<u64> = .None
+    pub summary_dirty_projects: Set<str> = Set.new()
+    pub turn_refresh: TurnRefreshState
+}
+
+pub fn GitReadState.new() -> GitReadState {
+    GitReadState { turn_refresh: TurnRefreshState.new() }
+}
+
+pub fn GitReadState.mark_summary_dirty(mut st: GitReadState, project_id: str, now_ms: u64) {
+    let _ = st.summary_dirty_projects.insert(project_id.clone())
+    if st.summary_due_ms.is_none() {
+        st.summary_due_ms = .Some(now_ms + GIT_SUMMARY_DEBOUNCE_MS)
+    }
+}
+
+pub fn GitReadState.take_due_summaries(mut st: GitReadState, now_ms: u64) -> Vec<str> {
+    let .Some(due) = st.summary_due_ms else { return [] }
+    if due > now_ms { return [] }
+    st.summary_due_ms = .None
+    let out = st.summary_dirty_projects.items()
+    st.summary_dirty_projects = Set.new()
+    out
+}
+
+pub fn GitReadState.record_reconcile_attempt(mut st: GitReadState, key: str, now_ms: u64) -> Option<u64> {
+    for i in 0..st.reconcile_attempts.len() {
+        let k = st.reconcile_attempts[i].0.clone()
+        let n = st.reconcile_attempts[i].1
+        if k == key {
+            if n >= GIT_RECONCILE_MAX_ATTEMPTS { return .None }
+            let next_n = n + 1
+            let delay = if next_n >= 4 { GIT_RECONCILE_TERMINAL_RETRY_MS } else { GIT_RECONCILE_RETRY_MS }
+            let next_at = now_ms + delay
+            st.reconcile_attempts[i] = (k, next_n, next_at)
+            return .Some(next_at)
+        }
+    }
+    let next_at = now_ms + GIT_RECONCILE_RETRY_MS
+    st.reconcile_attempts.push((key.clone(), 1, next_at))
+    .Some(next_at)
+}
+
+pub fn prewarm_target_candidates(threads: Vec<hostdb.J>) -> Vec<str> {
+    let live: Vec<str> = []
+    let recent: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for t in threads {
+        if t.bool_at("archived") ?? false { continue }
+        let pid = t.str_at("projectId") ?? ""
+        if pid == hostd_db.HOME_PROJECT_ID || pid.is_empty() { continue }
+        let wt = t.owned_at("worktreePath") ?? ""
+        if wt.is_empty() || !seen.insert(wt.clone()) { continue }
+        let status = t.str_at("status") ?? ""
+        if status == "working" || status == "launching" || status == "needs_approval" || status == "needs_reply" {
+            live.push(wt)
+        } else {
+            recent.push(wt)
+        }
+    }
+    let out: Vec<str> = []
+    for p in live {
+        if out.len() >= GIT_PREWARM_MAX_TARGETS { break }
+        out.push(p.clone())
+    }
+    for p in recent {
+        if out.len() >= GIT_PREWARM_MAX_TARGETS { break }
+        out.push(p.clone())
+    }
+    out
+}

@@ -1,0 +1,224 @@
+namespace hostd_device_workspace
+
+pub const DEVICE_OUTPUT_LIMIT_ERROR: str = "Device output exceeded the limit"
+pub const MAX_FRAME_WIDTH: u32 = 720
+pub const MAX_FRAME_HEIGHT: u32 = 1280
+pub const MAX_FRAME_JPEG_BYTES: u32 = 262144
+pub const MAX_FRAME_PNG_BYTES: u64 = 16777216
+pub const DEFAULT_CMD_TIMEOUT_MS: u64 = 15000
+pub const IDB_HANDSHAKE_MAX_BYTES: u64 = 64000
+
+pub shareable extern service DeviceNative {
+    fn png_dims(png: [u8], mut out_w: u32, mut out_h: u32) -> i32 = "pc_hd_frame_png_dims"
+    fn encode_jpeg(
+        png: [u8],
+        max_w: u32,
+        max_h: u32,
+        max_bytes: u32,
+        mut out_buf: [u8],
+        mut out_len: u64,
+        mut out_w: u32,
+        mut out_h: u32
+    ) -> i32 = "pc_hd_frame_encode_jpeg"
+    fn is_exec(path: [u8]) -> i32 = "pc_hd_dev_is_exec"
+    fn cancel_new() -> i64 = "pc_hd_dev_cancel_new"
+    fn cancel_trip(h: i64) = "pc_hd_dev_cancel_trip"
+    fn cancel_free(h: i64) = "pc_hd_dev_cancel_free"
+    fn run(
+        argv_frame: [u8],
+        stdin_data: [u8],
+        timeout_ms: i32,
+        max_stdout: u64,
+        max_stderr: u64,
+        cancel_ptr: i64
+    ) -> i64 = "pc_hd_dev_run"
+    fn status(h: i64) -> i32 = "pc_hd_dev_status"
+    fn exit_code(h: i64) -> i32 = "pc_hd_dev_exit_code"
+    fn stdout_len(h: i64) -> u64 = "pc_hd_dev_stdout_len"
+    fn stderr_len(h: i64) -> u64 = "pc_hd_dev_stderr_len"
+    fn copy_stdout(h: i64, mut dst: [u8]) -> u64 = "pc_hd_dev_copy_stdout"
+    fn copy_stderr(h: i64, mut dst: [u8]) -> u64 = "pc_hd_dev_copy_stderr"
+    fn free_result(h: i64) = "pc_hd_dev_free"
+    fn spawn_detached(argv_frame: [u8]) -> i64 = "pc_hd_dev_spawn_detached"
+    fn poll_exit(h: i64) -> i32 = "pc_hd_dev_poll_exit"
+    fn mkdtemp(prefix: [u8], mut out_buf: [u8]) -> i32 = "pc_hd_dev_mkdtemp"
+    fn cleanup_tmp(dir: [u8], file: [u8]) = "pc_hd_dev_cleanup_tmp"
+    fn idb_start(argv_frame: [u8], timeout_ms: i32, cancel_ptr: i64) -> i64 = "pc_hd_idb_start"
+    fn idb_status(h: i64) -> i32 = "pc_hd_idb_status"
+    fn idb_handshake_len(h: i64) -> u64 = "pc_hd_idb_handshake_len"
+    fn idb_copy_handshake(h: i64, mut dst: [u8]) -> u64 = "pc_hd_idb_copy_handshake"
+    fn idb_alive(h: i64) -> i32 = "pc_hd_idb_alive"
+    fn idb_stop(h: i64) = "pc_hd_idb_stop"
+}
+
+pub fn encode_argv_frame(prog: str, args: Vec<str>) -> Result<Vec<u8>, str> {
+    if prog.is_empty() || prog.contains("\0") {
+        return .Err("Invalid device command")
+    }
+    let argc = 1 + args.len()
+    if argc > 512 {
+        return .Err("Too many device command arguments")
+    }
+    let packed = std.bytes.Bytes.new()
+    packed.push_u32_le(argc.to_u32())
+    packed.push_u32_le(prog.len().to_u32())
+    packed.push_str(prog)
+    for a in args {
+        if a.contains("\0") {
+            return .Err("Device command argument contains NUL")
+        }
+        packed.push_u32_le(a.len().to_u32())
+        packed.push_str(a)
+    }
+    .Ok(std.bytes.Bytes.into_vec(move packed))
+}
+
+pub fn is_exec_file(path: str) -> bool needs { DeviceNative } {
+    if path.is_empty() || path.contains("\0") { return false }
+    DeviceNative.is_exec(std.bytes.of_str(path)) == 1
+}
+
+pub fn png_dimensions(bytes: [u8]) -> Option<(u32, u32)> needs { DeviceNative } {
+    let w: u32 = 0
+    let h: u32 = 0
+    if DeviceNative.png_dims(bytes, mut w, mut h) != 1 { return .None }
+    if w == 0 || h == 0 { return .None }
+    .Some((w, h))
+}
+
+pub struct EncodedFrame {
+    pub jpeg: Vec<u8>
+    pub width: u32
+    pub height: u32
+    pub source_w: u32
+    pub source_h: u32
+}
+
+pub fn encode_device_frame(png: [u8]) -> Result<EncodedFrame, str> needs { DeviceNative } {
+    let .Some((sw, sh)) = png_dimensions(png) else {
+        return .Err("Invalid device frame")
+    }
+    let out_buf = Vec.filled<u8>(MAX_FRAME_JPEG_BYTES.to_u64(), 0)
+    let out_len: u64 = 0
+    let dw: u32 = 0
+    let dh: u32 = 0
+    let ok = DeviceNative.encode_jpeg(
+        png,
+        MAX_FRAME_WIDTH,
+        MAX_FRAME_HEIGHT,
+        MAX_FRAME_JPEG_BYTES,
+        mut out_buf.items.slice_mut(0, MAX_FRAME_JPEG_BYTES.to_u64()),
+        mut out_len,
+        mut dw,
+        mut dh
+    )
+    if ok != 1 || out_len == 0 || out_len > MAX_FRAME_JPEG_BYTES.to_u64() {
+        return .Err("Device frame exceeds the limit")
+    }
+    let jpeg = Vec.with_capacity<u8>(out_len)
+    for i in 0..out_len { jpeg.push(out_buf[i]) }
+    .Ok(EncodedFrame { jpeg, width: dw, height: dh, source_w: sw, source_h: sh })
+}
+
+@derive(Copy)
+pub struct DeviceCmdOpts {
+    pub timeout_ms: u64 = DEFAULT_CMD_TIMEOUT_MS
+    pub max_stdout: u64 = 1048576
+    pub max_stderr: u64 = 65536
+    pub cancel_ptr: i64 = 0
+}
+
+pub fn run_device_cmd(prog: str, args: Vec<str>, opts: DeviceCmdOpts) -> Result<Vec<u8>, str>
+    needs { DeviceNative } {
+    let frame = match encode_argv_frame(prog, args) {
+        .Ok(f) => f,
+        .Err(e) => return .Err(e),
+    }
+    let clamped: u64 = if opts.timeout_ms < 1 { 1 } else if opts.timeout_ms > 300000 { 300000 } else { opts.timeout_ms }
+    let h = DeviceNative.run(frame, [], clamped.to_i32(), opts.max_stdout, opts.max_stderr, opts.cancel_ptr)
+    if h == 0 { return .Err("Device command failed") }
+    defer DeviceNative.free_result(h)
+    let st = DeviceNative.status(h)
+    if st == -4 { return .Err("Device command cancelled") }
+    if st == -3 { return .Err(DEVICE_OUTPUT_LIMIT_ERROR) }
+    if st == -2 { return .Err("Device command timed out") }
+    if st != 0 { return .Err("Device command unavailable") }
+    let code = DeviceNative.exit_code(h)
+    if code != 0 {
+        let elen = DeviceNative.stderr_len(h)
+        if elen > 0 {
+            let ebuf = Vec.filled<u8>(elen, 0)
+            let got = DeviceNative.copy_stderr(h, mut ebuf.items.slice_mut(0, elen))
+            let msg = truncate_chars(std.text.from_utf8_lossy(ebuf.view_of()[0..got]).trim(), 2000)
+            if !msg.is_empty() { return .Err(msg) }
+        }
+        return .Err("Device command failed")
+    }
+    let olen = DeviceNative.stdout_len(h)
+    if olen == 0 { return .Ok([]) }
+    let obuf = Vec.filled<u8>(olen, 0)
+    let got = DeviceNative.copy_stdout(h, mut obuf.items.slice_mut(0, olen))
+    let out = Vec.with_capacity<u8>(got)
+    for i in 0..got { out.push(obuf[i]) }
+    .Ok(out)
+}
+
+pub fn make_private_tmpdir(prefix: str) -> Result<str, str> needs { DeviceNative } {
+    let buf = Vec.filled<u8>(256, 0)
+    let n = DeviceNative.mkdtemp(std.bytes.of_str(prefix), mut buf.items.slice_mut(0, 256))
+    if n <= 0 { return .Err("Cannot create temporary device directory") }
+    .Ok(std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]))
+}
+
+pub fn cleanup_private_tmpdir(dir: str, file_name: str) needs { DeviceNative } {
+    if !dir.is_empty() {
+        DeviceNative.cleanup_tmp(std.bytes.of_str(dir), std.bytes.of_str(file_name))
+    }
+}
+
+pub fn try_acquire_permit(permits: std.sync.Shared<std.sync.Mutex<u64>>) -> bool {
+    permits.with_mutex { mut avail => {
+        if avail == 0 { return false }
+        avail = avail - 1
+        true
+    } }
+}
+
+pub fn release_permit(permits: std.sync.Shared<std.sync.Mutex<u64>>) {
+    permits.with_mutex { mut avail => { avail = avail + 1 } }
+}
+
+pub fn acquire_bool_lock(lock: std.sync.Shared<std.sync.Mutex<bool>>) needs { std.sys.Clock } {
+    loop {
+        let got = lock.with_mutex { mut busy => {
+            if !busy { busy = true; true } else { false }
+        } }
+        if got { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+pub fn release_bool_lock(lock: std.sync.Shared<std.sync.Mutex<bool>>) {
+    lock.with_mutex { mut busy => { busy = false } }
+}
+
+pub fn cancel_flag_is_set(cancel: std.sync.Shared<std.sync.Mutex<CancelState>>) -> bool {
+    cancel.with_mutex { mut c => c.cancelled }
+}
+
+pub fn cancel_flag_ptr(cancel: std.sync.Shared<std.sync.Mutex<CancelState>>) -> i64 {
+    cancel.with_mutex { mut c => c.c_ptr }
+}
+
+pub fn cancel_flag_trip(cancel: std.sync.Shared<std.sync.Mutex<CancelState>>) needs { DeviceNative } {
+    cancel.with_mutex { mut c => {
+        c.cancelled = true
+        if c.c_ptr != 0 { DeviceNative.cancel_trip(c.c_ptr) }
+    } }
+}
+
+pub fn release_cancel(move cancel: std.sync.Shared<std.sync.Mutex<CancelState>>) needs { DeviceNative } {
+    std.sync.Shared.release_mutex_with(move cancel) { move c => {
+        if c.c_ptr != 0 { DeviceNative.cancel_free(c.c_ptr) }
+    } }
+}

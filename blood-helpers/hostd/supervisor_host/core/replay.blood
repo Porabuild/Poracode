@@ -1,0 +1,138 @@
+namespace supervisor_host_core
+
+// Bounded transcript replay & event fanout strictly composing Wave 3B
+// supervisor.RuntimeEventBuffer + supervisor.RuntimeEventSubscription.
+pub const DEFAULT_REPLAY_MAX_EVENTS: u64 = 512
+pub const DEFAULT_REPLAY_MAX_BYTES: u64 = 2097152
+
+pub struct TranscriptEvent {
+    pub seq: u64
+    pub thread_id: str
+    pub payload_json: str
+    pub bytes: u64
+}
+
+pub enum TranscriptReplay {
+    Events(Vec<TranscriptEvent>)
+    ResyncRequired { current_seq: u64, epoch: str }
+}
+
+pub struct BoundedTranscriptLog {
+    pub epoch: str
+    pub max_events: u64
+    pub max_bytes: u64
+    pub next_seq: u64 = 1
+    pub total_bytes: u64 = 0
+    pub entries: std.VecDeque<TranscriptEvent> = std.VecDeque.new<TranscriptEvent>()
+}
+
+pub fn BoundedTranscriptLog.new(epoch: str, max_events: u64, max_bytes: u64) -> BoundedTranscriptLog {
+    BoundedTranscriptLog {
+        epoch: epoch.clone(),
+        max_events: std.num.max(1u64, max_events),
+        max_bytes: std.num.max(1u64, max_bytes),
+    }
+}
+
+pub fn BoundedTranscriptLog.current_seq(log: BoundedTranscriptLog) -> u64 {
+    log.next_seq - 1
+}
+
+pub fn BoundedTranscriptLog.append(
+    mut log: BoundedTranscriptLog,
+    thread_id: str,
+    payload_json: str
+) -> Result<TranscriptEvent, str> {
+    let size = payload_json.len()
+    if size > log.max_bytes {
+        return .Err("transcript event exceeds bounded replay byte cap")
+    }
+    let seq = log.next_seq
+    log.next_seq += 1
+    let ev = TranscriptEvent {
+        seq,
+        thread_id: thread_id.clone(),
+        payload_json: payload_json.clone(),
+        bytes: size,
+    }
+    log.total_bytes += size
+    log.entries.push_back(ev.clone())
+    while log.entries.len() > log.max_events || log.total_bytes > log.max_bytes {
+        let .Some(dropped) = log.entries.pop_front() else { break }
+        log.total_bytes = log.total_bytes.saturating_sub(dropped.bytes)
+    }
+    .Ok(ev)
+}
+
+pub fn BoundedTranscriptLog.replay_after(
+    log: BoundedTranscriptLog,
+    after_seq: u64,
+    epoch: str,
+    thread_filter: Option<str>
+) -> TranscriptReplay {
+    let cur = log.current_seq()
+    if epoch != log.epoch || after_seq > cur {
+        return .ResyncRequired { current_seq: cur, epoch: log.epoch.clone() }
+    }
+    if after_seq == cur {
+        return .Events([])
+    }
+    let .Some(oldest) = log.entries.front() else {
+        return .ResyncRequired { current_seq: cur, epoch: log.epoch.clone() }
+    }
+    if after_seq + 1 < oldest.seq {
+        return .ResyncRequired { current_seq: cur, epoch: log.epoch.clone() }
+    }
+    let out: Vec<TranscriptEvent> = []
+    for i in 0..log.entries.len() {
+        if log.entries.get(i) is .Some(item) {
+            if item.seq > after_seq {
+                let matches = match thread_filter {
+                    .Some(tid) => item.thread_id == tid,
+                    .None => true,
+                }
+                if matches { out.push(item.to_owned()) }
+            }
+        }
+    }
+    .Events(out)
+}
+
+// Drain Wave 3B RuntimeEventBuffer into shared immutable batches and offer
+// them to independently bounded subscribers, returning evicted indices.
+pub fn fanout_ready_batches(
+    buffer: supervisor.RuntimeEventBuffer,
+    subs: Vec<supervisor.RuntimeEventSubscription>,
+    max_events: u64,
+    max_bytes: u64
+) -> (Vec<u64>, Vec<u64>) {
+    let batches = buffer.drain_shared(max_events, max_bytes)
+    let delivered_counts: Vec<u64> = []
+    for _ in 0..subs.len() { delivered_counts.push(0) }
+    let evicted: Vec<u64> = []
+    for batch in move batches {
+        for idx in 0..subs.len() {
+            if evicted.contains(idx) { continue }
+            match (try subs[idx].offer(batch)) {
+                .Ok(()) => { delivered_counts[idx] += 1 },
+                .Err(_) => { evicted.push(idx) },
+            }
+        }
+        supervisor.SharedRuntimeBatch.close(move batch)
+    }
+    (delivered_counts, evicted)
+}
+
+pub fn publish_runtime_json(
+    buffer: supervisor.RuntimeEventBuffer,
+    thread_id: str,
+    event_json: str
+) -> Result<u64, str> {
+    let parsed = streams.parse_json(std.bytes.of_str(event_json)) catch {
+        _ => return .Err("invalid runtime event JSON")
+    }
+    let accepted = buffer.append(thread_id, move parsed) catch {
+        err => return .Err(err.message())
+    }
+    .Ok(accepted.seq)
+}

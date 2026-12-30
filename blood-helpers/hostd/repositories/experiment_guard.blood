@@ -1,0 +1,128 @@
+namespace hostd_repositories
+
+priv fn exp_unavailable() -> DomainError {
+    domain_err(503, "experiment_state_unavailable", "Experiment ownership could not be verified.")
+}
+
+priv fn exp_owned() -> DomainError {
+    domain_err(409, "experiment_owned", "Experiment candidates can only be changed from the desktop experiment controls.")
+}
+
+pub struct ExperimentAuthority {
+    pub group_id: Option<str>
+    pub revision: hostdb.J
+    pub record_ids: Vec<str>
+    pub candidate_thread_ids: Vec<str>
+}
+
+priv fn parse_authority_doc(raw_node: hostdb.J) -> Result<(Vec<str>, Vec<str>), DomainError> {
+    if raw_node.is_null() { return .Ok(([], [])) }
+    let raw_str = match raw_node.as_str() {
+        .Some(s) => s.to_owned(),
+        .None => return .Err(exp_unavailable()),
+    }
+    if raw_str.trim().is_empty() { return .Ok(([], [])) }
+    let doc = hostdb.parse_json(raw_str) catch {
+        hostdb.Unreadable { .. } => return .Err(exp_unavailable()),
+    }
+    if !doc.is_object() || doc.unsigned_at("version") != .Some(1) {
+        return .Err(exp_unavailable())
+    }
+    let .Some(state) = doc.get("state") else { return .Err(exp_unavailable()) }
+    if !state.is_object() { return .Err(exp_unavailable()) }
+    let .Some(exps) = state.get("experiments") else { return .Err(exp_unavailable()) }
+    if !exps.is_object() { return .Err(exp_unavailable()) }
+    let rec_ids: Vec<str> = []
+    let cand_ids: Vec<str> = []
+    for key in exps.keys() {
+        let .Some(rec) = exps.get(key) else { return .Err(exp_unavailable()) }
+        if !rec.is_object() { return .Err(exp_unavailable()) }
+        if rec.owned_at("id") != .Some(key.clone()) { return .Err(exp_unavailable()) }
+        if rec.str_at("projectId").is_none() { return .Err(exp_unavailable()) }
+        let .Some(cands) = rec.array_at("candidates") else { return .Err(exp_unavailable()) }
+        for cand in cands {
+            if !cand.is_object() { return .Err(exp_unavailable()) }
+            let .Some(tid) = cand.str_at("threadId") else { return .Err(exp_unavailable()) }
+            if cand.str_at("worktreeBranch").is_none() { return .Err(exp_unavailable()) }
+            cand_ids.push(tid.to_owned())
+        }
+        rec_ids.push(key.clone())
+    }
+    .Ok((rec_ids, cand_ids))
+}
+
+pub fn read_experiment_authority(mut db: hostd_db.EmbeddedDb, thread_id: Option<str>) -> Result<ExperimentAuthority, DomainError>
+    needs { hostdb.Engine } {
+    let params = hostdb.J.object()
+    if thread_id is .Some(tid) { params.set_text("threadId", tid) }
+    let auth = match db.exec_op_code("read_experiment_authority", move params) {
+        .Ok(v) => v,
+        .Err((_, _)) => return .Err(exp_unavailable()),
+    }
+    if !auth.is_object() { return .Err(exp_unavailable()) }
+    let (record_ids, candidate_thread_ids) = parse_authority_doc(auth.copy_at("raw"))?
+    let group_id: Option<str> = if auth.str_at("groupId") is .Some(g) && !g.is_empty() {
+        .Some(g.to_owned())
+    } else {
+        .None
+    }
+    .Ok(ExperimentAuthority {
+        group_id,
+        revision: auth.copy_at("revision"),
+        record_ids,
+        candidate_thread_ids,
+    })
+}
+
+pub fn refuse_experiment_candidates(mut db: hostd_db.EmbeddedDb, thread_ids: Vec<str>) -> Result<(), DomainError>
+    needs { hostdb.Engine } {
+    if thread_ids.is_empty() { return .Ok(()) }
+    let auth = read_experiment_authority(mut db, .None)?
+    for tid in thread_ids {
+        if auth.candidate_thread_ids.contains(tid) {
+            return .Err(exp_owned())
+        }
+    }
+    .Ok(())
+}
+
+pub fn check_experiment_group_change(
+    mut db: hostd_db.EmbeddedDb,
+    thread_id: str,
+    next_group_id: Option<str>
+) -> Result<(Option<str>, hostdb.J), DomainError> needs { hostdb.Engine } {
+    let auth = read_experiment_authority(mut db, .Some(thread_id.clone()))?
+    let changed = auth.group_id != next_group_id
+    if changed {
+        if auth.group_id is .Some(prev) {
+            if auth.record_ids.contains(prev) { return .Err(exp_owned()) }
+        }
+        if next_group_id is .Some(nxt) {
+            if auth.record_ids.contains(nxt) { return .Err(exp_owned()) }
+        }
+    }
+    .Ok((auth.group_id, auth.revision))
+}
+
+pub fn check_project_experiments_removable(mut db: hostd_db.EmbeddedDb, project_id: str) -> Result<(), DomainError>
+    needs { hostdb.Engine } {
+    let snap = match db.exec_op_code("experiment_snapshot", hostdb.J.object()) {
+        .Ok(v) => v,
+        .Err((_, _)) => return .Err(exp_unavailable()),
+    }
+    if snap.str_at("status") != .Some("ok") {
+        return .Err(exp_unavailable())
+    }
+    if snap.get("records") is .Some(exps) && exps.is_object() {
+        for key in exps.keys() {
+            if exps.get(key) is .Some(rec) && rec.is_object() {
+                if rec.str_at("projectId") == .Some(project_id) {
+                    if rec.array_at("candidates") is .Some(cands) && !cands.is_empty() {
+                        return .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
+                    }
+                }
+            }
+        }
+    }
+    .Ok(())
+}

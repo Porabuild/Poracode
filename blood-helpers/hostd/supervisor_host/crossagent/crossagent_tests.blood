@@ -1,0 +1,88 @@
+namespace supervisor_host_crossagent
+
+test "crew_parse_brief_and_edit_reminder" {
+    let raw = "{\"crew\":{\"version\":1,\"policy\":\"crew-first\",\"name\":\"Core\",\"roles\":[{\"id\":\"scout\",\"label\":\"Scout\",\"brief\":\"Investigate\",\"selection\":{\"agentKind\":\"alpha\",\"model\":\"m1\"},\"parallel\":2},{\"id\":\"rev\",\"label\":\"Reviewer\",\"noEdits\":true,\"selection\":{\"agentKind\":\"beta\",\"model\":\"m2\"}}]}}"
+    let cfg = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => { assert(false); return } }
+    let .Some(crew) = Crew.parse(cfg) else { assert(false); return }
+    assert(crew.roles.len() == 2 && crew.role_ids() == "scout, rev")
+    assert(crew.roles[0].matches("SCOUT"))
+    let .Some(rem) = crew.edit_reminder() else { assert(false); return }
+    assert(rem.contains("role=scout"))
+    let brief = crew.brief(4096)
+    assert(brief.contains("scout (Scout; may edit; up to 2 at once)."))
+    assert(brief.contains("rev (Reviewer; read-only; up to 1 at once)."))
+}
+
+test "compact_result_duplicate_keys_and_continue_gate" {
+    let ok_out = "done\n```crossagents-result\n{\"version\":1,\"outcome\":\"completed\",\"summary\":\"All green\",\"changes\":[\"a.rs\"],\"checks\":[{\"command\":\"test\",\"result\":\"passed\"}],\"findings\":[{\"severity\":\"nit\",\"message\":\"minor\"}],\"risks\":[],\"evidence\":[]}\n```"
+    let .Ok(parsed) = parse_compact_result(ok_out) else { assert(false); return }
+    assert(compact_can_continue(parsed))
+
+    let dup_out = "```crossagents-result\n{\"version\":1,\"outcome\":\"completed\",\"summary\":\"x\",\"changes\":[],\"checks\":[{\"command\":\"t\",\"result\":\"failed\"}],\"checks\":[{\"command\":\"t\",\"result\":\"passed\"}],\"findings\":[],\"risks\":[],\"evidence\":[]}\n```"
+    assert(parse_compact_result(dup_out) is .Err(_))
+
+    // Unicode-escape duplicate key bypass must also be rejected.
+    let esc_dup = "```crossagents-result\n{\"version\":1,\"outcome\":\"completed\",\"summary\":\"x\",\"changes\":[],\"checks\":[{\"command\":\"t\",\"result\":\"failed\"}],\"\\u0063hecks\":[{\"command\":\"t\",\"result\":\"passed\"}],\"findings\":[],\"risks\":[],\"evidence\":[]}\n```"
+    assert(parse_compact_result(esc_dup) is .Err(_))
+
+    let imp_out = "```crossagents-result\n{\"version\":1,\"outcome\":\"completed\",\"summary\":\"bug\",\"changes\":[],\"checks\":[],\"findings\":[{\"severity\":\"important\",\"message\":\"broken\"}],\"risks\":[],\"evidence\":[]}\n```"
+    let .Ok(imp) = parse_compact_result(imp_out) else { assert(false); return }
+    assert(!compact_can_continue(imp))
+}
+
+test "instructions_budget_and_boundary_truncation" {
+    let line = "one line of guidance\n"
+    let buf = std.bytes.Bytes.new()
+    for _ in 0..350 { buf.push_str(line) }
+    let guide = std.bytes.Bytes.into_str_lossy(move buf)
+    let text = build_crossagent_instructions(.None, true, .Some(guide))
+    assert(hostd_core.utf16_len(text) <= INSTRUCTIONS_MAX_UNITS)
+    assert(text.contains("subagent-delegation skill"))
+    assert(text.ends_with(TRUNCATED_NOTICE))
+}
+
+test "preferences_ranking_report_and_continue_limits" {
+    let args = hostdb.parse_json("{\"tags\":[\"UI\",\"bug\"],\"provider\":\"beta\",\"fallbacks\":[{\"provider\":\"gamma\"}],\"retry_on\":\"startup\"}") catch {
+        hostdb.Unreadable { .. } => { assert(false); return }
+    }
+    let .Ok(ov) = build_routing_override(args, 1234) else { assert(false); return }
+    let ranked = rank_candidates_by_tags([ov], ["bug", "ui", "extra"], ["alpha", "beta", "gamma"])
+    assert(ranked[0] == "beta" && ranked[1] == "gamma" && ranked[2] == "alpha")
+
+    let r_args = hostdb.parse_json("{\"output_mode\":\"quiet\",\"include_trace\":true}") catch {
+        hostdb.Unreadable { .. } => { assert(false); return }
+    }
+    let .Ok(opts) = parse_report_read_options(r_args, .None) else { assert(false); return }
+    let rep = format_run_report("r1", .Running, "hello world", false, 1, opts, 500)
+    assert(rep.str_at("output") == .Some("") && rep.unsigned_at("pending_requests") == .Some(1))
+
+    let sel = CrewSelection { provider: "alpha", model: "m1" }
+    let role = CrewRole { id: "r", label: "R", selection: sel.clone(), parallel: 2 }
+    assert(check_role_parallel_limit(role, 1, 1) is .Ok(()))
+    assert(check_role_parallel_limit(role, 1, 2) is .Err(_))
+    assert(selection_identity_matches(sel, CrewSelection { provider: "alpha", model: "m1", effort: .Some("high") }))
+}
+
+test "mcp_tool_filter_workflow_dag_and_subagents_reuse" {
+    let policy = tool_filter.McpToolFilterPolicy.new([], ["set_*", "remove_*"])
+    let allowed = filter_crossagent_tools(policy)
+    assert(allowed.contains("spawn_agent") && !allowed.contains("set_routing_override"))
+
+    let stages: Vec<workflow.Stage> = [
+        workflow.Stage { id: "a", depends_on: [], write_scope: ["src/a.rs"] },
+        workflow.Stage { id: "b", depends_on: ["a"], write_scope: ["src/b.rs"] },
+    ]
+    assert(validate_workflow_dag(move stages) is .Ok(_))
+    let cycle: Vec<workflow.Stage> = [
+        workflow.Stage { id: "a", depends_on: ["b"] },
+        workflow.Stage { id: "b", depends_on: ["a"] },
+    ]
+    assert(validate_workflow_dag(move cycle) is .Err(_))
+
+    let reg = subagents.Registry.new(subagents.Limits { max_active_per_parent: 1 })
+    let ok = try reg.register(subagents.Registration { parent_thread_id: "p1", run_id: "r1", child_thread_id: "c1" })
+    assert(ok is .Ok(()))
+    let dup = try reg.register(subagents.Registration { parent_thread_id: "p1", run_id: "r2", child_thread_id: "c2" })
+    assert(dup is .Err(_))
+    subagents.Registry.close(move reg)
+}

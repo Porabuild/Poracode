@@ -1,0 +1,252 @@
+namespace hostd_repositories
+
+priv fn is_icon_token(v: str) -> bool {
+    if v.is_empty() { return false }
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return false }
+    }
+    true
+}
+
+pub fn validate_project_icon(icon: str) -> Result<(), DomainError> {
+    if icon == "auto" || icon == "none" { return .Ok(()) }
+    if icon.starts_with("lucide:") {
+        let rest = icon[7..icon.len()].clone()
+        let parts = rest.split(":")
+        if parts.len() <= 2 {
+            let ok = for p in parts { if !is_icon_token(p) { break false } } else { true }
+            if ok { return .Ok(()) }
+        }
+    } else if icon.starts_with("file:") {
+        let path = icon[5..icon.len()].clone()
+        let drive = path.len() >= 2 && {
+            let d = path.byte(0)
+            ((d >= 65 && d <= 90) || (d >= 97 && d <= 122)) && path.byte(1) == 58
+        }
+        if !drive && !path.contains("\0") && !path.contains("\\") {
+            let ok = for seg in path.split("/") {
+                if seg.is_empty() || seg == ".." { break false }
+            } else { true }
+            if ok { return .Ok(()) }
+        }
+    }
+    .Err(domain_err(400, "invalid_project_path", "That project icon is not allowed."))
+}
+
+priv fn non_empty_str_field(obj: hostdb.J, key: str) -> bool {
+    if obj.str_at(key) is .Some(v) { !v.is_empty() } else { false }
+}
+
+priv fn all_str_map(val: hostdb.J) -> bool {
+    if !val.is_object() { return false }
+    for k in val.keys() {
+        if val.get(k) is .Some(v) {
+            if v.as_str().is_none() { return false }
+        }
+    }
+    true
+}
+
+priv fn all_bool_map(val: hostdb.J) -> bool {
+    if !val.is_object() { return false }
+    for k in val.keys() {
+        if val.get(k) is .Some(v) {
+            if !v.is_bool() { return false }
+        }
+    }
+    true
+}
+
+priv fn all_str_array(val: hostdb.J, require_nonempty: bool) -> bool {
+    let .Some(items) = val.as_array() else { return false }
+    for item in items {
+        let .Some(s) = item.as_str() else { return false }
+        if require_nonempty && s.is_empty() { return false }
+    }
+    true
+}
+
+priv fn validate_scripts(val: hostdb.J) -> bool {
+    if !val.is_object() { return false }
+    if val.get("setupScript") is .Some(v) && v.as_str().is_none() { return false }
+    if val.get("cleanupScript") is .Some(v) && v.as_str().is_none() { return false }
+    if val.get("worktreeCopyPatterns") is .Some(v) && !all_str_array(v, false) { return false }
+    if val.get("actions") is .Some(v) {
+        let .Some(items) = v.as_array() else { return false }
+        for a in items {
+            if !a.is_object() { return false }
+            if !non_empty_str_field(a, "id") || !non_empty_str_field(a, "name") || !non_empty_str_field(a, "command") {
+                return false
+            }
+            if a.get("icon") is .Some(iv) && iv.as_str().is_none() { return false }
+        }
+    }
+    true
+}
+
+priv fn validate_search_settings(val: hostdb.J) -> bool {
+    if !val.is_object() { return false }
+    if val.get("useIgnoreFiles") is .Some(v) && !v.is_bool() { return false }
+    if val.get("exclude") is .Some(v) && !all_bool_map(v) { return false }
+    true
+}
+
+priv fn validate_worktree_location(val: hostdb.J) -> bool {
+    if !val.is_object() { return false }
+    if val.get("mode") is .Some(v) {
+        let m = v.as_str() ?? ""
+        if m != "global" && m != "project-relative" { return false }
+    }
+    if val.get("basePath") is .Some(v) && v.as_str().is_none() { return false }
+    true
+}
+
+priv fn validate_gh_account(val: hostdb.J) -> bool {
+    val.is_object() && non_empty_str_field(val, "host") && non_empty_str_field(val, "login")
+}
+
+priv fn validate_mcp_transport(tr: hostdb.J) -> bool {
+    if !tr.is_object() { return false }
+    let kind = tr.str_at("type") ?? ""
+    if kind == "stdio" {
+        if !non_empty_str_field(tr, "command") { return false }
+        if tr.get("args") is .Some(v) && !all_str_array(v, false) { return false }
+        if tr.get("env") is .Some(v) && !all_str_map(v) { return false }
+        if tr.get("cwd") is .Some(v) {
+            let .Some(s) = v.as_str() else { return false }
+            if s.is_empty() { return false }
+        }
+        return true
+    }
+    if kind == "http" || kind == "sse" {
+        let .Some(u) = tr.str_at("url") else { return false }
+        if !valid_mcp_url(u.to_owned()) { return false }
+        if tr.get("headers") is .Some(v) && !all_str_map(v) { return false }
+        return true
+    }
+    false
+}
+
+priv fn validate_and_restore_mcp_servers(val: hostdb.J, prev_servers: hostdb.J) -> Result<hostdb.J, DomainError> {
+    let .Some(items) = val.as_array() else {
+        return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+    }
+    let out = hostdb.J.array()
+    for raw in items {
+        if !raw.is_object() || !non_empty_str_field(raw, "id") {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        let .Some(name) = raw.str_at("name") else {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        if !valid_mcp_name(name) {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        if raw.get("description") is .Some(v) && v.as_str().is_none() {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        if raw.get("enabled") is .Some(v) && !v.is_bool() {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        let timeout: u64 = 30000
+        if raw.get("timeoutMs").is_some() {
+            let .Some(t) = raw.unsigned_at("timeoutMs") else {
+                return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+            }
+            if t == 0 { return .Err(domain_err(400, "invalid_project", "mcpServers is not valid.")) }
+            timeout = t
+        }
+        if raw.get("disabledTools") is .Some(v) && !all_str_array(v, true) {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        let .Some(tr_v) = raw.get("transport") else {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        let tr = tr_v.to_owned()
+        if !validate_mcp_transport(tr) {
+            return .Err(domain_err(400, "invalid_project", "mcpServers is not valid."))
+        }
+        let sid = raw.text_at("id")
+        let matched_tr = find_compatible_prev_transport(prev_servers, sid, tr.text_at("type"))
+        restore_single_mcp_transport(mut tr, matched_tr)?
+        let srv = raw.clone()
+        srv.set("timeoutMs", .Int(timeout.to_i64()))
+        if !srv.has("enabled") { srv.set("enabled", .Bool(true)) }
+        if !srv.has("description") { srv.set_text("description", "") }
+        srv.set("transport", move tr)
+        out.push(move srv)
+    }
+    .Ok(out)
+}
+
+pub fn apply_project_patch(prev: hostdb.J, patch: hostdb.J) -> Result<hostdb.J, DomainError> {
+    if !patch.is_object() {
+        return .Err(domain_err(400, "invalid_project", "patch is required."))
+    }
+    let next = prev.clone()
+    for field in patch.keys() {
+        let val = patch.copy_at(field)
+        match field {
+            "icon" | "scripts" | "searchSettings" | "worktreeLocation" | "mcpServers" |
+            "ghAccount" | "worktreeBaseBranch" | "pinnedBranches" | "pluginOverrides" => {
+                if val.is_null() { let _ = next.remove(field); continue }
+                match field {
+                    "icon" => {
+                        let .Some(s) = val.as_str() else { return .Err(domain_err(400, "invalid_project", "icon is not valid.")) }
+                        validate_project_icon(s)?
+                        next.set_text("icon", s)
+                    },
+                    "scripts" => {
+                        if !validate_scripts(val) { return .Err(domain_err(400, "invalid_project", "scripts is not valid.")) }
+                        next.set("scripts", move val)
+                    },
+                    "searchSettings" => {
+                        if !validate_search_settings(val) { return .Err(domain_err(400, "invalid_project", "searchSettings is not valid.")) }
+                        next.set("searchSettings", move val)
+                    },
+                    "worktreeLocation" => {
+                        if !validate_worktree_location(val) { return .Err(domain_err(400, "invalid_project", "worktreeLocation is not valid.")) }
+                        next.set("worktreeLocation", move val)
+                    },
+                    "mcpServers" => {
+                        let restored = validate_and_restore_mcp_servers(val, prev.copy_at("mcpServers"))?
+                        next.set("mcpServers", move restored)
+                    },
+                    "ghAccount" => {
+                        if !validate_gh_account(val) { return .Err(domain_err(400, "invalid_project", "ghAccount is not valid.")) }
+                        next.set("ghAccount", move val)
+                    },
+                    "worktreeBaseBranch" => {
+                        let .Some(s) = val.as_str() else { return .Err(domain_err(400, "invalid_project", "worktreeBaseBranch is not valid.")) }
+                        if s.is_empty() { return .Err(domain_err(400, "invalid_project", "worktreeBaseBranch is not valid.")) }
+                        next.set_text("worktreeBaseBranch", s)
+                    },
+                    "pinnedBranches" => {
+                        if !all_str_array(val, true) { return .Err(domain_err(400, "invalid_project", "pinnedBranches is not valid.")) }
+                        next.set("pinnedBranches", move val)
+                    },
+                    "pluginOverrides" => {
+                        if !all_bool_map(val) { return .Err(domain_err(400, "invalid_project", "pluginOverrides is not valid.")) }
+                        next.set("pluginOverrides", move val)
+                    },
+                    _ => {}
+                }
+            },
+            "name" => {
+                if val.as_str() is .Some(n) {
+                    validate_project_name(n)?
+                    next.set_text("name", n.to_owned().trim())
+                } else {
+                    return .Err(domain_err(400, "invalid_project", "name is not valid."))
+                }
+            },
+            "disabled" => {
+                if val.is_bool() { next.set("disabled", move val) }
+                else { return .Err(domain_err(400, "invalid_project", "disabled is not valid.")) }
+            },
+            _ => {}
+        }
+    }
+    .Ok(next)
+}

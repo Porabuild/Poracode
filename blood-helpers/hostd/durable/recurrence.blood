@@ -1,0 +1,346 @@
+namespace hostd_durable
+
+const CRON_SEARCH_YEARS: i64 = 10
+const NO_OCCURRENCE: str = "No real cron occurrence exists within the supported search window."
+
+priv fn parse_offset_pair(part: str, max_val: i32) -> Option<i32> {
+    if part.len() != 2 { return .None }
+    let d0 = part.byte(0)
+    let d1 = part.byte(1)
+    if d0 < 48 || d0 > 57 || d1 < 48 || d1 > 57 { return .None }
+    let v = (d0.to_i32() - 48) * 10 + (d1.to_i32() - 48)
+    if v <= max_val { .Some(v) } else { .None }
+}
+
+pub fn offset_seconds(name: str) -> Option<i32> {
+    if name.len() < 3 { return .None }
+    let sign: i32 = match name.byte(0) {
+        43 => 1,
+        45 => -1,
+        _ => return .None,
+    }
+    let hours = parse_offset_pair(name[1..3].clone(), 23)?
+    let rest = name[3..name.len()].clone()
+    let minutes: i32 = if rest.is_empty() {
+        0
+    } else {
+        let stripped = if rest.starts_with(":") { rest[1..rest.len()].clone() } else { rest }
+        parse_offset_pair(stripped, 59)?
+    }
+    .Some(sign * (hours * 3600 + minutes * 60))
+}
+
+pub fn canonical_time_zone(name: str) -> Option<str> {
+    let trimmed = name.trim()
+    if offset_seconds(trimmed).is_some() { return .Some(trimmed) }
+    hostd_generated.canonical_schedule_time_zone(std.text.ascii_lower_str(trimmed))
+}
+
+pub fn resolve_time_zone(name: str) -> Result<TimeZone, str> needs { std.sys.Fs } {
+    let .Some(canonical) = canonical_time_zone(name) else {
+        return .Err("Invalid IANA time zone.")
+    }
+    if offset_seconds(canonical) is .Some(sec) {
+        return .Ok(TimeZone.fixed(sec))
+    }
+    match TimeZone.load_iana(canonical) {
+        .Some(tz) => .Ok(tz),
+        .None => .Err("Invalid IANA time zone."),
+    }
+}
+
+pub fn normalize_cron(expression: str) -> str {
+    join_strs(hostd_core.split_ascii_ws(expression).view_of(), " ")
+}
+
+priv fn has_bit(mask: u64, value: i64) -> bool {
+    if value < 0 || value >= 64 { return false }
+    ((mask >> value.to_u64()) & 1u64) == 1u64
+}
+
+priv fn parse_cron_num(text: str) -> Option<u32> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    let v = (try std.num.parse_u64(text)).ok()?
+    if v > 4294967295u64 { .None } else { .Some(v.to_u32()) }
+}
+
+priv fn parse_cron_field(field: str, min_v: u32, max_v: u32) -> Option<u64> {
+    let mask: u64 = 0
+    for part in field.split(",") {
+        let slash: Option<u64> = (try part.find("/")).ok()
+        let (range_s, step_opt) = if slash is .Some(si) {
+            let step = parse_cron_num(part[si + 1..part.len()].clone())?
+            (part[0..si].clone(), Option<u32>.Some(step))
+        } else {
+            (part.clone(), Option<u32>.None)
+        }
+        let start: u32 = min_v
+        let end: u32 = max_v
+        if range_s == "*" {
+            start = min_v
+            end = max_v
+        } else if (try range_s.find("-")).ok() is .Some(di) {
+            start = parse_cron_num(range_s[0..di].clone())?
+            end = parse_cron_num(range_s[di + 1..range_s.len()].clone())?
+        } else {
+            start = parse_cron_num(range_s)?
+            end = if step_opt.is_some() { max_v } else { start }
+        }
+        let step = step_opt ?? 1u32
+        if step < 1 || step > max_v - min_v + 1 || start < min_v || end < start || end > max_v {
+            return .None
+        }
+        let val = start
+        while val <= end {
+            mask = mask | (1u64 << val.to_u64())
+            val += step
+        }
+    }
+    .Some(mask)
+}
+
+@derive(Copy)
+pub struct Cron {
+    pub minutes: u64
+    pub hours: u64
+    pub days: u64
+    pub months: u64
+    pub weekdays: u64
+    pub any_day: bool
+    pub any_weekday: bool
+}
+
+pub fn Cron.parse(expression: str) -> Result<Cron, str> {
+    let invalid = "Invalid five-field cron expression."
+    let fields = expression.split(" ")
+    if fields.len() != 5 { return .Err(invalid) }
+    let .Some(minutes) = parse_cron_field(fields[0], 0, 59) else { return .Err(invalid) }
+    let .Some(hours) = parse_cron_field(fields[1], 0, 23) else { return .Err(invalid) }
+    let .Some(days) = parse_cron_field(fields[2], 1, 31) else { return .Err(invalid) }
+    let .Some(months) = parse_cron_field(fields[3], 1, 12) else { return .Err(invalid) }
+    let .Some(week) = parse_cron_field(fields[4], 0, 7) else { return .Err(invalid) }
+    .Ok(Cron {
+        minutes,
+        hours,
+        days,
+        months,
+        weekdays: (week | (week >> 7)) & 0x7f,
+        any_day: fields[2] == "*",
+        any_weekday: fields[4] == "*",
+    })
+}
+
+pub fn Cron.matches_date(c: Cron, month: i64, day: i64, weekday: i64) -> bool {
+    if !has_bit(c.months, month) { return false }
+    let dm = has_bit(c.days, day)
+    let wm = has_bit(c.weekdays, weekday)
+    if !c.any_day && !c.any_weekday { return dm || wm }
+    if !c.any_day { return dm }
+    if !c.any_weekday { return wm }
+    true
+}
+
+priv fn utc_to_local_days_and_time(tz: TimeZone, epoch_sec: i64) -> (i64, i64, i64, i64) {
+    let shifted = epoch_sec + tz.offset_at_sec(epoch_sec).to_i64()
+    let d_raw = shifted / 86400
+    let sod_raw = shifted % 86400
+    let days = if sod_raw < 0 { d_raw - 1 } else { d_raw }
+    let sod = if sod_raw < 0 { sod_raw + 86400 } else { sod_raw }
+    (days, sod / 3600, (sod % 3600) / 60, sod % 60)
+}
+
+pub fn Cron.next(c: Cron, tz: TimeZone, after_ms: i64) -> Result<i64, str> {
+    let after_sec = if after_ms < 0 && after_ms % 1000 != 0 { after_ms / 1000 - 1 } else { after_ms / 1000 }
+    let (local_days, local_h, local_m, local_s) = utc_to_local_days_and_time(tz, after_sec)
+    let (ly, lm, ld, _) = civil_from_days(local_days)
+    let limit_year = ly + CRON_SEARCH_YEARS
+    let limit_dim = days_in_month(limit_year, lm)
+    let limit_day = std.num.min(ld, limit_dim)
+    let limit_days = days_from_civil(limit_year, lm, limit_day)
+    let limit_sod = local_h * 3600 + local_m * 60 + local_s
+
+    // Start one day earlier so a fall-back fold never hides a matching wall date.
+    let date = local_days - 1
+    while date <= limit_days {
+        let (_, month, day, weekday) = civil_from_days(date)
+        if c.matches_date(month, day, weekday) {
+            for hour in 0..24i64 {
+                if !has_bit(c.hours, hour) { continue }
+                for minute in 0..60i64 {
+                    if !has_bit(c.minutes, minute) { continue }
+                    let .Some(at_sec) = tz.wall_to_utc_sec(date, hour, minute, 0, true) else {
+                        continue
+                    }
+                    let at_ms = at_sec * 1000
+                    let wall_sod = hour * 3600 + minute * 60
+                    let within_limit = date < limit_days || (date == limit_days && wall_sod <= limit_sod)
+                    if at_ms > after_ms && within_limit {
+                        return .Ok(at_ms)
+                    }
+                }
+            }
+        }
+        date += 1
+    }
+    .Err(NO_OCCURRENCE)
+}
+
+pub enum Recurrence {
+    Once { at_ms: i64 }
+    Interval { period_ms: i64 }
+    Hourly { minute: i64, zone: TimeZone }
+    Weekly { days: u64, hour: i64, minute: i64, zone: TimeZone }
+    Cron { cron: Cron, zone: TimeZone }
+}
+
+priv fn bounded_int(v: hostdb.J, min_v: i64, max_v: i64) -> Option<i64> {
+    let n = v.as_int()?
+    if n >= min_v && n <= max_v { .Some(n) } else { .None }
+}
+
+priv fn parse_hh_mm(raw: str) -> Option<(i64, i64)> {
+    if raw.len() != 5 || raw.byte(2) != 58 { return .None }
+    let h = parse_offset_pair(raw[0..2].clone(), 23)?
+    let m = parse_offset_pair(raw[3..5].clone(), 59)?
+    .Some((h.to_i64(), m.to_i64()))
+}
+
+pub fn Recurrence.parse_in(value: hostdb.J, local_zone: TimeZone) -> Result<Recurrence, str>
+    needs { std.sys.Fs } {
+    let invalid = "Invalid schedule recurrence."
+    let kind = value.str_at("kind") ?? ""
+    match kind {
+        "once" => {
+            let .Some(run_at) = value.str_at("runAt") else { return .Err(invalid) }
+            let .Some(at_ms) = parse_rfc3339_ms(run_at) else { return .Err(invalid) }
+            .Ok(.Once { at_ms })
+        },
+        "interval" => {
+            let unit_ms: i64 = match value.str_at("unit") ?? "" {
+                "minutes" => 60000,
+                "hours" => 3600000,
+                "days" => 86400000,
+                _ => return .Err(invalid),
+            }
+            let .Some(every) = bounded_int(value.copy_at("every"), 1, 999) else { return .Err(invalid) }
+            .Ok(.Interval { period_ms: every * unit_ms })
+        },
+        "hourly" => {
+            let .Some(minute) = bounded_int(value.copy_at("minute"), 0, 59) else { return .Err(invalid) }
+            .Ok(.Hourly { minute, zone: local_zone.clone() })
+        },
+        "weekly" => {
+            let .Some(arr) = value.array_at("days") else { return .Err(invalid) }
+            let days: u64 = 0
+            for item in arr {
+                let .Some(d) = bounded_int(item, 0, 6) else { return .Err(invalid) }
+                days = days | (1u64 << d.to_u64())
+            }
+            let .Some(time_str) = value.str_at("time") else { return .Err(invalid) }
+            let .Some((hour, minute)) = parse_hh_mm(time_str) else { return .Err(invalid) }
+            if days == 0 { return .Err(invalid) }
+            let tz_name = (value.str_at("timeZone") ?? "").trim()
+            if !tz_name.is_empty() {
+                let zone = resolve_time_zone(tz_name)?
+                .Ok(.Cron {
+                    cron: Cron {
+                        minutes: 1u64 << minute.to_u64(),
+                        hours: 1u64 << hour.to_u64(),
+                        days: 0,
+                        months: 0x1ffe,
+                        weekdays: days,
+                        any_day: true,
+                        any_weekday: false,
+                    },
+                    zone,
+                })
+            } else {
+                .Ok(.Weekly { days, hour, minute, zone: local_zone.clone() })
+            }
+        },
+        "cron" => {
+            let .Some(expr) = value.str_at("expression") else { return .Err(invalid) }
+            let .Some(tz_name) = value.str_at("timeZone") else { return .Err(invalid) }
+            let cron = Cron.parse(normalize_cron(expr))?
+            let zone = resolve_time_zone(tz_name)?
+            .Ok(.Cron { cron, zone })
+        },
+        _ => .Err(invalid),
+    }
+}
+
+pub fn Recurrence.parse(value: hostdb.J) -> Result<Recurrence, str> needs { std.sys.Fs } {
+    Recurrence.parse_in(value, TimeZone.system())
+}
+
+pub fn Recurrence.has_fired(r: Recurrence, last_run_ms: Option<i64>) -> bool {
+    match r {
+        .Once { at_ms } => match last_run_ms {
+            .Some(last) => last >= at_ms,
+            .None => false,
+        },
+        _ => false,
+    }
+}
+
+pub fn Recurrence.next_after(r: Recurrence, after_ms: i64) -> Result<Option<i64>, str> {
+    let after_sec = if after_ms < 0 && after_ms % 1000 != 0 { after_ms / 1000 - 1 } else { after_ms / 1000 }
+    match r {
+        .Once { at_ms } => .Ok(if at_ms > after_ms { .Some(at_ms) } else { .None }),
+        .Interval { period_ms } => .Ok(.Some(after_ms.saturating_add(period_ms))),
+        .Cron { cron, zone } => {
+            let at = cron.next(zone, after_ms)?
+            .Ok(.Some(at))
+        },
+        .Hourly { minute, zone } => {
+            let (days, hour, _, _) = utc_to_local_days_and_time(zone, after_sec)
+            let .Some(at_sec) = zone.wall_to_utc_sec(days, hour, minute, 0, false) else {
+                return .Err(NO_OCCURRENCE)
+            }
+            if at_sec * 1000 <= after_ms {
+                let (nd, nh, _, _) = utc_to_local_days_and_time(zone, at_sec)
+                nh += 1
+                if nh >= 24 { nh = 0; nd += 1 }
+                let .Some(next_sec) = zone.wall_to_utc_sec(nd, nh, minute, 0, false) else {
+                    return .Err(NO_OCCURRENCE)
+                }
+                at_sec = next_sec
+            }
+            .Ok(.Some(at_sec * 1000))
+        },
+        .Weekly { days, hour, minute, zone } => {
+            let (today, _, _, _) = utc_to_local_days_and_time(zone, after_sec)
+            for offset in 0..8i64 {
+                let date = today + offset
+                let .Some(at_sec) = zone.wall_to_utc_sec(date, hour, minute, 0, false) else { continue }
+                let (ld, _, _, _) = utc_to_local_days_and_time(zone, at_sec)
+                let (_, _, _, wd) = civil_from_days(ld)
+                if has_bit(days, wd) && at_sec * 1000 > after_ms {
+                    return .Ok(.Some(at_sec * 1000))
+                }
+            }
+            .Ok(.None)
+        },
+    }
+}
+
+priv fn div_euclid_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+pub fn Recurrence.advance(r: Recurrence, scheduled_ms: i64, after_ms: i64) -> Result<Option<i64>, str> {
+    match r {
+        .Interval { period_ms } => {
+            let periods = div_euclid_i64(after_ms.saturating_sub(scheduled_ms), period_ms).saturating_add(1)
+            if periods < 1 { periods = 1 }
+            .Ok(.Some(scheduled_ms.saturating_add(periods.saturating_mul(period_ms))))
+        },
+        _ => r.next_after(after_ms),
+    }
+}

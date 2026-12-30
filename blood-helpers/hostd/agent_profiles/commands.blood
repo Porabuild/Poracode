@@ -1,0 +1,330 @@
+namespace hostd_agent_profiles
+
+pub fn normalize_environment(spec: ProfileDriverSpec, env_obj: hostdb.J) -> hostdb.J {
+    if !env_obj.is_object() { return hostdb.J.object() }
+    let out = env_obj.clone()
+    let .Some(canonical) = spec.credential_env_var else { return out }
+    let alias_val: Option<hostdb.J> = .None
+    for alias in spec.credential_env_aliases {
+        if out.has(alias) {
+            if alias_val.is_none() { alias_val = .Some(out.copy_at(alias)) }
+        }
+    }
+    let cred = if out.has(canonical) {
+        Option.Some(out.copy_at(canonical))
+    } else {
+        alias_val
+    }
+    let .Some(cval) = cred else { return out }
+    if !cval.is_object() { return out }
+    for alias in spec.credential_env_aliases { out.drop(alias) }
+    let owned = cval.clone()
+    owned.set("sensitive", .Bool(true))
+    out.set(canonical, move owned)
+    out
+}
+
+pub fn redacted_profile(raw: hostdb.J) -> Option<hostdb.J> {
+    if !raw.is_object() { return .None }
+    let drv_in = raw.owned_at("driver") ?? ""
+    let .Some(spec) = lookup_profile_driver(drv_in) else { return .None }
+    let out = raw.clone()
+    out.set_text("driver", spec.driver)
+    if raw.get("environment") is .Some(env) && env.is_object() {
+        let norm = normalize_environment(spec, env)
+        let red = hostdb.J.object()
+        for k in norm.keys() {
+            let entry = norm.copy_at(k)
+            if !entry.is_object() { continue }
+            let val = entry.owned_at("value") ?? ""
+            let is_sens = (entry.bool_at("sensitive") ?? false)
+                || spec.credential_name(k).is_some()
+                || is_sealed_secret(val)
+            let next_e = entry.clone()
+            if is_sens {
+                next_e.set_text("value", REDACTED_SECRET_VALUE)
+                next_e.set("sensitive", .Bool(true))
+            }
+            red.set(k, move next_e)
+        }
+        if red.keys().is_empty() {
+            out.drop("environment")
+        } else {
+            out.set("environment", move red)
+        }
+    }
+    .Some(out)
+}
+
+pub fn redacted_profiles(settings: hostdb.J) -> hostdb.J {
+    let instances = saved_instances(settings)
+    let out = hostdb.J.object()
+    for id in instances.keys() {
+        if redacted_profile(instances.copy_at(id)) is .Some(rp) {
+            out.set(id, move rp)
+        }
+    }
+    out
+}
+
+priv fn save_environment(
+    spec: ProfileDriverSpec,
+    incoming: hostdb.J,
+    stored_opt: Option<hostdb.J>,
+    accepts_sealed: bool,
+    kr: SecretKeyring
+) -> Result<hostdb.J, ProfileError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if !incoming.is_object() {
+        return .Err(invalid_profile_err("profile_invalid_environment", "environment must be an object."))
+    }
+    let stored_norm = match stored_opt {
+        .Some(st) => if st.is_object() { normalize_environment(spec, st) } else { hostdb.J.object() },
+        .None => hostdb.J.object(),
+    }
+    let out = hostdb.J.object()
+    for raw_k in incoming.keys() {
+        let key = raw_k.trim()
+        if key.is_empty() { continue }
+        let entry = incoming.copy_at(raw_k)
+        if !entry.is_object() {
+            return .Err(invalid_profile_err("profile_invalid_environment", "Invalid environment entry for $key."))
+        }
+        let target_key = if spec.credential_env_var.is_some() {
+            let .Some(canonical) = spec.credential_name(key) else {
+                return .Err(invalid_profile_err("profile_invalid_environment", "Environment variable $key is not supported for ${spec.driver}."))
+            }
+            canonical
+        } else {
+            key
+        }
+        let .Some(raw_val) = entry.str_at("value") else {
+            return .Err(invalid_profile_err("profile_invalid_environment", "Environment value for $target_key must be a string."))
+        }
+        let val = raw_val.to_owned()
+        if val.is_empty() { continue }
+        let sens = (entry.bool_at("sensitive") ?? false) || spec.credential_name(target_key).is_some()
+        if is_redacted_secret(val) {
+            if !stored_norm.has(target_key) {
+                return .Err(invalid_profile_err("profile_redaction_without_existing_secret", "Cannot keep redacted secret for $target_key without an existing value."))
+            }
+            let kept = stored_norm.copy_at(target_key)
+            if sens { kept.set("sensitive", .Bool(true)) }
+            out.set(target_key, move kept)
+            continue
+        }
+        if !accepts_sealed && is_sealed_secret(val) {
+            return .Err(invalid_profile_err("profile_invalid_environment", "Sealed secret values are not accepted on this route."))
+        }
+        let final_val = if sens && !is_sealed_secret(val) {
+            match kr.seal(val) {
+                .Ok(s) => s,
+                .Err(msg) => return .Err(profile_err(500, "settings_io_error", msg)),
+            }
+        } else {
+            val
+        }
+        let next_e = hostdb.J.object()
+        next_e.set_text("value", final_val)
+        if sens || is_sealed_secret(final_val) { next_e.set("sensitive", .Bool(true)) }
+        out.set(target_key, move next_e)
+    }
+    .Ok(out)
+}
+
+priv fn opt_copy(obj: hostdb.J, key: str) -> Option<hostdb.J> {
+    if obj.get(key) is .Some(v) { .Some(v.to_owned()) } else { .None }
+}
+
+priv fn collect_broken_deps(instances: hostdb.J) -> Vec<str> {
+    let broken: Vec<str> = []
+    for id in instances.keys() {
+        let inst = instances.copy_at(id)
+        if !inst.is_object() { continue }
+        let drv = inst.owned_at("driver") ?? ""
+        let .Some(spec) = lookup_profile_driver(drv) else { continue }
+        for dep_id in config_dependencies(spec, opt_copy(inst, "config")) {
+            let tag = "$id->$dep_id"
+            if dep_id == id || !instances.has(dep_id) {
+                broken.push(tag)
+                continue
+            }
+            let target = instances.copy_at(dep_id)
+            let t_drv = target.owned_at("driver") ?? ""
+            let .Some(t_spec) = lookup_profile_driver(t_drv) else { broken.push(tag); continue }
+            let enabled = target.bool_at("enabled") ?? true
+            if t_spec.driver != spec.driver || !enabled || !config_accepts_dependents(t_spec, opt_copy(target, "config")) {
+                broken.push(tag)
+            }
+        }
+    }
+    broken
+}
+
+pub fn assert_dependencies(before: hostdb.J, after: hostdb.J) -> Result<(), ProfileError> {
+    let prev_broken = collect_broken_deps(before)
+    for tag in collect_broken_deps(after) {
+        if !prev_broken.contains(tag) {
+            return .Err(invalid_profile_err("profile_dependency_violation", "Profile dependency is invalid or still referenced: $tag."))
+        }
+    }
+    .Ok(())
+}
+
+priv fn require_saved_profile(instances: hostdb.J, id: str) -> Result<(hostdb.J, ProfileDriverSpec), ProfileError> {
+    if !instances.has(id) {
+        return .Err(profile_err(404, "profile_not_found", "Agent profile not found: $id"))
+    }
+    let inst = instances.copy_at(id)
+    let drv = inst.owned_at("driver") ?? ""
+    let .Some(spec) = lookup_profile_driver(drv) else {
+        return .Err(invalid_profile_err("profile_unsupported_driver", "Unsupported agent profile driver: $drv"))
+    }
+    .Ok((inst, spec))
+}
+
+pub struct ProfileCommandResult {
+    pub patch: hostdb.J
+    pub instance: Option<hostdb.J> = .None
+}
+
+priv fn plan_profile_command(
+    settings: hostdb.J,
+    cmd: hostdb.J,
+    accepts_sealed: bool,
+    allow_upper_id: bool,
+    kr: SecretKeyring
+) -> Result<ProfileCommandResult, ProfileError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if !cmd.is_object() {
+        return .Err(invalid_profile_err("invalid_request", "Profile command must be a JSON object."))
+    }
+    let kind = cmd.owned_at("kind") ?? ""
+    let before = saved_instances(settings)
+    let next = before.clone()
+    if kind == "create" {
+        let .Some(payload) = cmd.get("payload") else {
+            return .Err(invalid_profile_err("invalid_request", "create requires payload."))
+        }
+        if !payload.is_object() {
+            return .Err(invalid_profile_err("invalid_request", "payload must be an object."))
+        }
+        let drv = payload.owned_at("driver") ?? ""
+        let .Some(spec) = lookup_profile_driver(drv) else {
+            return .Err(invalid_profile_err("profile_unsupported_driver", "Unsupported agent profile driver: $drv"))
+        }
+        let id = payload.owned_at("id") ?? ""
+        let id_ok = if allow_upper_id { is_instance_id(id) } else { is_lowercase_instance_id(id) }
+        if !id_ok {
+            return .Err(invalid_profile_err("profile_invalid_id", "Invalid agent profile id."))
+        }
+        if before.has(id) {
+            return .Err(profile_err(409, "profile_already_exists", "Agent profile already exists: $id"))
+        }
+        let name = (payload.owned_at("displayName") ?? "").trim()
+        if name.is_empty() {
+            return .Err(invalid_profile_err("profile_invalid_name", "Agent profiles require a name."))
+        }
+        if validate_profile_config(spec, opt_copy(payload, "config")) is .Err(msg) {
+            return .Err(invalid_profile_err("profile_invalid_config", msg))
+        }
+        let inst = hostdb.J.object()
+        inst.set_text("id", id)
+        inst.set_text("driver", spec.driver)
+        inst.set_text("displayName", name)
+        inst.set("enabled", .Bool(true))
+        if payload.get("config") is .Some(cfg) && !cfg.is_null() { inst.set("config", cfg.to_owned()) }
+        if payload.get("environment") is .Some(env) && !env.is_null() {
+            let saved = save_environment(spec, env, .None, accepts_sealed, kr)?
+            if !saved.keys().is_empty() { inst.set("environment", move saved) }
+        }
+        let stored_inst = inst.clone()
+        next.set(id, move inst)
+        assert_dependencies(before, next)?
+        let patch = hostdb.J.object()
+        patch.set("agentInstances", move next)
+        return .Ok(ProfileCommandResult { patch, instance: .Some(stored_inst) })
+    }
+    if kind == "update" {
+        let id = cmd.owned_at("instanceId") ?? ""
+        let (existing, spec) = require_saved_profile(before, id)?
+        let inst = existing.clone()
+        if cmd.get("displayName") is .Some(dn) && !dn.is_null() {
+            let .Some(s) = dn.as_str() else {
+                return .Err(invalid_profile_err("profile_invalid_name", "Profile displayName must be a string."))
+            }
+            let name = s.to_owned().trim()
+            if name.is_empty() {
+                return .Err(invalid_profile_err("profile_invalid_name", "Profile displayName must not be empty."))
+            }
+            inst.set_text("displayName", name)
+        }
+        if cmd.get("enabled") is .Some(en) && !en.is_null() {
+            let .Some(b) = en.as_bool() else {
+                return .Err(invalid_profile_err("invalid_request", "enabled must be a boolean."))
+            }
+            inst.set("enabled", .Bool(b))
+        }
+        if cmd.get("config") is .Some(cfg) && !cfg.is_null() {
+            if validate_profile_config(spec, .Some(cfg.to_owned())) is .Err(msg) {
+                return .Err(invalid_profile_err("profile_invalid_config", msg))
+            }
+            inst.set("config", cfg.to_owned())
+        }
+        let stored_inst = inst.clone()
+        next.set(id, move inst)
+        assert_dependencies(before, next)?
+        let patch = hostdb.J.object()
+        patch.set("agentInstances", move next)
+        return .Ok(ProfileCommandResult { patch, instance: .Some(stored_inst) })
+    }
+    if kind == "set-environment" {
+        let id = cmd.owned_at("instanceId") ?? ""
+        let (existing, spec) = require_saved_profile(before, id)?
+        let .Some(env) = cmd.get("environment") else {
+            return .Err(invalid_profile_err("invalid_request", "set-environment requires environment."))
+        }
+        let saved = save_environment(spec, env, opt_copy(existing, "environment"), accepts_sealed, kr)?
+        let inst = existing.clone()
+        inst.set_text("driver", spec.driver)
+        if saved.keys().is_empty() { inst.drop("environment") } else { inst.set("environment", move saved) }
+        let stored_inst = inst.clone()
+        next.set(id, move inst)
+        assert_dependencies(before, next)?
+        let patch = hostdb.J.object()
+        patch.set("agentInstances", move next)
+        return .Ok(ProfileCommandResult { patch, instance: .Some(stored_inst) })
+    }
+    if kind == "remove" {
+        let id = cmd.owned_at("instanceId") ?? ""
+        let (_, spec) = require_saved_profile(before, id)?
+        let patch = remove_instance_settings(settings, id, spec.owned_kinds(id), spec.visibility_keys(id))
+        assert_dependencies(before, saved_instances(patch))?
+        return .Ok(ProfileCommandResult { patch, instance: .None })
+    }
+    .Err(invalid_profile_err("invalid_request", "Unsupported profile command kind."))
+}
+
+pub fn apply_profile_command_json(
+    existing_raw: str,
+    cmd: hostdb.J,
+    accepts_sealed: bool,
+    kr: SecretKeyring
+) -> Result<(str, str), ProfileError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let settings = hostdb.parse_json(existing_raw) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+    if !settings.is_object() {
+        return .Err(profile_err(500, "database_error", "Stored settings are corrupted."))
+    }
+    let planned = plan_profile_command(settings, cmd, accepts_sealed, false, kr)?
+    let merged = settings.clone()
+    for k in planned.patch.keys() {
+        merged.set(k, planned.patch.copy_at(k))
+    }
+    let out = hostdb.J.object()
+    out.set("profiles", redacted_profiles(merged))
+    if planned.instance is .Some(inst) {
+        if redacted_profile(inst) is .Some(rp) { out.set("instance", move rp) }
+    }
+    .Ok((merged.serde(), out.serde()))
+}

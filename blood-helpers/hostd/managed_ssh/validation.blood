@@ -1,0 +1,270 @@
+namespace hostd_managed_ssh
+
+pub const MAX_SSH_OUTPUT: u64 = 1048576
+
+pub fn valid_ssh_target(value: str) -> bool {
+    if value.is_empty() || value.len() > 255 || value.starts_with("-") { return false }
+    let at_count: u64 = 0
+    let at_pos: u64 = 0
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == 47 || b == 58 || b == 92 || b <= 32 || b == 127 { return false }
+        if b == 64 {
+            at_count += 1
+            at_pos = i
+        }
+    }
+    if at_count > 1 { return false }
+    if at_count == 1 {
+        if at_pos == 0 || at_pos + 1 >= value.len() { return false }
+    }
+    true
+}
+
+pub fn valid_lower_hex_sha256(value: str) -> bool {
+    hostd_core.is_valid_sha256_hex(value)
+}
+
+pub fn valid_uuid_str(value: str) -> bool {
+    hostd_core.valid_uuid_ir(value)
+}
+
+pub fn valid_ssh_host_arg(host: str) -> bool {
+    if host.is_empty() || host.len() > 255 || host.starts_with("-") { return false }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if b <= 32 || b == 127 || b == 47 || b == 92 { return false }
+    }
+    true
+}
+
+priv fn valid_ssh_path_arg(p: str, forbid_ws_quotes: bool) -> bool {
+    if p.is_empty() || p.starts_with("-") { return false }
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b == 0 || b == 10 || b == 13 { return false }
+        if forbid_ws_quotes && (b == 9 || b == 32 || b == 34 || b == 39 || b == 61) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn valid_upload_archive_path(value: str, hash: str) -> bool {
+    let prefix = ".poracode/ssh/uploads/"
+    let suffix = ".tar.gz"
+    if !value.starts_with(prefix) || !value.ends_with(suffix) { return false }
+    let stem = value[prefix.len()..value.len() - suffix.len()].clone()
+    let dash = stem.find("-") catch { NotFound { .. } => return false }
+    let path_hash = stem[0..dash].clone()
+    let upload_id = stem[dash + 1..stem.len()].clone()
+    path_hash == hash && valid_uuid_str(upload_id) && upload_id == std.text.ascii_lower_str(upload_id)
+}
+
+pub fn posix_quote_remote_argument(value: str) -> Result<str, str> {
+    for i in 0..value.len() {
+        if value.byte(i) == 0 { return .Err("SSH script arguments cannot contain NUL.") }
+    }
+    let out = std.bytes.Bytes.with_capacity(value.len() + 2)
+    out.push_byte(39)
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == 39 {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(39)
+    .Ok(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+pub fn ssh_base_args(params: hostdb.J, scp: bool) -> Result<Vec<str>, str> {
+    let .Some(target) = params.owned_at("target") else { return .Err("Missing target.") }
+    if !valid_ssh_target(target) { return .Err("Invalid SSH target.") }
+    let args: Vec<str> = [if scp { "-q" } else { "-T" }]
+    if params.owned_at("sshConfigFile") is .Some(cfg) {
+        if !valid_ssh_path_arg(cfg, false) { return .Err("Invalid SSH config file.") }
+        args.push("-F"); args.push(cfg)
+    }
+    args.push("-o"); args.push("BatchMode=yes")
+    args.push("-o"); args.push("ConnectTimeout=10")
+    args.push("-o"); args.push("ForwardAgent=no")
+    let has_kh = match params.get("knownHosts") {
+        .Some(.Null) | .None => false,
+        .Some(_) => true,
+    }
+    if has_kh {
+        let kh = params.get("knownHosts") ?? hostdb.J.Null
+        if kh.bool_at("strict") != .Some(true) {
+            return .Err("SSH known-hosts policy must require strict checking.")
+        }
+        let .Some(kh_path) = kh.owned_at("userKnownHostsFile") else {
+            return .Err("Invalid SSH known-hosts file.")
+        }
+        if !valid_ssh_path_arg(kh_path, true) { return .Err("Invalid SSH known-hosts file.") }
+        let global_kh = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
+        args.push("-o"); args.push("StrictHostKeyChecking=yes")
+        args.push("-o"); args.push("UserKnownHostsFile=$kh_path")
+        args.push("-o"); args.push("GlobalKnownHostsFile=$global_kh")
+        args.push("-o"); args.push("KnownHostsCommand=none")
+        args.push("-o"); args.push("UpdateHostKeys=no")
+    } else {
+        let has_pin = match params.get("hostKeyFingerprint") {
+            .Some(.Null) | .None => false,
+            .Some(_) => true,
+        }
+        if has_pin {
+            return .Err("A pinned SSH host key requires a known-hosts trust policy.")
+        }
+    }
+    if params.get("port") is .Some(pv) && !pv.is_null() {
+        let p = params.unsigned_at("port") ?? 0
+        if p < 1 || p > 65535 { return .Err("Invalid SSH port.") }
+        args.push(if scp { "-P" } else { "-p" })
+        args.push(std.text.show(p))
+    }
+    if params.owned_at("identityFile") is .Some(id) {
+        if !valid_ssh_path_arg(id, false) { return .Err("Invalid SSH identity file.") }
+        args.push("-i"); args.push(id)
+    }
+    .Ok(args)
+}
+
+pub fn known_key_type(value: str) -> bool {
+    match value {
+        "ssh-ed25519" | "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" |
+        "ecdsa-sha2-nistp521" | "rsa-sha2-512" | "rsa-sha2-256" |
+        "ssh-rsa" | "ssh-dss" => true,
+        _ => false
+    }
+}
+
+pub fn key_preference_rank(value: str) -> u8 {
+    match value {
+        "ssh-ed25519" => 0,
+        "ecdsa-sha2-nistp256" => 1,
+        "rsa-sha2-512" => 2,
+        "rsa-sha2-256" => 3,
+        "ssh-rsa" => 4,
+        _ => 5
+    }
+}
+
+priv fn valid_key_type_chars(value: str) -> bool {
+    if value.is_empty() { return false }
+    let first = value.byte(0)
+    if !((first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return false
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 64 || b == 46 || b == 95 || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn fingerprint_key_blob(blob: str) -> Option<str> needs { oscrypto.Native } {
+    if blob.is_empty() { return .None }
+    for i in 0..blob.len() {
+        let b = blob.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 43 || b == 47 || b == 61
+        if !ok { return .None }
+    }
+    let key = match (try std.enc.base64_decode_vec(std.bytes.of_str(blob), .Standard)).ok() {
+        .Some(k) => k,
+        .None => (try std.enc.base64_decode_vec(std.bytes.of_str(blob), .StandardNoPad)).ok()?,
+    }
+    if key.is_empty() { return .None }
+    let digest = oscrypto.sha256(key)?
+    let enc = std.enc.base64_str(digest, .StandardNoPad)
+    .Some("SHA256:$enc")
+}
+
+pub fn parse_keys(text: str) -> Result<hostdb.J, str> needs { oscrypto.Native } {
+    if text.len() > MAX_SSH_OUTPUT { return .Err("SSH key data exceeded its limit.") }
+    let list: Vec<(u8, str, str, str, str)> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let fields = hostd_core.split_ascii_ws(line)
+        if fields.len() < 3 || fields[0].starts_with("@") || !known_key_type(fields[1]) { continue }
+        if !valid_key_type_chars(fields[1]) { continue }
+        let .Some(fp) = fingerprint_key_blob(fields[2]) else { continue }
+        let dup = for (_, kt, ef, _, _) in list {
+            if kt == fields[1] && ef == fp { break true }
+        } else { false }
+        if dup { continue }
+        list.push((key_preference_rank(fields[1]), fields[1].clone(), fp, fields[2].clone(), fields[0].clone()))
+    }
+    // Stable insertion sort by (rank, keyType).
+    let i: u64 = 1
+    while i < list.len() {
+        let cur = list[i].clone()
+        let (cr, ck, _, _, _) = cur
+        let j = i
+        while j > 0 {
+            let (pr, pk, _, _, _) = list[j - 1]
+            if pr > cr || (pr == cr && pk > ck) {
+                list[j] = list[j - 1].clone()
+                j -= 1
+            } else {
+                break
+            }
+        }
+        list[j] = cur
+        i += 1
+    }
+    let arr = hostdb.J.array()
+    for (_, kt, fp, blob, hf) in list {
+        let obj = hostdb.J.object()
+        obj.set_text("keyType", kt)
+        obj.set_text("keyBlob", blob)
+        obj.set_text("fingerprint", fp)
+        obj.set_text("hostField", hf)
+        arr.push(move obj)
+    }
+    .Ok(arr)
+}
+
+pub fn parse_target_config(text: str) -> Option<hostdb.J> {
+    let host: Option<str> = .None
+    let port: Option<u64> = .None
+    let alias: Option<str> = .None
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let sp_pos: Option<u64> = .None
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            if b == 32 || b == 9 { sp_pos = .Some(i); break }
+        }
+        let .Some(si) = sp_pos else { continue }
+        let key = std.text.ascii_lower_str(line[0..si].clone())
+        let val = line[si + 1..line.len()].trim()
+        if val.len() >= 2 && val.starts_with("\"") && val.ends_with("\"") {
+            val = val[1..val.len() - 1].clone()
+        }
+        if key == "hostname" && !val.is_empty() { host = .Some(val) }
+        else if key == "hostkeyalias" && !val.is_empty() { alias = .Some(val) }
+        else if key == "port" {
+            let pv = std.num.parse_u64(val) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+            if pv >= 1 && pv <= 65535 { port = .Some(pv) }
+        }
+    }
+    let .Some(h) = host else { return .None }
+    let .Some(p) = port else { return .None }
+    let lookup = match alias {
+        .Some(a) => a.clone(),
+        .None => if p == 22 { h.clone() } else { "[$h]:$p" }
+    }
+    let obj = hostdb.J.object()
+    obj.set_text("host", h)
+    obj.set("port", .Int(p.to_i64()))
+    obj.set_text("lookupName", lookup)
+    if alias is .Some(a) { obj.set_text("hostKeyAlias", a) }
+    .Some(obj)
+}

@@ -1,0 +1,87 @@
+namespace hostd_execd_recovery
+
+pub fn open_legacy_store(store_path: str) -> Result<hostdb.Db, str>
+    needs { std.sys.Fs, hostdb.Sqlite } {
+    let executor = connect_nofollow(store_path, .ReadOnlyNoWait)?
+    let version = executor.int("PRAGMA user_version", []) catch {
+        _ => { executor.close(); return .Err(CONFLICT) }
+    }
+    let app = executor.int("PRAGMA application_id", []) catch {
+        _ => { executor.close(); return .Err(CONFLICT) }
+    }
+    if version != LEGACY_USER_VERSION || app != LEGACY_APP_ID {
+        executor.close()
+        return .Err(CONFLICT)
+    }
+    .Ok(executor)
+}
+
+pub fn archive_unused_store(state_dir: str) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostdb.Sqlite } {
+    let store_path = std.path.join(state_dir, STORE_FILE)
+    let executor = open_legacy_store(store_path)?
+    let integrity = executor.text("PRAGMA quick_check", []) catch {
+        _ => { executor.close(); return .Err(CONFLICT) }
+    }
+    let unused = executor.holds(
+        "SELECT EXISTS(SELECT 1 FROM state s JOIN instances i ON i.id=s.incarnation_instance WHERE s.id=1 AND s.highest_epoch=1 AND s.highest_incarnation=1 AND s.highest_seq=0 AND s.admitted_count=0 AND s.readoption_count=0 AND s.saturated=0) AND (SELECT count(*) FROM instances)=1 AND NOT EXISTS(SELECT 1 FROM executions) AND NOT EXISTS(SELECT 1 FROM readoptions)",
+        []
+    ) catch {
+        _ => { executor.close(); return .Err(CONFLICT) }
+    }
+    executor.close()
+    if integrity != "ok" || !unused { return .Err(CONFLICT) }
+    let .Some(id) = oscrypto.uuid() else { return .Err(CONFLICT) }
+    let parent = std.path.parent_in(std.path.host_flavor(), state_dir) ?? "."
+    let archive = std.path.join(parent, "execd-state.legacy-$id")
+    std.sys.Fs.rename(state_dir, archive) catch {
+        std.sys.IoError { .. } => return .Err("failed to archive legacy execd-state")
+    }
+    .Ok(())
+}
+
+pub fn legacy_witness(writer_path: str, store_path: str) -> Result<LegacyWitness, str>
+    needs { std.sys.Fs, hostdb.Sqlite, hostdb.Os } {
+    let reader = connect_nofollow(writer_path, .ReadOnly)?
+    defer reader.close()
+    let snap = hostdb.custody.check_snapshot(reader) catch {
+        _ => return .Err(CONFLICT)
+    }
+    if snap != 6 { return .Err(CONFLICT) }
+
+    let unused = reader.holds(
+        "SELECT highest_assigned=0 AND NOT EXISTS(SELECT 1 FROM execution_claims) AND NOT EXISTS(SELECT 1 FROM execution_operations) AND NOT EXISTS(SELECT 1 FROM executor_instances) AND NOT EXISTS(SELECT 1 FROM executor_provisions) AND NOT EXISTS(SELECT 1 FROM executor_contradictions) AND NOT EXISTS(SELECT 1 FROM wsl_recovery_distros) FROM execution_sequence WHERE id=1",
+        []
+    ) catch { _ => return .Err(CONFLICT) }
+    if unused {
+        let rows = reader.query("SELECT root_id,root_epoch FROM execution_authority WHERE id=1", []) catch {
+            _ => return .Err(CONFLICT)
+        }
+        defer rows.end()
+        if !(rows.next() catch { _ => return .Err(CONFLICT) }) { return .Err(CONFLICT) }
+        let root_id = rows.text(0) catch { _ => return .Err(CONFLICT) }
+        let epoch = rows.int(1) catch { _ => return .Err(CONFLICT) }
+        return .Ok(LegacyWitness { root_id, root_epoch: epoch, store_id: .None })
+    }
+
+    let executor = open_legacy_store(store_path)?
+    defer executor.close()
+    let srows = executor.query(
+        "SELECT root_id,store_id,highest_epoch,authority,highest_seq,incarnation_instance FROM state WHERE id=1",
+        []
+    ) catch { _ => return .Err(CONFLICT) }
+    defer srows.end()
+    if !(srows.next() catch { _ => return .Err(CONFLICT) }) { return .Err(CONFLICT) }
+    let s_root = srows.text(0) catch { _ => return .Err(CONFLICT) }
+    let s_id = srows.text(1) catch { _ => return .Err(CONFLICT) }
+    let s_epoch = srows.int(2) catch { _ => return .Err(CONFLICT) }
+    let s_auth = srows.text(3) catch { _ => return .Err(CONFLICT) }
+    let s_seq = srows.int(4) catch { _ => return .Err(CONFLICT) }
+    let s_inst = srows.text(5) catch { _ => return .Err(CONFLICT) }
+
+    let current = reader.int(
+        "SELECT a.root_epoch FROM execution_authority a JOIN executor_instances i ON i.root_id=a.root_id JOIN execution_epochs e ON e.root_id=a.root_id AND e.root_epoch=i.highest_accepted_epoch JOIN execution_sequence s ON s.id=1 WHERE a.id=1 AND a.root_id=?1 AND i.executor_store_id=?2 AND i.highest_accepted_epoch=?3 AND e.authority_instance_id=?4 AND i.highest_admitted_operation_seq=?5 AND s.highest_assigned>=?5 AND i.executor_instance_id=?6 AND i.control_key IS NOT NULL AND i.process_creation_time IS NOT NULL AND i.highest_minted_controller_incarnation>0 AND NOT EXISTS(SELECT 1 FROM executor_instances WHERE executor_store_id<>?2 OR highest_accepted_epoch>?3 OR highest_admitted_operation_seq>?5)",
+        [.Text(s_root.clone()), .Text(s_id.clone()), .Int(s_epoch), .Text(s_auth), .Int(s_seq), .Text(s_inst)]
+    ) catch { _ => return .Err(CONFLICT) }
+    .Ok(LegacyWitness { root_id: s_root, root_epoch: current, store_id: .Some(s_id) })
+}

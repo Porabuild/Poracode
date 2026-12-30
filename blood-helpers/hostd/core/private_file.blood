@@ -1,0 +1,41 @@
+namespace hostd_core
+
+// Atomic 0o600 file replacement, refusing symlinks at the target path.
+pub fn replace_private_file(path: str, content: [u8]) needs { std.sys.Fs, oscrypto.Native, SignalNative } fails { std.sys.IoError } {
+    let existing = try std.sys.Fs.lstat(path)
+    if existing is .Ok(meta) {
+        if meta.kind is .Symlink {
+            fail std.sys.io(.Invalid, "refusing to replace symlink")
+        }
+    }
+    let parent = std.path.parent_in(std.path.host_flavor(), path) ?? "."
+    std.sys.Fs.make_dir_all(parent)?
+    let .Some(rand) = oscrypto.random(8) else {
+        fail std.sys.io(.Invalid, "random nonce generation failed")
+    }
+    let nonce = std.enc.hex_str(rand)
+    let tmp = "$path.tmp-$nonce"
+    if SignalNative.write_private(std.bytes.of_str(tmp), content) != 1 {
+        fail std.sys.io(.Invalid, "failed to write private temp file")
+    }
+    std.sys.Fs.rename(tmp, path) catch { e => {
+        let _ = try { std.sys.Fs.remove(tmp)?; true } catch { std.sys.IoError { .. } => false }
+        fail e
+    } }
+}
+
+pub fn replace_private_text(path: str, content: str) needs { std.sys.Fs, oscrypto.Native, SignalNative } fails { std.sys.IoError } {
+    replace_private_file(path, std.bytes.of_str(content))?
+}
+
+pub fn read_regular_bounded(path: str, max_bytes: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, max_bytes) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(std.bytes.Bytes.into_vec(move data))
+}
+
+pub fn read_private_text(path: str, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let bytes = read_regular_bounded(path, max_bytes)?
+    try std.text.from_utf8(bytes)
+}

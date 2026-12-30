@@ -1,0 +1,72 @@
+namespace supervisor_host_workspace
+
+// Mirrors native_supervisor/detection + detection_usage.rs shared constants,
+// semver extraction, and status-cache read policy (provider-agnostic).
+pub const ACP_REGISTRY_URL: str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
+pub const VERSION_PROBE_TIMEOUT_MS: u64 = 30000
+pub const LATEST_VERSION_TTL_MS: u64 = 900000
+pub const LATEST_VERSION_MAX_ENTRIES: u64 = 64
+pub const ACCOUNT_CACHE_TTL_MS: u64 = 60000
+pub const ACCOUNT_CACHE_MAX_ENTRIES: u64 = 64
+pub const ACP_AUTH_OPS_MAX_ENTRIES: u64 = 64
+pub const ACP_AUTH_OP_TTL_MS: u64 = 900000
+pub const STATUS_CACHE_MAX_SUPPORTED_VERSION: u64 = 100
+
+pub fn extract_semver_like(raw: str) -> Option<str> {
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b >= 48 && b <= 57 {
+            let start = i
+            let dots: u64 = 0
+            while i < raw.len() {
+                let c = raw.byte(i)
+                if c >= 48 && c <= 57 {
+                    i += 1
+                } else if c == 46 && dots < 2 && i > start && i + 1 < raw.len() && raw.byte(i + 1) >= 48 && raw.byte(i + 1) <= 57 {
+                    dots += 1
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            if dots >= 1 {
+                let end = i
+                // Include optional prerelease suffix (-alpha.1 etc.).
+                if end < raw.len() && raw.byte(end) == 45 {
+                    let p = end + 1
+                    while p < raw.len() {
+                        let pc = raw.byte(p)
+                        let ok = hostd_core.is_ascii_alnum(pc) || pc == 46 || pc == 45
+                        if !ok { break }
+                        p += 1
+                    }
+                    if p > end + 1 { end = p }
+                }
+                return .Some(raw[start..end].clone())
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+pub fn find_detection_spec(
+    specs: Vec<supervisor_host_core.ProviderCapabilityEntry>,
+    kind: str
+) -> Option<supervisor_host_core.ProviderCapabilityEntry> {
+    for spec in specs {
+        if spec.kind == kind { return .Some(spec.clone()) }
+    }
+    .None
+}
+
+pub fn validate_status_cache_version(doc: hostdb.J) -> Result<u64, str> {
+    if !doc.is_object() { return .Err("Saved provider cache is invalid.") }
+    let ver = doc.unsigned_at("version") ?? 0
+    if ver > STATUS_CACHE_MAX_SUPPORTED_VERSION {
+        return .Err("Saved provider cache v$ver needs a compatible host. No refresh was started.")
+    }
+    .Ok(ver)
+}

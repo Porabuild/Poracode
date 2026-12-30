@@ -1,0 +1,185 @@
+namespace supervisor_host_core
+
+// Embedded supervisor runtime strictly composing Wave 3B primitives:
+// SupervisorSessionRegistry, RuntimeEventBuffer, HookCoordinator,
+// ProviderRuntimeDispatcher, ExecdClient, SidecarHost, and BoundedTranscriptLog.
+//
+// Zero provider literals live here; callers inject the built
+// ProviderRuntimeDispatcher and ProviderCapabilityEntry table from providers/.
+pub linear struct SupervisorRuntime {
+    pub config: SupervisorConfig
+    pub sessions: supervisor.SupervisorSessionRegistry
+    pub event_buffer: supervisor.RuntimeEventBuffer
+    pub dispatcher: supervisor.ProviderRuntimeDispatcher
+    pub execd: ExecdClient
+    pub sidecar: SidecarHost
+    pub transcript: BoundedTranscriptLog
+    pub capabilities: Vec<ProviderCapabilityEntry>
+    pub launch_guard: LaunchGuard
+    pub disposed: bool = false
+}
+
+pub fn SupervisorRuntime.new(
+    move config: SupervisorConfig,
+    move dispatcher: supervisor.ProviderRuntimeDispatcher,
+    move capabilities: Vec<ProviderCapabilityEntry>,
+    transcript_epoch: str
+) -> SupervisorRuntime {
+    let execd_cfg = ExecdClientConfig {
+        state_dir: "${config.base_dir}/execd-state",
+        root_id: config.root_id.clone(),
+        authority_instance_id: config.authority_instance_id.clone(),
+        root_epoch: config.fencing_epoch,
+        incarnation: config.incarnation,
+        execd_binary: config.execd_binary.clone(),
+        force_direct_fallback: config.force_direct_fallback,
+    }
+    let sidecar_cfg = SidecarHostConfig {
+        script_path: config.sidecar_script.clone(),
+        node_executable: config.node_executable.clone(),
+        electron_run_as_node: config.electron_run_as_node,
+        base_env: config.sidecar_base_env.clone(),
+        client_version: config.client_version.clone(),
+        policy: config.sidecar_policy,
+    }
+    let launch_guard = config.launch_guard
+    SupervisorRuntime {
+        config,
+        sessions: supervisor.SupervisorSessionRegistry.new(),
+        event_buffer: supervisor.RuntimeEventBuffer.new(config.event_limits),
+        dispatcher,
+        execd: ExecdClient.new(execd_cfg, launch_guard),
+        sidecar: SidecarHost.new(sidecar_cfg),
+        transcript: BoundedTranscriptLog.new(transcript_epoch, DEFAULT_REPLAY_MAX_EVENTS, DEFAULT_REPLAY_MAX_BYTES),
+        capabilities,
+        launch_guard,
+    }
+}
+
+pub fn SupervisorRuntime.has_live_sidecar_process(rt: SupervisorRuntime) -> bool {
+    rt.sidecar.has_live_process()
+}
+
+pub fn SupervisorRuntime.sidecar_spawn_count(rt: SupervisorRuntime) -> u64 {
+    rt.sidecar.spawn_count()
+}
+
+pub struct OpenSessionRequest {
+    pub thread_id: str
+    pub provider_id: str
+    pub command: str
+    pub cwd: str
+    pub now_ms: u64
+}
+
+pub fn SupervisorRuntime.open_session(
+    mut rt: SupervisorRuntime,
+    req_in: OpenSessionRequest
+) -> Result<supervisor.SupervisorSession, SupervisorError> {
+    if rt.disposed {
+        return .Err(sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
+    }
+    if rt.launch_guard.check("session-open") is .Err(msg) {
+        return .Err(sup_err(403, "launch_refused", msg))
+    }
+    let plan = rt.dispatcher.resolve(req_in.provider_id) catch {
+        err => return .Err(sup_err(400, "unknown_provider", err.message()))
+    }
+    let .Ok(spec) = rt.execd.admit_launch(req_in.thread_id, req_in.command, req_in.cwd, [], Map.new(), 80, 24) else {
+        return .Err(sup_err(400, "admission_rejected", "launch admission rejected"))
+    }
+    let reg = supervisor.SupervisorSessionRegistration {
+        thread_id: req_in.thread_id.clone(),
+        provider_id: plan.provider_id.clone(),
+        instance_id: plan.instance_id.clone(),
+        runtime_lane: plan.lane.clone(),
+        generation: spec.execution_generation(),
+        started_at_ms: req_in.now_ms,
+    }
+    let session = rt.sessions.register(move reg) catch {
+        err => return .Err(sup_err(409, "session_registration_failed", err.message()))
+    }
+    .Ok(session)
+}
+
+pub fn SupervisorRuntime.transition_session(
+    rt: SupervisorRuntime,
+    thread_id: str,
+    expected: custody.ExecutionGeneration,
+    status: hook_contract.ThreadStatus,
+    attention: hook_contract.ThreadAttention,
+    now_ms: u64
+) -> Result<supervisor.SupervisorSession, SupervisorError> {
+    let updated = rt.sessions.update_state(thread_id, expected, status, attention, now_ms) catch {
+        err => return .Err(sup_err(409, "generation_mismatch", err.message()))
+    }
+    .Ok(updated)
+}
+
+pub fn SupervisorRuntime.close_session(
+    rt: SupervisorRuntime,
+    thread_id: str,
+    expected: custody.ExecutionGeneration
+) -> Result<supervisor.SupervisorSession, SupervisorError> {
+    let removed = rt.sessions.remove(thread_id, expected) catch {
+        err => return .Err(sup_err(409, "generation_mismatch", err.message()))
+    }
+    let _ = rt.event_buffer.discard_thread(thread_id)
+    .Ok(removed)
+}
+
+pub fn SupervisorRuntime.accept_hook_event(
+    rt: SupervisorRuntime,
+    body: [u8]
+) -> Result<supervisor.AgentEventAcceptance, hook_contract.HookEventRejection> {
+    if rt.disposed {
+        return .Err(.InvalidJson("supervisor shut down"))
+    }
+    let accepted = supervisor.HookCoordinator.accept(body) catch {
+        rej => return .Err(rej)
+    }
+    .Ok(accepted)
+}
+
+pub fn SupervisorRuntime.record_runtime_event(
+    mut rt: SupervisorRuntime,
+    thread_id: str,
+    event_json: str
+) -> Result<u64, SupervisorError> {
+    if rt.disposed {
+        return .Err(sup_err(503, "supervisor_unavailable", "Native supervisor has shut down."))
+    }
+    let .Ok(seq) = publish_runtime_json(rt.event_buffer, thread_id, event_json) else {
+        return .Err(sup_err(429, "event_backpressure", "runtime event buffer rejected event"))
+    }
+    if rt.transcript.append(thread_id, event_json) is .Err(msg) {
+        return .Err(sup_err(429, "replay_cap_exceeded", msg))
+    }
+    .Ok(seq)
+}
+
+pub fn SupervisorRuntime.replay_transcript_after(
+    rt: SupervisorRuntime,
+    after_seq: u64,
+    epoch: str,
+    thread_filter: Option<str>
+) -> TranscriptReplay {
+    rt.transcript.replay_after(after_seq, epoch, thread_filter)
+}
+
+pub fn SupervisorRuntime.resolve_registry_adapter(rt: SupervisorRuntime, agent_id: str) -> str {
+    default_adapter_kind_from_registry(rt.capabilities, agent_id)
+}
+
+pub fn SupervisorRuntime.tick_sidecar_idle(mut rt: SupervisorRuntime, now_ms: u64) -> bool
+    needs { std.sys.Process, provider_child.Native } {
+    rt.sidecar.tick_idle(now_ms)
+}
+
+pub fn SupervisorRuntime.dispose(move rt: SupervisorRuntime)
+    needs { std.sys.Process, provider_child.Native } {
+    let SupervisorRuntime { sessions, event_buffer, sidecar, .. } = move rt
+    SidecarHost.dispose(move sidecar)
+    supervisor.RuntimeEventBuffer.close(move event_buffer)
+    supervisor.SupervisorSessionRegistry.close(move sessions)
+}

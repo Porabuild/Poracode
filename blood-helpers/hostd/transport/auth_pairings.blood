@@ -1,0 +1,195 @@
+namespace hostd_transport
+
+pub fn AuthStoreData.mint_pairing(mut s: AuthStoreData, scopes: Vec<str>, label: Option<str>, now_ms: u64, session_ttl_ms: Option<u64>) -> Option<str>
+    needs { oscrypto.Native } {
+    s.prune_expired(now_ms)
+    let token = random_token_opt("pair_")?
+    let th = sha256_hex_opt(token)?
+    let id = oscrypto.uuid()?
+    s.pairings.push(PairingRecord {
+        id, token_hash: th, scopes: scopes.clone(), label: label.clone(),
+        expires_at_ms: now_ms + PAIRING_TTL_MS, session_ttl_ms,
+    })
+    .Some(token)
+}
+
+pub fn AuthStoreData.mint_pairing_with_ttl(
+    mut s: AuthStoreData,
+    scopes: Vec<str>,
+    label: Option<str>,
+    ttl_ms: u64,
+    now_ms: u64
+) -> Option<(str, str, str)> needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    s.prune_expired(now_ms)
+    let token = random_token_opt("pair_")?
+    let th = sha256_hex_opt(token)?
+    let id = oscrypto.uuid()?
+    let exp_ms = now_ms + ttl_ms
+    let prev = s.pairings.clone()
+    s.pairings.push(PairingRecord {
+        id: id.clone(), token_hash: th, scopes: scopes.clone(), label: label.clone(),
+        expires_at_ms: exp_ms, session_ttl_ms: .None,
+    })
+    if s.persist() is .Err(_) {
+        s.pairings = prev
+        return .None
+    }
+    .Some((token, hostd_core.now_iso(exp_ms), id))
+}
+
+pub fn AuthStoreData.revoke_pairing_by_id(mut s: AuthStoreData, pairing_id: str, now_ms: u64) -> bool
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    s.prune_expired(now_ms)
+    let prev = s.pairings.clone()
+    let kept: Vec<PairingRecord> = []
+    let removed = false
+    for p in s.pairings {
+        if p.id == pairing_id { removed = true } else { kept.push(p.clone()) }
+    }
+    if !removed { return false }
+    s.pairings = kept
+    if s.persist() is .Err(_) {
+        s.pairings = prev
+        return false
+    }
+    true
+}
+
+pub fn AuthStoreData.ws_session_connected(mut s: AuthStoreData, session_id: str, now_ms: u64) {
+    if now_ms > s.last_clock_ms { s.last_clock_ms = now_ms }
+    let found = for i in 0..s.ws_connections.len() {
+        let (sid, count) = s.ws_connections[i]
+        if sid == session_id {
+            s.ws_connections[i] = (sid.clone(), count + 1)
+            break true
+        }
+    } else { false }
+    if !found { s.ws_connections.push((session_id.clone(), 1)) }
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].id == session_id {
+            s.sessions[i].last_connected_at_ms = .Some(now_ms)
+            break
+        }
+    }
+}
+
+pub fn AuthStoreData.ws_session_disconnected(mut s: AuthStoreData, session_id: str) {
+    let kept: Vec<(str, u64)> = []
+    for (sid, count) in s.ws_connections {
+        if sid == session_id {
+            if count > 1 { kept.push((sid.clone(), count - 1)) }
+        } else {
+            kept.push((sid.clone(), count))
+        }
+    }
+    s.ws_connections = kept
+}
+
+pub fn AuthStoreData.ws_connection_count(s: AuthStoreData, session_id: str) -> u64 {
+    for (sid, count) in s.ws_connections {
+        if sid == session_id { return count }
+    }
+    0
+}
+
+pub fn AuthStoreData.is_session_ws_connected(s: AuthStoreData, session_id: str, now_ms: u64) -> bool {
+    if s.is_session_revoked(session_id) || s.ws_connection_count(session_id) == 0 { return false }
+    for sess in s.sessions {
+        if sess.id == session_id {
+            return now_ms == 0 || sess.expires_at_ms > now_ms
+        }
+    }
+    false
+}
+
+priv fn is_valid_device_type(v: str) -> bool {
+    v == "desktop" || v == "mobile" || v == "tablet" || v == "browser" || v == "unknown"
+}
+
+pub fn validate_client_metadata_json(body_json: str) -> Result<Option<str>, AuthError> {
+    let bad = auth_err(400, "invalid_request", "Request payload is invalid.")
+    let doc = match try wire.document(std.bytes.of_str(body_json), .LastWins) {
+        .Ok(d) => d,
+        .Err(_) => return .Ok(.None),
+    }
+    let root = doc.root()
+    if !root.is_object() { return .Ok(.None) }
+    let .Some(raw_client) = root.get("client") else { return .Ok(.None) }
+    if !raw_client.is_object() { return .Err(bad) }
+    let out = std.bytes.Bytes.with_capacity(96)
+    out.push_byte(123)
+    let wrote = false
+    if raw_client.get("label") is .Some(lv) {
+        let .Some(ls) = lv.as_str() else { return .Err(bad) }
+        if ls.is_empty() { return .Err(bad) }
+        out.push_str("\"label\":${hostd_core.json_escape(ls)}")
+        wrote = true
+    }
+    if raw_client.get("deviceType") is .Some(dv) {
+        let .Some(ds) = dv.as_str() else { return .Err(bad) }
+        if !is_valid_device_type(ds) { return .Err(bad) }
+        if wrote { out.push_byte(44) }
+        out.push_str("\"deviceType\":${hostd_core.json_escape(ds)}")
+        wrote = true
+    }
+    if raw_client.get("os") is .Some(ov) {
+        let .Some(os_str) = ov.as_str() else { return .Err(bad) }
+        if os_str.is_empty() { return .Err(bad) }
+        if wrote { out.push_byte(44) }
+        out.push_str("\"os\":${hostd_core.json_escape(os_str)}")
+    }
+    out.push_byte(125)
+    .Ok(.Some(std.bytes.Bytes.into_str_lossy(move out)))
+}
+
+pub fn AuthStoreData.list_sessions_json(s: AuthStoreData) -> str {
+    s.list_sessions_json_at(s.last_clock_ms)
+}
+
+pub fn AuthStoreData.list_sessions_json_at(s: AuthStoreData, now_ms: u64) -> str {
+    let order: Vec<u64> = []
+    for i in 0..s.sessions.len() {
+        let sess = s.sessions[i]
+        if s.is_session_revoked(sess.id) { continue }
+        if now_ms > 0 {
+            let keep_until = std.num.max(sess.expires_at_ms, sess.refresh_expires_at_ms ?? 0)
+            if keep_until <= now_ms { continue }
+        }
+        order.push(i)
+    }
+    // Sort newest first by issued_at_ms descending (matching Rust auth.rs).
+    for i in 1..order.len() {
+        let key_idx = order[i]
+        let key_ts = s.sessions[key_idx].issued_at_ms
+        let j = i
+        while j > 0 && s.sessions[order[j - 1]].issued_at_ms < key_ts {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = key_idx
+    }
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"sessions\":[")
+    for k in 0..order.len() {
+        if k > 0 { out.push_byte(44) }
+        let sess = s.sessions[order[k]]
+        out.push_str("{\"id\":${hostd_core.json_escape(sess.id)},\"scopes\":[")
+        for j in 0..sess.scopes.len() {
+            if j > 0 { out.push_byte(44) }
+            out.push_str(hostd_core.json_escape(sess.scopes[j]))
+        }
+        out.push_byte(93)
+        if sess.client_json is .Some(cj) {
+            out.push_str(",\"client\":$cj")
+        }
+        let live = (now_ms == 0 || sess.expires_at_ms > now_ms) && s.ws_connection_count(sess.id) > 0
+        let connected_str = if live { "true" } else { "false" }
+        out.push_str(",\"issuedAt\":${hostd_core.json_escape(hostd_core.now_iso(sess.issued_at_ms))},\"expiresAt\":${hostd_core.json_escape(hostd_core.now_iso(sess.expires_at_ms))},\"connected\":$connected_str")
+        if sess.last_connected_at_ms is .Some(t) {
+            out.push_str(",\"lastConnectedAt\":${hostd_core.json_escape(hostd_core.now_iso(t))}")
+        }
+        out.push_byte(125)
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}

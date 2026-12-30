@@ -1,0 +1,112 @@
+namespace hostd_bin
+
+test "desktop ipc service_rpc persists secrets, reads pr watch, and retires refreshed pairing" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess,
+        oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative,
+        hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib,
+        hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ipc-rpc-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = std.path.join(tmp.path(), "state.sqlite")
+        let ctx = hostd_http_v3.ServerContext {
+            root: tmp.path(),
+            owner_generation: "gen-1",
+            started_ms: 1000,
+            schema_version: hostd_db.latest_schema_version(),
+            tls_enabled: false,
+            host_mode: "desktop",
+            app_version: "0.2.0",
+            http_base_url: "http://127.0.0.1:0",
+            ws_base_url: "ws://127.0.0.1:0/ws",
+            hook_secret: .None,
+            helpers_json: "{}",
+            desktop_id: "desk-1",
+            label: "Poracode",
+            secret_storage_key: .Some(std.enc.base64_str(Vec.filled<u8>(32, 7), .Standard)),
+            requests_total: std.sync.Shared.new_mutex<u64>(0),
+            ws_active: std.sync.Shared.new_mutex<u64>(0),
+            shutdown: std.sync.Shared.new_mutex<bool>(false),
+            oauth_rate: std.sync.Shared.new_mutex([]),
+            auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp.path())),
+            bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+            db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
+            settings: std.sync.Shared.new_mutex(hostd_db.SettingsAuthority.new(tmp.path())),
+            uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
+            file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
+            image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),
+            image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
+            local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
+            listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
+            devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
+            forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(0)),
+            env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
+            cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
+            managed_ssh: std.sync.Shared.new_mutex(hostd_managed_ssh.ManagedSshService.new()),
+            removals: std.sync.Shared.new_mutex(hostd_repositories.RemovalsState.new()),
+            unsaved_settlements: std.sync.Shared.new_mutex(hostd_db.UnsavedSettlements.new()),
+        }
+        defer {
+            ctx.db.with_mutex { mut d => d.clean_shutdown() }
+            hostd_http_v3.ServerContext.release(move ctx)
+        }
+        let presence = hostd_desktop_ipc.DesktopPresenceState {}
+        let cu = hostd_desktop_ipc.ComputerUseRpcHook {}
+        let ra = hostd_desktop_ipc.DesktopRemoteAccessController.new("http://127.0.0.1:4100", "ws://127.0.0.1:4100/ws", "stable", .None)
+
+        // 1. setAgentSecretSetting persists sealed value, broadcasts filtered settings-changed, rejects privacy & bad key.
+        let bad_priv = hostdb.parse_json("{\"key\":\"privacy\",\"value\":\"x\"}")?
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", bad_priv, 2000) is .Err(_)
+        let bad_agent_key = hostdb.parse_json("{\"agentKind\":\"custom-agent\",\"key\":\"theme\",\"value\":\"x\"}")?
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", bad_agent_key, 2000) is .Err(_)
+
+        let set_sec = hostdb.parse_json("{\"agentKind\":\"custom-agent\",\"key\":\"sdkApiKey\",\"value\":\"super-secret-val\"}")?
+        let .Ok(sec_reply) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", set_sec, 2000) else { assert false; return }
+        let sec_j = hostdb.parse_json(sec_reply)?
+        let stored_val = sec_j.owned_at("storedValue") ?? ""
+        assert !stored_val.is_empty() && stored_val != "super-secret-val"
+        let .Ok(loaded_raw) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "getSharedSettings", hostdb.J.object(), 2001) else { assert false; return }
+        assert loaded_raw.contains(stored_val) && !loaded_raw.contains("super-secret-val")
+
+        let bus_seq = ctx.bus.with_mutex { mut b => b.current_seq() }
+        assert bus_seq >= 1
+        let plan = ctx.bus.with_mutex { mut b => b.replay_after(0, b.epoch) }
+        match plan {
+            .Replay(evs) => {
+                assert !evs.is_empty()
+                let last = evs[evs.len() - 1]
+                assert last.event_type == "settings-changed"
+                assert !last.payload_json.contains("super-secret-val") && !last.payload_json.contains(stored_val)
+            },
+            _ => assert false,
+        }
+
+        // Clear secret on null.
+        let clr_sec = hostdb.parse_json("{\"agentKind\":\"custom-agent\",\"key\":\"sdkApiKey\",\"value\":null}")?
+        let .Ok(clr_reply) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "setAgentSecretSetting", clr_sec, 2002) else { assert false; return }
+        assert clr_reply == "{\"storedValue\":null}"
+
+        // 2. getPrWatch reads from read_review_watches and returns null when absent.
+        let proj_doc = hostdb.parse_json("{\"project\":{\"id\":\"proj-1\",\"name\":\"Proj 1\",\"location\":{\"kind\":\"native\",\"path\":${hostd_core.json_escape(tmp.path())}},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}")?
+        assert (ctx.db.with_mutex { mut d => d.exec_op_code("upsert_project", move proj_doc).is_ok() })
+        let miss_watch = hostdb.parse_json("{\"projectId\":\"proj-1\",\"prNumber\":42}")?
+        let .Ok(w0) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "getPrWatch", miss_watch, 2003) else { assert false; return }
+        assert w0 == "null"
+
+        let upsert_watch = hostdb.parse_json("{\"watch\":{\"projectId\":\"proj-1\",\"prNumber\":42,\"headBranch\":\"feat-test\",\"watchEnabled\":true,\"autoMerge\":false}}")?
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "upsertPrWatch", upsert_watch, 2004) is .Ok(_)
+        let .Ok(w1) = hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "getPrWatch", miss_watch, 2005) else { assert false; return }
+        assert w1.contains("\"projectId\":\"proj-1\"") && w1.contains("\"prNumber\":42")
+
+        // 3. refreshRemoteAccessPairing revokes the prior pairing token on second refresh.
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 3000) is .Ok(_)
+        let tok1 = ra.pairing_token.clone() ?? ""
+        assert !tok1.is_empty() && ra.pairing_id.is_some()
+        assert hostd_desktop_ipc.dispatch_service_rpc(ctx, mut presence, cu, mut ra, "refreshRemoteAccessPairing", hostdb.J.object(), 3001) is .Ok(_)
+        let tok2 = ra.pairing_token.clone() ?? ""
+        assert !tok2.is_empty() && tok2 != tok1
+        assert (ctx.auth.with_mutex { mut a => (try a.exchange_pairing(tok1, 3002)).is_err() })
+        assert (ctx.auth.with_mutex { mut a => (try a.exchange_pairing(tok2, 3003)).is_ok() })
+    }
+}

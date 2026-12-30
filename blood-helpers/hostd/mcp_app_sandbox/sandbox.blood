@@ -1,0 +1,157 @@
+namespace hostd_mcp_app_sandbox
+
+pub const MCP_APP_SANDBOX_PATH: str = "/mcp-apps/sandbox/v1"
+priv const MAX_POLICY_BYTES: u64 = 8192
+priv const MAX_ORIGINS: u64 = 32
+priv const MAX_ORIGIN_BYTES: u64 = 256
+pub const PERMISSIONS_POLICY: str = "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()"
+
+priv fn is_host_char(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46
+}
+
+priv fn valid_origin_authority(auth: str) -> bool {
+    if auth.is_empty() || auth.contains("@") || auth.contains("/") || auth.contains("?") || auth.contains("#") {
+        return false
+    }
+    let host = ""
+    let port_str = ""
+    if auth.starts_with("[") {
+        let .Some(close) = (try auth.find("]")).ok() else { return false }
+        host = auth[1..close].clone()
+        if host.is_empty() || !host.contains(":") { return false }
+        for i in 0..host.len() {
+            let b = host.byte(i)
+            let hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+            if !hex && b != 58 && b != 46 { return false }
+        }
+        let rest = auth[close + 1..auth.len()].clone()
+        if rest.is_empty() { return true }
+        if !rest.starts_with(":") { return false }
+        port_str = rest[1..rest.len()].clone()
+    } else {
+        let colon = (try auth.find(":")).ok()
+        match colon {
+            .Some(ci) => {
+                host = auth[0..ci].clone()
+                port_str = auth[ci + 1..auth.len()].clone()
+            },
+            .None => { host = auth.clone() }
+        }
+        if host.is_empty() || host.starts_with(".") || host.ends_with(".") || host.contains("..") {
+            return false
+        }
+        for i in 0..host.len() {
+            if !is_host_char(host.byte(i)) { return false }
+        }
+    }
+    if !port_str.is_empty() {
+        let .Some(p) = (try std.num.parse_u64(port_str)).ok() else { return false }
+        if p == 0 || p > 65535 { return false }
+    }
+    true
+}
+
+pub fn is_allowed_origin(entry: str, sockets: bool) -> bool {
+    if entry.is_empty() || entry.len() > MAX_ORIGIN_BYTES { return false }
+    for i in 0..entry.len() {
+        let b = entry.byte(i)
+        if b <= 32 || b == 127 || b == 59 || b == 39 || b == 34 || b == 92 { return false }
+    }
+    let after_scheme = if entry.starts_with("http://") {
+        entry[7..entry.len()].clone()
+    } else if entry.starts_with("https://") {
+        entry[8..entry.len()].clone()
+    } else if sockets && entry.starts_with("ws://") {
+        entry[5..entry.len()].clone()
+    } else if sockets && entry.starts_with("wss://") {
+        entry[6..entry.len()].clone()
+    } else {
+        return false
+    }
+    let norm = if after_scheme.starts_with("*.") {
+        "wildcard.${after_scheme[2..after_scheme.len()]}"
+    } else {
+        after_scheme
+    }
+    if norm.contains("?") || norm.contains("#") { return false }
+    let auth = match (try norm.find("/")).ok() {
+        .Some(sl) => {
+            if sl != norm.len() - 1 { return false }
+            norm[0..sl].clone()
+        },
+        .None => norm
+    }
+    valid_origin_authority(auth)
+}
+
+priv fn filter_origins(policy: hostdb.J, key: str, sockets: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(arr) = policy.array_at(key) else { return out }
+    if arr.len() > MAX_ORIGINS { return out }
+    for item in arr {
+        if item.as_str() is .Some(s) {
+            let owned = s.to_owned()
+            if is_allowed_origin(owned, sockets) { out.push(owned) }
+        }
+    }
+    out
+}
+
+priv fn join_sources(items: Vec<str>) -> str {
+    if items.is_empty() { return "'none'" }
+    let buf = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        if i > 0 { buf.push_byte(32) }
+        buf.push_str(items[i])
+    }
+    std.bytes.Bytes.into_str_lossy(move buf)
+}
+
+priv fn join_raw(items: Vec<str>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        if i > 0 { buf.push_byte(32) }
+        buf.push_str(items[i])
+    }
+    std.bytes.Bytes.into_str_lossy(move buf)
+}
+
+pub fn build_mcp_app_csp(raw_policy_opt: Option<str>) -> str {
+    let policy = match raw_policy_opt {
+        .Some(raw) => {
+            if raw.is_empty() || raw.len() > MAX_POLICY_BYTES {
+                hostdb.J.Null
+            } else {
+                match try hostdb.parse_json(raw) {
+                    .Ok(v) => if v.is_object() { v } else { hostdb.J.Null },
+                    .Err(hostdb.Unreadable { .. }) => hostdb.J.Null,
+                }
+            }
+        },
+        .None => hostdb.J.Null,
+    }
+    let resources = join_raw(filter_origins(policy, "resourceDomains", false))
+    let connect = join_sources(filter_origins(policy, "connectDomains", true))
+    let frames = join_sources(filter_origins(policy, "frameDomains", false))
+    let base_uri = join_sources(filter_origins(policy, "baseUriDomains", false))
+    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' $resources; style-src 'unsafe-inline' $resources; img-src data: blob: $resources; font-src data: $resources; media-src data: blob: $resources; connect-src $connect; frame-src $frames; base-uri $base_uri; object-src 'none'; form-action 'none'"
+}
+
+pub fn handle_sandbox_request(query: str, keep_alive: bool) -> hostd_transport.HttpResponse {
+    let csp_param = hostd_transport.query_param_value(query, "csp")
+    let csp = build_mcp_app_csp(csp_param)
+    let body = std.bytes.of_str(hostd_generated.MCP_APP_SANDBOX_HTML)
+    hostd_transport.HttpResponse {
+        status: 200,
+        content_type: "text/html; charset=utf-8",
+        body,
+        keep_alive,
+        extra_headers: [
+            ("cache-control", "no-store"),
+            ("content-security-policy", csp),
+            ("permissions-policy", PERMISSIONS_POLICY),
+            ("referrer-policy", "no-referrer"),
+        ],
+    }
+}

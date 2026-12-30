@@ -1,0 +1,278 @@
+namespace hostd_remote_http_bridge
+
+pub const PROTOCOL_VERSION: u64 = 3
+pub const MAX_ACTIVE_REQUESTS: u64 = 192
+pub const MAX_ACTIVE_REQUESTS_PER_WINDOW: u64 = 96
+pub const MAX_REQUEST_BODY_BYTES: u64 = 67108864
+pub const UPLOAD_RETENTION_BUDGET_BYTES: u64 = 100663296
+pub const UPLOAD_CREDIT_BYTES: u64 = 4194304
+pub const UPLOAD_CHUNK_BYTES: u64 = 1048576
+pub const MAX_RESPONSE_BODY_BYTES: u64 = 67108864
+pub const RESPONSE_CREDIT_BYTES: u64 = 4194304
+pub const REQUEST_TIMEOUT_MS: u64 = 600000
+pub const MAX_URL_LENGTH: u64 = 4096
+pub const MAX_HEADER_COUNT: u64 = 64
+pub const MAX_HEADER_NAME_LENGTH: u64 = 256
+pub const MAX_HEADER_VALUE_LENGTH: u64 = 8192
+pub const MAX_HEADER_TOTAL_BYTES: u64 = 32768
+pub const MAX_RESPONSE_HEADER_COUNT: u64 = 4096
+pub const MAX_RESPONSE_HEADER_NAME_LENGTH: u64 = 1024
+pub const MAX_RESPONSE_HEADER_VALUE_LENGTH: u64 = 16384
+pub const MAX_RESPONSE_HEADER_TOTAL_BYTES: u64 = 65536
+pub const MAX_RESPONSE_STATUS_TEXT_LENGTH: u64 = 1024
+pub const MAX_ERROR_MESSAGE_LENGTH: u64 = 512
+pub const MAX_REDIRECTS: u64 = 20
+pub const MAX_STDIN_LINE_BYTES: u64 = 2097152
+pub const STREAM_CHUNK_EMIT_CAP: u64 = 1048576
+pub const CONNECT_TIMEOUT_MS: i32 = 30000
+
+@derive(Copy)
+pub struct BridgeConfig {
+    pub timeout_ms: u64 = REQUEST_TIMEOUT_MS
+    pub max_response_body_bytes: u64 = MAX_RESPONSE_BODY_BYTES
+    pub max_request_body_bytes: u64 = MAX_REQUEST_BODY_BYTES
+    pub upload_retention_budget_bytes: u64 = UPLOAD_RETENTION_BUDGET_BYTES
+    pub max_active_requests: u64 = MAX_ACTIVE_REQUESTS
+    pub max_active_requests_per_window: u64 = MAX_ACTIVE_REQUESTS_PER_WINDOW
+}
+
+pub struct BridgeStats {
+    pub active_requests: u64 = 0
+    pub opened_requests: u64 = 0
+    pub completed_requests: u64 = 0
+    pub failed_requests: u64 = 0
+    pub cancelled_requests: u64 = 0
+    pub timed_out_requests: u64 = 0
+    pub rejected_requests: u64 = 0
+    pub protocol_violations: u64 = 0
+    pub uploaded_bytes: u64 = 0
+    pub downloaded_bytes: u64 = 0
+    pub retained_upload_bytes: u64 = 0
+    pub peak_retained_upload_bytes: u64 = 0
+    pub reserved_upload_bytes: u64 = 0
+    pub upload_accounted_bytes: u64 = 0
+    pub peak_upload_accounted_bytes: u64 = 0
+}
+
+pub struct OpenDescriptor {
+    pub generation: u64
+    pub sender_id: u64
+    pub request_id: str
+    pub url: str
+    pub method: str
+    pub headers: Vec<(str, str)>
+    pub has_body: bool
+    pub body_bytes: u64
+    pub cert_fingerprint: Option<str> = .None
+}
+
+pub enum InboundFrame {
+    Open(OpenDescriptor)
+    UploadChunk { request_id: str, data: Vec<u8> }
+    UploadEnd { request_id: str }
+    Credit { request_id: str, bytes: u64 }
+    Cancel { generation: Option<u64>, request_id: str }
+    AbortWindow { sender_id: u64 }
+    AbortAll
+    StatsQuery { generation: u64, query_id: u64 }
+}
+
+pub fn bounded_message(message: str) -> str {
+    let t = message.trim()
+    if t.is_empty() { return "Remote request failed." }
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        let step: u64 = if b < 128 { 1 } else if (b & 224) == 192 { 2 } else if (b & 240) == 224 { 3 } else { 4 }
+        let u: u64 = if step == 4 { 2 } else { 1 }
+        if units + u > MAX_ERROR_MESSAGE_LENGTH { break }
+        units += u
+        i += step
+    }
+    t[0..i].clone()
+}
+
+priv fn as_safe_u64(doc: hostdb.J, key: str) -> Option<u64> {
+    let raw = doc.get(key)?
+    match raw {
+        .Int(n) => if n >= 0 { .Some(n.to_u64()) } else { .None },
+        .Big(u) => .Some(u),
+        _ => .None
+    }
+}
+
+priv fn as_generation(doc: hostdb.J, key: str) -> Option<u64> {
+    let g = as_safe_u64(doc, key)?
+    if g >= 1 { .Some(g) } else { .None }
+}
+
+pub fn is_valid_request_id(value: str) -> bool {
+    hostd_core.valid_uuid_rfc9562(value)
+}
+
+pub fn is_valid_fingerprint(fp: str) -> bool {
+    hostd_core.is_valid_sha256_hex(fp)
+}
+
+priv fn is_allowed_open_key(k: str) -> bool {
+    match k {
+        "v" | "kind" | "generation" | "senderId" | "requestId" | "url" |
+        "method" | "headers" | "hasBody" | "bodyBytes" | "certFingerprint" => true,
+        _ => false
+    }
+}
+
+priv fn strict_base64_decode(s: str) -> Option<Vec<u8>> {
+    hostd_core.strict_base64_decode(s)
+}
+
+priv fn has_bad_url_char(url: str) -> bool {
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= 32 || b == 127 { return true }
+    }
+    false
+}
+
+pub fn parse_inbound_line(line: [u8]) -> Option<InboundFrame> {
+    let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => return .None }
+    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return .None }
+    if !doc.is_object() { return .None }
+    let v = as_safe_u64(doc, "v")?
+    if v != PROTOCOL_VERSION { return .None }
+    let kind = doc.owned_at("kind")?
+    if kind == "open" {
+        for k in doc.keys() {
+            if !is_allowed_open_key(k) { return .None }
+        }
+        let generation = as_generation(doc, "generation")?
+        let sender_id = as_safe_u64(doc, "senderId")?
+        let request_id = doc.owned_at("requestId")?
+        if !is_valid_request_id(request_id) { return .None }
+        let url = doc.owned_at("url")?
+        if hostd_core.utf16_len(url) > MAX_URL_LENGTH || has_bad_url_char(url) { return .None }
+        let method = doc.owned_at("method")?
+        if method != "GET" && method != "POST" && method != "HEAD" && method != "DELETE" { return .None }
+        let hdr_obj = doc.get("headers")?
+        if !hdr_obj.is_object() { return .None }
+        let hdr_keys = hdr_obj.keys()
+        if hdr_keys.len() > MAX_HEADER_COUNT { return .None }
+        let total_hdr: u64 = 0
+        let headers: Vec<(str, str)> = []
+        for hk in hdr_keys {
+            let hv = hdr_obj.owned_at(hk)?
+            if !wire.header_token(hk) || !hostd_transport.is_valid_header_value(hv) { return .None }
+            let nl = hostd_core.utf16_len(hk)
+            let vl = hostd_core.utf16_len(hv)
+            if nl > MAX_HEADER_NAME_LENGTH || vl > MAX_HEADER_VALUE_LENGTH { return .None }
+            total_hdr += nl + vl
+            if total_hdr > MAX_HEADER_TOTAL_BYTES { return .None }
+            headers.push((hk.clone(), hv))
+        }
+        let has_body = doc.bool_at("hasBody")?
+        let body_bytes = as_safe_u64(doc, "bodyBytes")?
+        if body_bytes > MAX_REQUEST_BODY_BYTES || (!has_body && body_bytes != 0) { return .None }
+        let cert_fp: Option<str> = .None
+        if doc.get("certFingerprint") is .Some(fp_raw) {
+            if !(fp_raw is .Null) {
+                let fp = fp_raw.as_str()?
+                if !is_valid_fingerprint(fp) { return .None }
+                cert_fp = .Some(fp.to_owned())
+            }
+        }
+        return .Some(.Open(OpenDescriptor {
+            generation, sender_id, request_id, url, method, headers, has_body, body_bytes, cert_fingerprint: cert_fp,
+        }))
+    }
+    if kind == "upload-chunk" {
+        let request_id = doc.owned_at("requestId")?
+        if !is_valid_request_id(request_id) { return .None }
+        let b64 = doc.owned_at("dataBase64")?
+        let data = strict_base64_decode(b64)?
+        if data.len() > UPLOAD_CHUNK_BYTES { return .None }
+        return .Some(.UploadChunk { request_id, data })
+    }
+    if kind == "upload-end" {
+        let request_id = doc.owned_at("requestId")?
+        if !is_valid_request_id(request_id) { return .None }
+        return .Some(.UploadEnd { request_id })
+    }
+    if kind == "credit" {
+        let request_id = doc.owned_at("requestId")?
+        if !is_valid_request_id(request_id) { return .None }
+        let bytes = as_safe_u64(doc, "bytes")?
+        if bytes == 0 || bytes > RESPONSE_CREDIT_BYTES { return .None }
+        return .Some(.Credit { request_id, bytes })
+    }
+    if kind == "cancel" {
+        let request_id = doc.owned_at("requestId")?
+        if !is_valid_request_id(request_id) { return .None }
+        let gen: Option<u64> = .None
+        if doc.get("generation") is .Some(gv) {
+            if !(gv is .Null) {
+                let g = as_generation(doc, "generation")?
+                gen = .Some(g)
+            }
+        }
+        return .Some(.Cancel { generation: gen, request_id })
+    }
+    if kind == "abort-window" {
+        let _ = as_generation(doc, "generation")?
+        let sender_id = as_safe_u64(doc, "senderId")?
+        return .Some(.AbortWindow { sender_id })
+    }
+    if kind == "abort-all" {
+        let _ = as_generation(doc, "generation")?
+        return .Some(.AbortAll)
+    }
+    if kind == "stats-query" {
+        let generation = as_generation(doc, "generation")?
+        let query_id = as_safe_u64(doc, "queryId")?
+        return .Some(.StatsQuery { generation, query_id })
+    }
+    .None
+}
+
+pub fn fmt_ready() -> str { "{\"kind\":\"ready\",\"v\":$PROTOCOL_VERSION}" }
+
+pub fn fmt_upload_grant(request_id: str, generation: u64, bytes: u64) -> str {
+    "{\"kind\":\"upload-grant\",\"v\":$PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(request_id)},\"generation\":$generation,\"bytes\":$bytes}"
+}
+
+pub fn fmt_head(request_id: str, generation: u64, status: u64, status_text: str, headers: Vec<(str, str)>) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"kind\":\"head\",\"v\":$PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(request_id)},\"generation\":$generation,\"status\":$status,\"statusText\":${hostd_core.json_escape(status_text)},\"headers\":[")
+    for i in 0..headers.len() {
+        if i > 0 { out.push_byte(44) }
+        let (k, v) = headers[i]
+        out.push_str("[${hostd_core.json_escape(k)},${hostd_core.json_escape(v)}]")
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn fmt_chunk(request_id: str, generation: u64, data: [u8]) -> str {
+    let b64 = std.enc.base64_str(data, .Standard)
+    let out = std.bytes.Bytes.with_capacity(96 + b64.len())
+    out.push_str("{\"kind\":\"chunk\",\"v\":$PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(request_id)},\"generation\":$generation,\"dataBase64\":\"")
+    out.push_str(b64)
+    out.push_str("\"}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn fmt_end(request_id: str, generation: u64) -> str {
+    "{\"kind\":\"end\",\"v\":$PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(request_id)},\"generation\":$generation}"
+}
+
+pub fn fmt_error(request_id: str, generation: u64, code: str, message: str) -> str {
+    "{\"kind\":\"error\",\"v\":$PROTOCOL_VERSION,\"requestId\":${hostd_core.json_escape(request_id)},\"generation\":$generation,\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(bounded_message(message))}}"
+}
+
+pub fn fmt_settled(request_id: str, generation: u64, outcome: str, received_bytes: u64, sent_bytes: u64) -> str {
+    "{\"kind\":\"settled\",\"v\":$PROTOCOL_VERSION,\"generation\":$generation,\"requestId\":${hostd_core.json_escape(request_id)},\"outcome\":${hostd_core.json_escape(outcome)},\"receivedBytes\":$received_bytes,\"sentBytes\":$sent_bytes}"
+}
+
+pub fn fmt_stats_reply(generation: u64, query_id: u64, s: BridgeStats) -> str {
+    "{\"kind\":\"stats-reply\",\"v\":$PROTOCOL_VERSION,\"generation\":$generation,\"queryId\":$query_id,\"stats\":{\"activeRequests\":${s.active_requests},\"openedRequests\":${s.opened_requests},\"completedRequests\":${s.completed_requests},\"failedRequests\":${s.failed_requests},\"cancelledRequests\":${s.cancelled_requests},\"timedOutRequests\":${s.timed_out_requests},\"rejectedRequests\":${s.rejected_requests},\"protocolViolations\":${s.protocol_violations},\"uploadedBytes\":${s.uploaded_bytes},\"downloadedBytes\":${s.downloaded_bytes},\"retainedUploadBytes\":${s.retained_upload_bytes},\"peakRetainedUploadBytes\":${s.peak_retained_upload_bytes},\"reservedUploadBytes\":${s.reserved_upload_bytes},\"uploadAccountedBytes\":${s.upload_accounted_bytes},\"peakUploadAccountedBytes\":${s.peak_upload_accounted_bytes}}}"
+}

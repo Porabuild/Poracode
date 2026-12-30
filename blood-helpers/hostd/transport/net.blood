@@ -1,0 +1,191 @@
+namespace hostd_transport
+
+pub shareable extern service NetNative {
+    fn tcp_listen(host: [u8], port: u16) -> i64 = "pc_hd_tcp_listen"
+    fn tcp_port(fd: i64) -> i32 = "pc_hd_tcp_port"
+    fn tcp_accept(listen_fd: i64, timeout_ms: i32) -> i64 = "pc_hd_tcp_accept"
+    fn tcp_connect(host: [u8], port: u16) -> i64 = "pc_hd_tcp_connect"
+    fn tcp_connect_timeout(host: [u8], port: u16, timeout_ms: i32) -> i64 = "pc_hd_tcp_connect_timeout"
+    fn tcp_connect_public_timeout(host: [u8], port: u16, timeout_ms: i32) -> i64 = "pc_hd_tcp_connect_public_timeout"
+    fn tcp_close(fd: i64) = "pc_hd_tcp_close"
+    fn tcp_shutdown(fd: i64) = "pc_hd_tcp_shutdown"
+    fn tcp_set_timeout(fd: i64, ms: i32) -> i32 = "pc_hd_tcp_set_timeout"
+    fn tcp_set_read_timeout(fd: i64, ms: i32) -> i32 = "pc_hd_tcp_set_read_timeout"
+    fn tcp_set_write_timeout(fd: i64, ms: i32) -> i32 = "pc_hd_tcp_set_write_timeout"
+    fn tcp_read(fd: i64, mut out: [u8]) -> i64 = "pc_hd_tcp_read"
+    fn tcp_write(fd: i64, data: [u8]) -> i64 = "pc_hd_tcp_write"
+    fn tcp_peer_is_loopback(fd: i64) -> i32 = "pc_hd_tcp_peer_is_loopback"
+    fn tcp_peer_ip(fd: i64, mut out: [u8]) -> i32 = "pc_hd_tcp_peer_ip"
+    fn tcp_probe_port(host: [u8], port: u16) -> i32 = "pc_hd_tcp_probe_port"
+    fn tcp_poll2(fd_a: i64, fd_b: i64, timeout_ms: i32) -> i32 = "pc_hd_tcp_poll2"
+    fn tcp_poll2_wake(fd_a: i64, fd_b: i64, wake_fd: i64, timeout_ms: i32) -> i32 = "pc_hd_tcp_poll2_wake"
+    fn fd_read(fd: i64, mut out: [u8]) -> i64 = "pc_hd_fd_read"
+    fn fd_write(fd: i64, data: [u8]) -> i64 = "pc_hd_fd_write"
+
+    fn tls_ctx_new(cert_path: [u8], key_path: [u8]) -> i64 = "pc_hd_tls_ctx_new"
+    fn tls_ctx_free(ctx: i64) = "pc_hd_tls_ctx_free"
+    fn tls_ctx_fingerprint(ctx: i64, mut out: [u8]) -> i32 = "pc_hd_tls_ctx_fingerprint"
+    fn tls_accept(ctx: i64, fd: i64) -> i64 = "pc_hd_tls_accept"
+    fn tls_client_connect(fd: i64, host: [u8], verify_ca: i32, expected_fp: [u8]) -> i64 = "pc_hd_tls_client_connect"
+    fn tls_read(ssl: i64, mut out: [u8]) -> i64 = "pc_hd_tls_read"
+    fn tls_write(ssl: i64, data: [u8]) -> i64 = "pc_hd_tls_write"
+    fn tls_pending(ssl: i64) -> i32 = "pc_hd_tls_pending"
+    fn tls_free(ssl: i64) = "pc_hd_tls_free"
+    fn tls_probe(host: [u8], port: u16, timeout_ms: i32, mut out: [u8]) -> i32 = "pc_hd_tls_probe"
+    fn tls_fingerprint_pem(pem: [u8], mut out: [u8]) -> i32 = "pc_hd_tls_fingerprint_pem"
+}
+
+@derive(Copy)
+pub struct Conn {
+    pub fd: i64
+    pub ssl: i64 = 0
+    pub is_pipe: bool = false
+}
+
+pub fn Conn.read(c: Conn, mut out: [u8]) -> i64 needs { NetNative } {
+    if c.ssl != 0 { NetNative.tls_read(c.ssl, mut out) }
+    else if c.is_pipe { NetNative.fd_read(c.fd, mut out) }
+    else { NetNative.tcp_read(c.fd, mut out) }
+}
+
+pub fn Conn.write_all(c: Conn, data: [u8]) -> bool needs { NetNative } {
+    let sent: u64 = 0
+    while sent < data.len() {
+        let chunk = data[sent..data.len()]
+        let n = if c.ssl != 0 { NetNative.tls_write(c.ssl, chunk) }
+            else if c.is_pipe { NetNative.fd_write(c.fd, chunk) }
+            else { NetNative.tcp_write(c.fd, chunk) }
+        if n <= 0 { return false }
+        sent += n.to_u64()
+    }
+    true
+}
+
+pub fn Conn.is_loopback(c: Conn) -> bool needs { NetNative } {
+    NetNative.tcp_peer_is_loopback(c.fd) == 1
+}
+
+pub fn Conn.peer_ip(c: Conn) -> str needs { NetNative } {
+    let buf = Vec.filled<u8>(64, 0)
+    let n = NetNative.tcp_peer_ip(c.fd, mut buf.items.slice_mut(0, 64))
+    if n <= 0 { return "" }
+    match try std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) {
+        .Ok(s) => s,
+        .Err(std.Malformed { .. }) => "",
+    }
+}
+
+pub fn Conn.has_pending(c: Conn) -> bool needs { NetNative } {
+    c.ssl != 0 && NetNative.tls_pending(c.ssl) > 0
+}
+
+pub fn Conn.wait_readable(c: Conn, timeout_ms: i32) -> i32 needs { NetNative } {
+    c.wait_readable_wake(-1, timeout_ms)
+}
+
+pub fn Conn.wait_readable_wake(c: Conn, wake_fd: i64, timeout_ms: i32) -> i32 needs { NetNative } {
+    if c.has_pending() { return 1 }
+    let mask = NetNative.tcp_poll2_wake(c.fd, -1, wake_fd, timeout_ms)
+    if mask < 0 { return -1 }
+    if (mask & 16) != 0 { return -2 }
+    if (mask & 1) != 0 { return 1 }
+    if (mask & 4) != 0 { return -1 }
+    0
+}
+
+pub fn Conn.close(c: Conn) needs { NetNative } {
+    if c.ssl != 0 { NetNative.tls_free(c.ssl) }
+    NetNative.tcp_close(c.fd)
+}
+
+pub struct ClientConnectOpts {
+    pub host: str
+    pub port: u16
+    pub tls: bool
+    pub verify_ca: bool = true
+    pub expected_fp: Option<str> = .None
+    pub timeout_ms: i32 = 30000
+}
+
+pub fn connect_client(opts: ClientConnectOpts) -> Result<Conn, str> needs { NetNative } {
+    connect_client_impl(opts, false)
+}
+
+pub fn connect_public_https(host: str, port: u16, timeout_ms: i32) -> Result<Conn, str> needs { NetNative } {
+    connect_client_impl(ClientConnectOpts { host: host.clone(), port, tls: true, verify_ca: true, timeout_ms }, true)
+}
+
+priv fn connect_client_impl(opts: ClientConnectOpts, public_only: bool) -> Result<Conn, str> needs { NetNative } {
+    let fd = if public_only {
+        NetNative.tcp_connect_public_timeout(std.bytes.of_str(opts.host), opts.port, opts.timeout_ms)
+    } else {
+        NetNative.tcp_connect_timeout(std.bytes.of_str(opts.host), opts.port, opts.timeout_ms)
+    }
+    if fd < 0 { return .Err("connect_failed") }
+    if !opts.tls { return .Ok(Conn { fd }) }
+    let fp_bytes = if opts.expected_fp is .Some(fp) { std.bytes.of_str(fp) } else { [] }
+    let verify_flag: i32 = if opts.verify_ca { 1 } else { 0 }
+    let ssl = NetNative.tls_client_connect(fd, std.bytes.of_str(opts.host), verify_flag, fp_bytes)
+    if ssl == -2 {
+        NetNative.tcp_close(fd)
+        return .Err("certificate_fingerprint_mismatch")
+    }
+    if ssl <= 0 {
+        NetNative.tcp_close(fd)
+        return .Err("tls_handshake_failed")
+    }
+    .Ok(Conn { fd, ssl })
+}
+
+pub fn tls_ctx_fingerprint(ctx: i64) -> Option<str> needs { NetNative } {
+    let buf = Vec.filled<u8>(64, 0)
+    if NetNative.tls_ctx_fingerprint(ctx, mut buf.items.slice_mut(0, 64)) != 64 { return .None }
+    (try std.text.from_utf8(buf)).ok()
+}
+
+pub fn fingerprint_pem(pem: str) -> Option<str> needs { NetNative } {
+    let buf = Vec.filled<u8>(64, 0)
+    if NetNative.tls_fingerprint_pem(std.bytes.of_str(pem), mut buf.items.slice_mut(0, 64)) != 64 { return .None }
+    (try std.text.from_utf8(buf)).ok()
+}
+
+pub fn probe_tls_host(host: str, port: u16, timeout_ms: i32) -> Option<str> needs { NetNative } {
+    let buf = Vec.filled<u8>(64, 0)
+    if NetNative.tls_probe(std.bytes.of_str(host), port, timeout_ms, mut buf.items.slice_mut(0, 64)) != 64 { return .None }
+    (try std.text.from_utf8(buf)).ok()
+}
+
+pub fn handle_tls_probe_stdio(raw_input: str) -> str needs { NetNative } {
+    if raw_input.len() > 65536 {
+        return "{\"ok\":false,\"error\":\"invalid-request\"}"
+    }
+    let doc = wire.parse(std.bytes.of_str(raw_input)) catch { std.json.Bad { .. } => return "{\"ok\":false,\"error\":\"invalid-request\"}" }
+    if !doc.is_object() { return "{\"ok\":false,\"error\":\"invalid-request\"}" }
+    let op = wire.string(doc, "op")
+    if op.is_empty() { op = "probe" }
+    if op == "fingerprint" {
+        let pem = wire.string(doc, "pem")
+        if pem.is_empty() { return "{\"ok\":false,\"error\":\"invalid-request\"}" }
+        if fingerprint_pem(pem) is .Some(fp) {
+            return "{\"ok\":true,\"fingerprint\":${hostd_core.json_escape(fp)}}"
+        }
+        return "{\"ok\":false,\"error\":\"invalid-certificate\"}"
+    }
+    if op == "probe" {
+        let url = wire.string(doc, "url")
+        let parsed = std.url.parse(url) catch {
+            std.Malformed { .. } => return "{\"ok\":false,\"error\":\"invalid-request\"}"
+        }
+        if parsed.scheme != "https" || parsed.host.is_empty() {
+            return "{\"ok\":false,\"error\":\"invalid-request\"}"
+        }
+        let port: u16 = parsed.port ?? 443
+        if port == 0 { return "{\"ok\":false,\"error\":\"invalid-request\"}" }
+        let timeout_ms = std.num.clamp(hostd_core.json_u64(doc, "timeoutMs") ?? 5000u64, 1u64, 30000u64).to_i32()
+        if probe_tls_host(parsed.host, port, timeout_ms) is .Some(fp) {
+            return "{\"ok\":true,\"fingerprint\":${hostd_core.json_escape(fp)}}"
+        }
+        return "{\"ok\":true,\"fingerprint\":null}"
+    }
+    "{\"ok\":false,\"error\":\"invalid-request\"}"
+}

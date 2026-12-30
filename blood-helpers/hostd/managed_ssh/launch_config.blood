@@ -1,0 +1,85 @@
+namespace hostd_managed_ssh
+
+pub const LAUNCH_FORBIDDEN_ENV: [str; 7] = [
+    "PORACODE_HOSTD_SUPERVISOR_FRAMED_ADDR",
+    "PORACODE_HOSTD_RELAY_ADDR",
+    "PORACODE_HOSTD_RELAY_SECRET",
+    "PORACODE_HOSTD_RELAY_ORIGIN_SECRET",
+    "PORACODE_HOSTD_RELAY_SERVER_ID",
+    "PORACODE_HOSTD_HOOK_SECRET",
+    "PORACODE_REMOTE_RELAY_SECRET",
+]
+
+priv fn non_empty_trimmed(val: Option<str>) -> Option<str> {
+    let s = val?
+    let t = s.trim()
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+priv fn non_empty_env_var(name: str) -> Option<str> needs { std.sys.Env } {
+    non_empty_trimmed(std.sys.Env.var(name))
+}
+
+priv fn is_abs_path(p: str) -> bool {
+    if p.contains("\0") { return false }
+    if std.os.target() is .Windows {
+        std.path.is_fully_qualified_win(p)
+    } else {
+        std.path.is_abs_in(.Posix, p)
+    }
+}
+
+priv fn or_opt(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a.is_some() { a.clone() } else { b.clone() }
+}
+
+pub fn compute_launch_sha256_from_inputs(
+    opts: hostd_core.ServeOptions,
+    forbidden_env_present: bool,
+    env_tls_cert: Option<str>,
+    env_tls_key: Option<str>,
+    env_relay_url: Option<str>
+) -> Option<str> needs { oscrypto.Native } {
+    if opts.framed_ipc
+        || opts.desktop_ipc
+        || opts.delegated_owner
+        || opts.supervisor_framed_addr.is_some()
+        || opts.supervisor_executable.is_some()
+        || opts.supervisor_entry.is_some()
+        || opts.acp_manifests.is_some()
+        || opts.relay_addr.is_some()
+        || opts.relay_secret.is_some()
+        || opts.relay_origin_secret.is_some()
+        || opts.relay_server_id.is_some()
+        || opts.hook_ingress
+        || opts.hook_secret.is_some()
+        || forbidden_env_present {
+        return .None
+    }
+    let cert = or_opt(opts.tls_cert, non_empty_trimmed(env_tls_cert))
+    let key = or_opt(opts.tls_key, non_empty_trimmed(env_tls_key))
+    if cert is .Some(cp) && !is_abs_path(cp) { return .None }
+    if key is .Some(kp) && !is_abs_path(kp) { return .None }
+    let relay = or_opt(opts.relay_url, non_empty_trimmed(env_relay_url))
+    let arr = hostdb.J.array()
+    arr.push(.Str(opts.host.clone()))
+    arr.push(.Int(opts.port.to_i64()))
+    if cert is .Some(cp) { arr.push(.Str(cp)) } else { arr.push(.Null) }
+    if key is .Some(kp) { arr.push(.Str(kp)) } else { arr.push(.Null) }
+    if relay is .Some(ru) { arr.push(.Str(ru)) } else { arr.push(.Null) }
+    if opts.session_ttl_ms is .Some(ttl) { arr.push(.Int(ttl.to_i64())) } else { arr.push(.Null) }
+    let payload = arr.serde()
+    let digest = oscrypto.sha256(std.bytes.of_str(payload))?
+    .Some(std.enc.hex_str(digest))
+}
+
+pub fn compute_launch_sha256(opts: hostd_core.ServeOptions) -> Option<str>
+    needs { std.sys.Env, oscrypto.Native } {
+    let forbidden = for name in LAUNCH_FORBIDDEN_ENV {
+        if non_empty_env_var(name).is_some() { break true }
+    } else { false }
+    let cert_env = or_opt(non_empty_env_var("PORACODE_REMOTE_TLS_CERT"), non_empty_env_var("PORACODE_TLS_CERT_PATH"))
+    let key_env = or_opt(non_empty_env_var("PORACODE_REMOTE_TLS_KEY"), non_empty_env_var("PORACODE_TLS_KEY_PATH"))
+    let relay_env = non_empty_env_var("PORACODE_REMOTE_RELAY_URL")
+    compute_launch_sha256_from_inputs(opts, forbidden, cert_env, key_env, relay_env)
+}

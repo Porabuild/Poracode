@@ -1,0 +1,358 @@
+namespace hostd_device_workspace
+
+pub const ANDROID_CONTROL_ACTIONS: Vec<str> = [
+    "read", "appearance", "textSize", "orientation", "reduceMotion",
+    "network", "location", "permission", "openUrl", "launchApp", "powerOff"
+]
+
+priv fn exact_keys(control: hostdb.J, keys: Vec<str>) -> bool {
+    if !control.is_object() || control.len() != keys.len() { return false }
+    for k in keys {
+        if control.get(k).is_none() { return false }
+    }
+    true
+}
+
+priv fn quote_device_shell_url(url: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(url.len() + 8)
+    out.push_byte(39)
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b == 39 { out.push_str("'\\''") } else { out.push_byte(b) }
+    }
+    out.push_byte(39)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn advertise_android_controls(mut device: hostdb.J, target: AndroidTarget) {
+    let controls = hostdb.J.object()
+    controls.set("version", .Int(1))
+    controls.set_text("bootId", target.boot_id)
+    let acts = hostdb.J.array()
+    for a in ANDROID_CONTROL_ACTIONS { acts.push(.Str(a.clone())) }
+    controls.set("actions", move acts)
+    device.set("controls", move controls)
+}
+
+pub fn verify_android_boot(target: AndroidTarget, observed_boot_id: str) -> Result<(), str> {
+    if target.boot_id == observed_boot_id { .Ok(()) } else { .Err("Device identity changed") }
+}
+
+pub fn android_adb_bin(env: DeviceToolEnv) -> str needs { std.sys.Fs } {
+    android_tool_path(env, "adb", "platform-tools") ?? "adb"
+}
+
+pub fn android_boot_id(env: DeviceToolEnv, transport_id: str, cancel_ptr: i64) -> Result<str, str>
+    needs { std.sys.Fs, DeviceNative } {
+    let bin = android_adb_bin(env)
+    let res = run_device_cmd(
+        bin,
+        ["-t", transport_id.clone(), "shell", "cat", "/proc/sys/kernel/random/boot_id"],
+        DeviceCmdOpts { timeout_ms: 15000, max_stdout: 128, max_stderr: 65536, cancel_ptr }
+    )
+    let bytes = match res { .Ok(b) => b, .Err(e) => return .Err(e) }
+    let text = std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => return .Err("Device identity unavailable")
+    }
+    let trimmed = text.trim()
+    if !is_valid_ir_uuid(trimmed) { return .Err("Device identity unavailable") }
+    .Ok(trimmed)
+}
+
+pub fn run_android_target_cmd(
+    env: DeviceToolEnv,
+    target: AndroidTarget,
+    args: Vec<str>,
+    max_stdout: u64,
+    cancel_ptr: i64
+) -> Result<Vec<u8>, str> needs { std.sys.Fs, DeviceNative } {
+    let boot = match android_boot_id(env, target.transport_id, cancel_ptr) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e),
+    }
+    if verify_android_boot(target, boot) is .Err(e) { return .Err(e) }
+    let full: Vec<str> = ["-t", target.transport_id.clone()]
+    for a in args { full.push(a.clone()) }
+    run_device_cmd(
+        android_adb_bin(env),
+        full,
+        DeviceCmdOpts { timeout_ms: 15000, max_stdout, max_stderr: 65536, cancel_ptr }
+    )
+}
+
+pub fn bind_android_target(
+    env: DeviceToolEnv,
+    device: hostdb.J,
+    bind_permits: std.sync.Shared<std.sync.Mutex<u64>>,
+    probe_permits: std.sync.Shared<std.sync.Mutex<u64>>,
+    st_shared: std.sync.Shared<std.sync.Mutex<WorkspaceState>>
+) -> Result<AndroidTarget, str> needs { std.sys.Fs, DeviceNative } {
+    if !try_acquire_permit(bind_permits) { return .Err("Device identity check is busy") }
+    defer release_permit(bind_permits)
+    let .Some(tid) = device.owned_at("_androidTransportId") else { return .Err("Device identity unavailable") }
+    if !valid_transport_id(tid) { return .Err("Device identity unavailable") }
+    let .Some(dev_id) = device.owned_at("id") else { return .Err("Device identity unavailable") }
+    if !dev_id.starts_with("android:") { return .Err("Device identity unavailable") }
+    let name = dev_id[8..dev_id.len()].clone()
+    if !valid_avd_name(name) { return .Err("Device identity unavailable") }
+    let .Some(serial) = device.owned_at("_androidSerial") else { return .Err("Device identity unavailable") }
+    if !valid_android_emulator(serial) { return .Err("Device identity unavailable") }
+    let bin = android_adb_bin(env)
+    let ser_res = run_device_cmd(
+        bin,
+        ["-t", tid.clone(), "get-serialno"],
+        DeviceCmdOpts { timeout_ms: 2000, max_stdout: 1024, max_stderr: 65536 }
+    )
+    let ser_ok = match ser_res {
+        .Ok(bytes) => {
+            let s = std.text.from_utf8_lossy(bytes).trim()
+            s == serial
+        },
+        .Err(_) => return .Err("Device identity changed"),
+    }
+    let avd_ok = probe_android_avd(env, tid, 2000, probe_permits) == .Some(name)
+    if !ser_ok || !avd_ok {
+        st_shared.with_mutex { mut st => {
+            let kept: Vec<AvdCacheEntry> = []
+            for e in st.avd_cache {
+                if !(e.serial == serial && e.transport_id == tid) { kept.push(e.clone()) }
+            }
+            st.avd_cache = kept
+        } }
+        return .Err("Device identity changed")
+    }
+    let boot_id = match android_boot_id(env, tid, 0) {
+        .Ok(b) => b,
+        .Err(e) => return .Err(e),
+    }
+    .Ok(AndroidTarget { transport_id: tid.clone(), boot_id })
+}
+
+priv fn parse_night_appearance(night: str) -> Option<str> {
+    let idx = (try night.find("Night mode:")).ok()?
+    let after = night[idx + 11..night.len()].trim()
+    if after.is_empty() { return .None }
+    let tok_end = after.len()
+    for i in 0..after.len() {
+        if is_ascii_ws(after.byte(i)) { tok_end = i; break }
+    }
+    let mode = std.text.ascii_lower_str(after[0..tok_end].clone())
+    match mode {
+        "yes" => .Some("dark"),
+        "no" => .Some("light"),
+        "auto" => .Some("system"),
+        _ => .None,
+    }
+}
+
+priv fn is_advertised(advertised: hostdb.J, kind: str) -> bool {
+    let .Some(items) = advertised.as_array() else { return false }
+    for v in items {
+        if v.as_str() == .Some(kind) { return true }
+    }
+    false
+}
+
+priv fn invoke_step(run_fn: fn(Vec<str>) -> Result<Vec<u8>, str>, args: Vec<str>) -> Result<str, str> {
+    match run_fn(args) {
+        .Ok(bytes) => .Ok(std.text.from_utf8_lossy(bytes).trim()),
+        .Err(e) => .Err(e),
+    }
+}
+
+priv fn android_permission_names(permission: str, api: u32) -> Option<Vec<str>> {
+    match permission {
+        "camera" => .Some(["android.permission.CAMERA"]),
+        "microphone" => .Some(["android.permission.RECORD_AUDIO"]),
+        "photos" => if api >= 33 { .Some(["android.permission.READ_MEDIA_IMAGES"]) } else { .Some(["android.permission.READ_EXTERNAL_STORAGE"]) },
+        "contacts" => .Some(["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"]),
+        "calendar" => .Some(["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"]),
+        "location" => .Some(["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"]),
+        "notifications" => .Some(["android.permission.POST_NOTIFICATIONS"]),
+        "motion" => .Some(["android.permission.ACTIVITY_RECOGNITION"]),
+        _ => .None,
+    }
+}
+
+priv fn parse_real_opt(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.is_empty() { return .None }
+    let parsed = (try std.num.parse_f64(t)).ok()?
+    if parsed - parsed != 0.0 { return .None }
+    .Some(parsed)
+}
+
+pub struct AndroidReadOutputs {
+    pub night: str
+    pub font: str
+    pub anim: str
+    pub trans: str
+    pub win: str
+    pub wifi: str
+    pub data: str
+}
+
+pub fn parse_android_read_state(out: AndroidReadOutputs) -> hostdb.J {
+    let state = hostdb.J.object()
+    state.set("version", .Int(1))
+    if parse_night_appearance(out.night) is .Some(ap) { state.set_text("appearance", ap) }
+    if parse_real_opt(out.font) is .Some(scale) {
+        if scale > 0.0 && scale <= 10.0 { state.set("fontScale", .Real(scale)) }
+    }
+    let a_v = parse_real_opt(out.anim)
+    let t_v = parse_real_opt(out.trans)
+    let w_v = parse_real_opt(out.win)
+    if a_v == .Some(0.0) && t_v == .Some(0.0) && w_v == .Some(0.0) {
+        state.set("reduceMotion", .Bool(true))
+    } else if a_v == .Some(1.0) && t_v == .Some(1.0) && w_v == .Some(1.0) {
+        state.set("reduceMotion", .Bool(false))
+    }
+    if (out.wifi == "0" || out.wifi == "1") && (out.data == "0" || out.data == "1") {
+        state.set("networkEnabled", .Bool(out.wifi == "1" || out.data == "1"))
+    }
+    state
+}
+
+pub enum AndroidControlPlan {
+    Read
+    Steps(Vec<Vec<str>>)
+    Permission { app: str, permission: str, decision: str }
+}
+
+pub fn plan_android_control(control: hostdb.J, advertised: hostdb.J) -> Result<AndroidControlPlan, str> {
+    let .Some(kind) = control.owned_at("type") else { return .Err("Invalid Android control") }
+    if !ANDROID_CONTROL_ACTIONS.contains(kind) || !is_advertised(advertised, kind) {
+        return .Err("Android control is unavailable")
+    }
+    let invalid = "Invalid Android control"
+    match kind {
+        "read" => if exact_keys(control, ["type"]) { .Ok(.Read) } else { .Err(invalid) },
+        "appearance" => {
+            if !exact_keys(control, ["type", "value"]) { return .Err(invalid) }
+            let mode = match control.owned_at("value") { .Some("dark") => "yes", .Some("light") => "no", _ => return .Err(invalid) }
+            .Ok(.Steps([["shell", "cmd", "uimode", "night", mode]]))
+        },
+        "textSize" => {
+            if !exact_keys(control, ["type", "value"]) { return .Err(invalid) }
+            let scale = match control.owned_at("value") {
+                .Some("small") => "0.85", .Some("standard") => "1.0", .Some("large") => "1.15", .Some("extraLarge") => "1.3",
+                _ => return .Err(invalid),
+            }
+            .Ok(.Steps([["shell", "settings", "put", "system", "font_scale", scale]]))
+        },
+        "orientation" => {
+            if !exact_keys(control, ["type", "value"]) { return .Err(invalid) }
+            let accel = match control.owned_at("value") {
+                .Some("portrait") => "0:9.81:0", .Some("landscapeLeft") => "9.81:0:0",
+                .Some("upsideDown") => "0:-9.81:0", .Some("landscapeRight") => "-9.81:0:0",
+                _ => return .Err(invalid),
+            }
+            .Ok(.Steps([
+                ["shell", "settings", "put", "system", "accelerometer_rotation", "1"],
+                ["shell", "cmd", "window", "user-rotation", "free"],
+                ["emu", "sensor", "set", "acceleration", accel],
+            ]))
+        },
+        "reduceMotion" => {
+            if !exact_keys(control, ["type", "enabled"]) { return .Err(invalid) }
+            let .Some(enabled) = control.bool_at("enabled") else { return .Err(invalid) }
+            let scale = if enabled { "0" } else { "1" }
+            .Ok(.Steps([
+                ["shell", "settings", "put", "global", "animator_duration_scale", scale.clone()],
+                ["shell", "settings", "put", "global", "transition_animation_scale", scale.clone()],
+                ["shell", "settings", "put", "global", "window_animation_scale", scale],
+            ]))
+        },
+        "network" => {
+            if !exact_keys(control, ["type", "enabled"]) { return .Err(invalid) }
+            let .Some(enabled) = control.bool_at("enabled") else { return .Err(invalid) }
+            let mode = if enabled { "enable" } else { "disable" }
+            .Ok(.Steps([["shell", "svc", "wifi", mode.clone()], ["shell", "svc", "data", mode]]))
+        },
+        "location" => {
+            if !exact_keys(control, ["type", "latitude", "longitude"]) { return .Err(invalid) }
+            let .Some(lat) = control.real_at("latitude") else { return .Err(invalid) }
+            let .Some(lon) = control.real_at("longitude") else { return .Err(invalid) }
+            if lat != lat || lon != lon || lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 { return .Err(invalid) }
+            .Ok(.Steps([["emu", "geo", "fix", std.text.show(lon), std.text.show(lat)]]))
+        },
+        "permission" => {
+            if !exact_keys(control, ["type", "applicationId", "permission", "decision"]) { return .Err(invalid) }
+            let .Some(app_raw) = control.owned_at("applicationId") else { return .Err(invalid) }
+            let .Some(app) = validate_application_id(app_raw) else { return .Err(invalid) }
+            let decision = match control.owned_at("decision") { .Some("grant") => "grant", .Some("revoke") => "revoke", _ => return .Err(invalid) }
+            let .Some(perm) = control.owned_at("permission") else { return .Err(invalid) }
+            if android_permission_names(perm, 33).is_none() { return .Err(invalid) }
+            .Ok(.Permission { app, permission: perm, decision })
+        },
+        "openUrl" => {
+            if !exact_keys(control, ["type", "url"]) { return .Err(invalid) }
+            let .Some(url_raw) = control.owned_at("url") else { return .Err(invalid) }
+            let .Some(url) = validate_safe_url(url_raw) else { return .Err(invalid) }
+            .Ok(.Steps([["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", quote_device_shell_url(url)]]))
+        },
+        "launchApp" => {
+            if !exact_keys(control, ["type", "applicationId"]) { return .Err(invalid) }
+            let .Some(app_raw) = control.owned_at("applicationId") else { return .Err(invalid) }
+            let .Some(app) = validate_application_id(app_raw) else { return .Err(invalid) }
+            .Ok(.Steps([["shell", "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1"]]))
+        },
+        "powerOff" => if exact_keys(control, ["type"]) { .Ok(.Steps([["emu", "kill"]])) } else { .Err(invalid) },
+        _ => .Err(invalid),
+    }
+}
+
+pub struct AndroidPermReq {
+    pub app: str
+    pub permission: str
+    pub decision: str
+}
+
+pub fn resolve_android_permission_steps(req: AndroidPermReq, sdk_out: str) -> Result<Vec<Vec<str>>, str> {
+    let api = (try std.num.parse_u64(sdk_out.trim())).ok() ?? 0
+    if api < 23 || (req.permission == "notifications" && api < 33) || (req.permission == "motion" && api < 29) {
+        return .Err("Permission is unavailable on this Android version")
+    }
+    let .Some(perms) = android_permission_names(req.permission, api.to_u32()) else {
+        return .Err("Invalid Android control")
+    }
+    let steps: Vec<Vec<str>> = []
+    for p in perms {
+        steps.push(["shell", "pm", req.decision.clone(), req.app.clone(), p.clone()])
+    }
+    .Ok(steps)
+}
+
+pub fn execute_android_control(
+    control: hostdb.J,
+    advertised: hostdb.J,
+    run_fn: fn(Vec<str>) -> Result<Vec<u8>, str>
+) -> Result<Option<hostdb.J>, str> {
+    let plan = match plan_android_control(control, advertised) { .Ok(p) => p, .Err(e) => return .Err(e) }
+    match plan {
+        .Read => {
+            let night = match invoke_step(run_fn, ["shell", "cmd", "uimode", "night"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let font = match invoke_step(run_fn, ["shell", "settings", "get", "system", "font_scale"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let anim = match invoke_step(run_fn, ["shell", "settings", "get", "global", "animator_duration_scale"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let trans = match invoke_step(run_fn, ["shell", "settings", "get", "global", "transition_animation_scale"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let win = match invoke_step(run_fn, ["shell", "settings", "get", "global", "window_animation_scale"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let wifi = match invoke_step(run_fn, ["shell", "settings", "get", "global", "wifi_on"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let data = match invoke_step(run_fn, ["shell", "settings", "get", "global", "mobile_data"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            .Ok(.Some(parse_android_read_state(AndroidReadOutputs { night, font, anim, trans, win, wifi, data })))
+        },
+        .Steps(steps) => {
+            for step in steps {
+                if invoke_step(run_fn, step) is .Err(e) { return .Err(e) }
+            }
+            .Ok(.None)
+        },
+        .Permission { app, permission, decision } => {
+            let sdk_str = match invoke_step(run_fn, ["shell", "getprop", "ro.build.version.sdk"]) { .Ok(v) => v, .Err(e) => return .Err(e) }
+            let steps = match resolve_android_permission_steps(AndroidPermReq { app, permission, decision }, sdk_str) { .Ok(s) => s, .Err(e) => return .Err(e) }
+            for step in steps {
+                if invoke_step(run_fn, step) is .Err(e) { return .Err(e) }
+            }
+            .Ok(.None)
+        },
+    }
+}

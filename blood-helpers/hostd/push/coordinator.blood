@@ -1,0 +1,110 @@
+namespace hostd_push
+
+priv fn read_push_settings(mut db: hostd_db.EmbeddedDb) -> (bool, bool) needs { hostdb.Engine, hostdb.Zlib, std.sys.Fs, std.sys.Clock, oscrypto.Native } {
+    let raw_opt = (try db.read_settings_json()).ok()
+    let .Some((raw, _)) = raw_opt else { return (true, false) }
+    let doc = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => return (true, false) }
+    let enabled = doc.bool_at("remotePushEnabled") ?? true
+    let redact = doc.bool_at("remotePushRedactContent") ?? false
+    (enabled, redact)
+}
+
+pub fn dispatch_push_decision(
+    root: str,
+    desktop_id: str,
+    gateway_url: str,
+    decision: PushDecision,
+    vapid: VapidKeys,
+    redact: bool,
+    now_secs: u64
+) needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_transport.NetNative } {
+    let regs = PushStore.list(root)
+    if regs.is_empty() { return }
+    for reg in regs {
+        let reg_id = registration_identity(reg)
+        let plat = reg.owned_at("platform") ?? ""
+        let owner_id = if reg.get("routing") is .Some(r) && r.is_object() {
+            r.owned_at("clientConnectionId") ?? ""
+        } else {
+            reg.owned_at("deviceId") ?? ""
+        }
+        let cid = push_collapse_id(reg_id.starts_with("routed:"), owner_id, desktop_id, decision.thread_id)
+        if plat == "web" && decision.send_alert {
+            if reg.get("webPushSubscription") is .Some(sub) {
+                let bp = reg.owned_at("webAppBasePath") ?? "/"
+                let body = build_web_payload(bp, PushThreadState { thread_id: decision.thread_id.clone(), title: decision.title.clone(), status: decision.status.clone() }, redact)
+                let outcome = send_web_push(vapid, sub, std.bytes.of_str(body), "high", cid, now_secs)
+                if outcome.unregistered {
+                    let _ = push_remove_token(root, reg_id, "webPushSubscription", .None, sub.serde())
+                }
+            }
+        } else if plat == "ios" {
+            if decision.send_alert {
+                if reg.owned_at("deviceToken") is .Some(tok) && !tok.is_empty() {
+                    let routing_opt: Option<hostdb.J> = if reg.get("routing") is .Some(rv) { .Some(rv.to_owned()) } else { .None }
+                    let payload = build_ios_alert_payload(decision.thread_id, decision.status, routing_opt)
+                    let gw = hostdb.J.object()
+                    gw.set_text("token", tok); gw.set_text("platform", "ios")
+                    gw.set_text("pushType", "alert"); gw.set("priority", .Int(10))
+                    gw.set("payload", hostdb.parse_json(payload) catch { hostdb.Unreadable { .. } => hostdb.J.object() })
+                    if cid is .Some(c) { gw.set_text("collapseId", c) }
+                    if post_push_gateway(gateway_url, gw.serde()) == 410 {
+                        let _ = push_remove_token(root, reg_id, "deviceToken", .None, tok)
+                    }
+                }
+            }
+            if decision.send_live_activity {
+                let la_payload = build_live_activity_payload(decision.la_event, decision.running_count, decision.top_threads, now_secs, redact)
+                let la_j = hostdb.parse_json(la_payload) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+                if reg.get("activityTokens") is .Some(at) && at.is_object() {
+                    for aid in at.keys() {
+                        if at.owned_at(aid) is .Some(tok) && !tok.is_empty() {
+                            let gw = hostdb.J.object()
+                            gw.set_text("token", tok); gw.set_text("platform", "ios")
+                            gw.set_text("pushType", "liveactivity"); gw.set("priority", .Int(10))
+                            gw.set("payload", la_j.clone())
+                            if post_push_gateway(gateway_url, gw.serde()) == 410 {
+                                let _ = push_remove_token(root, reg_id, "activityTokens", .Some(aid.clone()), tok)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if plat == "android" && (decision.send_alert || decision.status == "working") {
+            if reg.owned_at("deviceToken") is .Some(tok) && !tok.is_empty() {
+                let (prio, body) = build_android_payload(PushThreadState { thread_id: decision.thread_id.clone(), title: decision.title.clone(), project: decision.project.clone(), status: decision.status.clone() }, redact)
+                let gw = hostdb.J.object()
+                gw.set_text("token", tok); gw.set_text("platform", "android")
+                gw.set_text("pushType", "alert"); gw.set("priority", .Int(prio))
+                gw.set("payload", hostdb.parse_json(body) catch { hostdb.Unreadable { .. } => hostdb.J.object() })
+                if cid is .Some(c) { gw.set_text("collapseId", c) }
+                if post_push_gateway(gateway_url, gw.serde()) == 410 {
+                    let _ = push_remove_token(root, reg_id, "deviceToken", .None, tok)
+                }
+            }
+        }
+    }
+}
+
+pub fn handle_thread_state_for_push(
+    root: str,
+    desktop_id: str,
+    gateway_url: str,
+    mut session: PushSession,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    vapid: VapidKeys,
+    info: PushThreadState,
+    force_close: bool,
+    now_ms: u64
+) needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, hostdb.Engine, hostdb.Zlib, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostd_transport.NetNative } {
+    let .Some(decision) = session.on_thread_state(info, force_close, now_ms) else { return }
+    if decision.send_alert {
+        if format_user_notification_event(PushThreadState { thread_id: decision.thread_id.clone(), status: decision.status.clone(), project: decision.project.clone(), title: decision.title.clone() }) is .Some(ev_json) {
+            bus.with_mutex { mut b => { let _ = b.publish("remote-user-notification", ev_json) } }
+        }
+    }
+    let (enabled, redact) = db.with_mutex { mut d => read_push_settings(mut d) }
+    if !enabled { return }
+    dispatch_push_decision(root, desktop_id, gateway_url, decision, vapid, redact, now_ms / 1000)
+}

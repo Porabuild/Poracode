@@ -1,0 +1,342 @@
+namespace hostd_environment_proxy
+
+pub const MAX_ENVIRONMENTS: u64 = 1000
+pub const MAX_STORE_BYTES: u64 = 4194304
+pub const ENVIRONMENTS_FORMAT_VERSION: u64 = 1
+priv const MAX_SAFE_INT: u64 = 9007199254740991
+
+pub fn valid_uuid_str(s: str) -> bool {
+    hostd_core.valid_uuid_ir(s)
+}
+
+pub fn valid_credential_ref(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 || s.contains("..") { return false }
+    if !is_ascii_alnum(s.byte(0)) { return false }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if !is_ascii_alnum(b) && b != 46 && b != 95 && b != 58 && b != 45 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn valid_ssh_fingerprint(s: str) -> bool {
+    if !s.starts_with("SHA256:") || s.len() != 50 { return false }
+    for i in 7..50 {
+        let b = s.byte(i)
+        if !is_ascii_alnum(b) && b != 43 && b != 47 { return false }
+    }
+    true
+}
+
+priv fn utf16_len(s: str) -> u64 {
+    hostd_core.utf16_len(s)
+}
+
+pub fn valid_label(s: str) -> bool {
+    let t = s.trim()
+    !t.is_empty() && utf16_len(t) <= 100
+}
+
+pub fn valid_target(s: str) -> bool {
+    let t = s.trim()
+    if t.is_empty() || utf16_len(t) > 255 || t.starts_with("-") { return false }
+    let parts = t.split("@")
+    if parts.len() > 2 { return false }
+    for p in parts {
+        if p.is_empty() { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if b <= 32 || b == 127 || b == 47 || b == 58 { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_hex64_lower(s: str) -> bool {
+    hostd_core.is_valid_sha256_hex(s)
+}
+
+priv fn valid_trust(trust: hostdb.J) -> bool {
+    if !trust.is_object() { return false }
+    let .Some(state) = trust.str_at("state") else { return false }
+    if state == "unknown" { return trust.len() == 1 }
+    if state == "observed" {
+        if trust.len() != 2 { return false }
+        return if trust.str_at("observedFingerprint") is .Some(fp) { valid_ssh_fingerprint(fp.to_owned()) } else { false }
+    }
+    if state == "pinned" {
+        for k in trust.keys() {
+            if k != "state" && k != "hostKeyFingerprint" && k != "observedFingerprint" { return false }
+        }
+        let host_ok = if trust.str_at("hostKeyFingerprint") is .Some(fp) { valid_ssh_fingerprint(fp.to_owned()) } else { false }
+        if !host_ok { return false }
+        if trust.get("observedFingerprint").is_some() {
+            return if trust.str_at("observedFingerprint") is .Some(fp) { valid_ssh_fingerprint(fp.to_owned()) } else { false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn valid_runtime(rt: hostdb.J) -> bool {
+    if !rt.is_object() { return false }
+    for k in rt.keys() {
+        if k != "hash" && k != "appVersion" { return false }
+    }
+    let hash_ok = if rt.str_at("hash") is .Some(h) { valid_hex64_lower(h.to_owned()) } else { false }
+    if !hash_ok { return false }
+    if rt.get("appVersion").is_some() {
+        let .Some(av) = rt.str_at("appVersion") else { return false }
+        let t = av.to_owned().trim()
+        if t.is_empty() || utf16_len(t) > 64 { return false }
+    }
+    true
+}
+
+priv fn only_keys(obj: hostdb.J, allowed: [str]) -> bool {
+    if !obj.is_object() { return false }
+    for k in obj.keys() {
+        let ok = for a in allowed {
+            if a == k { break true }
+        } else { false }
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn node_environment_projection(record: hostdb.J) -> Option<hostdb.J> {
+    let allowed = [
+        "environmentId", "revision", "label", "target", "port", "credentialRef",
+        "trust", "runtime", "childIdentity", "legacyConnectionIds", "desired",
+        "createdAt", "updatedAt"
+    ]
+    if !only_keys(record, allowed) { return .None }
+    let env_id = (record.str_at("environmentId")?).to_owned()
+    if !valid_uuid_str(env_id) { return .None }
+    let rev = record.unsigned_at("revision")?
+    if rev == 0 || rev > MAX_SAFE_INT { return .None }
+    if !valid_label((record.str_at("label")?).to_owned()) { return .None }
+    if !valid_target((record.str_at("target")?).to_owned()) { return .None }
+    if record.get("port").is_some() {
+        let p = record.unsigned_at("port")?
+        if p == 0 || p > 65535 { return .None }
+    }
+    let has_cred = record.get("credentialRef").is_some()
+    if has_cred {
+        if !valid_credential_ref((record.str_at("credentialRef")?).to_owned()) { return .None }
+    }
+    let desired = record.str_at("desired")?
+    if desired != "enabled" && desired != "disabled" { return .None }
+    let created = record.unsigned_at("createdAt")?
+    let updated = record.unsigned_at("updatedAt")?
+    if created > MAX_SAFE_INT || updated > MAX_SAFE_INT { return .None }
+    if !valid_trust(record.copy_at("trust")) { return .None }
+    if !valid_runtime(record.copy_at("runtime")) { return .None }
+    if record.get("childIdentity").is_some() {
+        let cid = record.copy_at("childIdentity")
+        if !cid.is_object() || cid.len() != 1 { return .None }
+        let did = cid.str_at("desktopId")?
+        if did.is_empty() { return .None }
+    }
+    let leg = record.array_at("legacyConnectionIds")?
+    if leg.len() > 1 { return .None }
+    for item in leg {
+        let .Some(s) = item.as_str() else { return .None }
+        if !valid_uuid_str(s.to_owned()) { return .None }
+    }
+    let out = hostdb.J.object()
+    let keep_keys = [
+        "environmentId", "revision", "label", "target", "port", "trust",
+        "runtime", "childIdentity", "legacyConnectionIds", "desired", "createdAt", "updatedAt"
+    ]
+    for k in keep_keys {
+        if record.get(k) is .Some(v) { out.set(k, v.to_owned()) }
+    }
+    out.set_text("credential", if has_cred { "configured" } else { "none" })
+    out.set_text("state", "disconnected")
+    .Some(out)
+}
+
+priv fn invalid_env() -> (u64, str, str) {
+    (400, "invalid_environment", "Invalid environment configuration.")
+}
+
+priv fn id_in_use(records: Vec<(str, hostdb.J)>, candidate: str) -> bool {
+    let low = std.text.ascii_lower_str(candidate)
+    for (k, rec) in records {
+        if std.text.ascii_lower_str(k) == low { return true }
+        if rec.array_at("legacyConnectionIds") is .Some(items) {
+            for item in items {
+                if item.as_str() is .Some(s) {
+                    if std.text.ascii_lower_str(s.to_owned()) == low { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn check_revision(rec: hostdb.J, body: hostdb.J) -> Result<(), (u64, str, str)> {
+    let .Some(exp) = body.unsigned_at("expectedRevision") else {
+        return .Err((400, "invalid_revision", "A revision is required."))
+    }
+    if exp == 0 || exp > MAX_SAFE_INT {
+        return .Err((400, "invalid_revision", "A revision is required."))
+    }
+    if rec.unsigned_at("revision") != .Some(exp) {
+        return .Err((409, "environment_revision_conflict", "Environment changed concurrently; reload and retry."))
+    }
+    .Ok(())
+}
+
+priv fn drop_key(obj: hostdb.J, target_key: str) -> hostdb.J {
+    let next = hostdb.J.object()
+    for k in obj.keys() {
+        if k != target_key {
+            if obj.get(k) is .Some(v) { next.set(k, v.to_owned()) }
+        }
+    }
+    next
+}
+
+pub fn mutate_environment(
+    route_id: str,
+    env_id: Option<str>,
+    body: hostdb.J,
+    mut records: Vec<(str, hostdb.J)>,
+    runtime: Option<hostdb.J>,
+    now_ms: u64
+) -> Result<hostdb.J, (u64, str, str)> needs { oscrypto.Native } {
+    if route_id == "environment-create" {
+        if !only_keys(body, ["label", "target", "port", "credentialRef", "desired", "legacyConnectionId"]) {
+            return .Err(invalid_env())
+        }
+        if records.len() >= MAX_ENVIRONMENTS || body.get("label").is_none() || body.get("target").is_none() {
+            return .Err(invalid_env())
+        }
+        let leg_arr = hostdb.J.array()
+        if body.get("legacyConnectionId").is_some() {
+            let .Some(ls) = body.owned_at("legacyConnectionId") else { return .Err(invalid_env()) }
+            if !valid_uuid_str(ls) { return .Err(invalid_env()) }
+            if id_in_use(records, ls) { return .Err((409, "environment_exists", "Legacy connection already adopted.")) }
+            leg_arr.push(.Str(ls))
+        }
+        let .Some(rt) = runtime else { return .Err((503, "environment_runtime_unavailable", "The host runtime is unavailable.")) }
+        let new_id = oscrypto.uuid() ?? return .Err((500, "internal_error", "Failed generating environment id."))
+        if id_in_use(records, new_id) { return .Err((409, "environment_exists", "Environment already exists.")) }
+        let rec = hostdb.J.object()
+        rec.set_text("environmentId", new_id)
+        rec.set("revision", .Int(1))
+        rec.set_text("label", (body.owned_at("label") ?? "").trim())
+        rec.set_text("target", (body.owned_at("target") ?? "").trim())
+        let trust = hostdb.J.object(); trust.set_text("state", "unknown")
+        rec.set("trust", move trust)
+        rec.set("runtime", rt.clone())
+        rec.set("legacyConnectionIds", move leg_arr)
+        rec.set_text("desired", body.owned_at("desired") ?? "enabled")
+        rec.set("createdAt", .Int(now_ms.to_i64()))
+        rec.set("updatedAt", .Int(now_ms.to_i64()))
+        if body.get("port") is .Some(pv) { rec.set("port", pv.to_owned()) }
+        if body.get("credentialRef") is .Some(cv) { rec.set("credentialRef", cv.to_owned()) }
+        if node_environment_projection(rec).is_none() { return .Err(invalid_env()) }
+        records.push((new_id, rec.clone()))
+        return .Ok(rec)
+    }
+    let .Some(id) = env_id else { return .Err((404, "environment_not_found", "Environment not found.")) }
+    let idx: Option<u64> = .None
+    for i in 0..records.len() {
+        if records[i].0 == id { idx = .Some(i); break }
+    }
+    let .Some(pos) = idx else { return .Err((404, "environment_not_found", "Environment not found.")) }
+    let current = records[pos].1.clone()
+    if check_revision(current, body) is .Err(e) { return .Err(e) }
+    if route_id == "environment-delete" {
+        let kept: Vec<(str, hostdb.J)> = []
+        for i in 0..records.len() {
+            if i != pos { kept.push(records[i].clone()) }
+        }
+        records = kept
+        return .Ok(.Null)
+    }
+    let next = current.clone()
+    if route_id == "environment-update" {
+        if !only_keys(body, ["expectedRevision", "patch"]) { return .Err(invalid_env()) }
+        let patch = body.copy_at("patch")
+        if !only_keys(patch, ["label", "target", "port", "credentialRef", "desired"]) { return .Err(invalid_env()) }
+        for k in patch.keys() {
+            let val = patch.copy_at(k)
+            if (k == "port" || k == "credentialRef") && val.is_null() {
+                next = drop_key(next, k)
+            } else if k == "label" || k == "target" {
+                let .Some(s) = val.as_str() else { return .Err(invalid_env()) }
+                next.set_text(k, s.to_owned().trim())
+            } else {
+                next.set(k, move val)
+            }
+        }
+        if next.owned_at("target") != current.owned_at("target") || next.unsigned_at("port") != current.unsigned_at("port") {
+            let unk = hostdb.J.object(); unk.set_text("state", "unknown")
+            next.set("trust", move unk)
+        }
+    } else if route_id == "environment-adopt-legacy" {
+        if !only_keys(body, ["expectedRevision", "legacyConnectionId"]) { return .Err(invalid_env()) }
+        let .Some(ls) = body.owned_at("legacyConnectionId") else { return .Err(invalid_env()) }
+        if !valid_uuid_str(ls) { return .Err(invalid_env()) }
+        let existing_ids = current.array_at("legacyConnectionIds") ?? []
+        if !existing_ids.is_empty() {
+            let already = for item in existing_ids {
+                if item.as_str() is .Some(s) {
+                    if std.text.ascii_lower_str(s.to_owned()) == std.text.ascii_lower_str(ls) { break true }
+                }
+            } else { false }
+            if already { return .Ok(current) }
+            return .Err((409, "environment_exists", "Environment already adopted a connection."))
+        }
+        if id_in_use(records, ls) { return .Err((409, "environment_exists", "Legacy connection already adopted.")) }
+        let arr = hostdb.J.array(); arr.push(.Str(ls))
+        next.set("legacyConnectionIds", move arr)
+    } else if route_id == "environment-upgrade" {
+        if current.str_at("desired") != .Some("enabled") {
+            return .Err((403, "environment_not_authorized", "Environment is disabled."))
+        }
+        let .Some(rt) = runtime else { return .Err((503, "environment_runtime_unavailable", "The host runtime is unavailable.")) }
+        next.set("runtime", rt.clone())
+    } else {
+        return .Err((404, "not_found", "Environment route not found."))
+    }
+    let next_rev = (current.unsigned_at("revision") ?? 0) + 1
+    next.set("revision", .Int(next_rev.to_i64()))
+    next.set("updatedAt", .Int(now_ms.to_i64()))
+    if node_environment_projection(next).is_none() { return .Err(invalid_env()) }
+    records[pos] = (id.clone(), next.clone())
+    .Ok(next)
+}
+
+pub fn pin_child_identity(record: hostdb.J, desktop_id: str, now_ms: u64) -> Result<hostdb.J, (u64, str, str)> {
+    if desktop_id.is_empty() { return .Err(invalid_env()) }
+    if record.get("childIdentity") is .Some(cid) {
+        if cid.str_at("desktopId") == .Some(desktop_id) { return .Ok(record.clone()) }
+        return .Err((409, "environment_child_identity_changed", "Child identity changed."))
+    }
+    let next = record.clone()
+    let cid = hostdb.J.object(); cid.set_text("desktopId", desktop_id)
+    next.set("childIdentity", move cid)
+    next.set("revision", .Int(((record.unsigned_at("revision") ?? 0) + 1).to_i64()))
+    next.set("updatedAt", .Int(now_ms.to_i64()))
+    .Ok(next)
+}
+
+pub fn pin_trust_fingerprint(record: hostdb.J, fingerprint: str, now_ms: u64) -> Result<hostdb.J, (u64, str, str)> {
+    if !valid_ssh_fingerprint(fingerprint) { return .Err(invalid_env()) }
+    let next = record.clone()
+    let trust = hostdb.J.object()
+    trust.set_text("state", "pinned")
+    trust.set_text("hostKeyFingerprint", fingerprint)
+    trust.set_text("observedFingerprint", fingerprint)
+    next.set("trust", move trust)
+    next.set("revision", .Int(((record.unsigned_at("revision") ?? 0) + 1).to_i64()))
+    next.set("updatedAt", .Int(now_ms.to_i64()))
+    .Ok(next)
+}

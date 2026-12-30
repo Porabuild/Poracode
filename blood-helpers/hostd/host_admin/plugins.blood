@@ -1,0 +1,63 @@
+namespace hostd_admin
+
+pub fn validate_catalog_source(source: hostdb.J) -> Result<(), str> {
+    if !source.is_object() { return .Err("Catalog source must be an object.") }
+    let kind = source.owned_at("kind") ?? ""
+    if kind == "local" {
+        let p = req_nonempty_str(source, "path", 4096)?
+        let is_abs = p.starts_with("/") || (p.len() >= 3 && std.text.is_ascii_alpha(p.byte(0)) && p.byte(1) == 58)
+        if !is_abs { return .Err("Local catalog path must be absolute.") }
+        return .Ok(())
+    }
+    if kind == "git" {
+        let url = req_nonempty_str(source, "url", 4096)?
+        if !url.starts_with("https://") || url.contains("?") || url.contains("#") {
+            return .Err("Git catalog URL must use https:// without query or fragment.")
+        }
+        let rest = url[8..url.len()].clone()
+        let host_end = match (try rest.find("/")).ok() { .Some(sl) => sl, .None => rest.len() }
+        if rest[0..host_end].contains("@") {
+            return .Err("Git catalog URL must not contain embedded credentials.")
+        }
+        return .Ok(())
+    }
+    .Err("Unsupported catalog source kind '$kind'.")
+}
+
+pub fn handle_plugins_stub(action: str, command: hostdb.J) -> Result<hostdb.J, str> {
+    match action {
+        "plugins-list" => .Err(supervisor_unavailable("listPlugins")),
+        "plugins-refresh" => .Err(supervisor_unavailable("refreshPlugins")),
+        "catalogs-list" => .Err(supervisor_unavailable("pluginCatalog")),
+        "catalogs-add" => {
+            let .Some(src) = command.get("source") else { return .Err("Missing catalog source.") }
+            validate_catalog_source(src)?
+            .Err(supervisor_unavailable("pluginCatalog"))
+        },
+        "catalogs-inspect" | "catalogs-refresh" | "catalogs-remove" => {
+            let _ = validate_uuid(req_nonempty_str(command, "catalogId", 64)?, "catalogId")?
+            .Err(supervisor_unavailable("pluginCatalog"))
+        },
+        "package-inspect" => {
+            let _ = validate_uuid(req_nonempty_str(command, "catalogId", 64)?, "catalogId")?
+            let _ = req_nonempty_str(command, "entryName", 200)?
+            .Err(supervisor_unavailable("pluginCatalog"))
+        },
+        "package-install" | "package-update" => {
+            let _ = req_sha256_hex(command, "reviewDigest")?
+            .Err(supervisor_unavailable("pluginCatalog"))
+        },
+        "package-remove" => {
+            let pname = req_nonempty_str(command, "pluginName", 64)?
+            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
+            .Err(supervisor_unavailable("pluginCatalog"))
+        },
+        "plugin-enabled" => {
+            let pname = req_nonempty_str(command, "pluginName", 64)?
+            if !is_valid_plugin_name(pname) { return .Err("Invalid plugin name.") }
+            if command.bool_at("enabled").is_none() { return .Err("enabled must be a boolean.") }
+            .Err(supervisor_unavailable("pluginCatalog"))
+        },
+        _ => .Err("Unsupported plugin action '$action'."),
+    }
+}

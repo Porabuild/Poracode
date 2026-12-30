@@ -1,0 +1,190 @@
+namespace supervisor_host_providers
+
+// Outbound wire I/O framing for LiveProviderAdapter.
+priv fn encode_json_line(move val: std.json.Value) -> str {
+    std.bytes.Bytes.into_str_lossy(streams.encode_line(val))
+}
+
+priv fn event_json(kind: str, text: str) -> str {
+    let out = hostdb.J.object()
+    out.set_text("type", kind)
+    if !text.is_empty() { out.set_text("text", text) }
+    out.serde()
+}
+
+pub fn LiveProviderAdapter.begin_initialize(
+    mut adapter: LiveProviderAdapter,
+    spec: AdapterLaunchSpec,
+    now_ms: u64
+) -> Result<Option<str>, str> {
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp | .GrokAcp => {
+            let msg = adapter.acp_client.initialize(
+                acp.ClientInfo { name: spec.client_name.clone(), version: spec.client_version.clone() },
+                acp.ClientCapabilities {}
+            ) catch { err => return .Err(err.describe()) }
+            .Ok(.Some(encode_json_line(move msg)))
+        },
+        .CodexJsonRpc => {
+            let step = adapter.codex_client.initialize(
+                codex.ClientInfo { name: spec.client_name.clone(), version: spec.client_version.clone() },
+                codex.Capabilities {},
+                now_ms
+            ) catch { err => return .Err(err.describe()) }
+            match move step.write {
+                .Some(b) => .Ok(.Some(std.bytes.Bytes.into_str_lossy(move b))),
+                .None => .Ok(.None),
+            }
+        },
+        .DevinAcp => {
+            let msg = adapter.devin_client.initialize(spec.client_name, spec.client_version) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(.Some(encode_json_line(move msg)))
+        },
+        .MuseMsp => {
+            let msg = adapter.muse_client.initialize(spec.client_name, spec.client_version) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(.Some(encode_json_line(move msg)))
+        },
+        .ClaudeStreamJson | .PiJsonl | .OpencodeHttpSse | .NodeSidecar => .Ok(.None),
+    }
+}
+
+pub fn LiveProviderAdapter.ack_outbound_write(mut adapter: LiveProviderAdapter) -> Result<(), str> {
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp | .GrokAcp => {
+            let _ = adapter.acp_client.sent() catch { err => return .Err(err.describe()) }
+            .Ok(())
+        },
+        .DevinAcp => {
+            let _ = adapter.devin_client.sent() catch { err => return .Err(err.describe()) }
+            .Ok(())
+        },
+        _ => .Ok(()),
+    }
+}
+
+pub fn LiveProviderAdapter.begin_prompt(
+    mut adapter: LiveProviderAdapter,
+    prompt: str,
+    now_ms: u64
+) -> Result<str, str> needs { oscrypto.Native } {
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp | .GrokAcp => {
+            let .Some(sid) = adapter.remote_session_id else { return .Err("ACP session is not opened") }
+            let msg = adapter.acp_client.send_prompt(sid, prompt.clone()) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(encode_json_line(move msg))
+        },
+        .CodexJsonRpc => {
+            let .Some(tid) = adapter.remote_session_id else { return .Err("Codex thread is not opened") }
+            let handler = codex.NoopHandler {}
+            let step = adapter.codex_client.turn_start(
+                codex.TurnStart.text(tid, prompt),
+                now_ms,
+                mut handler
+            ) catch { err => return .Err(err.describe()) }
+            let .Some(bytes) = move step.write else { return .Err("Codex turn_start produced no frame") }
+            .Ok(std.bytes.Bytes.into_str_lossy(move bytes))
+        },
+        .ClaudeStreamJson => {
+            let start = claude_stream.run_turn(prompt) catch { err => return .Err("$err") }
+            .Ok(std.bytes.Bytes.into_str_lossy(move start.bytes))
+        },
+        .DevinAcp => {
+            let .Some(sid) = adapter.remote_session_id else { return .Err("Devin session is not opened") }
+            let msg = adapter.devin_client.send_prompt(sid, prompt) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(encode_json_line(move msg))
+        },
+        .MuseMsp => {
+            let .Some(sid) = adapter.remote_session_id else { return .Err("Muse session is not opened") }
+            if wire.trim(prompt).is_empty() { return .Err("Muse prompt must not be empty") }
+            let .Some(cmd_id) = oscrypto.uuid() else { return .Err("could not mint Muse command id") }
+            let input_item = streams.object([("type", .Str("text")), ("text", .Str(prompt.clone()))])
+            let params = streams.object([
+                ("commandId", .Str(cmd_id.clone())),
+                ("sessionId", .Str(sid.clone())),
+                ("input", .List { items: std.buf.one(move input_item) }),
+                ("displayText", .Str(prompt.clone())),
+            ])
+            adapter.muse_client.record_sent_command(cmd_id)
+            let msg = adapter.muse_client.session_command("turn/start", move params) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(encode_json_line(move msg))
+        },
+        .PiJsonl => {
+            let msg = adapter.pi_client.prompt(prompt, []) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(encode_json_line(move msg))
+        },
+        .OpencodeHttpSse => .Err("OpenCode prompts use loopback HTTP POST, not line framing"),
+        .NodeSidecar => .Err("sidecar prompts route through SidecarHost"),
+    }
+}
+
+pub fn LiveProviderAdapter.begin_interrupt(mut adapter: LiveProviderAdapter) -> Result<Option<str>, str>
+    needs { oscrypto.Native } {
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp | .GrokAcp => {
+            let .Some(sid) = adapter.remote_session_id else { return .Err("ACP session is not opened") }
+            // Uncorrelated notification: never displaces the pending prompt.
+            let msg = acp.session_cancel(sid) catch { err => return .Err(err.describe()) }
+            .Ok(.Some(encode_json_line(move msg)))
+        },
+        .DevinAcp => {
+            let .Some(sid) = adapter.remote_session_id else { return .Err("Devin session is not opened") }
+            let msg = devin.cancel(sid) catch { err => return .Err(err.describe()) }
+            .Ok(.Some(encode_json_line(move msg)))
+        },
+        .CodexJsonRpc => {
+            let .Some(tid) = adapter.remote_session_id else { return .Err("Codex thread is not opened") }
+            let .Some(turn_id) = adapter.active_turn_id else { return .Ok(.None) }
+            let step = adapter.codex_client.turn_interrupt(tid.clone(), turn_id.clone(), 0) catch {
+                err => return .Err(err.describe())
+            }
+            match move step.write {
+                .Some(b) => .Ok(.Some(std.bytes.Bytes.into_str_lossy(move b))),
+                .None => .Ok(.None),
+            }
+        },
+        .ClaudeStreamJson => {
+            let cmd = adapter.claude_client.interrupt()
+            .Ok(.Some(std.bytes.Bytes.into_str_lossy(move cmd.bytes)))
+        },
+        .MuseMsp => {
+            let .Some(sid) = adapter.remote_session_id else { return .Err("Muse session is not opened") }
+            let .Some(cmd_id) = oscrypto.uuid() else { return .Err("could not mint Muse command id") }
+            let fields: Vec<(str, std.json.Value)> = [
+                ("commandId", .Str(cmd_id)),
+                ("sessionId", .Str(sid.clone())),
+                ("retract", .Bool(false)),
+            ]
+            if adapter.active_turn_id is .Some(tid) { fields.push(("turnId", .Str(tid.clone()))) }
+            let msg = adapter.muse_client.session_command("turn/interrupt", streams.object(move fields)) catch {
+                err => return .Err(err.describe())
+            }
+            .Ok(.Some(encode_json_line(move msg)))
+        },
+        .PiJsonl => .Ok(.Some(encode_json_line(pi.abort()))),
+        .OpencodeHttpSse | .NodeSidecar => .Ok(.None),
+    }
+}
+
+pub fn LiveProviderAdapter.close_adapter(mut adapter: LiveProviderAdapter) {
+    match adapter.lane {
+        .AcpGeneric | .AntigravityAcp | .GrokAcp => {
+            match (try adapter.acp_client.closed()) {
+                .Ok(_) => (),
+                .Err(_) => (),
+            }
+        },
+        _ => (),
+    }
+}

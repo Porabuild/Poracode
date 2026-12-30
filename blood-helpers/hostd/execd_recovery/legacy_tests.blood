@@ -1,0 +1,240 @@
+namespace hostd_execd_recovery
+
+priv fn open_test_writer(
+    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    writer_path: str
+) -> Result<hostdb.J, str> needs { oscrypto.Native, hostdb.Engine } {
+    let p = hostdb.J.object()
+    p.set_text("path", writer_path)
+    p.set_text("ownerGeneration", oscrypto.uuid() ?? "")
+    p.set_text("writerGeneration", oscrypto.uuid() ?? "")
+    db_shared.with_mutex { mut d => {
+        match d.exec_op_code("execution_custody_open", move p) {
+            .Ok(v) => .Ok(v),
+            .Err((_, msg)) => .Err(msg),
+        }
+    } }
+}
+
+priv fn downgrade_writer_to_v6(writer_path: str) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Sqlite, hostdb.Os } {
+    let journal = connect_nofollow(writer_path, .ReadWrite)?
+    defer journal.close()
+    let rows = journal.query(
+        "SELECT type,name FROM sqlite_schema WHERE name GLOB 'inventory_v6_*' OR name IN ('execution_operations_generation_sequence','execution_operations_lease','execution_operations_launch_witness','execution_claims_scope','execution_claims_lease','execution_claims_job','execution_claims_pid') ORDER BY CASE type WHEN 'trigger' THEN 0 WHEN 'index' THEN 1 ELSE 2 END",
+        []
+    ) catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    let objs: Vec<(str, str)> = []
+    while rows.next() catch { hostdb.Fault { message, .. } => { rows.end(); return .Err(message.clone()) } } {
+        let kind = rows.text(0) catch { hostdb.Fault { message, .. } => { rows.end(); return .Err(message.clone()) } }
+        let name = rows.text(1) catch { hostdb.Fault { message, .. } => { rows.end(); return .Err(message.clone()) } }
+        objs.push((kind, name))
+    }
+    rows.end()
+    journal.begin() catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    defer journal.finish()
+    for (kind, name) in objs {
+        let escaped = name.replace("\"", "\"\"")
+        journal.batch("DROP $kind \"$escaped\"") catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    }
+    journal.batch("PRAGMA user_version = 6") catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    journal.commit() catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    let snap = hostdb.custody.check_snapshot(journal) catch { hostdb.Fault { message, .. } => return .Err(message.clone()) }
+    if snap != 6 { return .Err("expected downgraded snapshot version 6") }
+    .Ok(())
+}
+
+test "legacy_matched_writer_history_migrates_without_changing_root" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+        oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.custody.Files
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-leg-match-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let lease = hostd_db.OwnerLease.acquire(root, "default", 1735689600000, 2001)?
+        let db_path = std.path.join(root, "state.sqlite")
+        let db = hostd_db.EmbeddedDb.open(db_path)?
+        let db_shared = std.sync.Shared.new_mutex(db)
+        let .Some(fence) = lease.acquire_data_fence() else {
+            db_shared.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db_shared)
+            lease.release()
+            assert false
+            return
+        }
+        defer lease.release()
+        defer {
+            db_shared.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db_shared)
+        }
+        defer fence.close()
+        let writer = std.path.join(root, WRITER_FILE)
+        let auth_res = open_test_writer(db_shared, writer)
+        let auth = match auth_res {
+            .Ok(a) => a,
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        let root_id = auth.owned_at("rootId") ?? ""
+        let auth_id = auth.owned_at("authorityInstanceId") ?? ""
+        let instance = oscrypto.uuid() ?? ""
+        let store_id = oscrypto.uuid() ?? ""
+        let boot = oscrypto.uuid() ?? ""
+
+        let p1 = hostdb.J.object()
+        p1.set_text("path", writer); p1.set("authority", auth.clone())
+        p1.set_text("action", "provision"); p1.set_text("executorInstanceId", instance)
+        p1.set_text("pipeEndpoint", "\\\\.\\pipe\\poracode-execd-$root_id-$instance")
+        p1.set_text("controlKey", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        assert db_shared.with_mutex { mut d => d.exec_op_code("execution_custody_commit", move p1).is_ok() }
+
+        let p2 = hostdb.J.object()
+        p2.set_text("path", writer); p2.set("authority", auth.clone())
+        p2.set_text("action", "recordExecutorInstance"); p2.set_text("rootId", root_id)
+        p2.set_text("executorInstanceId", instance); p2.set_text("executorStoreId", store_id)
+        p2.set_text("bootId", boot); p2.set("highestAcceptedEpoch", .Int(1))
+        p2.set("highestAdmittedOperationSeq", .Int(0)); p2.set("pid", .Int(123)); p2.set_text("creationTicks", "12345")
+        assert db_shared.with_mutex { mut d => d.exec_op_code("execution_custody_commit", move p2).is_ok() }
+
+        let p3 = hostdb.J.object()
+        p3.set_text("path", writer); p3.set("authority", auth.clone())
+        p3.set_text("action", "confirmExecutorEpochOpened"); p3.set_text("rootId", root_id)
+        p3.set("rootEpoch", .Int(1)); p3.set_text("authorityInstanceId", auth_id)
+        p3.set_text("executorInstanceId", instance); p3.set_text("currentExecutorInstanceId", instance)
+        p3.set("controllerIncarnation", .Int(1)); p3.set("currentExecutorInventoryRequired", .Bool(false))
+        assert db_shared.with_mutex { mut d => d.exec_op_code("execution_custody_commit", move p3).is_ok() }
+
+        assert downgrade_writer_to_v6(writer).is_ok()
+        assert legacy_witness(writer, std.path.join(root, "missing")).is_err()
+
+        let state_dir = std.path.join(root, "execd-state")
+        std.sys.Fs.make_dir_all(state_dir)?
+        let store_path = std.path.join(state_dir, STORE_FILE)
+        let sconn = hostdb.Db.open(store_path, hostdb.READ_WRITE)?
+        sconn.batch("PRAGMA application_id=1346721860; PRAGMA user_version=5; CREATE TABLE state(id INTEGER PRIMARY KEY CHECK(id=1), root_id TEXT NOT NULL, store_id TEXT NOT NULL, highest_epoch INTEGER NOT NULL, authority TEXT, highest_seq INTEGER NOT NULL, admitted_count INTEGER NOT NULL, saturated INTEGER NOT NULL, highest_incarnation INTEGER NOT NULL DEFAULT 0, incarnation_instance TEXT, readoption_count INTEGER NOT NULL DEFAULT 0);")?
+        let _ = sconn.run("INSERT INTO state VALUES(1,?1,?2,1,?3,0,0,0,1,?4,0)", [.Text(root_id.clone()), .Text(store_id.clone()), .Text(auth_id), .Text(instance)])?
+        sconn.close()
+
+        let .Ok(lw) = legacy_witness(writer, store_path) else { assert false; return }
+        assert lw.root_id == root_id && lw.root_epoch == 1 && lw.store_id == .Some(store_id.clone())
+
+        let cfg = ExecdClientConfig.new(state_dir)
+        defer cfg.release()
+        assert configure(mut cfg, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_ok()
+        assert cfg.root_id == root_id && cfg.root_epoch == 2
+    }
+}
+
+test "unused_legacy_profiles_preserve_writer_and_restart" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+        oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.custody.Files
+    } {
+        let cases: Vec<(bool, bool)> = [(true, true), (true, false), (false, true)]
+        for (has_writer, has_store) in cases {
+            let tmp = std.r#test.TempDir.with_prefix("hostd-leg-unu-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            let lease = hostd_db.OwnerLease.acquire(root, "default", 1735689600000, 2002)?
+            let db_path = std.path.join(root, "state.sqlite")
+            let db = hostd_db.EmbeddedDb.open(db_path)?
+            let db_shared = std.sync.Shared.new_mutex(db)
+            let .Some(fence) = lease.acquire_data_fence() else {
+                db_shared.with_mutex { mut d => d.clean_shutdown() }
+                std.sync.Shared.release_mutex(move db_shared)
+                lease.release()
+                assert false
+                return
+            }
+            defer lease.release()
+            defer {
+                db_shared.with_mutex { mut d => d.clean_shutdown() }
+                std.sync.Shared.release_mutex(move db_shared)
+            }
+            defer fence.close()
+            let writer = std.path.join(root, WRITER_FILE)
+            let state_dir = std.path.join(root, "execd-state")
+            let store_path = std.path.join(state_dir, STORE_FILE)
+            let expected_root = ""
+            if has_writer {
+                let .Ok(auth) = open_test_writer(db_shared, writer) else { assert false; return }
+                expected_root = auth.owned_at("rootId") ?? ""
+                assert downgrade_writer_to_v6(writer).is_ok()
+            }
+            if has_store {
+                std.sys.Fs.make_dir_all(state_dir)?
+                let sconn = hostdb.Db.open(store_path, hostdb.READ_WRITE)?
+                sconn.batch("PRAGMA application_id=1346721860; PRAGMA user_version=5; CREATE TABLE state(id INTEGER PRIMARY KEY,root_id TEXT,store_id TEXT,highest_epoch INTEGER,authority TEXT,highest_seq INTEGER,admitted_count INTEGER,saturated INTEGER,highest_incarnation INTEGER,incarnation_instance TEXT,readoption_count INTEGER); INSERT INTO state VALUES(1,'independent','old',1,'prior',0,0,0,1,'instance',0); CREATE TABLE instances(id TEXT PRIMARY KEY); INSERT INTO instances VALUES('instance'); CREATE TABLE executions(state TEXT); CREATE TABLE readoptions(operation_id TEXT); INSERT INTO executions VALUES('running');")?
+                let c1 = ExecdClientConfig.new(state_dir)
+                assert configure(mut c1, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_err()
+                c1.release()
+                assert !(std.sys.Fs.exists(std.path.join(root, BINDING_FILE))?)
+                assert std.sys.Fs.exists(store_path)?
+                sconn.batch("DELETE FROM executions; BEGIN EXCLUSIVE;")?
+                let c2 = ExecdClientConfig.new(state_dir)
+                assert configure(mut c2, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_err()
+                c2.release()
+                sconn.attempt("ROLLBACK")
+                sconn.close()
+            }
+            let first = ExecdClientConfig.new(state_dir)
+            defer first.release()
+            assert configure(mut first, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_ok()
+            if has_writer { assert first.root_id == expected_root && first.root_epoch == 2 }
+            let next = ExecdClientConfig.new(state_dir)
+            defer next.release()
+            assert configure(mut next, db_shared, db_path, root, lease.custody(), fence.environment_write_permit(), .None).is_ok()
+            assert first.root_id == next.root_id && next.root_epoch == first.root_epoch + 1
+            if has_store { assert !(std.sys.Fs.exists(store_path)?) }
+        }
+    }
+}
+
+test "legacy_rejects_foreign_databases_without_writes" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+        oscrypto.Native, hostdb.Sqlite, hostdb.Os
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-leg-for-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let writer = std.path.join(tmp.path(), WRITER_FILE)
+        let store = std.path.join(tmp.path(), STORE_FILE)
+        let fdb = hostdb.Db.open(writer, hostdb.READ_WRITE)?
+        fdb.batch("CREATE TABLE unrelated(value TEXT); PRAGMA user_version=6;")?
+        fdb.close()
+        let edb = hostdb.Db.open(store, hostdb.READ_WRITE)?
+        edb.batch("CREATE TABLE unrelated(value TEXT); PRAGMA user_version=5;")?
+        edb.close()
+        let w_before = std.sys.Fs.read(writer)?
+        let s_before = std.sys.Fs.read(store)?
+        assert legacy_witness(writer, store).is_err()
+        assert std.sys.Fs.read(writer)? == w_before
+        assert std.sys.Fs.read(store)? == s_before
+    }
+}
+
+test "legacy_missing_store_is_never_created" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+        oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-leg-mis-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let writer = std.path.join(tmp.path(), WRITER_FILE)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        let p = hostdb.J.object()
+        p.set_text("path", writer); p.set_text("ownerGeneration", oscrypto.uuid() ?? ""); p.set_text("writerGeneration", oscrypto.uuid() ?? "")
+        let _ = db.exec_op("execution_custody_open", move p)?
+        db.clean_shutdown()
+        let before = std.sys.Fs.read(writer)?
+        let missing = std.path.join(tmp.path(), "missing.sqlite3")
+        assert legacy_witness(writer, missing).is_err()
+        assert !(std.sys.Fs.exists(missing)?)
+        assert std.sys.Fs.read(writer)? == before
+    }
+}

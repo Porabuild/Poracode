@@ -1,0 +1,38 @@
+namespace hostd_app_controls
+
+pub fn dispatch_file_tool(
+    env: AppControlsEnv,
+    name: str,
+    args: hostdb.J,
+    identity: McpThreadIdentity
+) -> Option<Result<hostdb.J, str>>
+    needs { hostdb.Engine } {
+    let method = match name {
+        "list_project_files" => "listProjectTree",
+        "read_project_file" => "readProjectFile",
+        "find_files" => "searchProjectFiles",
+        "manage_project_file" => "manageProjectFile",
+        "manage_terminal" => "manageTerminal",
+        _ => return .None,
+    }
+    let chk = match resolve_checkout(env, args, identity) {
+        .Ok(c) => c,
+        .Err(e) => return .Some(.Err(e)),
+    }
+    let extra = args.clone()
+    extra.drop("projectId")
+    extra.drop("worktreePath")
+    if name == "manage_project_file" {
+        let act = arg_str(args, "action")
+        if act == "write" && !args.has("baseModifiedAtMs") {
+            return .Some(.Err("write requires baseModifiedAtMs from read_project_file."))
+        }
+        if (act == "rename" || act == "move") && !args.has("destinationPath") {
+            return .Some(.Err("$act requires destinationPath."))
+        }
+    }
+    match call_supervisor(env, method, chk.request(extra)) {
+        .Ok(r) => .Some(.Ok(chk.answer(r))),
+        .Err(e) => .Some(.Err(e)),
+    }
+}

@@ -1,0 +1,72 @@
+namespace hostd_relay_client
+
+pub struct AuthorizedForward {
+    pub target_port: u16
+    pub origin: str
+    pub cookie: Option<str>
+}
+
+priv fn is_printable_ascii(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b > 126 { return false }
+    }
+    true
+}
+
+pub fn authorize_forward_ws(
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    ctx: RelayForwardContext,
+    cookie: str,
+    path: str,
+    now_ms: u64
+) -> Option<AuthorizedForward> needs { oscrypto.Native } {
+    if !valid_ws_target(path) || cookie.len() > MAX_COOKIE_BYTES || !is_printable_ascii(cookie) {
+        return .None
+    }
+    forwards.with_mutex { mut f => {
+        if f.forward_origin(true, ctx.forward_id) != .Some(ctx.origin.clone()) {
+            return .None
+        }
+        if !f.auth.authenticate_cookie(ctx.forward_id, cookie, ctx.origin, now_ms) {
+            return .None
+        }
+        let target_port: Option<u16> = .None
+        for entry in f.forwards {
+            if entry.id == ctx.forward_id {
+                target_port = .Some(entry.target_port)
+                break
+            }
+        }
+        let .Some(port) = target_port else { return .None }
+        .Some(AuthorizedForward {
+            target_port: port,
+            origin: ctx.origin.clone(),
+            cookie: hostd_environment_proxy.strip_reserved_forward_cookies(cookie),
+        })
+    } }
+}
+
+pub fn connect_forward_ws(fwd: AuthorizedForward, path: str) -> Option<(hostd_transport.Conn, Vec<u8>)>
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    if !valid_ws_target(path) { return .None }
+    let conn = hostd_environment_proxy.connect_loopback_target(fwd.target_port, HANDSHAKE_TIMEOUT_MS)?
+    let extra: Vec<(str, str)> = [("Origin", fwd.origin.clone())]
+    if fwd.cookie is .Some(ck) {
+        extra.push(("Cookie", ck.clone()))
+    }
+    let hs = match hostd_transport.ws_client_handshake(conn, hostd_transport.WsClientHandshakeOpts {
+        authority: "localhost:${fwd.target_port}",
+        path: path.clone(),
+        extra_headers: extra,
+        disallow_ext_and_proto: true,
+        max_head_bytes: MAX_HANDSHAKE_HEAD_BYTES,
+    }) {
+        .Ok(v) => v,
+        .Err(_) => {
+            conn.close()
+            return .None
+        }
+    }
+    .Some((conn, hs.leftover))
+}

@@ -1,0 +1,357 @@
+namespace hostd_http_v3
+
+priv fn parse_mcp_scope(node_opt: Option<view hostdb.J>, project_only: bool) -> Result<Option<str>, hostd_transport.HttpResponse> {
+    let .Some(node) = node_opt else {
+        if project_only {
+            return .Err(hostd_transport.error_response(400, "invalid_request", "Project scope is required.", true))
+        }
+        return .Ok(.None)
+    }
+    if !node.is_object() {
+        return .Err(hostd_transport.error_response(400, "invalid_request", "scope must be an object.", true))
+    }
+    let kind = (node.str_at("kind") ?? "").to_owned()
+    if kind == "global" {
+        if project_only {
+            return .Err(hostd_transport.error_response(400, "invalid_request", "Project scope is required.", true))
+        }
+        return .Ok(.None)
+    }
+    if kind == "project" {
+        let pid = (node.str_at("projectId") ?? "").to_owned()
+        if pid.is_empty() {
+            return .Err(hostd_transport.error_response(400, "invalid_request", "projectId is required.", true))
+        }
+        return .Ok(.Some(pid))
+    }
+    .Err(hostd_transport.error_response(400, "invalid_request", "Invalid MCP scope kind.", true))
+}
+
+priv fn read_mcp_scope_list(ctx: ServerContext, project_id: Option<str>, keep_alive: bool) -> Result<Vec<hostdb.J>, hostd_transport.HttpResponse>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let arr_val: hostdb.J = match project_id {
+        .None => {
+            let res = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } }
+            let (raw, _) = match res {
+                .Ok(v) => v,
+                .Err(e) => return .Err(hostd_transport.error_response(500, "database_error", e, keep_alive)),
+            }
+            let doc = hostdb.parse_json(raw) catch {
+                hostdb.Unreadable { message } => return .Err(hostd_transport.error_response(500, "database_error", message, keep_alive)),
+            }
+            if doc.has("mcpServers") { doc.copy_at("mcpServers") } else { hostdb.J.array() }
+        },
+        .Some(pid) => {
+            let p = hostdb.J.object()
+            p.set_text("id", pid)
+            let proj_res = ctx.db.with_mutex { mut db => db.exec_op_code("read_project", move p) }
+            let proj = match proj_res {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(hostd_transport.error_response(500, "database_error", msg, keep_alive)),
+            }
+            if proj.is_null() {
+                return .Err(hostd_transport.error_response(404, "mcp_project_not_found", "Project not found.", keep_alive))
+            }
+            if proj.has("mcpServers") { proj.copy_at("mcpServers") } else { hostdb.J.array() }
+        },
+    }
+    let out: Vec<hostdb.J> = []
+    if arr_val.is_array() {
+        for i in 0..arr_val.len() {
+            if arr_val.at(i) is .Some(it) { out.push(it.to_owned()) }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn write_mcp_scope_list(ctx: ServerContext, project_id: Option<str>, servers: [hostdb.J], keep_alive: bool) -> Result<(), hostd_transport.HttpResponse>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let arr = hostdb.J.array()
+    for s in servers { arr.push(s.clone()) }
+    match project_id {
+        .None => {
+            let patch = hostdb.J.object()
+            patch.set("mcpServers", move arr)
+            let saved = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.patch_object(mut db, patch, false) } }
+            match saved {
+                .Ok((raw, ver)) => {
+                    let view = filter_settings_view(raw)
+                    ctx.bus.with_mutex { mut b => {
+                        let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$view,\"version\":$ver}")
+                    } }
+                    .Ok(())
+                },
+                .Err(.Conflict(_)) => .Err(hostd_transport.error_response(409, "settings_conflict", "Settings version conflict.", keep_alive)),
+                .Err(.PrivacyForbidden) => .Err(hostd_transport.error_response(400, "forbidden_setting_key", "Setting key \"privacy\" cannot be changed remotely.", keep_alive)),
+                .Err(.Invalid(m)) => .Err(hostd_transport.error_response(400, "invalid_request", m, keep_alive)),
+                .Err(.Io(m)) => .Err(hostd_transport.error_response(500, "database_error", m, keep_alive)),
+            }
+        },
+        .Some(pid) => {
+            let p = hostdb.J.object()
+            p.set_text("id", pid)
+            let proj_res = ctx.db.with_mutex { mut db => db.exec_op_code("read_project", move p) }
+            let proj = match proj_res {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(hostd_transport.error_response(500, "database_error", msg, keep_alive)),
+            }
+            if proj.is_null() {
+                return .Err(hostd_transport.error_response(404, "mcp_project_not_found", "Project not found.", keep_alive))
+            }
+            proj.set("mcpServers", move arr)
+            let wrap = hostdb.J.object()
+            wrap.set("project", move proj)
+            let up_res = ctx.db.with_mutex { mut db => db.exec_op_code("upsert_project", move wrap) }
+            if up_res is .Err((_, msg)) {
+                return .Err(hostd_transport.error_response(500, "database_error", msg, keep_alive))
+            }
+            ctx.bus.with_mutex { mut b => {
+                let _ = b.publish("remote-projects-changed", "{\"type\":\"remote-projects-changed\"}")
+            } }
+            .Ok(())
+        },
+    }
+}
+
+priv fn redacted_servers_response(ctx: ServerContext, keep_alive: bool) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let srvs = match read_mcp_scope_list(ctx, .None, keep_alive) { .Ok(v) => v, .Err(r) => return r }
+    let arr = hostdb.J.array()
+    for s in srvs { arr.push(hostd_repositories.redact_mcp_server(s)) }
+    let out = hostdb.J.object()
+    out.set("servers", move arr)
+    hostd_transport.json_response(200, out.serde(), keep_alive)
+}
+
+priv fn same_mcp_server_name(a: str, b: str) -> bool {
+    std.text.eq_ignore_ascii_case(a.trim(), b.trim())
+}
+
+priv fn upsert_mcp_def(servers: [hostdb.J], incoming: hostdb.J, keep_alive: bool) -> Result<Vec<hostdb.J>, hostd_transport.HttpResponse> {
+    if !incoming.is_object() {
+        return .Err(hostd_transport.error_response(400, "invalid_request", "server must be an object.", keep_alive))
+    }
+    let sid = (incoming.str_at("id") ?? "").to_owned()
+    let sname = (incoming.str_at("name") ?? "").to_owned()
+    if sid.is_empty() || !hostd_repositories.valid_mcp_name(sname) {
+        return .Err(hostd_transport.error_response(400, "invalid_request", "The MCP server change is invalid.", keep_alive))
+    }
+    if !incoming.has("transport") {
+        return .Err(hostd_transport.error_response(400, "invalid_request", "transport is required.", keep_alive))
+    }
+    let tr = incoming.copy_at("transport")
+    let tr_type = (tr.str_at("type") ?? "").to_owned()
+    let prev_arr = hostdb.J.array()
+    for s in servers { prev_arr.push(s.clone()) }
+    let prev_tr = hostd_repositories.find_compatible_prev_transport(prev_arr, sid, tr_type)
+    if hostd_repositories.restore_single_mcp_transport(mut tr, prev_tr) is .Err(e) {
+        return .Err(hostd_transport.error_response(400, e.code, e.message, keep_alive))
+    }
+    if tr_type == "http" || tr_type == "sse" {
+        if !hostd_repositories.valid_mcp_url((tr.str_at("url") ?? "").to_owned()) {
+            return .Err(hostd_transport.error_response(400, "invalid_request", "Invalid MCP server URL.", keep_alive))
+        }
+    }
+    let next_srv = incoming.clone()
+    next_srv.set("transport", move tr)
+    for c in servers {
+        if c.str_at("id") != .Some(sid) && c.str_at("name") is .Some(cn) && same_mcp_server_name(cn.to_owned(), sname) {
+            return .Err(hostd_transport.error_response(400, "mcp_duplicate_name", "The MCP server change is invalid.", keep_alive))
+        }
+    }
+    let out: Vec<hostdb.J> = []
+    let replaced = false
+    for c in servers {
+        if c.str_at("id") == .Some(sid) {
+            out.push(next_srv.clone())
+            replaced = true
+        } else {
+            out.push(c.clone())
+        }
+    }
+    if !replaced { out.push(next_srv) }
+    .Ok(out)
+}
+
+priv fn remove_mcp_def(servers: [hostdb.J], sid: str, keep_alive: bool) -> Result<Vec<hostdb.J>, hostd_transport.HttpResponse> {
+    let out: Vec<hostdb.J> = []
+    for s in servers {
+        if s.str_at("id") != .Some(sid) { out.push(s.clone()) }
+    }
+    if out.len() == servers.len() {
+        return .Err(hostd_transport.error_response(404, "mcp_server_not_found", "MCP server not found.", keep_alive))
+    }
+    .Ok(out)
+}
+
+pub fn handle_mcp_settings_read(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    redacted_servers_response(ctx, req.keep_alive)
+}
+
+pub fn handle_mcp_settings_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let kind = (body.str_at("kind") ?? "").to_owned()
+    if kind.is_empty() {
+        return hostd_transport.error_response(400, "invalid_request", "kind is required.", req.keep_alive)
+    }
+    match kind {
+        "upsert" => {
+            let scope = match parse_mcp_scope(body.get("scope"), false) { .Ok(s) => s, .Err(r) => return r }
+            if !body.has("server") || !body.copy_at("server").is_object() {
+                return hostd_transport.error_response(400, "invalid_request", "server is required.", req.keep_alive)
+            }
+            let cur = match read_mcp_scope_list(ctx, scope, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            let next = match upsert_mcp_def(cur, body.copy_at("server"), req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            if write_mcp_scope_list(ctx, scope, next, req.keep_alive) is .Err(r) { return r }
+        },
+        "remove" => {
+            let scope = match parse_mcp_scope(body.get("scope"), false) { .Ok(s) => s, .Err(r) => return r }
+            let sid = (body.str_at("serverId") ?? "").to_owned()
+            if sid.is_empty() { return hostd_transport.error_response(400, "invalid_request", "serverId is required.", req.keep_alive) }
+            let cur = match read_mcp_scope_list(ctx, scope, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            let next = match remove_mcp_def(cur, sid, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            if write_mcp_scope_list(ctx, scope, next, req.keep_alive) is .Err(r) { return r }
+        },
+        "move" => {
+            let src = match parse_mcp_scope(body.get("source"), false) { .Ok(s) => s, .Err(r) => return r }
+            let dst = match parse_mcp_scope(body.get("destination"), false) { .Ok(s) => s, .Err(r) => return r }
+            if src == dst { return hostd_transport.error_response(400, "mcp_same_scope", "The MCP server change is invalid.", req.keep_alive) }
+            let sid = (body.str_at("serverId") ?? "").to_owned()
+            if sid.is_empty() { return hostd_transport.error_response(400, "invalid_request", "serverId is required.", req.keep_alive) }
+            let src_list = match read_mcp_scope_list(ctx, src, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            let srv_opt: Option<hostdb.J> = .None
+            for s in src_list { if s.str_at("id") == .Some(sid) { srv_opt = .Some(s.clone()); break } }
+            let .Some(srv) = srv_opt else {
+                return hostd_transport.error_response(404, "mcp_server_not_found", "MCP server not found.", req.keep_alive)
+            }
+            if srv.has("transport") && hostd_app_controls.contains_mcp_redaction(srv.copy_at("transport")) {
+                return hostd_transport.error_response(400, "mcp_redaction_without_existing_secret", "The MCP server change is invalid.", req.keep_alive)
+            }
+            let sname = (srv.str_at("name") ?? "").to_owned()
+            let dst_list = match read_mcp_scope_list(ctx, dst, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            let same_present = false
+            for d in dst_list {
+                if d.str_at("id") == .Some(sid) {
+                    if d.serde() != srv.serde() {
+                        return hostd_transport.error_response(400, "mcp_duplicate_id", "The MCP server change is invalid.", req.keep_alive)
+                    }
+                    same_present = true
+                } else if d.str_at("name") is .Some(dn) && same_mcp_server_name(dn.to_owned(), sname) {
+                    return hostd_transport.error_response(400, "mcp_duplicate_name", "The MCP server change is invalid.", req.keep_alive)
+                }
+            }
+            let dst_prev: Vec<hostdb.J> = []
+            for d in dst_list { dst_prev.push(d.clone()) }
+            if !same_present {
+                dst_list.push(srv.clone())
+                if write_mcp_scope_list(ctx, dst, dst_list, req.keep_alive) is .Err(r) { return r }
+            }
+            let src_now = match read_mcp_scope_list(ctx, src, req.keep_alive) {
+                .Ok(v) => v,
+                .Err(r) => {
+                    if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
+                    return r
+                },
+            }
+            let still_same = true
+            let present = false
+            for s in src_now {
+                if s.str_at("id") == .Some(sid) {
+                    present = true
+                    if s.serde() != srv.serde() { still_same = false }
+                }
+            }
+            if present && !still_same {
+                if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
+                return hostd_transport.error_response(409, "mcp_move_conflict", "The source MCP server changed during the move.", req.keep_alive)
+            }
+            if present {
+                let src_next = match remove_mcp_def(src_now, sid, req.keep_alive) {
+                    .Ok(v) => v,
+                    .Err(r) => {
+                        if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
+                        return r
+                    },
+                }
+                if write_mcp_scope_list(ctx, src, src_next, req.keep_alive) is .Err(r) {
+                    if !same_present { let _ = write_mcp_scope_list(ctx, dst, dst_prev, req.keep_alive) }
+                    return r
+                }
+            }
+        },
+        "compare-and-set-project" => {
+            let scope = match parse_mcp_scope(body.get("scope"), true) { .Ok(s) => s, .Err(r) => return r }
+            let sid = (body.str_at("serverId") ?? "").to_owned()
+            if sid.is_empty() { return hostd_transport.error_response(400, "invalid_request", "serverId is required.", req.keep_alive) }
+            let expected = if body.has("expected") { body.copy_at("expected") } else { hostdb.J.Null }
+            let desired = if body.has("desired") { body.copy_at("desired") } else { hostdb.J.Null }
+            let bad_exp = !expected.is_null() && expected.str_at("id") != .Some(sid)
+            let bad_des = !desired.is_null() && desired.str_at("id") != .Some(sid)
+            if (expected.is_null() && desired.is_null()) || bad_exp || bad_des {
+                return hostd_transport.error_response(400, "mcp_invalid_conditional_edit", "The MCP server change is invalid.", req.keep_alive)
+            }
+            let cur = match read_mcp_scope_list(ctx, scope, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            let pub_cur = hostdb.J.Null
+            for s in cur { if s.str_at("id") == .Some(sid) { pub_cur = hostd_repositories.redact_mcp_server(s); break } }
+            if pub_cur.serde() != expected.serde() {
+                return hostd_transport.error_response(409, "mcp_project_edit_conflict", "The project MCP server changed. Reload before saving.", req.keep_alive)
+            }
+            let next = if desired.is_null() {
+                match remove_mcp_def(cur, sid, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            } else {
+                match upsert_mcp_def(cur, desired, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+            }
+            if write_mcp_scope_list(ctx, scope, next, req.keep_alive) is .Err(r) { return r }
+        },
+        _ => return hostd_transport.error_response(400, "invalid_request", "Unknown MCP settings command kind.", req.keep_alive),
+    }
+    redacted_servers_response(ctx, req.keep_alive)
+}
+
+pub fn handle_mcp_settings_operation(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let kind = (body.str_at("kind") ?? "").to_owned()
+    if kind.is_empty() {
+        return hostd_transport.error_response(400, "invalid_request", "kind is required.", req.keep_alive)
+    }
+    hostd_transport.error_response(501, "supervisor_unavailable", "MCP server live operation \"$kind\" requires the supervisor runtime.", req.keep_alive)
+}
+
+pub fn handle_app_controls_mcp_http(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest
+) -> Option<hostd_transport.HttpResponse>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Clock, hostd_device_workspace.DeviceNative } {
+    let .Some(ac_shared) = ctx.app_controls else { return .None }
+    let hdrs: Vec<(str, str)> = []
+    for (k, v) in req.headers.entries() {
+        hdrs.push((k.clone(), v.clone()))
+    }
+    let env = hostd_app_controls.AppControlsEnv {
+        db: ctx.db.share(),
+        settings: ctx.settings.share(),
+        bus: ctx.bus.share(),
+        devices: ctx.devices.share(),
+        root: ctx.root.clone(),
+        app_version: ctx.app_version.clone(),
+        secret_storage_key: ctx.secret_storage_key.clone(),
+    }
+    let resp = ac_shared.with_mutex { mut st => {
+        hostd_app_controls.handle_http_request_with_scope(
+            st, env, req.method, req.path, req.query, hdrs, req.body, false, .None
+        )
+    } }
+    std.sync.Shared.release_mutex(move env.db)
+    std.sync.Shared.release_mutex(move env.settings)
+    std.sync.Shared.release_mutex(move env.bus)
+    std.sync.Shared.release_mutex_with(move env.devices) { move d => hostd_device_workspace.WorkspaceState.close(move d) }
+    .Some(resp.to_transport(req.keep_alive))
+}

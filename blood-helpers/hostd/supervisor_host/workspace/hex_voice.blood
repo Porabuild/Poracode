@@ -1,0 +1,79 @@
+namespace supervisor_host_workspace
+
+// Mirrors native_supervisor/hex_voice.rs: pinned Hex v3.4.0 assets, SHA-256
+// verification metadata, and 16 kHz mono 16-bit PCM WAV header validation.
+pub const HEX_ENGINE_VERSION: str = "3.4.0"
+pub const HEX_RELEASE_PREFIX: str = "https://github.com/anomalyco/hex/releases/download/v3.4.0/"
+pub const HEX_MAX_AUDIO_BYTES: u64 = 9600044
+pub const HEX_INSTALL_MAX_BYTES: u64 = 134217728
+pub const HEX_STARTUP_TIMEOUT_MS: u64 = 10000
+pub const HEX_INFERENCE_TIMEOUT_MS: u64 = 180000
+
+@derive(Eq)
+pub struct HexEngineAsset {
+    pub platform: str
+    pub arch: str
+    pub filename: str
+    pub download_bytes: u64
+    pub sha256: str
+    pub archive: bool
+}
+
+pub const HEX_ENGINE_ASSETS: [HexEngineAsset; 5] = [
+    HexEngineAsset {
+        platform: "linux", arch: "x64", filename: "hex-3.4.0-linux-x64",
+        download_bytes: 90638008,
+        sha256: "7f8132a2202338c1b52c36113d23d7403cf91f220bcdbd9eec82bc726f5f8029",
+        archive: false,
+    },
+    HexEngineAsset {
+        platform: "linux", arch: "arm64", filename: "hex-3.4.0-linux-arm64",
+        download_bytes: 81168104,
+        sha256: "bd549e896874c417b841cd8e1e724bbaca59046978e0ad2b7e72921de4101e0c",
+        archive: false,
+    },
+    HexEngineAsset {
+        platform: "win32", arch: "x64", filename: "hex-3.4.0-windows-x64.exe",
+        download_bytes: 87241648,
+        sha256: "90bf9543dee8c3c799de95cbb4ccd1c05bcb29863c7212c1bd641979e287af9e",
+        archive: false,
+    },
+    HexEngineAsset {
+        platform: "win32", arch: "arm64", filename: "hex-3.4.0-windows-arm64.exe",
+        download_bytes: 67292592,
+        sha256: "9f31a38ced09e23d87d5a2e4977db3024de988275593f750f26ba6d8882b7a24",
+        archive: false,
+    },
+    HexEngineAsset {
+        platform: "darwin", arch: "arm64", filename: "hex-3.4.0-macos-arm64.zip",
+        download_bytes: 35098476,
+        sha256: "1ab0242dc3bb011c88568903cbf1e9d30310867a46f5168309853d6f8b4ca650",
+        archive: true,
+    },
+]
+
+pub fn hex_asset_for_platform(platform: str, arch: str) -> Option<HexEngineAsset> {
+    for asset in HEX_ENGINE_ASSETS {
+        if asset.platform == platform && asset.arch == arch {
+            return .Some(asset.clone())
+        }
+    }
+    .None
+}
+
+pub fn hex_executable_relative_path(platform: str) -> str {
+    if platform == "win32" { "hex.exe" } else { "hex" }
+}
+
+// Validate canonical 16 kHz mono 16-bit PCM WAV header (`RIFF`..`WAVE`..`fmt `).
+pub fn is_valid_wav_16khz(data: [u8]) -> bool {
+    if data.len() < 44 || data.len() > HEX_MAX_AUDIO_BYTES { return false }
+    if data[0] != 82 || data[1] != 73 || data[2] != 70 || data[3] != 70 { return false }
+    if data[8] != 87 || data[9] != 65 || data[10] != 86 || data[11] != 69 { return false }
+    if data[12] != 102 || data[13] != 109 || data[14] != 116 || data[15] != 32 { return false }
+    let audio_fmt = std.bytes.load_u16_le(data, 20)
+    let channels = std.bytes.load_u16_le(data, 22)
+    let sample_rate = std.bytes.load_u32_le(data, 24)
+    let bits_per_sample = std.bytes.load_u16_le(data, 34)
+    audio_fmt == 1 && channels == 1 && sample_rate == 16000 && bits_per_sample == 16
+}

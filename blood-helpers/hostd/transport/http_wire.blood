@@ -1,0 +1,304 @@
+namespace hostd_transport
+
+pub fn is_valid_header_value(val: str) -> bool {
+    for i in 0..val.len() {
+        let b = val.byte(i)
+        if b == 0 || b == 10 || b == 13 { return false }
+    }
+    true
+}
+
+pub fn header_has_token(value: str, token: str) -> bool {
+    for part in value.split(",") {
+        if std.text.eq_ignore_ascii_case(part.trim(), token) { return true }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub enum ChunkedErr { Malformed, TooLarge }
+
+@derive(Copy, Eq)
+pub enum HttpReadErrKind { Malformed, TooLarge, ReadFailed }
+
+pub struct HttpReadErr {
+    pub kind: HttpReadErrKind
+    pub message: str
+}
+
+@derive(Copy)
+pub struct HttpResponseReadOpts {
+    pub max_head_bytes: u64 = 65536
+    pub max_body_bytes: u64 = 16777216
+    pub is_head: bool = false
+    pub stop_on_timeout: bool = false
+}
+
+pub struct RawHttpResponse {
+    pub status: u64
+    pub headers: Vec<(str, str)>
+    pub content_length: Option<u64>
+    pub body: Vec<u8>
+}
+
+pub fn decode_chunked_strict(raw: [u8], max_bytes: u64) -> Result<Option<Vec<u8>>, ChunkedErr> {
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    loop {
+        let end = std.bytes.find(raw, pos, raw.len(), "\r\n")
+        if end >= raw.len() { return .Ok(.None) }
+        let line_text = std.text.from_utf8_slice(raw[pos..end]) catch {
+            std.Malformed { .. } => return .Err(.Malformed)
+        }
+        let semi = line_text.find(";") ?? line_text.len()
+        let size_hex = line_text[0..semi].trim()
+        let .Some(chunk_len) = hostd_core.parse_hex_u64_bounded(size_hex, max_bytes) else {
+            return .Err(.Malformed)
+        }
+        pos = end + 2
+        if chunk_len == 0 {
+            if raw.len() - pos < 2 { return .Ok(.None) }
+            if raw[pos] == 13 && raw[pos + 1] == 10 {
+                return .Ok(.Some(std.bytes.Bytes.into_vec(move out)))
+            }
+            let tend = std.bytes.find(raw, pos, raw.len(), "\r\n\r\n")
+            if tend >= raw.len() { return .Ok(.None) }
+            return .Ok(.Some(std.bytes.Bytes.into_vec(move out)))
+        }
+        if chunk_len > max_bytes || chunk_len > max_bytes - out.len() {
+            return .Err(.TooLarge)
+        }
+        if chunk_len > raw.len() - pos || raw.len() - pos - chunk_len < 2 {
+            return .Ok(.None)
+        }
+        if raw[pos + chunk_len] != 13 || raw[pos + chunk_len + 1] != 10 {
+            return .Err(.Malformed)
+        }
+        out.push_bytes(raw[pos..pos + chunk_len])
+        pos = pos + chunk_len + 2
+    }
+}
+
+pub fn decode_chunked_bounded(raw: [u8], max_bytes: u64) -> Result<Option<Vec<u8>>, ()> {
+    match decode_chunked_strict(raw, max_bytes) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err(())
+    }
+}
+
+priv fn read_chunked_response_body(
+    conn: Conn,
+    mut buf: std.bytes.Bytes,
+    max_body_bytes: u64
+) -> Result<Vec<u8>, HttpReadErr> needs { NetNative } {
+    let scratch = Vec.filled<u8>(8192, 0)
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    loop {
+        let line_end = std.bytes.find(buf, pos, buf.len(), "\r\n")
+        while line_end >= buf.len() {
+            if buf.len() - pos > 128 {
+                return .Err(HttpReadErr { kind: .Malformed, message: "Invalid chunk header." })
+            }
+            let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+            if n == 0 { return .Err(HttpReadErr { kind: .Malformed, message: "Truncated chunked HTTP response." }) }
+            if n < 0 { return .Err(HttpReadErr { kind: .ReadFailed, message: "Failed reading chunked HTTP response." }) }
+            buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+            line_end = std.bytes.find(buf, pos, buf.len(), "\r\n")
+        }
+        let sline = std.text.from_utf8_slice(buf.view_range(pos, line_end)) catch {
+            std.Malformed { .. } => return .Err(HttpReadErr { kind: .Malformed, message: "Invalid chunk size line." })
+        }
+        let semi = sline.find(";") ?? sline.len()
+        let .Some(chunk_len) = hostd_core.parse_hex_u64_bounded(sline[0..semi].trim(), max_body_bytes) else {
+            return .Err(HttpReadErr { kind: .TooLarge, message: "Chunked HTTP response exceeded limit." })
+        }
+        pos = line_end + 2
+        if chunk_len == 0 {
+            let trailer_bytes: u64 = 0
+            loop {
+                let tend = std.bytes.find(buf, pos, buf.len(), "\r\n")
+                while tend >= buf.len() {
+                    if trailer_bytes + (buf.len() - pos) > 16384 {
+                        return .Err(HttpReadErr { kind: .TooLarge, message: "Chunked HTTP trailers exceeded limit." })
+                    }
+                    let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+                    if n == 0 { return .Err(HttpReadErr { kind: .Malformed, message: "Truncated chunked HTTP trailers." }) }
+                    if n < 0 { return .Err(HttpReadErr { kind: .ReadFailed, message: "Failed reading chunked HTTP trailers." }) }
+                    buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+                    tend = std.bytes.find(buf, pos, buf.len(), "\r\n")
+                }
+                let line_len = tend - pos
+                pos = tend + 2
+                if line_len == 0 { return .Ok(std.bytes.Bytes.into_vec(move out)) }
+                trailer_bytes += line_len + 2
+                if trailer_bytes > 16384 {
+                    return .Err(HttpReadErr { kind: .TooLarge, message: "Chunked HTTP trailers exceeded limit." })
+                }
+                if pos > 16384 { buf.consume(pos); pos = 0 }
+            }
+        }
+        if chunk_len > max_body_bytes || out.len() > max_body_bytes - chunk_len {
+            return .Err(HttpReadErr { kind: .TooLarge, message: "HTTP response body exceeded limit." })
+        }
+        let rem = chunk_len
+        while rem > 0 {
+            if pos >= buf.len() {
+                buf.clear()
+                pos = 0
+                let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+                if n == 0 { return .Err(HttpReadErr { kind: .Malformed, message: "Truncated chunked HTTP response." }) }
+                if n < 0 { return .Err(HttpReadErr { kind: .ReadFailed, message: "Failed reading chunked HTTP response." }) }
+                buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+            }
+            let take = std.num.min(rem, buf.len() - pos)
+            out.push_bytes(buf.view_range(pos, pos + take))
+            pos += take
+            rem -= take
+        }
+        while buf.len() - pos < 2 {
+            let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+            if n == 0 { return .Err(HttpReadErr { kind: .Malformed, message: "Truncated chunk terminator." }) }
+            if n < 0 { return .Err(HttpReadErr { kind: .ReadFailed, message: "Failed reading chunk terminator." }) }
+            buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+        }
+        if buf.byte(pos) != 13 || buf.byte(pos + 1) != 10 {
+            return .Err(HttpReadErr { kind: .Malformed, message: "Invalid chunk terminator." })
+        }
+        pos += 2
+        if pos > 16384 { buf.consume(pos); pos = 0 }
+    }
+}
+
+pub fn read_http_response(conn: Conn, opts: HttpResponseReadOpts) -> Result<RawHttpResponse, HttpReadErr>
+    needs { NetNative } {
+    let raw = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(8192, 0)
+    let head_end: u64 = 0
+    loop {
+        if find_header_end(raw) is .Some(pos) { head_end = pos; break }
+        if raw.len() > opts.max_head_bytes {
+            return .Err(HttpReadErr { kind: .TooLarge, message: "Upstream HTTP response head exceeded limit." })
+        }
+        let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+        if n <= 0 {
+            return .Err(HttpReadErr { kind: .ReadFailed, message: "Failed reading HTTP response head." })
+        }
+        raw.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let head = std.text.from_utf8_slice(raw.view_range(0, head_end)) catch {
+        std.Malformed { .. } => return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP response encoding." })
+    }
+    let lines = head.split("\r\n")
+    if lines.is_empty() {
+        return .Err(HttpReadErr { kind: .Malformed, message: "Empty HTTP response." })
+    }
+    let sl = lines[0]
+    for i in 0..sl.len() {
+        let b = sl.byte(i)
+        if b == 0 || b == 10 || b == 13 {
+            return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP status line." })
+        }
+    }
+    let parts = sl.split(" ")
+    if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") {
+        return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP status line." })
+    }
+    let status = (try std.num.parse_u64(parts[1])).ok() ?? 0
+    if status < 100 || status > 599 {
+        return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP status code." })
+    }
+    let headers: Vec<(str, str)> = []
+    let seen_te = false
+    let chunked = false
+    let content_len: Option<u64> = .None
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() {
+            return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP response header." })
+        }
+        for j in 0..line.len() {
+            let b = line.byte(j)
+            if b == 0 || b == 10 || b == 13 {
+                return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP response header." })
+            }
+        }
+        let .Some(eq) = (try line.find(":")).ok() else {
+            return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP response header." })
+        }
+        let raw_k = line[0..eq].clone()
+        let v = line[eq + 1..line.len()].trim()
+        if !wire.header_token(raw_k) || !is_valid_header_value(v) {
+            return .Err(HttpReadErr { kind: .Malformed, message: "Invalid HTTP response header." })
+        }
+        let k = std.text.ascii_lower_str(raw_k)
+        if k == "transfer-encoding" {
+            if seen_te || std.text.ascii_lower_str(v) != "chunked" {
+                return .Err(HttpReadErr { kind: .Malformed, message: "Unsupported Transfer-Encoding." })
+            }
+            seen_te = true
+            chunked = true
+            continue
+        }
+        if k == "content-length" {
+            let .Some(parsed) = (try std.num.parse_u64(v)).ok() else {
+                return .Err(HttpReadErr { kind: .Malformed, message: "Invalid Content-Length." })
+            }
+            if content_len is .Some(prev) && prev != parsed {
+                return .Err(HttpReadErr { kind: .Malformed, message: "Conflicting Content-Length." })
+            }
+            content_len = .Some(parsed)
+            continue
+        }
+        headers.push((k, v))
+    }
+    if chunked && content_len.is_some() {
+        return .Err(HttpReadErr { kind: .Malformed, message: "Conflicting Transfer-Encoding and Content-Length." })
+    }
+    let no_body = opts.is_head || status < 200 || status == 204 || status == 205 || status == 304
+    if no_body {
+        return .Ok(RawHttpResponse { status, headers, content_length: content_len, body: [] })
+    }
+    let body_start = head_end + 4
+    let body_buf = std.bytes.Bytes.new()
+    if raw.len() > body_start {
+        body_buf.push_bytes(raw.view_range(body_start, raw.len()))
+    }
+    if chunked {
+        let dec = read_chunked_response_body(conn, mut body_buf, opts.max_body_bytes)?
+        return .Ok(RawHttpResponse { status, headers, content_length: .None, body: dec })
+    }
+    if content_len is .Some(cl) {
+        if cl > opts.max_body_bytes {
+            return .Err(HttpReadErr { kind: .TooLarge, message: "HTTP response Content-Length exceeded limit." })
+        }
+        while body_buf.len() < cl {
+            let want = std.num.min(8192u64, cl - body_buf.len())
+            let n = conn.read(mut scratch.items.slice_mut(0, want))
+            if n == 0 {
+                return .Err(HttpReadErr { kind: .Malformed, message: "Truncated HTTP response body." })
+            }
+            if n < 0 {
+                return .Err(HttpReadErr { kind: .ReadFailed, message: "Failed reading HTTP response body." })
+            }
+            body_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+        }
+        if body_buf.len() > cl {
+            return .Ok(RawHttpResponse { status, headers, content_length: .Some(cl), body: body_buf.view_range(0, cl).to_vec() })
+        }
+        return .Ok(RawHttpResponse { status, headers, content_length: .Some(cl), body: std.bytes.Bytes.into_vec(move body_buf) })
+    }
+    loop {
+        if body_buf.len() > opts.max_body_bytes {
+            return .Err(HttpReadErr { kind: .TooLarge, message: "HTTP response body exceeded limit." })
+        }
+        let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+        if n == 0 { break }
+        if n == -2 && opts.stop_on_timeout { break }
+        if n < 0 {
+            return .Err(HttpReadErr { kind: .ReadFailed, message: "Failed reading HTTP response body." })
+        }
+        body_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    .Ok(RawHttpResponse { status, headers, content_length: .None, body: std.bytes.Bytes.into_vec(move body_buf) })
+}

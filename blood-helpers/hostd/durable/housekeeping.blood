@@ -1,0 +1,173 @@
+namespace hostd_durable
+
+pub const DEFAULT_ARCHIVE_AFTER_DAYS: u64 = 3
+pub const PURGE_AFTER_DAYS: u64 = 30
+pub const DAY_MS: u64 = 86400000
+
+@derive(Copy)
+pub struct HousekeepingReport {
+    pub archived: u64 = 0
+    pub purged: u64 = 0
+    pub skipped: u64 = 0
+}
+
+priv fn is_protected_thread(insp: hostdb.J, thread_id: str) -> bool {
+    for entry in insp.array_at("protectedThreadIds") ?? [] {
+        if entry.as_str() == .Some(thread_id) { return true }
+    }
+    false
+}
+
+priv fn list_contains_id(arr: [hostdb.J], target: str) -> bool {
+    for entry in arr {
+        if entry.as_str() == .Some(target) { return true }
+    }
+    false
+}
+
+pub fn run_thread_housekeeping(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    archive_after_days: u64,
+    runtime_epoch: Option<i64>,
+    now_ms: u64
+) -> Result<HousekeepingReport, str> needs { hostdb.Engine } {
+    let .Some(epoch) = runtime_epoch else {
+        return .Err("Missing runtime persistence epoch for housekeeping.")
+    }
+    let report = HousekeepingReport {}
+    let now_iso = format_iso_ms(now_ms)
+    if archive_after_days > 0 {
+        let insp = match db.exec_op_code("inspect_thread_housekeeping", hostdb.J.object()) {
+            .Ok(v) => v,
+            .Err((_, msg)) => return .Err(msg),
+        }
+        let rev = insp.owned_at("revision") ?? ""
+        if rev.is_empty() {
+            return .Err("Missing housekeeping experiment revision.")
+        }
+        let cutoff_ms = now_ms.saturating_sub(archive_after_days * DAY_MS)
+        let p = hostdb.J.object()
+        p.set_text("now", now_iso)
+        p.set_text("cutoff", format_iso_ms(cutoff_ms))
+        p.set("currentEpoch", .Int(epoch))
+        p.set_text("revision", rev)
+        let archived_res = match db.exec_op_code("archive_done_threads", move p) {
+            .Ok(v) => v,
+            .Err((_, msg)) => return .Err(msg),
+        }
+        let ids = archived_res.as_array() ?? (archived_res.array_at("threadIds") ?? [])
+        for entry in ids {
+            if entry.as_str() is .Some(tid) {
+                report.archived += 1
+                let ev = hostdb.J.object()
+                ev.set_text("type", "remote-threads-changed")
+                ev.set_text("threadId", tid)
+                let _ = bus.publish("remote-threads-changed", ev.serde())
+                let _ = supervisor.call(.CloseThread { thread_id: tid.to_owned() })
+            }
+        }
+    }
+
+    let purge_cutoff = format_iso_ms(now_ms.saturating_sub(PURGE_AFTER_DAYS * DAY_MS))
+    let sel_p = hostdb.J.object()
+    sel_p.set_text("cutoff", purge_cutoff)
+    let cand_res = match db.exec_op_code("select_purge_candidate_thread_ids", move sel_p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    let cands = cand_res.as_array() ?? (cand_res.array_at("threadIds") ?? [])
+    for entry in cands {
+        let .Some(tid) = entry.as_str() else { continue }
+        match purge_thread_checked(supervisor, mut db, mut bus, tid.to_owned(), epoch, purge_cutoff) {
+            .Ok(true) => { report.purged += 1 },
+            _ => { report.skipped += 1 },
+        }
+    }
+    if report.purged > 0 {
+        let _ = db.exec_op_code("reclaim_database_space", hostdb.J.object())
+    }
+    .Ok(report)
+}
+
+// Re-checks identity & revision AFTER CloseThreadConfirmed before touching disk or DB.
+pub fn purge_thread_checked(
+    supervisor: SupervisorBridge,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    current_epoch: i64,
+    cutoff_iso: str
+) -> Result<bool, str> needs { hostdb.Engine } {
+    let insp_p = hostdb.J.object()
+    insp_p.set_text("threadId", thread_id)
+    insp_p.set_text("cutoff", cutoff_iso)
+    let seen = match db.exec_op_code("inspect_thread_housekeeping", move insp_p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    let seen_identity = seen.owned_at("identity") ?? ""
+    let seen_rev = seen.owned_at("revision") ?? ""
+    if seen.is_null() || seen_identity.is_empty() || seen_rev.is_empty() || is_protected_thread(seen, thread_id) {
+        return .Ok(false)
+    }
+
+    let rd_p = hostdb.J.object()
+    rd_p.set_text("id", thread_id)
+    let worktree = match db.exec_op_code("read_thread", move rd_p) {
+        .Ok(t) => t.owned_at("worktreePath") ?? "",
+        .Err(_) => "",
+    }
+
+    let closed = supervisor.call(.CloseThreadConfirmed { thread_id: thread_id.clone(), wait_for_start: true })
+    let confirmed = match closed {
+        .Ok { data } => data.bool_at("confirmed") ?? false,
+        _ => false,
+    }
+    if !confirmed { return .Ok(false) }
+
+    // Re-check after close: concurrent unarchive, experiment protection, or edit aborts purge.
+    let reinsp_p = hostdb.J.object()
+    reinsp_p.set_text("threadId", thread_id)
+    reinsp_p.set_text("cutoff", cutoff_iso)
+    let recheck = match db.exec_op_code("inspect_thread_housekeeping", move reinsp_p) {
+        .Ok(v) => v,
+        .Err((_, msg)) => return .Err(msg),
+    }
+    let recheck_identity = recheck.owned_at("identity") ?? ""
+    let recheck_rev = recheck.owned_at("revision") ?? ""
+    if recheck.is_null() || recheck_identity != seen_identity || recheck_rev != seen_rev || is_protected_thread(recheck, thread_id) {
+        return .Ok(false)
+    }
+
+    let guard = hostdb.J.object()
+    guard.set("currentEpoch", .Int(current_epoch))
+    guard.set_text("revision", seen_rev)
+    guard.set_text("identity", seen_identity)
+    guard.set_text("cutoff", cutoff_iso)
+    let del_p = hostdb.J.object()
+    del_p.set_text("threadId", thread_id)
+    del_p.set("housekeeping", move guard)
+    match db.exec_op_code("delete_thread_reviewed", move del_p) {
+        .Ok(res) => {
+            let blocked = res.array_at("blockedIds") ?? []
+            if !blocked.is_empty() { return .Ok(false) }
+            let deleted = res.array_at("deletedIds") ?? []
+            if !list_contains_id(deleted, thread_id) { return .Ok(false) }
+            if !worktree.is_empty() {
+                let _ = supervisor.call(.RemoveThreadFolder { folder_path: worktree, reason: "housekeeping-purge" })
+            }
+            let ev1 = hostdb.J.object()
+            ev1.set_text("type", "thread-deleted")
+            ev1.set_text("threadId", thread_id)
+            let _ = bus.publish("thread-deleted", ev1.serde())
+            let ev2 = hostdb.J.object()
+            ev2.set_text("type", "remote-threads-changed")
+            ev2.set_text("threadId", thread_id)
+            let _ = bus.publish("remote-threads-changed", ev2.serde())
+            .Ok(true)
+        },
+        .Err((_, msg)) => .Err(msg),
+    }
+}

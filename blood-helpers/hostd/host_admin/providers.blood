@@ -1,0 +1,438 @@
+namespace hostd_admin
+
+priv fn profile_revision(secret: [u8], instance: hostdb.J) -> Result<str, str>
+    needs { oscrypto.Native } {
+    hmac_revision(secret, "profile-v1", instance)
+}
+
+priv fn settings_err_text(err: hostd_db.SettingsWriteErr) -> str {
+    match err {
+        .Conflict(_) => "Settings changed concurrently. Retry the operation.",
+        .PrivacyForbidden => "Privacy settings cannot be modified here.",
+        .Io(msg) => msg.clone(),
+        .Invalid(msg) => msg.clone(),
+    }
+}
+
+priv fn read_settings_doc(
+    settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
+    db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let raw = settings.with_mutex { mut sa => db.with_mutex { mut d => sa.read(mut d) } }?
+    let parsed = hostdb.parse_json(raw.0) catch {
+        hostdb.Unreadable { .. } => return .Err("Stored settings are corrupted."),
+    }
+    .Ok(parsed)
+}
+
+priv fn write_settings_doc(
+    settings: std.sync.Shared<std.sync.Mutex<hostd_db.SettingsAuthority>>,
+    db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    next_doc: hostdb.J
+) -> Result<(), str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let saved = settings.with_mutex { mut sa => db.with_mutex { mut d => sa.write_full(mut d, next_doc, .None, false) } }
+    match saved {
+        .Ok(_) => {
+            bus.with_mutex { mut b => { let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\"}") } }
+            .Ok(())
+        },
+        .Err(err) => .Err(settings_err_text(err)),
+    }
+}
+
+priv fn profile_row(id: str, inst: hostdb.J) -> hostdb.J {
+    let raw_drv = inst.owned_at("driver") ?? ""
+    let drv_opt = hostd_agent_profiles.lookup_profile_driver(raw_drv)
+    let drv_name = match drv_opt { .Some(sp) => sp.driver, .None => raw_drv }
+    let env_names: Vec<str> = []
+    if inst.get("environment") is .Some(env_obj) && env_obj.is_object() {
+        let norm = match drv_opt {
+            .Some(sp) => hostd_agent_profiles.normalize_environment(sp, env_obj),
+            .None => env_obj.to_owned(),
+        }
+        for k in norm.keys() { env_names.push(k.clone()) }
+    }
+    let row = hostdb.J.object()
+    row.set_text("id", id)
+    row.set_text("driver", drv_name)
+    row.set_text("displayName", inst.owned_at("displayName") ?? id)
+    row.set("enabled", .Bool(inst.bool_at("enabled") != .Some(false)))
+    row.set("environmentNames", hostdb.J.strings(env_names))
+    row
+}
+
+priv fn validate_profile_id(id: str) -> Result<str, str> {
+    if id == "__proto__" || !hostd_agent_profiles.is_instance_id(id) {
+        return .Err("Invalid profile ID '$id'.")
+    }
+    .Ok(id.clone())
+}
+
+priv fn load_keyring(svc: HostAdminService) -> Result<hostd_agent_profiles.SecretKeyring, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    hostd_agent_profiles.SecretKeyring.load_with_policy(svc.base_dir, svc.secret_storage_key, svc.require_desktop_key)
+}
+
+priv fn refuse_stored_ciphertext(value: str) -> Result<(), str> {
+    if has_encrypted_secret_prefix(value) {
+        return .Err("Enter plaintext environment values; stored ciphertext cannot be imported.")
+    }
+    if value == REDACTED_MARKER {
+        return .Err("Redacted secret placeholders are not accepted.")
+    }
+    .Ok(())
+}
+
+priv fn req_env_names_list(command: hostdb.J, field: str) -> Result<Vec<str>, str> {
+    let .Some(arr) = command.array_at(field) else {
+        return .Err("$field must have 1..=200 entries.")
+    }
+    if arr.is_empty() || arr.len() > 200 {
+        return .Err("$field must have 1..=200 entries.")
+    }
+    let out: Vec<str> = []
+    for item in arr {
+        let .Some(ns) = item.as_str() else { return .Err("Invalid environment variable name.") }
+        out.push(validate_env_name(ns.to_owned())?)
+    }
+    .Ok(out)
+}
+
+priv fn build_sealed_env_from_map(
+    spec: hostd_agent_profiles.ProfileDriverSpec,
+    incoming: hostdb.J,
+    existing_opt: Option<hostdb.J>,
+    kr: hostd_agent_profiles.SecretKeyring
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let out = match existing_opt {
+        .Some(ex) => if ex.is_object() { hostd_agent_profiles.normalize_environment(spec, ex) } else { hostdb.J.object() },
+        .None => hostdb.J.object(),
+    }
+    for raw_k in incoming.keys() {
+        let target_key = if spec.credential_env_var.is_some() {
+            let .Some(canon) = spec.credential_name(raw_k) else {
+                return .Err("Environment variable $raw_k is not supported for ${spec.driver}.")
+            }
+            canon
+        } else {
+            raw_k.clone()
+        }
+        let val = incoming.owned_at(raw_k) ?? ""
+        if val.is_empty() {
+            out.drop(target_key)
+            continue
+        }
+        let sealed = kr.seal(val)?
+        let item = hostdb.J.object()
+        item.set_text("value", sealed)
+        item.set("sensitive", .Bool(true))
+        out.set(target_key, move item)
+    }
+    .Ok(out)
+}
+
+pub fn handle_providers_inventory(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let wsl_distro = opt_str(command, "wslDistro")
+    let .Some(refresh) = command.bool_at("refresh") else { return .Err("Missing refresh flag.") }
+    let obs = read_status_cache(svc.base_dir)
+    if refresh {
+        if obs.state == "unavailable" {
+            return .Err("Saved provider cache could not be safely inspected. Check its file type, size and permissions with a compatible host before refresh; no discovery was started.")
+        }
+        if obs.version is .Some(v) && v > 100 {
+            return .Err("Saved provider cache v$v needs a compatible host. No refresh was started.")
+        }
+        return .Err(supervisor_unavailable("refreshAgentStatuses"))
+    }
+    let native_env = if std.os.target() is .Windows { "windows" } else { "posix" }
+    let providers = hostdb.J.array()
+    for status in obs.statuses {
+        let matched = match wsl_distro {
+            .Some(d) => status.str_at("envKind") == .Some("wsl") && status.owned_at("envDistro") == .Some(d.clone()),
+            .None => status.get("envKind").is_none() || status.copy_at("envKind").is_null() || status.str_at("envKind") == .Some(native_env),
+        }
+        if matched { providers.push(admin_provider_summary(status)) }
+    }
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let instances = hostd_agent_profiles.saved_instances(settings)
+    let profiles = hostdb.J.array()
+    for id in instances.keys() {
+        let inst = instances.copy_at(id)
+        if inst.is_object() { profiles.push(profile_row(id, inst)) }
+    }
+    let env_obj = hostdb.J.object()
+    match wsl_distro {
+        .Some(d) => { env_obj.set_text("kind", "wsl"); env_obj.set_text("distro", d) },
+        .None => env_obj.set_text("kind", "native"),
+    }
+    let obs_obj = hostdb.J.object()
+    obs_obj.set_text("source", "saved-cache")
+    obs_obj.set_text("state", obs.state)
+    if obs.version is .Some(v) { obs_obj.set("version", .Int(v.to_i64())) } else { obs_obj.set("version", .Null) }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_INVENTORY_FORMAT_VERSION.to_i64()))
+    out.set("environment", move env_obj)
+    out.set("observation", move obs_obj)
+    out.set("providers", move providers)
+    out.set_text("configurationScope", "host")
+    out.set("profiles", move profiles)
+    .Ok(out)
+}
+
+pub fn handle_providers_drivers() -> Result<hostdb.J, str> {
+    let drivers = hostdb.J.array()
+    for spec in hostd_agent_profiles.profile_drivers() {
+        let d = hostdb.J.object()
+        d.set_text("id", spec.driver)
+        if spec.credential_env_var is .Some(ev) {
+            d.set_text("credentialEnvironmentName", ev)
+        } else {
+            d.set("credentialEnvironmentName", .Null)
+        }
+        drivers.push(move d)
+    }
+    let out = hostdb.J.object()
+    out.set("formatVersion", .Int(HOST_ADMIN_INVENTORY_FORMAT_VERSION.to_i64()))
+    out.set_text("scope", "saved-profile-drivers")
+    out.set("drivers", move drivers)
+    .Ok(out)
+}
+
+pub fn handle_providers_install(command: hostdb.J) -> Result<hostdb.J, str> {
+    let _ = req_nonempty_str(command, "agentId", 200)?
+    .Err(supervisor_unavailable("installAcpRegistryAgent"))
+}
+
+pub fn handle_providers_check_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let .Some(profile) = command.get("profile") else { return .Err("Missing profile payload.") }
+    if !profile.is_object() { return .Err("Missing profile payload.") }
+    let names = req_env_names_list(command, "environmentNames")?
+    load_keyring(svc)?.assert_can_persist_secrets()?
+    let pid = validate_profile_id(req_nonempty_str(profile, "id", 120)?)?
+    let drv_req = req_nonempty_str(profile, "driver", 64)?
+    let .Some(spec) = hostd_agent_profiles.lookup_profile_driver(drv_req) else {
+        return .Err("Unsupported agent profile driver '$drv_req'.")
+    }
+    for name in names {
+        if spec.credential_env_var.is_some() && spec.credential_name(name).is_none() {
+            return .Err("Environment variable $name is not supported for ${spec.driver}.")
+        }
+    }
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let before = hostd_agent_profiles.saved_instances(settings)
+    if before.has(pid) { return .Err("Agent profile '$pid' already exists.") }
+    let name_chk = (opt_str(profile, "displayName") ?? "").trim()
+    if name_chk.is_empty() { return .Err("Agent profiles require a name.") }
+    hostd_agent_profiles.validate_profile_config(spec, opt_copy(profile, "config"))?
+    let next = before.clone()
+    let inst = hostdb.J.object()
+    inst.set_text("id", pid)
+    inst.set_text("driver", spec.driver)
+    inst.set("enabled", .Bool(true))
+    if profile.get("config") is .Some(c) && !c.is_null() { inst.set("config", c.to_owned()) }
+    next.set(pid, move inst)
+    if hostd_agent_profiles.assert_dependencies(before, next) is .Err(e) { return .Err(e.message) }
+    let out = hostdb.J.object()
+    out.set("checked", .Bool(true))
+    out.set_text("profileId", pid)
+    out.set_text("driver", drv_req)
+    .Ok(out)
+}
+
+pub fn handle_providers_add(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let .Some(profile) = command.get("profile") else { return .Err("Missing profile payload.") }
+    if !profile.is_object() { return .Err("Missing profile payload.") }
+    let plain_env = hostdb.J.object()
+    if profile.get("environment") is .Some(ev) && !ev.is_null() {
+        if !ev.is_object() { return .Err("Invalid profile environment.") }
+        for name in ev.keys() {
+            let _ = validate_env_name(name)?
+            let entry = ev.copy_at(name)
+            let .Some(sv) = entry.str_at("value") else {
+                return .Err("Invalid environment value for '$name'.")
+            }
+            let val = sv.to_owned()
+            refuse_stored_ciphertext(val)?
+            plain_env.set_text(name, val)
+        }
+    }
+    let has_env = !plain_env.keys().is_empty()
+    let kr = load_keyring(svc)?
+    if has_env { kr.assert_can_persist_secrets()? }
+    let pid = validate_profile_id(req_nonempty_str(profile, "id", 120)?)?
+    let drv_req = req_nonempty_str(profile, "driver", 64)?
+    let .Some(spec) = hostd_agent_profiles.lookup_profile_driver(drv_req) else {
+        return .Err("Unsupported agent profile driver '$drv_req'.")
+    }
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let before = hostd_agent_profiles.saved_instances(settings)
+    if before.has(pid) { return .Err("Agent profile '$pid' already exists.") }
+    let display_name = (opt_str(profile, "displayName") ?? "").trim()
+    if display_name.is_empty() { return .Err("Agent profiles require a name.") }
+    hostd_agent_profiles.validate_profile_config(spec, opt_copy(profile, "config"))?
+    let inst = hostdb.J.object()
+    inst.set_text("id", pid)
+    inst.set_text("driver", spec.driver)
+    inst.set_text("displayName", display_name)
+    inst.set("enabled", .Bool(true))
+    if profile.get("config") is .Some(c) && !c.is_null() { inst.set("config", c.to_owned()) }
+    if has_env {
+        let sealed_env = build_sealed_env_from_map(spec, plain_env, .None, kr)?
+        if !sealed_env.keys().is_empty() { inst.set("environment", move sealed_env) }
+    }
+    let next = before.clone()
+    next.set(pid, move inst)
+    if hostd_agent_profiles.assert_dependencies(before, next) is .Err(e) { return .Err(e.message) }
+    let next_settings = settings.clone()
+    next_settings.set("agentInstances", move next)
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set_text("profileId", pid)
+    out.set("saved", .Bool(true))
+    .Ok(out)
+}
+
+pub fn handle_providers_prepare_configuration(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let pid = validate_profile_id(req_nonempty_str(command, "instanceId", 120)?)?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let instances = hostd_agent_profiles.saved_instances(settings)
+    if !instances.has(pid) { return .Err("Profile not found. Run providers list; registry agents are not saved profiles.") }
+    let inst = instances.copy_at(pid)
+    let drv = inst.owned_at("driver") ?? ""
+    let .Some(spec) = hostd_agent_profiles.lookup_profile_driver(drv) else {
+        return .Err("Profile not found. Run providers list; registry agents are not saved profiles.")
+    }
+    let rev = profile_revision(svc.hmac_secret, inst)?
+    let out = hostdb.J.object()
+    out.set_text("profileId", pid)
+    out.set_text("driver", spec.driver)
+    if inst.owned_at("displayName") is .Some(dn) { out.set_text("displayName", dn) }
+    out.set_text("profileRevision", rev)
+    .Ok(out)
+}
+
+pub fn handle_providers_configure(svc: HostAdminService, command: hostdb.J, checked: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    let pid = validate_profile_id(req_nonempty_str(command, "instanceId", 120)?)?
+    let expected_rev: Option<str> = if checked { .Some(req_sha256_hex(command, "expectedProfileRevision")?) } else { .None }
+    let plain_env = hostdb.J.object()
+    let has_env = false
+    if command.get("environment") is .Some(ev) && !ev.is_null() {
+        if !ev.is_object() { return .Err("Invalid profile environment.") }
+        for name in ev.keys() {
+            let _ = validate_env_name(name)?
+            let .Some(sv) = ev.str_at(name) else {
+                return .Err("Environment value for '$name' must be a string.")
+            }
+            let val = sv.to_owned()
+            refuse_stored_ciphertext(val)?
+            plain_env.set_text(name, val)
+            has_env = true
+        }
+    }
+    let kr = load_keyring(svc)?
+    if has_env { kr.assert_can_persist_secrets()? }
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let before = hostd_agent_profiles.saved_instances(settings)
+    if !before.has(pid) { return .Err("Profile does not exist. Use providers add for a new profile, or providers install for a registry provider.") }
+    let existing = before.copy_at(pid)
+    let drv = existing.owned_at("driver") ?? ""
+    let .Some(spec) = hostd_agent_profiles.lookup_profile_driver(drv) else {
+        return .Err("Profile does not exist. Use providers add for a new profile, or providers install for a registry provider.")
+    }
+    if expected_rev is .Some(exp) {
+        let cur_rev = profile_revision(svc.hmac_secret, existing)?
+        if !oscrypto.same(std.bytes.of_str(cur_rev), std.bytes.of_str(exp)) {
+            return .Err("The selected profile changed during configuration. Nothing was saved; run providers configure again and review the profile.")
+        }
+    }
+    let updated = existing.clone()
+    updated.set_text("driver", spec.driver)
+    if opt_str(command, "displayName") is .Some(dn) {
+        let trimmed = dn.trim()
+        if !trimmed.is_empty() { updated.set_text("displayName", trimmed) }
+    }
+    if command.get("enabled") is .Some(en) && !en.is_null() {
+        let .Some(b) = en.as_bool() else { return .Err("enabled must be a boolean.") }
+        updated.set("enabled", .Bool(b))
+    }
+    if command.get("config") is .Some(cfg) && !cfg.is_null() {
+        hostd_agent_profiles.validate_profile_config(spec, .Some(cfg.to_owned()))?
+        updated.set("config", cfg.to_owned())
+    }
+    if has_env {
+        let merged_env = build_sealed_env_from_map(spec, plain_env, opt_copy(existing, "environment"), kr)?
+        if merged_env.keys().is_empty() { updated.drop("environment") } else { updated.set("environment", move merged_env) }
+    }
+    let next = before.clone()
+    next.set(pid, move updated)
+    if hostd_agent_profiles.assert_dependencies(before, next) is .Err(e) { return .Err(e.message) }
+    let next_settings = settings.clone()
+    next_settings.set("agentInstances", move next)
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set_text("profileId", pid)
+    out.set("saved", .Bool(true))
+    .Ok(out)
+}
+
+pub fn handle_providers_remove(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let pid = validate_profile_id(req_nonempty_str(command, "instanceId", 120)?)?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let before = hostd_agent_profiles.saved_instances(settings)
+    if !before.has(pid) { return .Err("Profile not found. Run providers list; registry agents are not saved profiles.") }
+    let existing = before.copy_at(pid)
+    let drv = existing.owned_at("driver") ?? ""
+    let .Some(spec) = hostd_agent_profiles.lookup_profile_driver(drv) else {
+        return .Err("Profile not found. Run providers list; registry agents are not saved profiles.")
+    }
+    let next_settings = hostd_agent_profiles.remove_instance_settings(settings, pid, spec.owned_kinds(pid), spec.visibility_keys(pid))
+    if hostd_agent_profiles.assert_dependencies(before, hostd_agent_profiles.saved_instances(next_settings)) is .Err(e) {
+        return .Err(e.message)
+    }
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set_text("removed", pid)
+    .Ok(out)
+}
+
+pub fn handle_providers_unset_environment(svc: HostAdminService, command: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
+    let pid = validate_profile_id(req_nonempty_str(command, "instanceId", 120)?)?
+    let names = req_env_names_list(command, "names")?
+    let settings = read_settings_doc(svc.settings, svc.db)?
+    let before = hostd_agent_profiles.saved_instances(settings)
+    if !before.has(pid) { return .Err("Profile not found. Run providers list.") }
+    let existing = before.copy_at(pid)
+    let drv = existing.owned_at("driver") ?? ""
+    let .Some(spec) = hostd_agent_profiles.lookup_profile_driver(drv) else {
+        return .Err("Profile not found. Run providers list.")
+    }
+    let updated = existing.clone()
+    if existing.get("environment") is .Some(env_obj) && env_obj.is_object() {
+        let norm = hostd_agent_profiles.normalize_environment(spec, env_obj)
+        for nm in names {
+            let key = spec.credential_name(nm) ?? nm.clone()
+            norm.drop(key)
+        }
+        if norm.keys().is_empty() { updated.drop("environment") } else { updated.set("environment", move norm) }
+    }
+    let next = before.clone()
+    next.set(pid, move updated)
+    let next_settings = settings.clone()
+    next_settings.set("agentInstances", move next)
+    write_settings_doc(svc.settings, svc.db, svc.bus, next_settings)?
+    let out = hostdb.J.object()
+    out.set_text("profileId", pid)
+    out.set("unset", hostdb.J.strings(names))
+    .Ok(out)
+}

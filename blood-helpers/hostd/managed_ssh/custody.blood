@@ -1,0 +1,52 @@
+namespace hostd_managed_ssh
+
+pub const MISSING_CREDENTIAL_ERR: str = "The environment credential is not configured."
+
+pub fn resolve_in_home(reference: Option<str>, home: str) -> Result<Option<str>, str> {
+    let .Some(r) = reference else { return .Ok(.None) }
+    if r == "system" { return .Ok(.None) }
+    if !r.starts_with("file:") { return .Err(MISSING_CREDENTIAL_ERR) }
+    let slot = r[5..r.len()].clone()
+    if slot.is_empty() || slot.len() > 128 { return .Err(MISSING_CREDENTIAL_ERR) }
+    let first = slot.byte(0)
+    let first_ok = (first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+    if !first_ok || slot.contains("..") { return .Err(MISSING_CREDENTIAL_ERR) }
+    for i in 0..slot.len() {
+        let b = slot.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 46 || b == 95 || b == 45
+        if !ok { return .Err(MISSING_CREDENTIAL_ERR) }
+    }
+    .Ok(.Some(std.path.join(std.path.join(home, ".ssh"), slot)))
+}
+
+pub fn identity_path(reference: Option<str>) -> Result<Option<str>, str> needs { std.sys.Env } {
+    if reference.is_none() || reference == .Some("system") { return .Ok(.None) }
+    let key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    let .Some(home) = std.sys.Env.var(key) else { return .Err(MISSING_CREDENTIAL_ERR) }
+    let is_abs = home.starts_with("/") || (home.len() >= 3 && home.byte(1) == 58 && (home.byte(2) == 92 || home.byte(2) == 47)) || home.starts_with("\\\\")
+    if home.is_empty() || !is_abs { return .Err(MISSING_CREDENTIAL_ERR) }
+    resolve_in_home(reference, home)
+}
+
+pub fn verify_file(path: str) -> Result<(), str> needs { hostd_core.FsNative } {
+    match hostd_core.lstat_info(path) {
+        .Ok(.Some(st)) => {
+            if st.kind != hostd_core.FS_KIND_FILE { return .Err(MISSING_CREDENTIAL_ERR) }
+        },
+        _ => return .Err(MISSING_CREDENTIAL_ERR)
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err(MISSING_CREDENTIAL_ERR) }
+    let st_res = hostd_core.fstat_info(fd)
+    let _ = hostd_core.FsNative.close(fd)
+    match st_res {
+        .Some(st) => if st.kind == hostd_core.FS_KIND_FILE { .Ok(()) } else { .Err(MISSING_CREDENTIAL_ERR) },
+        .None => .Err(MISSING_CREDENTIAL_ERR)
+    }
+}
+
+pub fn verify_readable(reference: Option<str>) -> Result<(), str> needs { std.sys.Env, hostd_core.FsNative } {
+    let .Some(p) = identity_path(reference)? else { return .Ok(()) }
+    verify_file(p)
+}

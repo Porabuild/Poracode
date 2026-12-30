@@ -1,0 +1,145 @@
+namespace supervisor_host_forges
+
+// Mirrors native_supervisor/forges.rs, strictly delegating HTTPS validation
+// and transport policy to Wave 3B forge_http (crates/forge-http).
+pub const FORGE_MAX_DIFF_BYTES: u64 = 52428800
+pub const FORGE_MAX_HTTP_RESPONSE_BYTES: u64 = 52428800
+pub const FORGE_HTTP_TIMEOUT_SECS: u64 = 30
+pub const FORGE_DEFAULT_RUN_LOG_MAX_CHARS: u64 = 40000
+pub const FORGE_MAX_RUN_LOG_CHARS: u64 = 200000
+pub const FORGE_POLL_BACKOFF_BASE_SECS: u64 = 30
+pub const FORGE_POLL_BACKOFF_MAX_SECS: u64 = 300
+
+@derive(Copy, Eq)
+pub enum ForgeKind {
+    GitHub
+    GitLab
+    Gitea
+    Bitbucket
+    Azure
+    GitCafe
+}
+
+pub fn ForgeKind.as_str(kind: ForgeKind) -> str {
+    match kind {
+        .GitHub => "github",
+        .GitLab => "gitlab",
+        .Gitea => "gitea",
+        .Bitbucket => "bitbucket",
+        .Azure => "azure",
+        .GitCafe => "gitcafe",
+    }
+}
+
+pub fn ForgeKind.from_str(raw: str) -> Option<ForgeKind> {
+    match std.text.ascii_lower_str(raw) {
+        "github" => .Some(.GitHub),
+        "gitlab" => .Some(.GitLab),
+        "gitea" | "forgejo" => .Some(.Gitea),
+        "bitbucket" => .Some(.Bitbucket),
+        "azure" | "azure-devops" => .Some(.Azure),
+        "gitcafe" => .Some(.GitCafe),
+        _ => .None,
+    }
+}
+
+pub struct ForgeRemote {
+    pub host: str
+    pub path: str
+    pub remote: str
+}
+
+pub struct ForgeAccountRef {
+    pub forge: str
+    pub host: str
+    pub login: str
+}
+
+pub struct ResolvedRepo {
+    pub forge: ForgeKind
+    pub host: str
+    pub repository: str
+    pub remote: str
+    pub account: Option<ForgeAccountRef> = .None
+    pub ssh_host: Option<str> = .None
+}
+
+pub fn url_encode_component(raw: str) -> str {
+    let hex: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70]
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let unreserved = hostd_core.is_ascii_alnum(b) || b == 45 || b == 95 || b == 46 || b == 126
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex[(b >> 4).to_u64()])
+            out.push_byte(hex[(b & 15).to_u64()])
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn parse_forge_remote_url(raw: str, remote_name: str) -> Option<ForgeRemote> {
+    let trimmed = supervisor_host_core.trim_ascii_str(raw)
+    if trimmed.is_empty() { return .None }
+    let (host, raw_path) = if trimmed.starts_with("https://") || trimmed.starts_with("http://") || trimmed.starts_with("ssh://") {
+        let parsed = std.url.parse(trimmed) catch { std.Malformed { .. } => return .None }
+        if parsed.host.is_empty() { return .None }
+        (parsed.host.clone(), parsed.path.clone())
+    } else if (try trimmed.find(":")).ok() is .Some(colon) && !trimmed[0..colon].contains("/") {
+        let left = trimmed[0..colon].clone()
+        let host_part = if (try left.find("@")).ok() is .Some(at) {
+            left[at + 1..left.len()].clone()
+        } else { left }
+        if host_part.is_empty() { return .None }
+        (host_part, trimmed[colon + 1..trimmed.len()].clone())
+    } else {
+        return .None
+    }
+    let clean = raw_path
+    while clean.starts_with("/") { clean = clean[1..clean.len()].clone() }
+    if clean.ends_with(".git") { clean = clean[0..clean.len() - 4].clone() }
+    while clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    if clean.is_empty() || !clean.contains("/") { return .None }
+    .Some(ForgeRemote {
+        host: std.text.ascii_lower_str(host),
+        path: clean,
+        remote: remote_name.clone(),
+    })
+}
+
+pub fn validate_forge_https_request(
+    url: str,
+    method: str,
+    headers: Map<str, str>,
+    body: Option<str>
+) -> Result<forge_http.Request, str> {
+    let req = forge_http.Request {
+        url: url.clone(),
+        method: method.clone(),
+        headers: headers.clone(),
+        body: body.clone(),
+    }
+    let _ = forge_http.validate(req) catch {
+        _ => return .Err("Invalid forge HTTPS request.")
+    }
+    .Ok(req)
+}
+
+pub fn map_pr_state(raw: str) -> str {
+    match std.text.ascii_lower_str(raw) {
+        "open" | "active" => "open",
+        "merged" | "completed" => "merged",
+        "closed" | "declined" | "abandoned" => "closed",
+        other => other,
+    }
+}
+
+pub fn forge_poll_backoff_secs(attempt: u64) -> u64 {
+    let mult: u64 = 1
+    let steps = std.num.min(attempt, 5u64)
+    for _ in 0..steps { mult = mult * 2 }
+    std.num.min(FORGE_POLL_BACKOFF_MAX_SECS, FORGE_POLL_BACKOFF_BASE_SECS.saturating_mul(mult))
+}

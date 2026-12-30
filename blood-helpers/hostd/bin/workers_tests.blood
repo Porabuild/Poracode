@@ -1,0 +1,93 @@
+namespace hostd_bin
+
+test "http keep-alive enforces 16-idle slot cap, 65s idle timeout, and 100-request limit" {
+    assert MAX_IDLE_HTTP == 16
+    assert KEEP_ALIVE_IDLE_MS == hostd_transport.HTTP_IDLE_MS.to_u64()
+    assert KEEP_ALIVE_IDLE_MS >= 6000
+
+    let slots = IdleHttpSlots {}
+    for _ in 0..16 {
+        assert slots.try_acquire()
+    }
+    // 17th concurrent idle keep-alive connection must be denied (forces Connection: close).
+    assert !slots.try_acquire()
+    assert slots.active == 16
+
+    slots.release()
+    assert slots.active == 15
+    assert slots.try_acquire()
+    assert slots.active == 16
+
+    for _ in 0..20 { slots.release() }
+    assert slots.active == 0
+
+    // 1..99th requests remain keep-alive when clean; 100th (count == 99) forces close.
+    assert should_keep_alive_request(true, 0, true, false)
+    assert should_keep_alive_request(true, 98, true, false)
+    assert !should_keep_alive_request(true, 99, true, false)
+    assert !should_keep_alive_request(false, 0, true, false)
+    assert !should_keep_alive_request(true, 0, false, false)
+    assert !should_keep_alive_request(true, 0, true, true)
+
+    // Unified worker pool stays strictly inside low-core carrier_limit headroom.
+    assert compute_worker_count(4, 4) == 4
+    assert compute_worker_count(8, 4) == 4
+    assert compute_worker_count(16, 4) == 12
+    assert compute_worker_count(64, 4) == 20
+}
+
+test "plaintext LAN guard, hook secret without flag, 64-hex IPC token, and ready line fields" {
+    provide { oscrypto.Native, hostd_transport.NetNative } {
+    // Plaintext LAN guard: loopback + Tailscale CGNAT exempt; LAN refused without opt-in.
+    assert check_plaintext_lan_guard("127.0.0.1", false, .None) is .Ok(())
+    assert check_plaintext_lan_guard("localhost", false, .None) is .Ok(())
+    assert check_plaintext_lan_guard("LOCALHOST", false, .None) is .Ok(())
+    assert check_plaintext_lan_guard("::1", false, .None) is .Ok(())
+    assert check_plaintext_lan_guard("[::1]", false, .None) is .Ok(())
+    assert check_plaintext_lan_guard("100.64.0.1", false, .None) is .Ok(())
+    assert check_plaintext_lan_guard("100.127.255.254", false, .None) is .Ok(())
+    assert check_plaintext_lan_guard("0.0.0.0", false, .None) is .Err(_)
+    assert check_plaintext_lan_guard("192.168.1.5", false, .None) is .Err(_)
+    assert check_plaintext_lan_guard("100.63.0.1", false, .None) is .Err(_)
+    assert check_plaintext_lan_guard("100.128.0.1", false, .None) is .Err(_)
+    assert check_plaintext_lan_guard("0.0.0.0", false, .Some("1")) is .Ok(())
+    assert check_plaintext_lan_guard("0.0.0.0", true, .None) is .Ok(())
+
+    // PORACODE_HOSTD_HOOK_SECRET enables hook ingress without --hook-ingress and never echoes secret.
+    let opts_plain = hostd_core.ServeOptions {}
+    let .Ok((he1, hs1, ho1)) = resolve_hook_ingress_config(opts_plain, .Some("env-hook-secret")) else { assert false; return }
+    assert he1 && hs1 == .Some("env-hook-secret") && ho1.is_none()
+
+    // --hook-ingress without configured secret generates a 64-char hex secret and echoes it.
+    let opts_flag = hostd_core.ServeOptions { hook_ingress: true }
+    let .Ok((he2, hs2, ho2)) = resolve_hook_ingress_config(opts_flag, .None) else { assert false; return }
+    assert he2 && hs2.is_some() && ho2 == hs2
+    let .Some(gen_hk) = ho2 else { assert false; return }
+    assert gen_hk.len() == 64 && hostd_core.is_valid_sha256_hex(gen_hk)
+
+    // --framed-ipc generates 64-char lowercase hex token; --desktop-ipc --fd3 uses pipe without token.
+    let opts_ipc = hostd_core.ServeOptions { framed_ipc: true }
+    let .Ok((itok, itok_out)) = resolve_ipc_token_config(opts_ipc, .None) else { assert false; return }
+    assert itok.len() == 64 && hostd_core.is_valid_sha256_hex(itok) && itok_out == .Some(itok.clone())
+    let opts_dfd3 = hostd_core.ServeOptions { desktop_ipc: true, desktop_fd3: true }
+    let .Ok((dtok, dtok_out)) = resolve_ipc_token_config(opts_dfd3, .None) else { assert false; return }
+    assert dtok.is_empty() && dtok_out.is_none()
+
+    // Helper fallback reason parsing and ready line emission with desktopIpc + experimentalRuntime.
+    assert parse_helper_fallback_reason(.Some("timeout")) is .Some(.Timeout)
+    assert parse_helper_fallback_reason(.Some("unknown")) is .None
+    let ready_json = build_ready_line(ReadyLineInfo {
+        host: "127.0.0.1", port: 4321, owner_gen: "gen-1", host_root_id: "root-1",
+        fencing_epoch: 2, schema_ver: 27, ipc_port: 5432, ipc_token_out: .Some(itok),
+        pairing_token: .None, pairing_expires_at: .None,
+        hook_enabled: true, hook_secret_out: .None, tls_ctx: 0, relay_ready_json: .None,
+        desktop_ipc_mode: true,
+        experimental_runtime_json: .Some("{\"requestedBackend\":\"rust\",\"activeBackend\":\"rust\"}"),
+    })
+    assert ready_json.contains("\"desktopIpc\":{\"transport\":\"tcp\",\"host\":\"127.0.0.1\",\"port\":5432")
+    assert ready_json.contains("\"tokenGenerated\":true")
+    assert ready_json.contains("\"experimentalRuntime\":{\"requestedBackend\":\"rust\",\"activeBackend\":\"rust\"}")
+    assert ready_json.contains("\"hookIngress\":{\"url\":\"http://127.0.0.1:4321/v1/agent-event\"")
+    assert !ready_json.contains("\"secret\":")
+    }
+}

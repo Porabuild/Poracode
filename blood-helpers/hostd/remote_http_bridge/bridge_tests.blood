@@ -1,0 +1,415 @@
+namespace hostd_remote_http_bridge
+
+test "bridge protocol validation rejects bad frames and enforces bounds" {
+    assert parse_inbound_line(std.bytes.of_str("not-json")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":2,\"kind\":\"abort-all\",\"generation\":1}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3.0,\"kind\":\"abort-all\",\"generation\":1}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"stats-query\",\"generation\":0,\"queryId\":1}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"stats-query\",\"generation\":1,\"queryId\":5}")).is_some()
+    let rid = "11111111-1111-4111-8111-111111111111"
+    // Reject unknown field on open.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"http://127.0.0.1:80/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0,\"extra\":true}")).is_none()
+    // Reject hasBody=false with non-zero bodyBytes.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"http://127.0.0.1:80/\",\"method\":\"POST\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":5}")).is_none()
+    // Reject bad certFingerprint.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"https://127.0.0.1/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0,\"certFingerprint\":\"ABC\"}")).is_none()
+    // Reject unsupported method PUT.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"http://127.0.0.1/\",\"method\":\"PUT\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}")).is_none()
+    // Reject zero or >4MiB credit.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"credit\",\"requestId\":\"$rid\",\"bytes\":0}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"credit\",\"requestId\":\"$rid\",\"bytes\":4194305}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"credit\",\"requestId\":\"$rid\",\"bytes\":4096}")).is_some()
+    assert fmt_ready() == "{\"kind\":\"ready\",\"v\":3}"
+}
+
+test "bridge redirects strip cross-origin headers and enforce pin scheme" {
+    let .Ok(a) = parse_http_url("http://127.0.0.1:8080/a/b?x=1") else { assert false }
+    let .Ok(b) = resolve_redirect_url(a, "http://127.0.0.1:9090/c") else { assert false }
+    assert !same_origin(a, b)
+    let .Ok(c) = resolve_redirect_url(a, "../d") else { assert false }
+    assert same_origin(a, c) && c.path == "/a/../d"
+    let .Ok(q_root) = parse_http_url("http://example.com?a=1") else { assert false }
+    assert q_root.host == "example.com" && q_root.path == "/" && q_root.query == .Some("a=1")
+    let .Ok(q_base) = parse_http_url("http://example.com/dir/page?old=1") else { assert false }
+    let .Ok(q_redir) = resolve_redirect_url(q_base, "?page=2") else { assert false }
+    assert q_redir.path == "/dir/page" && q_redir.query == .Some("page=2")
+    assert validate_http_url(a, true) is .Err(_)
+    assert resolve_redirect_url(a, "https://example.test/a HTTP/1.1").is_err()
+    assert resolve_redirect_url(a, "https://example.test/a\nX: 1").is_err()
+    assert resolve_redirect_url(a, "https://example.test/a\r\nX: 1").is_err()
+    assert parse_http_url("http://127.0.0.1/\u{0}bad").is_err()
+    let cleaned = strip_cross_origin_headers([("Authorization", "Bearer s"), ("Cookie", "a=1"), ("X-Keep", "ok")])
+    assert cleaned.len() == 1
+    let (k, v) = cleaned[0]
+    assert k == "X-Keep" && v == "ok"
+}
+
+test "bridge engine enforces retention budget, duplicates, upload grants, and stats" {
+    provide { hostd_transport.NetNative, std.tasks.PoolTasks } {
+    let cfg = BridgeConfig { upload_retention_budget_bytes: 100 }
+    let eng = BridgeEngine.new(cfg)
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(16)
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move work_ch)
+
+    let r1 = "11111111-1111-4111-8111-111111111111"
+    let o1 = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r1\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"POST\",\"headers\":{},\"hasBody\":true,\"bodyBytes\":60}"), 1000, signals, work_ch)
+    assert o1.len() == 1 && o1[0].contains("\"upload-grant\"") && o1[0].contains("\"bytes\":60")
+
+    let dup = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r1\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}"), 1001, signals, work_ch)
+    assert dup.len() == 1 && dup[0].contains("\"code\":\"protocol\"")
+
+    let r2 = "22222222-2222-4222-8222-222222222222"
+    let ov = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r2\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"POST\",\"headers\":{},\"hasBody\":true,\"bodyBytes\":50}"), 1002, signals, work_ch)
+    assert ov.len() == 2 && ov[0].contains("\"overloaded\"") && ov[1].contains("\"settled\"")
+
+    let c1 = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"upload-chunk\",\"requestId\":\"$r1\",\"dataBase64\":\"aGVsbG8=\"}"), 1003, signals, work_ch)
+    assert c1.len() == 1 && c1[0].contains("\"bytes\":5")
+    assert eng.stats.uploaded_bytes == 5 && eng.stats.retained_upload_bytes == 5 && eng.stats.reserved_upload_bytes == 55
+
+    let cx = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"cancel\",\"generation\":1,\"requestId\":\"$r1\"}"), 1004, signals, work_ch)
+    assert cx.len() == 1 && cx[0].contains("\"cancelled\"")
+    assert eng.stats.upload_accounted_bytes == 0 && eng.stats.active_requests == 0 && eng.stats.cancelled_requests == 1
+
+    // Full work_ch must immediately emit overloaded + settled(failed), never drop silently.
+    let full_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move full_ch)
+    let _ = full_ch.try_send(WorkItem {
+        descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r1.clone(), url: "http://127.0.0.1:9/", method: "GET", headers: [], has_body: false, body_bytes: 0 },
+        body: .None, max_response_body_bytes: 100,
+    })
+    let r3 = "55555555-5555-4555-8555-555555555555"
+    let qfull = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r3\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}"), 1005, signals, full_ch)
+    assert qfull.len() == 2 && qfull[0].contains("\"overloaded\"") && qfull[1].contains("\"settled\"") && qfull[1].contains("\"failed\"")
+    }
+}
+
+test "bridge executes loopback GET and deflate decompression with credit gating" {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    assert lfd >= 0
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
+    let credit_wake: std.sync.Channel<bool> = std.sync.Channel.new(16)
+    let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
+    defer {
+        pool.with_mutex { mut p => p.clear_all() }
+        std.sync.Shared.release_mutex(move pool)
+    }
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move credit_wake)
+    defer std.sync.Channel.release(move out_ch)
+
+    let rid = "33333333-3333-4333-8333-333333333333"
+    signals.with_mutex { mut list => {
+        list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 4096 })
+    } }
+
+    scope {
+        let srv = fork {
+            let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            hostd_transport.NetNative.tcp_close(lfd)
+            if cfd >= 0 {
+                let c = hostd_transport.Conn { fd: cfd }
+                let left = std.bytes.Bytes.new()
+                if hostd_transport.read_http_request(c, mut left) is .Some(_) {
+                    // Valid zlib-wrapped deflate payload for "hi".
+                    let body: Vec<u8> = [120, 156, 203, 200, 4, 0, 1, 59, 0, 210]
+                    let _ = hostd_transport.write_response(c, hostd_transport.HttpResponse {
+                        status: 200, content_type: "text/plain", body,
+                        extra_headers: [("content-encoding", "deflate")], keep_alive: false,
+                    })
+                }
+                c.close()
+            }
+        }
+        let item = WorkItem {
+            descriptor: OpenDescriptor {
+                generation: 1, sender_id: 1, request_id: rid.clone(),
+                url: "http://127.0.0.1:$port/def", method: "GET", headers: [], has_body: false, body_bytes: 0,
+            },
+            body: .None, max_response_body_bytes: 1024,
+        }
+        let res = execute_http_request(item, signals, pool, 0, credit_wake, out_ch)
+        std.tasks.Task.join_ok(move srv)
+        assert res is .Ok(())
+        let received = signals.with_mutex { mut list => { if list.is_empty() { 0u64 } else { list[0].received_bytes } } }
+        assert received == 2
+        let m1 = out_ch.recv()?
+        let m2 = out_ch.recv()?
+        match m1 {
+            .OutLine(s) => assert s.contains("\"head\"") && !s.contains("content-encoding") && !s.contains("content-length"),
+            _ => assert false
+        }
+        match m2 {
+            .OutLine(s) => assert s.contains("\"dataBase64\":\"aGk=\""),
+            _ => assert false
+        }
+    }
+    }
+}
+
+test "bridge executes loopback brotli decompression and strips headers" {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    assert lfd >= 0
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
+    let credit_wake: std.sync.Channel<bool> = std.sync.Channel.new(16)
+    let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
+    defer {
+        pool.with_mutex { mut p => p.clear_all() }
+        std.sync.Shared.release_mutex(move pool)
+    }
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move credit_wake)
+    defer std.sync.Channel.release(move out_ch)
+    let rid = "44444444-4444-4444-8444-444444444444"
+    signals.with_mutex { mut list => {
+        list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 4096 })
+    } }
+    scope {
+        let srv = fork {
+            let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            hostd_transport.NetNative.tcp_close(lfd)
+            if cfd >= 0 {
+                let c = hostd_transport.Conn { fd: cfd }
+                let left = std.bytes.Bytes.new()
+                if hostd_transport.read_http_request(c, mut left) is .Some(req) {
+                    assert (req.header("accept-encoding") ?? "").contains("br")
+                    // Valid brotli stream for "hi".
+                    let body: Vec<u8> = [139, 0, 128, 104, 105, 3]
+                    let _ = hostd_transport.write_response(c, hostd_transport.HttpResponse {
+                        status: 200, content_type: "text/plain", body,
+                        extra_headers: [("content-encoding", "br")], keep_alive: false,
+                    })
+                }
+                c.close()
+            }
+        }
+        let item = WorkItem {
+            descriptor: OpenDescriptor {
+                generation: 1, sender_id: 1, request_id: rid.clone(),
+                url: "http://127.0.0.1:$port/br", method: "GET", headers: [], has_body: false, body_bytes: 0,
+            },
+            body: .None, max_response_body_bytes: 1024,
+        }
+        let res = execute_http_request(item, signals, pool, 0, credit_wake, out_ch)
+        std.tasks.Task.join_ok(move srv)
+        assert res is .Ok(())
+        let m1 = out_ch.recv()?
+        let m2 = out_ch.recv()?
+        match m1 {
+            .OutLine(s) => assert s.contains("\"head\"") && !s.contains("content-encoding") && !s.contains("content-length"),
+            _ => assert false
+        }
+        match m2 {
+            .OutLine(s) => assert s.contains("\"dataBase64\":\"aGk=\""),
+            _ => assert false
+        }
+    }
+    }
+}
+
+test "bridge enforces per-request deadline timeout against stalled socket" {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    assert lfd >= 0
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
+    let credit_wake: std.sync.Channel<bool> = std.sync.Channel.new(16)
+    let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(16)
+    defer {
+        pool.with_mutex { mut p => p.clear_all() }
+        std.sync.Shared.release_mutex(move pool)
+    }
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move credit_wake)
+    defer std.sync.Channel.release(move out_ch)
+    let rid = "66666666-6666-4666-8666-666666666666"
+    signals.with_mutex { mut list => {
+        list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 4096 })
+    } }
+    scope {
+        let srv = fork {
+            let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            hostd_transport.NetNative.tcp_close(lfd)
+            if cfd >= 0 {
+                let c = hostd_transport.Conn { fd: cfd }
+                let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 350)
+                c.close()
+            }
+        }
+        let start_ms = hostd_core.now_unix_ms()
+        let item = WorkItem {
+            descriptor: OpenDescriptor {
+                generation: 1, sender_id: 1, request_id: rid.clone(),
+                url: "http://127.0.0.1:$port/stall", method: "GET", headers: [], has_body: false, body_bytes: 0,
+            },
+            body: .None, max_response_body_bytes: 1024, timeout_ms: 80, deadline_ms: start_ms + 80,
+        }
+        let res = execute_http_request(item, signals, pool, 0, credit_wake, out_ch)
+        let elapsed = hostd_core.now_unix_ms() - start_ms
+        match res {
+            .Err(BridgeErr { code, .. }) => assert code == "timeout",
+            _ => assert false,
+        }
+        assert elapsed < 300
+        std.tasks.Task.join_ok(move srv)
+    }
+    }
+}
+
+test "bridge keep-alive pool retries stale GET once and never retries stale POST" {
+    provide { std.sys.Clock.Live, hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    assert lfd >= 0
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let pool: std.sync.Shared<std.sync.Mutex<HttpPool>> = std.sync.Shared.new_mutex(HttpPool.new())
+    let credit_wake: std.sync.Channel<bool> = std.sync.Channel.new(16)
+    let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
+    let drops = std.sync.Shared.new_mutex<u64>(0)
+    let accepts = std.sync.Shared.new_mutex<u64>(0)
+    defer {
+        pool.with_mutex { mut p => p.clear_all() }
+        std.sync.Shared.release_mutex(move pool)
+    }
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move credit_wake)
+    defer std.sync.Channel.release(move out_ch)
+    defer std.sync.Shared.release_mutex(move drops)
+    defer std.sync.Shared.release_mutex(move accepts)
+
+    let r1 = "77777777-7777-4777-8777-777777777771"
+    let r2 = "77777777-7777-4777-8777-777777777772"
+    let r3 = "77777777-7777-4777-8777-777777777773"
+    signals.with_mutex { mut list => {
+        list.push(SignalEntry { request_id: r1.clone(), generation: 1, credit: 4096 })
+        list.push(SignalEntry { request_id: r2.clone(), generation: 1, credit: 4096 })
+        list.push(SignalEntry { request_id: r3.clone(), generation: 1, credit: 4096 })
+    } }
+    scope {
+        let srv = fork {
+            let d_ref = drops.share()
+            let a_ref = accepts.share()
+            defer std.sync.Shared.release_mutex(move d_ref)
+            defer std.sync.Shared.release_mutex(move a_ref)
+            // Connection 1: serve req 1 with keep-alive, wait for req 2 bytes, drop.
+            let c1 = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            if c1 >= 0 {
+                a_ref.with_mutex { mut n => { n += 1 } }
+                let conn1 = hostd_transport.Conn { fd: c1 }
+                let left1 = std.bytes.Bytes.new()
+                if hostd_transport.read_http_request(conn1, mut left1) is .Some(_) {
+                    let _ = hostd_transport.write_response(conn1, hostd_transport.HttpResponse {
+                        status: 200, content_type: "text/plain", body: std.bytes.of_str("ok-1"),
+                        extra_headers: [], keep_alive: true,
+                    })
+                    let tmp = Vec.filled<u8>(16, 0)
+                    if conn1.read(mut tmp.items.slice_mut(0, 16)) > 0 {
+                        d_ref.with_mutex { mut n => { n += 1 } }
+                    }
+                }
+                conn1.close()
+            }
+            // Connection 2: serve retried GET req 2 with keep-alive, wait for POST req 3 bytes, drop.
+            let c2 = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            if c2 >= 0 {
+                a_ref.with_mutex { mut n => { n += 1 } }
+                let conn2 = hostd_transport.Conn { fd: c2 }
+                let left2 = std.bytes.Bytes.new()
+                if hostd_transport.read_http_request(conn2, mut left2) is .Some(_) {
+                    let _ = hostd_transport.write_response(conn2, hostd_transport.HttpResponse {
+                        status: 200, content_type: "text/plain", body: std.bytes.of_str("ok-2"),
+                        extra_headers: [], keep_alive: true,
+                    })
+                    let tmp = Vec.filled<u8>(16, 0)
+                    if conn2.read(mut tmp.items.slice_mut(0, 16)) > 0 {
+                        d_ref.with_mutex { mut n => { n += 1 } }
+                    }
+                }
+                conn2.close()
+            }
+            hostd_transport.NetNative.tcp_close(lfd)
+        }
+        let now = hostd_core.now_unix_ms()
+        let i1 = WorkItem {
+            descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r1, url: "http://127.0.0.1:$port/1", method: "GET", headers: [], has_body: false, body_bytes: 0 },
+            body: .None, max_response_body_bytes: 1024, timeout_ms: 2000, deadline_ms: now + 2000,
+        }
+        assert execute_http_request(i1, signals, pool, 0, credit_wake, out_ch) is .Ok(())
+        assert (pool.with_mutex { mut p => p.idle.len() }) == 1
+
+        let i2 = WorkItem {
+            descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r2, url: "http://127.0.0.1:$port/2", method: "GET", headers: [], has_body: false, body_bytes: 0 },
+            body: .None, max_response_body_bytes: 1024, timeout_ms: 2000, deadline_ms: now + 2000,
+        }
+        assert execute_http_request(i2, signals, pool, 0, credit_wake, out_ch) is .Ok(())
+        assert (pool.with_mutex { mut p => p.idle.len() }) == 1
+
+        let i3 = WorkItem {
+            descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r3, url: "http://127.0.0.1:$port/3", method: "POST", headers: [], has_body: true, body_bytes: 2 },
+            body: .Some(std.bytes.of_str("hi")), max_response_body_bytes: 1024, timeout_ms: 2000, deadline_ms: now + 2000,
+        }
+        assert execute_http_request(i3, signals, pool, 0, credit_wake, out_ch) is .Err(_)
+        std.tasks.Task.join_ok(move srv)
+        assert (accepts.with_mutex { mut n => n }) == 2
+        assert (drops.with_mutex { mut n => n }) == 2
+    }
+    }
+}
+
+test "bridge credit wakeup signals waiting emitter without 10ms polling stalls" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+        let wk0: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
+        defer std.sync.Shared.release_mutex(move signals)
+        defer std.sync.Channel.release(move wk0)
+        defer std.sync.Channel.release(move out_ch)
+
+        let rid = "88888888-8888-4888-8888-888888888888"
+        signals.with_mutex { mut list => {
+            list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 0, phase: 2 })
+        } }
+        let desc = OpenDescriptor {
+            generation: 1, sender_id: 1, request_id: rid.clone(),
+            url: "http://127.0.0.1:80/", method: "GET", headers: [], has_body: false, body_bytes: 0,
+        }
+        let payload = Vec.filled<u8>(200, 65)
+        let t0 = hostd_core.now_unix_ms()
+        let all_ok = true
+        scope {
+            let emitter = fork {
+                let s_ref = signals.share()
+                defer std.sync.Shared.release_mutex(move s_ref)
+                let _ = emit_credit_gated(payload, desc, s_ref, 0, wk0, out_ch)
+            }
+            for _ in 0..20 {
+                signals.with_mutex { mut list => { list[0].credit += 10 } }
+                let _ = wk0.try_send(true)
+                let msg = out_ch.recv() catch { std.sync.ChannelClosed { .. } => { all_ok = false; break } }
+                match msg {
+                    .OutLine(s) => {
+                        if !(s.contains("\"chunk\"") && s.contains("\"dataBase64\"")) {
+                            all_ok = false
+                            break
+                        }
+                    },
+                    _ => { all_ok = false; break },
+                }
+            }
+            if !all_ok { wk0.close() }
+            std.tasks.Task.join_ok(move emitter)
+        }
+        assert all_ok
+        let elapsed = hostd_core.now_unix_ms() - t0
+        // 20 credit-gated stalls would take >= 200ms with 10ms polling; channel wake finishes in a few ms.
+        assert elapsed < 120
+    }
+}

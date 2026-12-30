@@ -1,0 +1,68 @@
+namespace hostd_repositories
+
+pub const MAX_GIT_OUTPUT_BYTES: u64 = 1048576
+
+pub struct GitRepoInfo {
+    pub root: str
+    pub head: str
+    pub branch: str
+    pub dirty: bool
+}
+
+pub struct GitWorktreeEntry {
+    pub path: str
+    pub head: str
+    pub branch: str
+}
+
+priv fn git_argv_capture(repo_dir: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    let argv: Vec<str> = ["-C", repo_dir.clone()]
+    for a in args { argv.push(a.clone()) }
+    cmd.args = argv
+    cmd.cwd = repo_dir.clone()
+    let out = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .None }
+    if !(out.status is .Code { code: 0 }) { return .None }
+    if out.stdout.len() > MAX_GIT_OUTPUT_BYTES { return .None }
+    .Some(out.stdout)
+}
+
+pub fn probe_git_repo(dir: str) -> Option<GitRepoInfo> needs { std.sys.Process } {
+    let root = git_argv_capture(dir, ["rev-parse", "--show-toplevel"])?.trim()
+    if root.is_empty() { return .None }
+    let head = (git_argv_capture(root, ["rev-parse", "HEAD"]) ?? "").trim()
+    let branch = (git_argv_capture(root, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "").trim()
+    let status = git_argv_capture(root, ["status", "--porcelain"]) ?? ""
+    .Some(GitRepoInfo { root, head, branch, dirty: !status.trim().is_empty() })
+}
+
+pub fn list_git_worktrees(repo_dir: str) -> Vec<GitWorktreeEntry> needs { std.sys.Process } {
+    let .Some(raw) = git_argv_capture(repo_dir, ["worktree", "list", "--porcelain"]) else { return [] }
+    let out: Vec<GitWorktreeEntry> = []
+    let cur_path = ""
+    let cur_head = ""
+    let cur_branch = ""
+    for line in raw.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            if !cur_path.is_empty() {
+                out.push(GitWorktreeEntry { path: cur_path, head: cur_head, branch: cur_branch })
+                cur_path = ""
+                cur_head = ""
+                cur_branch = ""
+            }
+            continue
+        }
+        if trimmed.starts_with("worktree ") {
+            cur_path = trimmed[9..trimmed.len()].clone()
+        } else if trimmed.starts_with("HEAD ") {
+            cur_head = trimmed[5..trimmed.len()].clone()
+        } else if trimmed.starts_with("branch ") {
+            cur_branch = trimmed[7..trimmed.len()].clone()
+        }
+    }
+    if !cur_path.is_empty() {
+        out.push(GitWorktreeEntry { path: cur_path, head: cur_head, branch: cur_branch })
+    }
+    out
+}

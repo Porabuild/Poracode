@@ -1,0 +1,37 @@
+namespace supervisor_host_crossagent
+
+// Bridges Wave 3B tool_filter.McpToolFilterPolicy, workflow.Dag, and
+// skills.scan_skills into crossagent_mcp and crossagent_workflow.
+pub const CROSSAGENT_TOOL_NAMES: [str; 12] = [
+    "list_agents",
+    "get_agent",
+    "crew_instructions",
+    "spawn_agent",
+    "run_workflow",
+    "check_run",
+    "wait_runs",
+    "send_to_run",
+    "cancel_run",
+    "list_routing_overrides",
+    "set_routing_override",
+    "remove_routing_override"
+]
+
+pub fn filter_crossagent_tools(policy: tool_filter.McpToolFilterPolicy) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in CROSSAGENT_TOOL_NAMES {
+        if policy.is_allowed(name) { out.push(name.clone()) }
+    }
+    out
+}
+
+pub fn validate_workflow_dag(move stages: Vec<workflow.Stage>) -> Result<workflow.Dag, str> {
+    let dag = workflow.Dag.new(move stages) catch {
+        err => return .Err(err.message())
+    }
+    .Ok(dag)
+}
+
+pub fn discover_skills(roots: Vec<str>) -> Vec<skills.DiscoveredSkill> needs { paths.Native } {
+    skills.scan_skills(roots)
+}

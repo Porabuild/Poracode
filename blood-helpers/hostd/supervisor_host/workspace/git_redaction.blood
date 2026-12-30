@@ -1,0 +1,392 @@
+namespace supervisor_host_workspace
+
+// Ports all 6 redaction classes + whitespace collapse + 300-char truncation
+// from native_supervisor/git_workspace/redaction.rs without regex dependencies.
+pub const MAX_REDACTED_CHARS: u64 = 300
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+priv fn is_hws(b: u8) -> bool {
+    b == 32 || b == 9
+}
+
+priv fn is_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn is_alnum(b: u8) -> bool {
+    is_alpha(b) || is_digit(b)
+}
+
+priv fn is_word(b: u8) -> bool {
+    is_alnum(b) || b == 95
+}
+
+priv fn is_key_char(b: u8) -> bool {
+    is_alnum(b) || b == 95 || b == 45
+}
+
+priv fn is_scheme_tail(b: u8) -> bool {
+    is_alnum(b) || b == 43 || b == 46 || b == 45
+}
+
+priv fn is_value_stop(b: u8) -> bool {
+    is_ws(b) || b == 34 || b == 39 || b == 44 || b == 125
+}
+
+priv fn is_opaque_char(b: u8) -> bool {
+    is_alnum(b) || b == 43 || b == 47 || b == 95 || b == 61 || b == 45
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn starts_with_exact(s: str, at: u64, lit: str) -> bool {
+    if at + lit.len() > s.len() { return false }
+    for i in 0..lit.len() {
+        if s.byte(at + i) != lit.byte(i) { return false }
+    }
+    true
+}
+
+priv fn push_range(mut out: std.bytes.Bytes, s: str, start: u64, end: u64) {
+    for p in start..end { out.push_byte(s.byte(p)) }
+}
+
+priv fn starts_with_ci(s: str, at: u64, lit_lower: str) -> bool {
+    if at + lit_lower.len() > s.len() { return false }
+    for i in 0..lit_lower.len() {
+        if ascii_lower_byte(s.byte(at + i)) != lit_lower.byte(i) { return false }
+    }
+    true
+}
+
+priv fn contains_ci(s: str, lit_lower: str) -> bool {
+    if lit_lower.len() > s.len() { return false }
+    let limit = s.len() - lit_lower.len() + 1
+    for i in 0..limit {
+        if starts_with_ci(s, i, lit_lower) { return true }
+    }
+    false
+}
+
+priv fn redact_urls(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let emitted: u64 = 0
+    let pos: u64 = 0
+    while pos < raw.len() {
+        let hit = std.bytes.find(std.bytes.of_str(raw), pos, raw.len(), "://")
+        if hit >= raw.len() { break }
+        // Walk back up to 32 scheme chars after the last emitted byte.
+        let min_start = std.num.max(emitted, hit.saturating_sub(32))
+        let back = hit
+        while back > min_start && is_scheme_tail(raw.byte(back - 1)) {
+            back -= 1
+        }
+        // Scheme must start with an ASCII letter.
+        while back < hit && !is_alpha(raw.byte(back)) {
+            back += 1
+        }
+        if back < hit {
+            let end = hit + 3
+            while end < raw.len() && !is_ws(raw.byte(end)) { end += 1 }
+            if end > hit + 3 {
+                push_range(mut out, raw, emitted, back)
+                out.push_str("<url>")
+                emitted = end
+                pos = end
+                continue
+            }
+        }
+        pos = hit + 3
+    }
+    push_range(mut out, raw, emitted, raw.len())
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn redact_forge_tokens(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let at_boundary = i == 0 || !is_word(raw.byte(i - 1))
+        if at_boundary {
+            let end: u64 = 0
+            if i + 4 <= raw.len() && raw.byte(i) == 103 && raw.byte(i + 1) == 104 && raw.byte(i + 3) == 95 {
+                let kind = raw.byte(i + 2)
+                if kind == 112 || kind == 111 || kind == 117 || kind == 115 || kind == 114 {
+                    let j = i + 4
+                    while j < raw.len() && is_alnum(raw.byte(j)) { j += 1 }
+                    if j - (i + 4) >= 20 && (j == raw.len() || !is_word(raw.byte(j))) {
+                        end = j
+                    }
+                }
+            } else if starts_with_exact(raw, i, "github_pat_") {
+                let j = i + 11
+                while j < raw.len() && is_word(raw.byte(j)) { j += 1 }
+                if j - (i + 11) >= 20 && (j == raw.len() || !is_word(raw.byte(j))) {
+                    end = j
+                }
+            } else if starts_with_exact(raw, i, "glpat-") {
+                let j = i + 6
+                while j < raw.len() && (is_word(raw.byte(j)) || raw.byte(j) == 45) { j += 1 }
+                if j - (i + 6) >= 20 && (j == raw.len() || !is_word(raw.byte(j))) {
+                    end = j
+                }
+            }
+            if end > i {
+                out.push_str("<redacted>")
+                i = end
+                continue
+            }
+        }
+        out.push_byte(raw.byte(i))
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn is_sensitive_key(key_raw: str) -> bool {
+    let low = std.text.ascii_lower_str(key_raw)
+    if contains_ci(low, "authorization")
+        || contains_ci(low, "bearer")
+        || contains_ci(low, "token")
+        || contains_ci(low, "password")
+        || contains_ci(low, "passwd")
+        || contains_ci(low, "secret")
+        || contains_ci(low, "credential") {
+        return true
+    }
+    contains_ci(low, "api_key") || contains_ci(low, "api-key") || contains_ci(low, "apikey")
+}
+
+priv fn scan_quoted_value(s: str, start: u64, quote: u8) -> (u64, bool) {
+    let j = start + 1
+    while j < s.len() {
+        let b = s.byte(j)
+        if b == 92 && j + 1 < s.len() {
+            j += 2
+            continue
+        }
+        if b == quote {
+            return (j + 1, true)
+        }
+        j += 1
+    }
+    (s.len(), false)
+}
+
+priv fn redact_key_values(raw: str, auth_only: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let key_start = i
+        let q_open = false
+        let q_byte: u8 = 0
+        if raw.byte(i) == 34 || raw.byte(i) == 39 {
+            q_open = true
+            q_byte = raw.byte(i)
+            key_start = i + 1
+        }
+        let k = key_start
+        while k < raw.len() && is_key_char(raw.byte(k)) { k += 1 }
+        let key_end = k
+        if q_open && k < raw.len() && raw.byte(k) == q_byte { k += 1 }
+        let sep_start = k
+        let matched = false
+        if key_end > key_start && key_end - key_start <= 96 {
+            let key_txt = raw[key_start..key_end].clone()
+            let want = if auth_only {
+                std.text.ascii_lower_str(key_txt).ends_with("authorization") && key_end - key_start <= 53
+            } else {
+                is_sensitive_key(key_txt)
+            }
+            if want {
+                let s = sep_start
+                while s < raw.len() && (if auth_only { is_hws(raw.byte(s)) } else { is_ws(raw.byte(s)) }) {
+                    s += 1
+                }
+                if s < raw.len() && (raw.byte(s) == 58 || raw.byte(s) == 61) {
+                    s += 1
+                    while s < raw.len() && (if auth_only { is_hws(raw.byte(s)) } else { is_ws(raw.byte(s)) }) {
+                        s += 1
+                    }
+                    if s < raw.len() {
+                        // Emit key and separator verbatim.
+                        let prefix_end = s
+                        let val_start = s
+                        let prefix_extra = ""
+                        if !auth_only {
+                            if starts_with_ci(raw, val_start, "bearer") && val_start + 6 < raw.len() && is_ws(raw.byte(val_start + 6)) {
+                                let t = val_start + 6
+                                while t < raw.len() && is_ws(raw.byte(t)) { t += 1 }
+                                val_start = t
+                            } else if starts_with_ci(raw, val_start, "basic") && val_start + 5 < raw.len() && is_ws(raw.byte(val_start + 5)) {
+                                let t = val_start + 5
+                                while t < raw.len() && is_ws(raw.byte(t)) { t += 1 }
+                                val_start = t
+                            }
+                        }
+                        if val_start < raw.len() {
+                            let vb = raw.byte(val_start)
+                            let val_end = val_start
+                            let open_q = ""
+                            let close_q = ""
+                            if vb == 34 || vb == 39 {
+                                let (q_end, closed) = scan_quoted_value(raw, val_start, vb)
+                                if closed {
+                                    val_end = q_end
+                                    open_q = if vb == 34 { "\"" } else { "'" }
+                                    close_q = open_q.clone()
+                                } else if auth_only {
+                                    while val_end < raw.len() && raw.byte(val_end) != 10 && raw.byte(val_end) != 13 && raw.byte(val_end) != 125 {
+                                        val_end += 1
+                                    }
+                                    open_q = if vb == 34 { "\"" } else { "'" }
+                                } else {
+                                    let u = val_start + 1
+                                    while u < raw.len() && !is_value_stop(raw.byte(u)) { u += 1 }
+                                    val_end = u
+                                    open_q = if vb == 34 { "\"" } else { "'" }
+                                }
+                            } else if auth_only {
+                                if starts_with_ci(raw, val_start, "bearer") && val_start + 6 < raw.len() && is_hws(raw.byte(val_start + 6)) {
+                                    let t = val_start + 6
+                                    while t < raw.len() && is_hws(raw.byte(t)) { t += 1 }
+                                    while t < raw.len() && !is_value_stop(raw.byte(t)) { t += 1 }
+                                    val_end = t
+                                } else if starts_with_ci(raw, val_start, "basic") && val_start + 5 < raw.len() && is_hws(raw.byte(val_start + 5)) {
+                                    let t = val_start + 5
+                                    while t < raw.len() && is_hws(raw.byte(t)) { t += 1 }
+                                    while t < raw.len() && !is_value_stop(raw.byte(t)) { t += 1 }
+                                    val_end = t
+                                } else {
+                                    while val_end < raw.len() && raw.byte(val_end) != 10 && raw.byte(val_end) != 13 && raw.byte(val_end) != 125 {
+                                        val_end += 1
+                                    }
+                                }
+                            } else {
+                                while val_end < raw.len() && !is_value_stop(raw.byte(val_end)) {
+                                    val_end += 1
+                                }
+                            }
+                            if val_end > val_start {
+                                out.push_str(raw[i..prefix_end])
+                                out.push_str(prefix_extra)
+                                out.push_str(open_q)
+                                out.push_str("<redacted>")
+                                out.push_str(close_q)
+                                i = val_end
+                                matched = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !matched {
+            out.push_byte(raw.byte(i))
+            i += 1
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn redact_bearer(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let at_boundary = i == 0 || !is_word(raw.byte(i - 1))
+        if at_boundary && starts_with_ci(raw, i, "bearer") && i + 6 < raw.len() && is_ws(raw.byte(i + 6)) {
+            let ws_end = i + 6
+            while ws_end < raw.len() && is_ws(raw.byte(ws_end)) { ws_end += 1 }
+            let tok_end = ws_end
+            while tok_end < raw.len() && !is_value_stop(raw.byte(tok_end)) { tok_end += 1 }
+            if tok_end > ws_end {
+                push_range(mut out, raw, i, ws_end)
+                out.push_str("<redacted>")
+                i = tok_end
+                continue
+            }
+        }
+        out.push_byte(raw.byte(i))
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn redact_opaque(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        if is_opaque_char(raw.byte(i)) {
+            let j = i
+            while j < raw.len() && is_opaque_char(raw.byte(j)) { j += 1 }
+            if j - i >= 40 {
+                out.push_str("<redacted>")
+                i = j
+                continue
+            }
+            push_range(mut out, raw, i, j)
+            i = j
+        } else {
+            out.push_byte(raw.byte(i))
+            i += 1
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn collapse_and_truncate(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), 320u64))
+    let in_ws = true
+    let have_char = false
+    let count: u64 = 0
+    let truncated = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if is_ws(b) {
+            if have_char { in_ws = true }
+            i += 1
+            continue
+        }
+        // Determine UTF-8 sequence length for this scalar char.
+        let clen: u64 = if b < 128 { 1 }
+            else if b >= 192 && b < 224 { 2 }
+            else if b >= 224 && b < 240 { 3 }
+            else { 4 }
+        let end = std.num.min(i + clen, raw.len())
+        if in_ws && have_char {
+            if count >= MAX_REDACTED_CHARS { truncated = true; break }
+            out.push_byte(32)
+            count += 1
+        }
+        if count >= MAX_REDACTED_CHARS { truncated = true; break }
+        push_range(mut out, raw, i, end)
+        count += 1
+        have_char = true
+        in_ws = false
+        i = end
+    }
+    if truncated {
+        out.push_str("…")
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn redact_git_error(raw: str) -> str {
+    let s = redact_urls(raw)
+    s = redact_forge_tokens(s)
+    s = redact_key_values(s, true)
+    s = redact_key_values(s, false)
+    s = redact_bearer(s)
+    s = redact_opaque(s)
+    collapse_and_truncate(s)
+}

@@ -1,0 +1,133 @@
+namespace hostd_durable
+
+pub const SHELL_MAX_OUTPUT_UNITS: u64 = 8000
+pub const SHELL_SUMMARY_UNITS: u64 = 2000
+pub const SHELL_COLUMNS: u64 = 200
+pub const SHELL_ROWS: u64 = 30
+
+pub fn shell_id(run_id: str) -> str {
+    "$SHELL_ID_PREFIX$run_id"
+}
+
+pub fn is_shell_id(id: str) -> bool {
+    id.starts_with(SHELL_ID_PREFIX)
+}
+
+pub fn shell_marker(id: str) -> str {
+    id.replace(":", "-")
+}
+
+pub fn strip_ansi(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 27 && i + 1 < raw.len() {
+            let next = raw.byte(i + 1)
+            if next == 91 {
+                i += 2
+                while i < raw.len() {
+                    let c = raw.byte(i)
+                    i += 1
+                    if c >= 64 && c <= 126 { break }
+                }
+                continue
+            } else if next == 93 {
+                i += 2
+                while i < raw.len() {
+                    let c = raw.byte(i)
+                    if c == 7 { i += 1; break }
+                    if c == 27 && i + 1 < raw.len() && raw.byte(i + 1) == 92 { i += 2; break }
+                    i += 1
+                }
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn collapse_cr_line(line: str) -> str {
+    let last_cr: Option<u64> = .None
+    for i in 0..line.len() {
+        if line.byte(i) == 13 && i + 1 < line.len() {
+            last_cr = .Some(i)
+        }
+    }
+    let clean = match last_cr {
+        .Some(pos) => line[pos + 1..line.len()].clone(),
+        .None => line.clone(),
+    }
+    clean.replace("\r", "")
+}
+
+pub fn utf16_tail(text: str, max_units: u64) -> str {
+    let total = hostd_core.utf16_len(text)
+    if total <= max_units { return text.clone() }
+    let skip = total - max_units
+    let seen: u64 = 0
+    let idx: u64 = 0
+    while idx < text.len() && seen < skip {
+        let b = text.byte(idx)
+        if b < 128 { seen += 1; idx += 1 }
+        else if (b & 224) == 192 { seen += 1; idx += 2 }
+        else if (b & 240) == 224 { seen += 1; idx += 3 }
+        else { seen += 2; idx += 4 }
+    }
+    if idx >= text.len() { "" } else { text[idx..text.len()].clone() }
+}
+
+pub fn command_output(raw: str, marker: str, from_cursor: u64) -> str {
+    let stripped = strip_ansi(raw)
+    let sliced = if from_cursor == 0 && !marker.is_empty() {
+        match try stripped.find(marker) {
+            .Ok(pos) => {
+                let after = pos + marker.len()
+                if after < stripped.len() { stripped[after..stripped.len()].clone() } else { "" }
+            },
+            .Err(NotFound { .. }) => stripped,
+        }
+    } else {
+        stripped
+    }
+    let lines = sliced.split("\n")
+    let out: Vec<str> = []
+    for line in lines {
+        out.push(collapse_cr_line(line))
+    }
+    utf16_tail(join_strs(out.view_of(), "\n").trim(), SHELL_MAX_OUTPUT_UNITS)
+}
+
+pub struct ShellOutcome {
+    pub status: str
+    pub stop_reason: str
+    pub summary: str
+    pub output: str
+}
+
+pub fn shell_outcome(exit_code: Option<i64>, raw_output: str, marker: str, from_cursor: u64) -> ShellOutcome {
+    let output = command_output(raw_output, marker, from_cursor)
+    let summary = utf16_tail(output, SHELL_SUMMARY_UNITS)
+    match exit_code {
+        .Some(0) => ShellOutcome {
+            status: "succeeded",
+            stop_reason: "completed",
+            summary,
+            output,
+        },
+        .Some(_) => ShellOutcome {
+            status: "failed",
+            stop_reason: "command-failed",
+            summary,
+            output,
+        },
+        .None => ShellOutcome {
+            status: "interrupted",
+            stop_reason: "command-stopped",
+            summary,
+            output,
+        },
+    }
+}

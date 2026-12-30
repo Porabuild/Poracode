@@ -1,0 +1,63 @@
+namespace hostd_ws
+
+pub const OP_CONT: u8 = hostd_transport.WS_OP_CONT
+pub const OP_TEXT: u8 = hostd_transport.WS_OP_TEXT
+pub const OP_BINARY: u8 = hostd_transport.WS_OP_BINARY
+pub const OP_CLOSE: u8 = hostd_transport.WS_OP_CLOSE
+pub const OP_PING: u8 = hostd_transport.WS_OP_PING
+pub const OP_PONG: u8 = hostd_transport.WS_OP_PONG
+
+pub const CLOSE_NORMAL: u16 = hostd_transport.WS_CLOSE_NORMAL
+pub const CLOSE_GOING_AWAY: u16 = hostd_transport.WS_CLOSE_GOING_AWAY
+pub const CLOSE_PROTOCOL_ERROR: u16 = hostd_transport.WS_CLOSE_PROTOCOL_ERROR
+pub const CLOSE_INVALID_PAYLOAD: u16 = hostd_transport.WS_CLOSE_INVALID_PAYLOAD
+pub const CLOSE_POLICY_VIOLATION: u16 = hostd_transport.WS_CLOSE_POLICY_VIOLATION
+pub const CLOSE_MESSAGE_TOO_BIG: u16 = hostd_transport.WS_CLOSE_MESSAGE_TOO_BIG
+pub const MAX_MESSAGE_BYTES: u64 = 16777216
+
+pub struct WsFrame {
+    pub opcode: u8
+    pub fin: bool
+    pub payload: Vec<u8>
+}
+
+pub enum DecodeOutcome {
+    More
+    Error(u16)
+    Frame { frame: WsFrame, consumed: u64 }
+}
+
+pub fn accept_header(key: str) -> Option<str> needs { oscrypto.Native } {
+    if key.len() != 24 { return .None }
+    let accepted = oscrypto.ws_accept(key)?
+    .Some("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accepted\r\n\r\n")
+}
+
+pub fn is_upgrade_request(req: hostd_transport.HttpRequest) -> bool {
+    let up = req.header("upgrade") ?? ""
+    let conn = req.header("connection") ?? ""
+    std.text.eq_ignore_ascii_case(up.trim(), "websocket") && hostd_transport.header_has_token(conn, "upgrade")
+}
+
+pub fn encode_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    hostd_transport.ws_encode_frame(opcode, payload, .None)
+}
+
+pub fn encode_text(text: str) -> Vec<u8> {
+    encode_frame(OP_TEXT, std.bytes.of_str(text))
+}
+
+pub fn encode_close(code: u16, reason: str) -> Vec<u8> {
+    encode_frame(OP_CLOSE, hostd_transport.ws_build_close_payload(code, reason))
+}
+
+pub fn decode_frame(input: [u8]) -> DecodeOutcome {
+    match hostd_transport.ws_decode_frame(input, true, MAX_MESSAGE_BYTES) {
+        .More => .More,
+        .Error(code) => .Error(code),
+        .Frame { fin, opcode, payload, consumed } => .Frame {
+            frame: WsFrame { opcode, fin, payload },
+            consumed,
+        },
+    }
+}

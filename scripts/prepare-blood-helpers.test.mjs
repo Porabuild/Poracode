@@ -77,6 +77,81 @@ function computerUseHello(platform, arch) {
   };
 }
 
+function hostdHello(platform, arch) {
+  return {
+    helper: "poracode-hostd",
+    helperVersion: "0.2.0",
+    protocolVersion: 1,
+    remoteProtocolVersion: 17,
+    platform,
+    arch,
+    capabilities: [
+      "owner-lease-v1",
+      "data-fence-v1",
+      "http-ops-v1",
+      "helper-supervisor-v1",
+      "embedded-hostdb-v1",
+      "remote-http-v1",
+      "remote-ws-v1",
+      "static-web-v1",
+      "remote-env-v1",
+      "managed-stdio-v2",
+      "remote-ws-replay-v1",
+      "ssh-transport-v1",
+      "provider-registry-v1",
+      "supervisor-requests-v1",
+      "forge-http-v1",
+      "pr-watch-v1",
+      "push-gateway-v1",
+      "device-hub-v1",
+      "windows-setup-v1",
+      "runtime-download-v1",
+      "device-preview-v1",
+      "usage-http-v1",
+      "acp-rpc-v1",
+      "dev-servers-v1",
+      "image-preview-store-v1",
+      "muse-rpc-v1",
+      "mdns-v1",
+      "pi-rpc-v1",
+      "plugin-artwork-v1",
+      "image-variant-store-v1",
+      "child-media-v1",
+      "local-image-v1",
+      "plugin-digest-v1",
+      "loopback-proxy-v1",
+      "wsl-staging-v1",
+      "remote-http-bridge-v1",
+      "local-image-thumb-v1",
+      "ssh-environment-v1",
+      "upgrade-admission-v1",
+    ],
+  };
+}
+
+void test("the hostd handshake produces a separate versioned Blood manifest", () => {
+  const hello = hostdHello("darwin", "arm64");
+  const check = (frame) => validateBloodHello("hostd", frame, "fixture", "darwin", "arm64");
+  assert.deepEqual(check(hello), {
+    helper: "poracode-hostd",
+    helperVersion: "0.2.0",
+    protocolVersion: 1,
+    clientProtocolVersion: 1,
+    remoteProtocolVersion: 17,
+    capabilities: hello.capabilities,
+  });
+  for (const patch of [
+    { helper: "poracode-relay" },
+    { protocolVersion: 2 },
+    { remoteProtocolVersion: 16 },
+    { helperVersion: "0.1.9" },
+    { platform: "linux" },
+    { arch: "x64" },
+    { capabilities: hello.capabilities.slice(0, -1) },
+  ])
+    assert.throws(() => check({ ...hello, ...patch }));
+});
+
 void test("the original computer-use handshake produces a separate versioned Blood manifest", () => {
   const hello = computerUseHello("darwin", "arm64");
   const check = (frame) => validateBloodHello("computer-use", frame, "fixture", "darwin", "arm64");
@@ -101,22 +176,31 @@ void test("the original computer-use handshake produces a separate versioned Blo
 function fixture(root, platform, arches, entries = blood.layout(platform, arches)) {
   const evidence = platform === "win32" ? "windows" : platform;
   for (const { slot, dir, pinned, files } of entries) {
+    const primaryFiles = files.filter(({ role }) => !role);
+    const roleFiles = files.filter(({ role }) => role);
     const records = {};
-    for (const { target, filename } of files) {
+    const roleArtifacts = {};
+    for (const { target, filename, role } of files) {
       mkdirSync(join(root, dir, target), { recursive: true });
       const path = join(root, dir, target, filename);
+      const isGui = blood.windowsGui.has(slot) || blood.windowsGuiRoles.has(filename);
       writeFileSync(
         path,
-        platform === "win32" ? pe(blood.windowsGui.has(slot) ? 2 : 3) : Buffer.from(slot + target),
+        platform === "win32" ? pe(isGui ? 2 : 3) : Buffer.from(slot + target + filename),
       );
-      records[target] = {
-        ...blood.fingerprint(path),
-        ...(pinned ? { relativePath: target + "/" + filename } : {}),
-      };
+      if (role) {
+        roleArtifacts[target + "/" + filename] = blood.fingerprint(path);
+      } else {
+        records[target] = {
+          ...blood.fingerprint(path),
+          ...(pinned ? { relativePath: target + "/" + filename } : {}),
+        };
+      }
     }
     // The ledger names each identity, also of a helper that has no receipt for a system yet.
     const helper = { relay: "relay-server", cli: "poracode-cli" }[slot] ?? slot;
-    const contract = pinned || slot === "computer-use" ? {} : ledger.helpers[helper].contract;
+    const synthetic = pinned || slot === "computer-use" || slot === "hostd";
+    const contract = synthetic ? {} : ledger.helpers[helper].contract;
     const hello = { ...contract.hello, ...contract.platformHello?.[evidence], platform };
     const manifest = pinned
       ? { ...pinnedManifests[slot], sourceSha256: "a".repeat(64), targets: records }
@@ -125,13 +209,16 @@ function fixture(root, platform, arches, entries = blood.layout(platform, arches
             slot,
             slot === "computer-use"
               ? computerUseHello(platform, arches[0])
-              : { ...hello, arch: arches[0] },
-            files[0].filename,
+              : slot === "hostd"
+                ? hostdHello(platform, arches[0])
+                : { ...hello, arch: arches[0] },
+            primaryFiles[0].filename,
             platform,
             arches[0],
           ),
-          targets: files.map(({ target }) => target),
+          targets: primaryFiles.map(({ target }) => target),
           artifacts: records,
+          ...(roleFiles.length ? { roleArtifacts } : {}),
         };
     writeFileSync(join(root, dir, "manifest.json"), JSON.stringify(manifest));
   }
@@ -200,7 +287,20 @@ void test("only Nightly and explicit opt-in package Blood, alongside Rust", () =
             assert(!armOnly.extraResources.some(({ to }) => to === "blood-helpers"));
             assert.equal(
               config.win.signExts.filter((item) => item.startsWith("!blood-helpers")).length,
-              blood.layout("win32", ["x64"]).filter(({ slot }) => slot !== "execd").length,
+              blood
+                .layout("win32", ["x64"])
+                .filter(({ slot }) => slot !== "execd")
+                .flatMap(({ files }) => files).length,
+            );
+            assert(
+              config.win.signExts.includes(
+                "!blood-helpers\\hostd\\win32-x64\\poracode-profile-owner.exe",
+              ),
+            );
+            assert(
+              config.win.signExts.includes(
+                "!blood-helpers\\hostd\\win32-x64\\poracode-shell-listener.exe",
+              ),
             );
             assert(config.win.signExts.includes("!execd-v1.exe"));
             assert(!config.win.signExts.includes("!poracode-git-helper.exe"));
@@ -236,7 +336,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
   writeFileSync(join(rust, "manifest.json"), "rust generation");
   const dest = join(root, "blood-helpers");
   publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 12);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
   assert.throws(
     () =>
       publishBlood(root, () => {
@@ -244,9 +344,10 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
       }),
     /failed stage/u,
   );
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 12);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
   assert.equal(readFileSync(join(legacy, "manifest.json"), "utf8"), old);
   assert(existsSync(join(dest, "computer-use-helper", "linux-x64", "poracode-computer-use")));
+  assert(existsSync(join(dest, "hostd", "linux-x64", "poracode-hostd")));
   const manifest = join(dest, "computer-use-helper", "manifest.json");
   const current = JSON.parse(readFileSync(manifest, "utf8"));
   for (const patch of [{ helperVersion: "0.5.0" }, { minClientProtocolVersion: 2 }]) {
@@ -254,7 +355,14 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
     assert.throws(() => checkBlood(dest, "linux", ["x64"]));
   }
   writeFileSync(manifest, JSON.stringify(current));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 12);
+  const hostdManifest = join(dest, "hostd", "manifest.json");
+  const currentHostd = JSON.parse(readFileSync(hostdManifest, "utf8"));
+  for (const patch of [{ helperVersion: "0.1.0" }, { remoteProtocolVersion: 16 }]) {
+    writeFileSync(hostdManifest, JSON.stringify({ ...currentHostd, ...patch }));
+    assert.throws(() => checkBlood(dest, "linux", ["x64"]));
+  }
+  writeFileSync(hostdManifest, JSON.stringify(currentHostd));
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 13);
   writeFileSync(join(dest, "extra"), "unexpected");
   assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
   assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
@@ -280,6 +388,7 @@ void test("each system ships exactly the programs it can run", () => {
     "usage-scanner",
     "relay",
     "computer-use",
+    "hostd",
     "git-helper",
     "mcp-relay",
     "execd",
@@ -306,7 +415,7 @@ void test("every package takes the CLI from the archives, with or without the ot
     const src = join(root, platform + "-" + arch);
     if (more) fixture(src, platform, [arch]);
     fixture(src, platform, [arch], blood.cliLayout(platform, [arch]));
-    assert.equal(checkBlood(src, platform, [arch]).length, more ? 13 : 1);
+    assert.equal(checkBlood(src, platform, [arch]).length, more ? 14 : 1);
     pack(root, platform + "-" + arch);
   }
   stageCliFromArchives(root, root, ["linux-x64", "linux-arm64"]);
@@ -337,7 +446,9 @@ void test("a Windows package adds the WSL programs of both Linux archives", (t) 
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "win32", ["x64"]);
   const guest = files.filter((path) => !path.endsWith(".exe"));
-  assert.equal(files.length, 18);
+  assert.equal(files.length, 21);
+  assert(existsSync(join(dest, "hostd/win32-x64/poracode-profile-owner.exe")));
+  assert(existsSync(join(dest, "hostd/win32-x64/poracode-shell-listener.exe")));
   assert.deepEqual(
     guest.map((path) => path.slice(dest.length + 1).replaceAll("\\", "/")).sort(),
     ["hook", "wslexec", "wslfs"].flatMap((slot) =>
@@ -357,7 +468,7 @@ void test("Linux server combines exact x64 and arm64 manifests without losing ei
   installBlood(root, root, "linux", ["arm64", "x64"]);
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "linux", ["x64", "arm64"]);
-  assert.equal(files.length, 24);
+  assert.equal(files.length, 26);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
 });
@@ -382,7 +493,7 @@ void test("rejects foreign identities, CPU, protocol, versions and missing relay
   }
 });
 
-void test("macOS signs all eleven files and the CLI and refreshes the byte inventory", (t) => {
+void test("macOS signs all twelve files and the CLI and refreshes the byte inventory", (t) => {
   const root = scratch(t);
   fixture(root, "darwin", ["arm64", "x64"]);
   fixture(root, "darwin", ["arm64", "x64"], blood.cliLayout("darwin", ["arm64", "x64"]));
@@ -392,7 +503,7 @@ void test("macOS signs all eleven files and the CLI and refreshes the byte inven
     appendFileSync(path, "signed");
   });
   assert.deepEqual(checkBlood(root, "darwin", ["arm64", "x64"]), signed);
-  assert.equal(signed.length, 12);
+  assert.equal(signed.length, 13);
   const signature = [
     "Authority=Developer ID Application: Fixture",
     "TeamIdentifier=FIXTURE",
@@ -428,13 +539,28 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
   const files = checkBlood(root, "win32", ["x64"]);
-  assert.equal(files.length, 12);
+  assert.equal(files.length, 15);
   for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
     assert.throws(() => checkLinks(file, "win32", "x64", slot), /GUI image/u);
     rmSync(file);
   }
+  for (const roleFile of blood.windowsGuiRoles) {
+    const file = join(root, roleFile);
+    writeFileSync(file, pe(3));
+    assert.throws(() => checkLinks(file, "win32", "x64", "hostd", roleFile), /GUI image/u);
+    rmSync(file);
+  }
+  const hostdConsole = join(root, "poracode-hostd-console.exe");
+  writeFileSync(hostdConsole, pe(3));
+  checkLinks(hostdConsole, "win32", "x64", "hostd", "poracode-hostd.exe");
+  rmSync(hostdConsole);
+  const roleBin = join(root, "hostd/win32-x64/poracode-profile-owner.exe");
+  appendFileSync(roleBin, "tampered");
+  assert.throws(() => checkBlood(root, "win32", ["x64"]), /Wrong Blood size/u);
+  writeFileSync(roleBin, pe(2));
+  assert.equal(checkBlood(root, "win32", ["x64"]).length, 15);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(root, "win32", ["x64"]), /Wrong Blood size/u);
   assert(!existsSync(join(root, "execd", "win32-arm64")));
@@ -558,6 +684,13 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   assert(desktop.run.indexOf("computer-use-helper/stage.py") < desktop.run.indexOf("--from-bin"));
   const resolver = build.steps.findIndex((step) =>
     step.run?.includes("build-blood-helpers.py --verify-staged"),
+  );
+  const verifyHostd = build.steps.findIndex((step) =>
+    step.run?.includes("build-blood-helpers.py --verify-hostd"),
+  );
+  assert(
+    verifyHostd >= 0 &&
+      verifyHostd < build.steps.findIndex((step) => step.run?.includes("tar -cf")),
   );
   assert(resolver > build.steps.findIndex((step) => step.run?.includes("sign-mac-execd.mjs")));
   assert(resolver < build.steps.findIndex((step) => step.run?.includes("tar -cf")));

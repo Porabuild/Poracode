@@ -1,0 +1,352 @@
+namespace supervisor_host_core
+
+// On-demand Node sidecar process manager strictly wrapping Wave 3B
+// sidecar.Lifecycle, sidecar.Request, sidecar.Event, and provider_child.Child.
+//
+// Invariant: constructing SidecarHost spawns ZERO Node processes. A process
+// starts lazily on the first start_session call and reaps back to Stopped once
+// idle_timeout_ms elapses with zero active sessions.
+pub const SIDECAR_MAX_REQUEST_BYTES: u64 = 4194304
+pub const SIDECAR_HELLO_TIMEOUT_MS: u64 = 15000
+pub const SIDECAR_RPC_TIMEOUT_MS: u64 = 30000
+
+pub struct SidecarHostConfig {
+    pub script_path: Option<str> = .None
+    pub node_executable: Option<str> = .None
+    pub electron_run_as_node: bool = false
+    pub base_env: Vec<(str, str)> = []
+    pub hello_timeout_ms: u64 = SIDECAR_HELLO_TIMEOUT_MS
+    pub client_version: str = "0.1.0"
+    pub policy: sidecar.Policy = sidecar.Policy {}
+}
+
+pub linear struct SidecarHost {
+    priv config: SidecarHostConfig
+    priv lifecycle: sidecar.Lifecycle
+    priv generation: u64 = 0
+    priv spawn_count: u64 = 0
+    priv reap_count: u64 = 0
+    priv child_slot: Vec<provider_child.Child>
+    priv pending_stdout: Vec<u8> = []
+    priv active_sessions: Vec<str> = []
+    priv disposed: bool = false
+}
+
+pub fn SidecarHost.new(move config: SidecarHostConfig) -> SidecarHost {
+    let lifecycle = sidecar.Lifecycle.new(config.policy)
+    SidecarHost {
+        config,
+        lifecycle,
+        child_slot: Vec.new_linear<provider_child.Child>(),
+    }
+}
+
+pub fn SidecarHost.state(host: SidecarHost) -> sidecar.State {
+    host.lifecycle.state()
+}
+
+pub fn SidecarHost.has_live_process(host: SidecarHost) -> bool {
+    host.child_slot.len_linear() > 0
+}
+
+pub fn SidecarHost.spawn_count(host: SidecarHost) -> u64 {
+    host.spawn_count
+}
+
+pub fn SidecarHost.reap_count(host: SidecarHost) -> u64 {
+    host.reap_count
+}
+
+pub fn SidecarHost.active_session_count(host: SidecarHost) -> u64 {
+    host.lifecycle.active_sessions()
+}
+
+pub fn SidecarHost.idle_remaining_ms(host: SidecarHost, now_ms: u64) -> Option<u64> {
+    host.lifecycle.idle_remaining_ms(now_ms)
+}
+
+pub fn SidecarHost.pending_stdout_len(host: SidecarHost) -> u64 {
+    host.pending_stdout.len()
+}
+
+pub fn is_retryable_sidecar_io_kind(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .TimedOut | .WouldBlock | .Other { code: 4 } => true,
+        _ => false,
+    }
+}
+
+priv fn kill_child_slot(mut host: SidecarHost) needs { std.sys.Process, provider_child.Native } {
+    host.pending_stdout = []
+    Vec.drain_with(move std.mem.replace(mut host.child_slot, Vec.new_linear<provider_child.Child>())) {
+        move ch => provider_child.Child.abort(move ch)
+    }
+}
+
+priv fn write_ndjson_frame(mut host: SidecarHost, line: str) -> Result<(), str>
+    needs { provider_child.Native } {
+    if line.len() > SIDECAR_MAX_REQUEST_BYTES {
+        return .Err("sidecar frame exceeds $SIDECAR_MAX_REQUEST_BYTES bytes")
+    }
+    let ch = host.child_slot.pop_linear() catch {
+        NotFound { .. } => return .Err("sidecar process is not running")
+    }
+    let payload = std.bytes.Bytes.with_capacity(line.len() + 1)
+    payload.push_str(line)
+    payload.push_byte(10)
+    let raw = std.bytes.Bytes.into_vec(move payload)
+    let written: u64 = 0
+    while written < raw.len() {
+        let n = ch.write_some(raw[written..raw.len()]) catch {
+            std.sys.IoError { kind: .Other { code: 4 }, .. } => continue,
+            _ => {
+                host.child_slot.push_linear(move ch)
+                return .Err("sidecar stdin write failed")
+            }
+        }
+        if n == 0 {
+            host.child_slot.push_linear(move ch)
+            return .Err("sidecar stdin closed")
+        }
+        written += n
+    }
+    host.child_slot.push_linear(move ch)
+    .Ok(())
+}
+
+priv fn stop_lifecycle(mut host: SidecarHost) {
+    match (try host.lifecycle.mark_stopped()) {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+}
+
+priv fn drain_lifecycle(mut host: SidecarHost) {
+    match (try host.lifecycle.begin_drain()) {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+    stop_lifecycle(mut host)
+}
+
+priv fn check_hello_line(line: str) -> Result<str, str> {
+    let ev = SidecarHost.parse_event_line(line)?
+    match ev {
+        .Hello { protocol_version, sidecar_version } => {
+            if protocol_version != sidecar.SIDECAR_PROTOCOL_VERSION {
+                return .Err("sidecar protocol version mismatch: $protocol_version")
+            }
+            .Ok(sidecar_version)
+        },
+        .Error { message, .. } => .Err("sidecar hello error: $message"),
+        _ => .Err("unexpected sidecar event before hello handshake"),
+    }
+}
+
+priv fn pop_pending_line(mut pending: Vec<u8>) -> Result<Option<str>, str> {
+    let nl: Option<u64> = .None
+    for i in 0..pending.len() {
+        if pending[i] == 10 { nl = .Some(i); break }
+    }
+    let .Some(idx) = nl else { return .Ok(.None) }
+    let line_end = if idx > 0 && pending[idx - 1] == 13 { idx - 1 } else { idx }
+    let line_bytes: Vec<u8> = []
+    for i in 0..line_end { line_bytes.push(pending[i]) }
+    let rest: Vec<u8> = []
+    for i in (idx + 1)..pending.len() { rest.push(pending[i]) }
+    pending = rest
+    let line = std.text.from_utf8_slice(line_bytes) catch {
+        std.Malformed { .. } => return .Err("sidecar stdout frame is not valid UTF-8")
+    }
+    .Ok(.Some(line))
+}
+
+priv fn read_stdout_line_inner(mut host: SidecarHost, timeout_ms: u64, skip_blank: bool) -> Result<Option<str>, str>
+    needs { std.sys.Clock, provider_child.Native } {
+    let deadline = std.sys.Clock.now().saturating_add(timeout_ms.saturating_mul(1000000))
+    loop {
+        while host.pending_stdout.len() > 0 {
+            match pop_pending_line(mut host.pending_stdout)? {
+                .Some(line) => {
+                    if !skip_blank || !trim_ascii_str(line).is_empty() {
+                        return .Ok(.Some(line))
+                    }
+                },
+                .None => break,
+            }
+        }
+        if host.pending_stdout.len() > SIDECAR_MAX_REQUEST_BYTES {
+            return .Err("sidecar stdout frame exceeded maximum size")
+        }
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            return .Err("timed out waiting for sidecar stdout line")
+        }
+        let ch = host.child_slot.pop_linear() catch {
+            NotFound { .. } => return .Err("sidecar process is not running")
+        }
+        let rem_ns = deadline.saturating_sub(now)
+        let wait_ns = std.num.min(rem_ns, 50000000u64)
+        let tmp = std.bytes.Bytes.new()
+        let read_res = try {
+            ch.read_stdout_within(mut tmp, wait_ns)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                host.child_slot.push_linear(move ch)
+                if is_retryable_sidecar_io_kind(kind) { continue }
+                return .Err("sidecar stdout read failed")
+            }
+        }
+        host.child_slot.push_linear(move ch)
+        if read_res == 0 {
+            return .Ok(.None)
+        }
+        let chunk = tmp.view_range(0, read_res)
+        for i in 0..chunk.len() {
+            host.pending_stdout.push(chunk[i])
+        }
+        if host.pending_stdout.len() > SIDECAR_MAX_REQUEST_BYTES {
+            return .Err("sidecar stdout frame exceeded maximum size")
+        }
+    }
+}
+
+pub fn SidecarHost.read_stdout_line(mut host: SidecarHost, timeout_ms: u64) -> Result<Option<str>, str>
+    needs { std.sys.Clock, provider_child.Native } {
+    read_stdout_line_inner(mut host, timeout_ms, false)
+}
+
+priv fn await_hello_ack(mut host: SidecarHost, timeout_ms: u64) -> Result<str, str>
+    needs { std.sys.Clock, provider_child.Native } {
+    match read_stdout_line_inner(mut host, timeout_ms, true)? {
+        .Some(line) => check_hello_line(line),
+        .None => .Err("sidecar closed stdout before hello handshake"),
+    }
+}
+
+priv fn ensure_started(mut host: SidecarHost, guard: LaunchGuard, now_ms: u64) -> Result<(), str>
+    needs { std.sys.Process, std.sys.Clock, provider_child.Native } {
+    if host.disposed {
+        return .Err("sidecar host is disposed")
+    }
+    if host.lifecycle.state() is .Running(_) {
+        return .Ok(())
+    }
+    guard.check("sidecar")?
+    let .Some(script) = host.config.script_path else {
+        return .Err("sidecar script path is not configured")
+    }
+    let node_bin = host.config.node_executable ?? "node"
+    host.lifecycle.begin_start() catch { err => return .Err(err.message()) }
+    let cmd = std.sys.command(node_bin)
+    cmd.args = [script.clone()]
+    let env: Map<str, str> = Map.new()
+    if host.config.electron_run_as_node {
+        env.insert("ELECTRON_RUN_AS_NODE", "1")
+    }
+    let base = filter_child_env_entries(host.config.base_env)
+    cmd.env = .Some(provider_child.environment(env, base, .None))
+    let child = provider_child.Child.spawn(cmd, true) catch {
+        err => {
+            stop_lifecycle(mut host)
+            return .Err("failed to spawn sidecar: ${err.path}")
+        }
+    }
+    host.child_slot.push_linear(move child)
+    host.generation += 1
+    host.spawn_count += 1
+    let hello_req = sidecar.Request.Hello {
+        protocol_version: sidecar.SIDECAR_PROTOCOL_VERSION,
+        client_version: host.config.client_version.clone(),
+    }
+    if write_ndjson_frame(mut host, hello_req.to_line()) is .Err(msg) {
+        kill_child_slot(mut host)
+        stop_lifecycle(mut host)
+        return .Err(msg)
+    }
+    if await_hello_ack(mut host, host.config.hello_timeout_ms) is .Err(msg) {
+        kill_child_slot(mut host)
+        stop_lifecycle(mut host)
+        return .Err(msg)
+    }
+    host.lifecycle.mark_ready(now_ms) catch {
+        err => {
+            kill_child_slot(mut host)
+            stop_lifecycle(mut host)
+            return .Err(err.message())
+        }
+    }
+    .Ok(())
+}
+
+// Logical start/end transitions drive the exact Wave 3B lifecycle state machine
+// without spawning when testing policy limits or idle reaping.
+pub fn SidecarHost.start_session(
+    mut host: SidecarHost,
+    guard: LaunchGuard,
+    req: sidecar.StartSession,
+    now_ms: u64
+) -> Result<(), str> needs { std.sys.Process, std.sys.Clock, provider_child.Native } {
+    ensure_started(mut host, guard, now_ms)?
+    host.lifecycle.begin_session() catch { err => return .Err(err.message()) }
+    let line = sidecar.Request.StartSession(req.clone()).to_line()
+    if write_ndjson_frame(mut host, line) is .Err(msg) {
+        host.lifecycle.end_session(now_ms) catch {
+            err => return .Err("$msg (rollback: ${err.message()})")
+        }
+        return .Err(msg)
+    }
+    host.active_sessions.push(req.session_id.clone())
+    .Ok(())
+}
+
+pub fn SidecarHost.end_session(
+    mut host: SidecarHost,
+    session_id: str,
+    now_ms: u64
+) -> Result<(), str> needs { provider_child.Native } {
+    let found: Option<u64> = .None
+    for i in 0..host.active_sessions.len() {
+        if host.active_sessions[i] == session_id { found = .Some(i); break }
+    }
+    let .Some(idx) = found else {
+        return .Err("unknown sidecar session: $session_id")
+    }
+    let kept: Vec<str> = []
+    for i in 0..host.active_sessions.len() {
+        if i != idx { kept.push(host.active_sessions[i].clone()) }
+    }
+    host.active_sessions = kept
+    if host.has_live_process() {
+        let _ = write_ndjson_frame(mut host, sidecar.Request.EndSession(session_id.clone()).to_line())
+    }
+    host.lifecycle.end_session(now_ms) catch { err => return .Err(err.message()) }
+    .Ok(())
+}
+
+pub fn SidecarHost.tick_idle(mut host: SidecarHost, now_ms: u64) -> bool
+    needs { std.sys.Process, provider_child.Native } {
+    if !host.lifecycle.should_reap_idle(now_ms) { return false }
+    if host.has_live_process() {
+        let _ = write_ndjson_frame(mut host, sidecar.Request.Shutdown.to_line())
+        kill_child_slot(mut host)
+    }
+    drain_lifecycle(mut host)
+    host.reap_count += 1
+    true
+}
+
+pub fn SidecarHost.parse_event_line(line: str) -> Result<sidecar.Event, str> {
+    let ev = sidecar.Event.parse_line(line) catch {
+        _ => return .Err("invalid sidecar protocol v6 event line")
+    }
+    .Ok(ev)
+}
+
+pub fn SidecarHost.dispose(move host: SidecarHost) needs { std.sys.Process, provider_child.Native } {
+    if host.has_live_process() {
+        let _ = write_ndjson_frame(mut host, sidecar.Request.Shutdown.to_line())
+    }
+    let SidecarHost { child_slot, .. } = move host
+    Vec.drain_with(move child_slot) { move ch => provider_child.Child.abort(move ch) }
+}

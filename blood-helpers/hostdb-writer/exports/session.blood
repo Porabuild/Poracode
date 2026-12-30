@@ -5,10 +5,17 @@ namespace hostdb.exports
 // by one, so that memory does not grow with the transcript.
 const FLUSH: u64 = 64 * 1024
 
-priv struct Out { held: std.bytes.Bytes, sent: u64, digest: Digest }
+priv struct Out { held: std.bytes.Bytes, sent: u64, digest: Digest, mem_limit: u64, mem_buf: Vec<u8> }
 pub fn Out.flush(mut o: Out) needs { std.sys.Stdio, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
     if o.held.is_empty() { return }
-    std.sys.Stdio.write_out_no_sigpipe(o.held) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+    if o.mem_limit > 0 {
+        if o.sent + o.held.len() > o.mem_limit {
+            fail hostdb.Fault { code: "export_limit", message: "Session export exceeds 1 MiB buffer limit." }
+        }
+        for i in 0..o.held.len() { o.mem_buf.push(o.held.byte(i)) }
+    } else {
+        std.sys.Stdio.write_out_no_sigpipe(o.held) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+    }
     o.digest.add(o.held)?
     o.sent += o.held.len()
     o.held.clear()
@@ -112,7 +119,7 @@ priv fn export_snapshot(conn: hostdb.Db, thread: str, notice: hostdb.J) -> hostd
     // It waits for this line, so without a reader there is no export.
     if !note(hostdb.tagged("kind", "ready")) { fail export_failure(hostdb.failed("Broken pipe")) }
     let digest = Digest.new() catch { f => fail export_failure(f) }
-    let out = Out { held: std.bytes.Bytes.new(), sent: 0, digest }
+    let out = Out { held: std.bytes.Bytes.new(), sent: 0, digest, mem_limit: 0, mem_buf: [] }
     let written = try put_document(conn, thread, session, notice, mut out)
     // What was made before a failure still goes out.
     let flushed = try out.flush()
@@ -145,4 +152,37 @@ pub fn export_session(database: str, thread: str, notice: Option<str>) -> u8 nee
             if code == "bad_request" { 2 } else { 1 }
         }
     }
+}
+
+pub fn export_session_to_bytes(database: str, thread: str, notice: Option<str>, max_bytes: u64) -> Result<(Vec<u8>, str), (str, str)>
+    needs { hostdb.Sqlite, std.sys.Stdio, std.sys.Clock, hostdb.Os, oscrypto.Digests } {
+    if max_bytes == 0 { return .Err(("bad_request", "max_bytes must be positive.")) }
+    let .Some(parsed) = (if notice is .Some(raw) { parse(raw) } else { Option.Some(hostdb.J.Null) }) else {
+        return .Err(("bad_request", "Invalid --runtime-notice JSON."))
+    }
+    let conn = hostdb.Db.open(database, hostdb.READ_ONLY) catch {
+        hostdb.Fault { message, .. } => return .Err(("export_failed", message))
+    }
+    defer conn.close()
+    conn.batch("PRAGMA busy_timeout = 250; PRAGMA query_only = ON; BEGIN") catch {
+        hostdb.Fault { message, .. } => return .Err(("export_failed", message))
+    }
+    let found = summary(conn, thread) catch {
+        hostdb.Fault { message, .. } => return .Err(("export_failed", message))
+    }
+    let .Some(session) = found else {
+        return .Err(("not_found", "Persisted session not found."))
+    }
+    let digest = Digest.new() catch {
+        hostdb.Fault { message, .. } => return .Err(("export_failed", message))
+    }
+    let out = Out { held: std.bytes.Bytes.new(), sent: 0, digest, mem_limit: max_bytes, mem_buf: [] }
+    let written = try put_document(conn, thread, session, parsed, mut out)
+    let flushed = try out.flush()
+    let sum = digest.finish() catch {
+        hostdb.Fault { message, .. } => return .Err(("export_failed", message))
+    }
+    if written is .Err(f) { return .Err((f.code.clone(), f.message.clone())) }
+    if flushed is .Err(f) { return .Err((f.code.clone(), f.message.clone())) }
+    .Ok((out.mem_buf, sum))
 }

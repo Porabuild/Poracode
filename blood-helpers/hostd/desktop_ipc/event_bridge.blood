@@ -1,0 +1,181 @@
+namespace hostd_desktop_ipc
+
+pub const NATIVE_THREAD_ACTIVITY_FLUSH_INTERVAL_MS: u64 = 50
+pub const NATIVE_THREAD_ACTIVITY_MAX_CHANGES_PER_MESSAGE: u64 = 512
+
+@derive(Copy)
+pub struct EventBridgeState {
+    pub last_settings_seq: Option<u64> = .None
+    pub pending_plugin_inventory_changed: bool = false
+}
+
+pub fn EventBridgeState.new() -> EventBridgeState {
+    EventBridgeState {}
+}
+
+// Maps EventBus events to BackendNativeEvent JSON payloads (8 variants).
+// Drops stale settings-changed/settings-updated events while carrying sticky
+// pluginInventoryChanged: true forward until the next delivered settings event.
+pub fn EventBridgeState.map_bus_event(
+    mut st: EventBridgeState,
+    event_type: str,
+    payload: hostdb.J,
+    current_settings_seq: Option<u64>
+) -> Option<str> {
+    if event_type == "settings-changed" || event_type == "settings-updated" {
+        let rev = if event_type == "settings-changed" {
+            payload.unsigned_at("sequence")
+        } else {
+            payload.unsigned_at("version")
+        }
+        let has_plugin_flag = payload.bool_at("pluginInventoryChanged") == .Some(true)
+        if has_plugin_flag {
+            st.pending_plugin_inventory_changed = true
+        }
+        if rev is .Some(r) {
+            if st.last_settings_seq is .Some(prev) && r < prev {
+                return .None
+            }
+            if current_settings_seq is .Some(cur) && r < cur {
+                return .None
+            }
+            st.last_settings_seq = .Some(r)
+        }
+        let out = hostdb.J.object()
+        out.set_text("type", "shared-settings-changed")
+        out.set("settings", payload.copy_at("settings"))
+        if st.pending_plugin_inventory_changed {
+            out.set("pluginInventoryChanged", .Bool(true))
+            st.pending_plugin_inventory_changed = false
+        }
+        return .Some(out.serde())
+    }
+    if event_type == "remote-threads-changed" || event_type == "remote-projects-changed" || event_type == "thread-state" {
+        return .Some("{\"type\":\"database-projection-changed\"}")
+    }
+    if event_type == "remote-access-pairing-changed" {
+        let out = hostdb.J.object()
+        out.set_text("type", "remote-access-pairing-changed")
+        out.set("info", payload.copy_at("info"))
+        return .Some(out.serde())
+    }
+    if event_type == "pr-watch-status" {
+        let out = hostdb.J.object()
+        out.set_text("type", "pr-watch-status")
+        out.set("event", payload.clone())
+        return .Some(out.serde())
+    }
+    if event_type == "pr-watch-merged" {
+        let out = hostdb.J.object()
+        out.set_text("type", "pr-watch-merged")
+        out.set("event", payload.clone())
+        return .Some(out.serde())
+    }
+    if event_type == "git-state-changed" || event_type == "remote-git-state" {
+        let out = hostdb.J.object()
+        out.set_text("type", "git-state-changed")
+        out.set("patch", payload.copy_at("patch"))
+        return .Some(out.serde())
+    }
+    if event_type == "user-notification" || event_type == "remote-user-notification" {
+        let out = hostdb.J.object()
+        out.set_text("type", "user-notification")
+        out.set("notification", payload.copy_at("notification"))
+        return .Some(out.serde())
+    }
+    if event_type == "computer-use-activity" {
+        let out = hostdb.J.object()
+        out.set_text("type", "computer-use-activity")
+        out.set("event", payload.clone())
+        return .Some(out.serde())
+    }
+    .None
+}
+
+pub struct NativeThreadActivityProjection {
+    pub order: Vec<str> = []
+    pub active_map: Vec<(str, bool)> = []
+    pub next_flush_ms: Option<u64> = .None
+}
+
+pub fn NativeThreadActivityProjection.new() -> NativeThreadActivityProjection {
+    NativeThreadActivityProjection {}
+}
+
+pub fn NativeThreadActivityProjection.record(
+    mut p: NativeThreadActivityProjection,
+    thread_id: str,
+    active: bool,
+    now_ms: u64
+) {
+    if thread_id.is_empty() { return }
+    let updated = for i in 0..p.active_map.len() {
+        let (k, _) = p.active_map[i]
+        if k == thread_id {
+            p.active_map[i] = (k.clone(), active)
+            break true
+        }
+    } else { false }
+    if !updated {
+        p.order.push(thread_id.clone())
+        p.active_map.push((thread_id.clone(), active))
+    }
+    if p.next_flush_ms.is_none() {
+        p.next_flush_ms = .Some(now_ms + NATIVE_THREAD_ACTIVITY_FLUSH_INTERVAL_MS)
+    }
+}
+
+pub fn NativeThreadActivityProjection.observe_event(
+    mut p: NativeThreadActivityProjection,
+    event_type: str,
+    payload: hostdb.J,
+    now_ms: u64
+) {
+    if event_type == "thread-state" {
+        let tid = payload.owned_at("threadId") ?? ""
+        let status = payload.owned_at("status") ?? ""
+        let active = status == "working" || status == "launching"
+        p.record(tid, active, now_ms)
+    } else if event_type == "thread-exited" {
+        let tid = payload.owned_at("threadId") ?? ""
+        p.record(tid, false, now_ms)
+    }
+}
+
+// Drains up to 512 coalesced entries (last-writer-wins per threadId, FIFO order).
+// Re-arms flush timer immediately when remainder > 0.
+pub fn NativeThreadActivityProjection.drain_batch(
+    mut p: NativeThreadActivityProjection,
+    now_ms: u64
+) -> Vec<(str, bool)> {
+    let batch: Vec<(str, bool)> = []
+    let take_n = std.num.min(p.order.len(), NATIVE_THREAD_ACTIVITY_MAX_CHANGES_PER_MESSAGE)
+    if take_n == 0 {
+        p.next_flush_ms = .None
+        return batch
+    }
+    let taken_ids: Set<str> = Set.new()
+    for i in 0..take_n {
+        let tid = p.order[i].clone()
+        taken_ids.insert(tid.clone())
+        let val = false
+        for (k, v) in p.active_map {
+            if k == tid { val = v; break }
+        }
+        batch.push((tid, val))
+    }
+    let rest_order: Vec<str> = []
+    for i in take_n..p.order.len() { rest_order.push(p.order[i].clone()) }
+    p.order = rest_order
+    let rest_map: Vec<(str, bool)> = []
+    for (k, v) in p.active_map {
+        if !taken_ids.contains(k) { rest_map.push((k.clone(), v)) }
+    }
+    p.active_map = rest_map
+    if p.order.is_empty() {
+        p.next_flush_ms = .None
+    } else {
+        p.next_flush_ms = .Some(now_ms)
+    }
+    batch
+}
