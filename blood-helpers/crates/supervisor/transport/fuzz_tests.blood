@@ -1,6 +1,5 @@
 namespace provider_transport
 
-// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
 test "host start deadlines have only one legal mode" (seed: u64, mut tape: std.Tape) {
     let n = tape.pick(86400002)
     let mode: Mode = if tape.pick(2) == 1 { .OneShot } else { .Structured }

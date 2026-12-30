@@ -1,6 +1,5 @@
 namespace skills
 
-// UPSTREAM(blood/tape-needs-vm): stage only for VM execution.
 test "indented metadata never overrides the skill name" (seed: u64, mut tape: std.Tape) {
     let candidate = std.text.replace(tape.utf8(128), "\n", " ")
     let key = "skill-$seed"

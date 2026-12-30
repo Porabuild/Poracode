@@ -1,6 +1,5 @@
 namespace muse
 
-// UPSTREAM(blood/tape-needs-vm): load these drivers in the VM copy.
 test "quoted access verdicts require an exact complete sentence" (seed: u64, mut tape: std.Tape) {
     let candidate = tape.utf8(96)
     let model = "muse-$seed"

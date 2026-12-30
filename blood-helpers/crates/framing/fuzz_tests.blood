@@ -1,6 +1,5 @@
 namespace framing
 
-// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
 test "arbitrary binary headers never consume incomplete frames" (seed: u64, mut tape: std.Tape) {
     let n = tape.pick(256)
     let bytes = std.bytes.Bytes.new()

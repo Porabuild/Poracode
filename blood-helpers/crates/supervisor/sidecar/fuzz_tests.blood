@@ -1,6 +1,5 @@
 namespace sidecar
 
-// UPSTREAM(blood/tape-needs-vm): keep the guard and tape runs separate.
 test "prompt contents stay in a single frame and out of diagnostics" (seed: u64, mut tape: std.Tape) {
     let marker = "private-$seed"
     let prompt = "$marker${tape.utf8(128)}"

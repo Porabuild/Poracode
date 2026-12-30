@@ -1,6 +1,5 @@
 namespace terminal
 
-// UPSTREAM(blood/tape-needs-vm): stage these two tests only for the VM run.
 test "terminal decoder keeps every byte across arbitrary cuts" (seed: u64, mut tape: std.Tape) {
     let raw = tape.bytes(256)
     let split = tape.pick(raw.len() + 1)

@@ -9,5 +9,8 @@ Package {
         Dep { name: "hostd_db", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process]
+    ffi: Ffi {
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
     test_caps: [.Env, .Fs, .Clock, .Scheduler]
 }

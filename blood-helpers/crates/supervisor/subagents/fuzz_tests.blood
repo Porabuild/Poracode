@@ -1,6 +1,5 @@
 namespace subagents
 
-// UPSTREAM(blood/tape-needs-vm): stage only for VM execution.
 test "a split delta retains the same complete UTF-16 suffix" (seed: u64, mut tape: std.Tape) {
     let text = tape.utf8(192)
     let at = std.text.floor_char_boundary(text, tape.pick(text.len() + 1))

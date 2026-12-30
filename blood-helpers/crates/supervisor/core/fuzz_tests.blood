@@ -1,6 +1,5 @@
 namespace supervisor
 
-// UPSTREAM(blood/tape-needs-vm): stage these tape cases separately from guard tests.
 test "hook field permutations never trust a supplied state" (seed: u64, mut tape: std.Tape) {
     let keys = ["protocolVersion", "agentKind", "pluginVersion", "threadId", "sessionId", "ts", "intent", "extra", "change"]
     let values = [

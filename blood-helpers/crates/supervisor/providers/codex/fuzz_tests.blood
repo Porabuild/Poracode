@@ -1,6 +1,5 @@
 namespace codex
 
-// UPSTREAM(blood/tape-needs-vm): stage tape tests only for the VM run.
 test "quoted call IDs remain bound to exactly one raw response" (seed: u64, mut tape: std.Tape) {
     let registry = RpcRegistry.new()
     let id = tape.utf8(120)

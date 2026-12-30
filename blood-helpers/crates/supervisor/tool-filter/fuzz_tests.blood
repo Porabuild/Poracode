@@ -1,6 +1,5 @@
 namespace tool_filter
 
-// UPSTREAM(blood/tape-needs-vm): stage only for VM execution.
 test "an exact deny defeats any allow on arbitrary UTF-8" (seed: u64, mut tape: std.Tape) {
     let name = "tool_${seed}_${tape.utf8(64)}"
     let policy = McpToolFilterPolicy.new([name.clone(), "tool_*", tape.utf8(32)], [name.clone()])

@@ -1,6 +1,5 @@
 namespace devin
 
-// UPSTREAM(blood/tape-needs-vm): stage tape tests only for the VM run.
 test "devin streamed fragments never cross session ids" (seed: u64, mut tape: std.Tape) {
     let session = "s-$seed"
     let foreign = tape.bool()

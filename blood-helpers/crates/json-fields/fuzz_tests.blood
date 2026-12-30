@@ -1,6 +1,5 @@
 namespace json_fields
 
-// UPSTREAM(blood/tape-needs-vm): the verifier stages tapes only for the VM run.
 test "only unselected values may carry invalid scalar escapes" (seed: u64, mut tape: std.Tape) {
     let values = ["-1", "null", "[]", "false", "{}", r#""a""#, "1e999", r#""\ud800""#]
     let i = tape.pick(values.len())
