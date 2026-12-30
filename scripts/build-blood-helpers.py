@@ -17,19 +17,17 @@ NATIVE = ROOT / "native"
 CACHE = ROOT / "tmp/blood-deps"
 TARGET = NATIVE / "target/blood-deps"
 CPU = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}[platform.machine().lower()]
-VERSION = "0.0.25"
+VERSION = "0.0.28"
 TOOLCHAINS = {
-    ("darwin", "aarch64"): ("macos-arm64.tar.gz", "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"),
-    ("win32", "x86_64"): ("windows-x86_64.zip", "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"),
-    ("linux", "x86_64"): ("linux-x86_64.tar.gz", "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"),
-    ("linux", "aarch64"): ("linux-arm64.tar.gz", "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"),
+    ("darwin", "aarch64"): ("macos-arm64.tar.gz", "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"),
+    ("win32", "x86_64"): ("windows-x86_64.zip", "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"),
+    ("linux", "x86_64"): ("linux-x86_64.tar.gz", "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"),
+    ("linux", "aarch64"): ("linux-arm64.tar.gz", "657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce"),
 }
 CURL = "8.24.0"
 OPENSSL = "3.5.10"
 OPENSSL_SHA256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 OPENSSL_COMMON_FLAGS = ("no-shared", "no-tests", "no-module", "no-dso", "no-engine")
-BROTLI = "1.1.0"
-BROTLI_SHA256 = "e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff"
 
 
 def run(*args, cwd=WORKSPACE, **env):
@@ -86,12 +84,6 @@ def static_openssl(work):
     return work / f"openssl-{OPENSSL}"
 
 
-def static_brotli(work):
-    extract(f"https://github.com/google/brotli/archive/refs/tags/v{BROTLI}.tar.gz",
-            BROTLI_SHA256, work)
-    return work / f"brotli-{BROTLI}"
-
-
 def ensure_cached(prefix, builder):
     CACHE.mkdir(parents=True, exist_ok=True)
     if not prefix.exists():
@@ -100,28 +92,6 @@ def ensure_cached(prefix, builder):
             builder(work / "prefix", work)
             (work / "prefix").rename(prefix)
     return prefix
-
-
-def normalize_static_brotli_libs(lib_dir):
-    for stem in ("brotlidec", "brotlicommon"):
-        for src_name, dst_name in (
-            (f"{stem}-static.lib", f"{stem}.lib"),
-            (f"lib{stem}-static.a", f"lib{stem}.a"),
-        ):
-            src = lib_dir / src_name
-            dst = lib_dir / dst_name
-            if src.is_file() and not dst.exists():
-                shutil.copyfile(src, dst)
-
-
-def build_static_brotli(prefix, work, build_name, *cmake_args):
-    br_src = static_brotli(work)
-    br_build = work / build_name
-    run("cmake", "-S", br_src, "-B", br_build, *cmake_args,
-        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DBROTLI_DISABLE_TESTS=ON",
-        f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DCMAKE_INSTALL_LIBDIR=lib")
-    run("cmake", "--build", br_build, "--target", "install", "--parallel", "3")
-    normalize_static_brotli_libs(prefix / "lib")
 
 
 def find_windows_perl():
@@ -172,9 +142,7 @@ def prefer_msvc_linker():
         raise RuntimeError("MSVC link.exe is shadowed on PATH")
 
 
-def musl(prefix, work):
-    include = prefix / "include"
-    lib = prefix / "lib"
+def musl_openssl(prefix, work):
     kernel = work / "kernel"
     for folder in ("linux", "asm-generic", f"{CPU}-linux-gnu/asm"):
         shutil.copytree(Path("/usr/include") / folder, kernel / Path(folder).name)
@@ -184,7 +152,17 @@ def musl(prefix, work):
         *OPENSSL_COMMON_FLAGS, cwd=ssl, **env)
     run("make", "-j3", "build_libs", cwd=ssl, **env)
     run("make", "-j2", "install_dev", cwd=ssl, **env)
-    build_static_brotli(prefix, work, "brotli-build", "-DCMAKE_C_COMPILER=musl-gcc", "-DCMAKE_C_FLAGS=-O2 -fPIC")
+    return kernel, env
+
+
+def musl_cli(prefix, work):
+    musl_openssl(prefix, work)
+
+
+def musl(prefix, work):
+    include = prefix / "include"
+    lib = prefix / "lib"
+    kernel, env = musl_openssl(prefix, work)
     src = static_curl(work)
     env.update(PKG_CONFIG_LIBDIR=str(lib / "pkgconfig"), CPPFLAGS=f"-I{include}", LDFLAGS=f"-L{lib} -static")
     run("./configure", f"--prefix={prefix}", f"--libdir={lib}", "--disable-shared", "--enable-static",
@@ -252,8 +230,6 @@ def darwin_hostd_deps(arch, prefix, work):
         *OPENSSL_COMMON_FLAGS, cwd=ssl, **env)
     run("make", "-j3", "build_libs", cwd=ssl, **env)
     run("make", "-j2", "install_dev", cwd=ssl, **env)
-    build_static_brotli(prefix, work, f"brotli-{arch}",
-        f"-DCMAKE_OSX_ARCHITECTURES={arch}", "-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0")
 
 
 def patch_openssl_win_makefile(text):
@@ -283,11 +259,6 @@ def win_hostd_deps(prefix, work):
     makefile.write_text(patch_openssl_win_makefile(makefile.read_text(encoding="utf-8")), encoding="utf-8")
     run("nmake", "build_libs", cwd=ssl, **ssl_env)
     run("nmake", "install_dev", cwd=ssl, **ssl_env)
-    build_static_brotli(prefix, work, "brotli-win", "-G", "Ninja",
-        "-DCMAKE_C_COMPILER=cl.exe",
-        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
-        "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
-        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded")
 
 
 def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
@@ -300,7 +271,7 @@ def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
         x64_deps = ensure_cached(CACHE / "darwin-x86_64", lambda p, w: darwin_hostd_deps("x86_64", p, w))
         arm_bin = bin_dir / "poracode-hostd"
         run(sys.executable, "-B", str(ws_script), "--build-release", "--output", str(arm_bin),
-            OPENSSL_PREFIX=str(arm_deps), BROTLI_PREFIX=str(arm_deps),
+            OPENSSL_PREFIX=str(arm_deps),
             RUST_BIN_DIR=str(native), MACOSX_DEPLOYMENT_TARGET="15.0")
         intel_matches = sorted((intel / "build").glob("libsqlite3-sys*/**/out/libsqlite3.a"))
         if len(intel_matches) != 1:
@@ -312,7 +283,7 @@ def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
                 "--target", "x86_64-apple-darwin",
                 "--sqlite-archive", str(intel_sqlite),
                 "--output", str(x64_bin),
-                OPENSSL_PREFIX=str(x64_deps), BROTLI_PREFIX=str(x64_deps),
+                OPENSSL_PREFIX=str(x64_deps),
                 MACOSX_DEPLOYMENT_TARGET="15.0")
             universal_dir = bin_dir / "darwin-universal"
             universal_dir.mkdir(parents=True, exist_ok=True)
@@ -335,7 +306,7 @@ def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
             run(sys.executable, "-B", str(ws_script), "--build-release",
                 "--linux-musl-prefix", str(musl_prefix),
                 "--output", str(out_bin),
-                OPENSSL_PREFIX=str(musl_prefix), BROTLI_PREFIX=str(musl_prefix),
+                OPENSSL_PREFIX=str(musl_prefix),
                 SQLITE_PREFIX=str(musl_prefix),
                 BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
         return
@@ -343,7 +314,6 @@ def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
     out_bin = bin_dir / "poracode-hostd.exe"
     win_env = dict(
         OPENSSL_PREFIX=str(win_deps),
-        BROTLI_PREFIX=str(win_deps),
         RUST_BIN_DIR=str(native),
         BLOOD_CC=shutil.which("clang.exe") or "clang.exe",
     )
@@ -371,14 +341,16 @@ def verify_hostd():
         "--rust", str(rust_bin), "--blood", str(blood_bin), cwd=ROOT)
 
 
-def linux_prefix():
+def linux_prefix(cli_only=False):
+    if cli_only and not (CACHE / "musl").exists():
+        return ensure_cached(CACHE / "musl-cli", musl_cli)
     return ensure_cached(CACHE / "musl", musl)
 
 
 def build_cli():
     """The CLI alone, for a package without the opt-in helpers."""
     if sys.platform == "linux":
-        prefix = linux_prefix()
+        prefix = linux_prefix(cli_only=True)
         with linux_linker() as clang:
             run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, "poracode-cli", BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
         return

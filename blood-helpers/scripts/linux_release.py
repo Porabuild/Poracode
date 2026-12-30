@@ -14,25 +14,52 @@ from lab import SYSTEM, require
 from sqlite_deps import prepare as prepare_sqlite
 
 
+OPENSSL_HELPERS = frozenset({"poracode-cli", "relay-server", "mcp-relay", "execd", "hostdb-writer"})
+CURL_HELPERS = frozenset({"mcp-relay"})
+GIT_HELPERS = frozenset({"git-helper"})
+SQLITE_HELPERS = frozenset({"execd", "hostdb-writer"})
+
+
 def machine():
     cpu = {"aarch64": "aarch64", "x86_64": "x86_64"}.get(platform.machine())
     require(SYSTEM == "linux" and cpu, "use a native x86-64 or arm64 Linux builder")
     return cpu
 
 
-def prepare(root, prefix, env):
+def prepare(root, prefix, env, helpers=None):
     arch = machine()
     prefix = prefix.resolve(strict=True)
     lib, include = prefix / "lib", prefix / "include"
-    for name in ("crypto", "ssl", "curl", "git2", "z", "sqlite3"):
+    if helpers is None:
+        needs_openssl = needs_curl = needs_git = needs_sqlite = True
+    else:
+        selected = set(helpers)
+        needs_curl = bool(selected & CURL_HELPERS)
+        needs_openssl = needs_curl or bool(selected & OPENSSL_HELPERS)
+        needs_git = bool(selected & GIT_HELPERS)
+        needs_sqlite = bool(selected & SQLITE_HELPERS)
+    required_libs = []
+    if needs_openssl:
+        required_libs.append("crypto")
+    if needs_curl:
+        required_libs.extend(("ssl", "curl"))
+    if needs_git:
+        required_libs.extend(("git2", "z"))
+    if needs_sqlite:
+        required_libs.append("sqlite3")
+    for name in required_libs:
         file = lib / ("lib" + name + ".a")
         require(file.is_file() and not file.is_symlink(), f"missing static musl library {file.name}")
-    openssl = (include / "openssl/opensslv.h").read_text(encoding="utf-8")
-    curl = (include / "curl/curlver.h").read_text(encoding="utf-8")
-    require(re.search(r"^#\s*define\s+OPENSSL_VERSION_MAJOR\s+3\b", openssl, re.M), "OpenSSL 3 required")
-    require(f'#define LIBCURL_VERSION "{VERSION}"' in " ".join(curl.split()), "wrong static libcurl version")
-    prepare_git(prefix, root)
-    prepare_sqlite(prefix, root)
+    if needs_openssl:
+        openssl = (include / "openssl/opensslv.h").read_text(encoding="utf-8")
+        require(re.search(r"^#\s*define\s+OPENSSL_VERSION_MAJOR\s+3\b", openssl, re.M), "OpenSSL 3 required")
+    if needs_curl:
+        curl = (include / "curl/curlver.h").read_text(encoding="utf-8")
+        require(f'#define LIBCURL_VERSION "{VERSION}"' in " ".join(curl.split()), "wrong static libcurl version")
+    if needs_git:
+        prepare_git(prefix, root)
+    if needs_sqlite:
+        prepare_sqlite(prefix, root)
     # Use only the musl C inputs. Do not mix in a native compiler's CPATH
     # or a glibc archive that happens to have the same linker name.
     for key in ("CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "LIBRARY_PATH"):

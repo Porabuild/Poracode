@@ -58,21 +58,10 @@ def copy_workspace(stage):
     require(not any(p.is_symlink() for p in stage.rglob("*")), "symlink in staged Blood workspace")
 
 
-def fuzz(scratch, cases):
-    # UPSTREAM(blood/tape-needs-vm): --guard refuses std.Tape and --fuzz requires it, so fuzz a separate copy.
-    stage = scratch / "fuzz"
-    copy_workspace(stage)
-    targets = []
-    for driver in sorted((ROOT / "fuzz").glob("*.blood")):
-        path = stage / driver.stem / "fuzz_tests.blood"
-        shutil.copy2(driver, path)
-        if driver.stem not in testable():
-            continue
-        targets.append(path.relative_to(stage).as_posix())
-    require(targets, "no VM fuzz tests found")
-    isolated = compiler_env(scratch / "fuzz-stores")
-    blood(isolated, "lint", *targets, cwd=stage, lint=True)
-    blood(isolated, "test", "--fuzz", str(cases), *targets, cwd=stage)
+def fuzz(env, cases):
+    targets = [f"{pkg}/fuzz_tests.blood" for pkg in testable() if (ROOT / pkg / "fuzz_tests.blood").is_file()]
+    require(targets, "no fuzz tests found")
+    blood(env, "test", "--fuzz", str(cases), *targets)
 
 
 def main():
@@ -86,15 +75,21 @@ def main():
     args = parser.parse_args()
     # UPSTREAM(blood/workspace-symlinks): a load refuses links in the workspace.
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in Blood workspace")
-    # The CLI has no C libraries of its own.
-    others = args.verify or args.helpers != ["poracode-cli"]
-    if others and (ROOT / 'git-helper/package.blood').is_file():
+    selected = args.helpers or list(supported())
+    for helper in selected:
+        if helper not in supported():
+            parser.error(f"unknown helper {helper} for this system")
+    # Stage host C dependencies only for targets built in ROOT (or when verifying the workspace).
+    host_targets = set(supported()) if args.verify else (
+        {"execd"} & set(selected) if args.linux_musl_prefix else set(selected)
+    )
+    if "git-helper" in host_targets and (ROOT / 'git-helper/package.blood').is_file():
         from git_deps import prepare
         prepare()
-    if others and (ROOT / 'tls/package.blood').is_file():
+    if "mcp-relay" in host_targets and (ROOT / 'tls/package.blood').is_file():
         from curl_deps import prepare
         prepare()
-    if others and (ROOT / 'execd/package.blood').is_file():
+    if (host_targets & {"execd", "hostdb-writer"}) and (ROOT / 'execd/package.blood').is_file():
         from sqlite_deps import prepare
         prepare()
     BIN.mkdir(exist_ok=True)
@@ -107,16 +102,14 @@ def main():
             blood(env, "lint", lint=True)
             blood(env, "test", "--guard", *testable())
             blood(env, "test", "--guard", "--seeds", str(args.seeds), *testable())
-            fuzz(scratch, args.fuzz)
+            fuzz(env, args.fuzz)
         if args.linux_musl_prefix:
             import linux_release
             portable = scratch / "musl"
             copy_workspace(portable)
             static_env = compiler_env(scratch / "musl-stores")
-            triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env)
-        for helper in args.helpers or supported():
-            if helper not in supported():
-                parser.error(f"unknown helper {helper} for this system")
+            triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env, helpers=selected)
+        for helper in selected:
             target = executable(BIN, helper)
             if args.linux_musl_prefix and helper != "execd":
                 blood(static_env, "build", ENTRIES[helper], "--target", triple, *release_flags(helper), "-o", target,

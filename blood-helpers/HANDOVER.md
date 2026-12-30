@@ -19,6 +19,29 @@ The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 P
 
 **How to check it.** Run `node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/scripts/verify_supervisor_crates.py --smoke` from the repository root for a quick pass. [BENCHMARKS.md](crates/BENCHMARKS.md#reproduction) has the full command. The receipt is bound to the sources, so any change under `crates/` needs a new one. Local evidence is macOS arm64. The packaging workflow runs the Linux and Windows contracts.
 
+## Blood 0.0.28 upgrade
+
+The workspace moved from Blood 0.0.25 to 0.0.28. Remaining compiler and linker workarounds are in [upstream/INDEX.md](upstream/INDEX.md).
+
+**Retired upstream workarounds.**
+
+- **`B-002` (`tape-needs-vm`):** fuzz drivers moved from `fuzz/<helper>.blood` into `<helper>/fuzz_tests.blood` and run directly under both `blood test --guard` and `blood test --fuzz` without staging a separate workspace copy.
+- **`B-006` (`gui-subsystem`):** GUI helpers declare `ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]` in their Windows `Link` blocks (Blood 0.0.28 wires `/ENTRY:mainCRTStartup` automatically). `windows_release.py` and `_blood-helpers.yml` dropped `editbin.exe` patching while keeping the strict PE subsystem and `dumpbin.exe` static-CRT checks.
+- **`B-010` (`recursive-closure-callback`):** retired after verifying the repro passes on 0.0.28.
+
+**Dependency and CI changes.**
+
+- **Pure-Blood Brotli (`pkg/brotli`):** `hostd/remote_http_bridge` now uses Blood 0.0.28's pure-Blood `pkg/brotli` (`caps: []`, zero FFI) with bounded compressed input and decompressed output instead of vendored `libbrotli`. Static `libbrotli` builds were removed from `scripts/build-blood-helpers.py` and the `_blood-helpers.yml` cache key across all four targets.
+- **Static OpenSSL 3.5.10 retained (why `crypto.awslc` / `tls.awslc` were not adopted):** all four targets keep static OpenSSL 3.5.10 (and OS CommonCrypto/BCrypt/Schannel/libcurl for helpers) with zero `Unaudited` or `std.crypto` usage in production code due to five verified blockers on Blood 0.0.28:
+  1. `crypto/` (`oscrypto`) already uses OS CommonCrypto/BCrypt on macOS/Windows and `tls/` (`transport`) uses `libcurl`.
+  2. API gaps: `hostd/core/aead.c` needs 16-byte IV AES-GCM, HKDF-SHA256, and P-256 ECDH/ECDSA (not exposed by `crypto.Crypto`); `hostd/transport/tls_server.c` needs TLS 1.2 + 1.3, SHA-256 certificate fingerprint pinning/probing, PEM fingerprinting, OS root stores (`CertOpenSystemStoreW ROOT`, `/etc/ssl/cert.pem`, `NODE_EXTRA_CA_CERTS`), and fd I/O (`tls.awslc` is TLS 1.3-only, sans-I/O, without pinning or OS root integration).
+  3. Upstream marks both `crypto.awslc` and `tls.awslc` as early pre-alpha and unaudited bindings.
+  4. Windows CRT mismatch: upstream `awslc-5.19.0-1-windows-x64` static libraries are built with `MultiThreadedDLL` (`/MD`), incompatible with Poracode's static `/MT` CRT contract verified by `windows_release.py`.
+  5. `linux-*-musl` fail-closed: Blood manifests have no target-conditional `deps:`, and `crypto.awslc`/`tls.awslc` fail closed when building for `linux-*-musl` because no musl archive is published.
+- **Linux `--cli` musl staging fix:** `linux_release.prepare` now validates and stages only the C libraries required by the requested helpers (so `poracode-cli` validates OpenSSL 3 `libcrypto.a` without requiring `libsqlite3-sys` headers or Cargo registry sources), and `scripts/build-blood-helpers.py --cli` builds a dedicated `musl-cli` OpenSSL-only prefix when the full `musl` cache is absent.
+
+**Blood 0.0.25 against 0.0.28.** macOS arm64 binary size, build time, and benchmark comparisons are recorded after post-landing verification.
+
 ## Blood 0.0.25 upgrade
 
 The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker workarounds are in [upstream/INDEX.md](upstream/INDEX.md).

@@ -345,7 +345,7 @@ def report(pair, metrics, hosted=False, drivers=None):
     if isinstance(pair, Comparison) and pair.images != (digest(pair.rust), digest(pair.blood)):
         raise ValueError("binaries changed during qualification")
     return {
-        "toolchain": "0.0.25",
+        "toolchain": "0.0.28",
         "contract": VERSION,
         "fixtures": metrics,
         "system": platform.system(),
