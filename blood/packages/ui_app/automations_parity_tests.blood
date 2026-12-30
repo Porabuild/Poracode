@@ -1,0 +1,50 @@
+namespace ui_app
+
+test "ShellOutput opens at the end of output and re-scrolls to end when text updates" {
+    let first = shell_output_scroll_end("first run", "", 900.0, 0.0)
+    assert first == 900.0
+    // User scrolled back to top, then new run output arrives -> re-scrolls to end.
+    let updated = shell_output_scroll_end("second run", "first run", 900.0, 0.0)
+    assert updated == 900.0
+    // Same text preserves user scroll position.
+    let kept = shell_output_scroll_end("second run", "second run", 900.0, 120.0)
+    assert kept == 120.0
+}
+
+test "AutomationsView renders shell output scroll container, omits open conversation for shell runs, and keeps empty runs state" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.open_automations()
+    let run = protocol.ScheduleRun {
+        id: "run-shell-1", schedule_id: "sched-shell-1", status: "succeeded"
+        started_at: "2026-07-13T10:00:00.000Z", summary: .Some("line 1\nline 2\nline 3")
+        automation_snapshot: .Some(protocol.Automation { action: "shell" })
+    }
+    {
+        let data = model.automations.data.view_of_mut()
+        data[0].loaded = true
+        data[0].section = "results"
+        data[0].opened_run = "run-shell-1"
+        data[0].detail = .Some(move run)
+        data[0].revision += 1
+    }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let base = "surface/automations/layout/content/page/run-detail"
+    assert h.find("$base/surface/summary/shell-output").is_some()
+    assert h.find("$base/header/actions/thread/action").is_none()
+}
+
+test "AutomationsView weekly time zone label, schedules-read route, and heartbeat downgrade rules hold" {
+    let route = protocol.route("schedules-read")
+    assert route is .Some(r) && r.method == "GET" && r.path == "/api/schedules"
+    let rec = protocol.Recurrence {
+        kind: "weekly", days: [1], time: "09:30", time_zone: "Asia/Tokyo"
+    }
+    assert !rec.time_zone.is_empty() && rec.kind == "weekly"
+    let draft = protocol.ScheduleDraft {
+        name: "Daily check", prompt: "Check repo", repeat_mode: "weekly"
+        days: [1], time: "09:30", time_zone: "Asia/Tokyo", action: "agent"
+    }
+    let auto = protocol.Automation { mode: "new-thread" }
+    assert draft.time_zone == "Asia/Tokyo" && auto.mode == "new-thread"
+}

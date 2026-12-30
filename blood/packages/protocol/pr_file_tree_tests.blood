@@ -1,0 +1,63 @@
+namespace protocol
+
+priv fn pft_test_outline(nodes: Vec<PrFileTreeNode>, depth: u64, mut out: Vec<str>) {
+    let indent = std.text.repeat("  ", depth)
+    for node in nodes {
+        if node.is_dir {
+            out.push("$indent${node.name}/")
+            pft_test_outline(node.children, depth + 1, mut out)
+        } else {
+            out.push("$indent${node.name}")
+        }
+    }
+}
+
+test "build_pr_file_tree lists files before folders and folds single-child folder chains" {
+    let tree = build_pr_file_tree([
+        "src/renderer/views/A.tsx",
+        "README.md",
+        "src/renderer/views/B.tsx",
+        "src/shared/x.ts",
+        "src/index.ts",
+        "package.json",
+    ])
+    let lines: Vec<str> = []
+    pft_test_outline(tree, 0, mut lines)
+    assert lines.len() == 9
+    assert lines[0] == "package.json"
+    assert lines[1] == "README.md"
+    assert lines[2] == "src/"
+    assert lines[3] == "  index.ts"
+    assert lines[4] == "  renderer/views/"
+    assert lines[5] == "    A.tsx"
+    assert lines[6] == "    B.tsx"
+    assert lines[7] == "  shared/"
+    assert lines[8] == "    x.ts"
+}
+
+test "build_pr_file_tree keeps the innermost folder path as the folder key" {
+    let tree = build_pr_file_tree(["a/b/c/one.ts", "a/b/c/two.ts"])
+    assert tree.len() == 1
+    assert tree[0].is_dir && tree[0].name == "a/b/c" && tree[0].path == "a/b/c"
+}
+
+test "build_pr_file_tree does not fold a folder that also holds a file" {
+    let tree = build_pr_file_tree(["a/top.ts", "a/b/deep.ts"])
+    let lines: Vec<str> = []
+    pft_test_outline(tree, 0, mut lines)
+    assert lines.len() == 4
+    assert lines[0] == "a/"
+    assert lines[1] == "  top.ts"
+    assert lines[2] == "  b/"
+    assert lines[3] == "    deep.ts"
+}
+
+test "flatten_pr_file_tree flattens in the order the tree shows the files" {
+    let flat = flatten_pr_file_tree(build_pr_file_tree(["z/last.ts", "a/b/deep.ts", "a/top.ts", "root.ts"]))
+    assert flat.len() == 4
+    assert flat[0] == "root.ts" && flat[1] == "a/top.ts" && flat[2] == "a/b/deep.ts" && flat[3] == "z/last.ts"
+}
+
+test "build_pr_file_tree returns an empty tree for no files" {
+    assert build_pr_file_tree([]).is_empty()
+}

@@ -88,6 +88,20 @@ pub fn PullRequests.retry_review_focus(mut p:PullRequests,mut c:Connection,gener
     p.revision+=1
 }
 
+/// Navigate directly from an activity-feed review thread into Changes focused on
+/// its file, line and side.
+pub fn PullRequests.focus_thread_line(mut p:PullRequests,mut c:Connection,path:str,line:u64,side:str) {
+    p.clear_review_focus(mut c)
+    p.close_menus()
+    p.tab=.Changes
+    let target=protocol.PrActivityNav {
+        tab:"changes", file:path.clone(), line:if line>0 {.Some(line)} else {.None}, side:side.clone()
+    }
+    p.focus=ReviewFocus {nav:move target,version:p.detail_generation,selection:p.selection,head:p.detail_head.clone()}
+    if !p.focus.nav.file.is_empty() {focus_file(mut p)}
+    p.revision+=1
+}
+
 /// Timeline actions carry the identity of their projection. Late clicks
 /// cannot request a different commit after a selection or filter change.
 pub fn PullRequests.visit_event(mut p:PullRequests,mut c:Connection,list:ReviewEventList,

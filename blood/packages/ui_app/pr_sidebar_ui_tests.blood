@@ -1,0 +1,90 @@
+namespace ui_app
+
+test "pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let project_id = model.connection.workspace.projects[0].id.clone()
+    let location = model.connection.workspace.projects[0].location.clone()
+    model.git.visible = true
+    model.git.repo.project = project_id.clone()
+    model.git.repo.location = location.clone()
+    model.git.repo.snapshot.status.branch = "feat/pr-sidebar"
+    model.git.repo.snapshot.branches = [
+        protocol.Branch { name: "main", selected: false, commit: "", remote: false, origin: "" },
+        protocol.Branch { name: "feat/pr-sidebar", selected: true, commit: "", remote: false, origin: "" }
+    ]
+    let src = protocol.Source {
+        forge: "github", host: "github.com", repository: "example/app", remote: "origin",
+        account: .Some(protocol.PrAccount { forge: "github", host: "github.com", login: "viewer" }),
+        capabilities: protocol.Capabilities {
+            auto_fix: true, auto_merge: true, stacks: true, stack_actions: true
+        }
+    }
+    let pr = protocol.PrData {
+        number: 42, state: "open", title: "Sidebar PR", base_branch: "main",
+        head_sha: std.text.repeat("b", 40), merge_state_status: "CLEAN"
+    }
+    let det = protocol.Details {
+        number: 42, title: "Sidebar PR", head_branch: "feat/pr-sidebar", base_branch: "main",
+        source: .Some(src.clone()),
+        checks: [protocol.Check { name: "Lint", state: "COMPLETED", conclusion: "SUCCESS" }]
+    }
+    model.connection.wall_ms = 1000
+    model.pr_sidebar_sync_branch_pr(project_id, location, "feat/pr-sidebar", .Some(pr), .Some(det), .Some(src))
+    let cmds = ui.Cmds.new<Msg>()
+    // Status hover opens as non-focus-stealing region after 150ms and stays open on content enter
+    model.pr_flow_action(.Sidebar { action: .StatusHoverEnter }, mut cmds)
+    model.pr_sidebar_update(1150)
+    assert model.pr_flow.view().sidebar.view().status_hover.is_hover_region()
+    // Checks hover opens after 150ms, stays open when moving from trigger to content, closes after 150ms leave
+    model.connection.wall_ms = 1150
+    model.pr_flow_action(.Sidebar { action: .ChecksHoverEnter }, mut cmds)
+    model.connection.wall_ms = 1300
+    model.pr_sidebar_update(1300)
+    assert model.pr_flow.view().sidebar.view().checks_hover.is_open()
+    model.pr_flow_action(.Sidebar { action: .ChecksHoverLeave }, mut cmds)
+    model.connection.wall_ms = 1350
+    model.pr_flow_action(.Sidebar { action: .ChecksHoverContentEnter }, mut cmds)
+    model.connection.wall_ms = 1500
+    model.pr_sidebar_update(1500)
+    assert model.pr_flow.view().sidebar.view().checks_hover.is_open()
+    model.pr_flow_action(.Sidebar { action: .ChecksHoverLeave }, mut cmds)
+    model.connection.wall_ms = 1650
+    model.pr_sidebar_update(1650)
+    assert !model.pr_flow.view().sidebar.view().checks_hover.is_open()
+    // Create PR modal opens and renders live inside Git review sidebar
+    model.pr_flow_action(.Sidebar { action: .OpenCreate }, mut cmds)
+    assert model.pr_flow.view().sidebar.view().create.open
+    model.pr_flow_action(.Sidebar { action: .CreateTitle { value: "Add PR sidebar" } }, mut cmds)
+    assert model.pr_flow.view().sidebar.view().create.title == "Add PR sidebar"
+    model.pr_flow_action(.Sidebar { action: .CloseCreate }, mut cmds)
+    assert !model.pr_flow.view().sidebar.view().create.open
+    // Watch popover toggles cleanly
+    model.pr_flow_action(.Sidebar { action: .ToggleWatchPopover }, mut cmds)
+    assert model.pr_flow.view().sidebar.view().watch.popover_open
+    model.pr_flow_action(.Sidebar { action: .CloseWatchPopover }, mut cmds)
+    assert !model.pr_flow.view().sidebar.view().watch.popover_open
+}
+
+test "PullRequestsView desktop shows title, opens selected review, and omits compact bottom row" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(42, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
+    assert h.find("surface/pullreq/desktop/sidebar/list/head/title").is_some()
+    assert h.find("surface/pullreq/compact/bar").is_none()
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    assert h.model.pullreq.view().selected && h.model.pullreq.view().detail_number == 42
+}
+
+test "PullRequestsView compact drops list title and shows single bottom bar with machine picker, filter and search" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(42, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
+    assert h.find("surface/pullreq/compact/list/head").is_none()
+    assert h.find("surface/pullreq/compact/bar/filter-hold/filter/action").is_some()
+    assert h.find("surface/pullreq/compact/bar/center/selector/connection/action").is_some()
+    assert h.find("surface/pullreq/compact/bar/search/action").is_some()
+    assert h.find("surface/pullreq/compact/compact-header/refresh/action").is_some()
+}

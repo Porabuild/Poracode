@@ -1,0 +1,153 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum RepoPanelKind { Hidden, Picker, AddToWorktree, RemovalConfirm, MoveConfirm }
+
+pub struct RepoWorkspaceUi {
+    pub store: state.ProjectReposStore = state.ProjectReposStore.new()
+    pub statuses: state.RepoStatusBatch = state.RepoStatusBatch.new()
+    pub setup_queue: state.WorktreeSetupQueue = state.WorktreeSetupQueue.new()
+    pub loss: state.WorktreeLoss = state.WorktreeLoss.new()
+    pub panel: RepoPanelKind = .Hidden
+    pub project_id: str = ""
+    pub branch_mode: bool = false
+    pub selected_ids: Vec<str> = []
+    pub focused_row: u64 = 0
+    pub return_row: u64 = 0
+    pub drift_warning: str = ""
+    pub error_banner: str = ""
+}
+
+pub fn RepoWorkspaceUi.new() -> RepoWorkspaceUi { RepoWorkspaceUi {} }
+
+pub fn RepoWorkspaceUi.visible_repos(ui: RepoWorkspaceUi) -> Vec<state.ProjectRepoEntry> {
+    let .Some(entry) = ui.store.entry_of(ui.project_id) else { return [] }
+    let ordered: Vec<state.ProjectRepoEntry> = []
+    for r in entry.repos {
+        if r.state == "missing" || r.hidden { continue }
+        if r.is_root { ordered.push(r.clone()) }
+    }
+    for r in entry.repos {
+        if r.state == "missing" || r.hidden || r.is_root { continue }
+        ordered.push(r.clone())
+    }
+    ordered
+}
+
+pub fn RepoWorkspaceUi.default_select_root(mut ui: RepoWorkspaceUi) {
+    if !ui.selected_ids.is_empty() { return }
+    let repos = ui.visible_repos()
+    for r in repos {
+        if r.is_root { ui.selected_ids.push(r.id.clone()); return }
+    }
+}
+
+pub fn RepoWorkspaceUi.toggle_repo(mut ui: RepoWorkspaceUi, repo_id: str) -> bool {
+    let repos = ui.visible_repos()
+    for r in repos {
+        if r.id != repo_id { continue }
+        if r.in_use { return false }
+        if ui.selected_ids.contains(repo_id) {
+            if r.is_root && ui.selected_ids.len() == 1 { return false }
+            ui.selected_ids.retain { id => id != repo_id }
+        } else {
+            ui.selected_ids.push(repo_id.clone())
+        }
+        return true
+    }
+    false
+}
+
+pub fn RepoWorkspaceUi.move_focus(mut ui: RepoWorkspaceUi, delta: i64) {
+    let count = ui.visible_repos().len()
+    if count == 0 { ui.focused_row = 0; return }
+    let next = ui.focused_row.to_i64() + delta
+    if next < 0 { ui.focused_row = 0 }
+    else if next.to_u64() >= count { ui.focused_row = count - 1 }
+    else { ui.focused_row = next.to_u64() }
+}
+
+pub fn RepoWorkspaceUi.total_additions(ui: RepoWorkspaceUi) -> u64 {
+    let sum = 0u64
+    for r in ui.visible_repos() { sum += r.additions }
+    sum
+}
+
+pub fn RepoWorkspaceUi.total_deletions(ui: RepoWorkspaceUi) -> u64 {
+    let sum = 0u64
+    for r in ui.visible_repos() { sum += r.deletions }
+    sum
+}
+
+pub fn RepoWorkspaceUi.branch_count(ui: RepoWorkspaceUi) -> u64 {
+    let count = 0u64
+    for r in ui.visible_repos() {
+        if !r.branch.is_empty() && r.branch != "HEAD" { count += 1 }
+    }
+    count
+}
+
+pub fn repo_workspace_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let flow = s.git.flow.view()
+    let rw = flow.repos.view()
+    let repos = rw.visible_repos()
+    let show_summary = repos.len() > 1
+    if rw.panel == .Hidden && !show_summary && rw.drift_warning.is_empty() && rw.error_banner.is_empty() { return }
+    let edge = surface_edge(s, t.surface, t.foreground, true)
+    v.col("repo-workspace", ui.Box {
+        gap: 6.0, pad: ui.Insets.xy(10.0, 8.0),
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(edge)), border_w: 1.0, radius: 8.0 })
+    }) { mut v =>
+        if show_summary {
+            let adds = rw.total_additions()
+            let dels = rw.total_deletions()
+            let total_text = "+$adds -$dels"
+            v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Repositories"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+                hero.text(mut v, "totals", total_text, t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
+            }
+            for i in 0..repos.len() {
+                let r = repos[i]
+                let row_label = if !r.branch.is_empty() { "${r.name} · ${r.branch}" } else { r.name.clone() }
+                v.row_at("repo", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    hero.text(mut v, "name", row_label, t, hero.Text { size: 11.5, width: .Fill })
+                    if r.base_branch_missing {
+                        hero.text(mut v, "missing-base", s.catalog.text("Couldn't read branches"), t, hero.Text { size: 11.0, color: .Some(t.warning) })
+                    }
+                    if r.in_use {
+                        hero.text(mut v, "in-use", s.catalog.text("In use"), t, hero.Text { size: 11.0, muted: true })
+                    }
+                }
+            }
+        }
+        if !rw.drift_warning.is_empty() {
+            hero.text(mut v, "drift-warning", rw.drift_warning, t, hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+        }
+        if rw.panel == .RemovalConfirm {
+            v.col("removal-confirm", ui.Box { gap: 4.0 }) { mut v =>
+                if rw.loss.failed {
+                    let msg = if !rw.loss.failed_name.is_empty() {
+                        s.catalog.text("Couldn't check {name} for work that has not been pushed.").to_owned().replace("{name}", rw.loss.failed_name)
+                    } else {
+                        s.catalog.text("Couldn't check for work that has not been pushed.").to_owned()
+                    }
+                    hero.text(mut v, "loss-failed", msg, t, hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+                } else if rw.loss.keeps_all() {
+                    hero.text(mut v, "keeps-all", s.catalog.text("Folder stays"), t, hero.Text { size: 11.5, muted: true, width: .Fill })
+                } else {
+                    for i in 0..rw.loss.rows.len() {
+                        let row = rw.loss.rows[i]
+                        if !row.at_risk() { continue }
+                        let risk = "${row.name} (${row.uncommitted}/${row.unpushed})"
+                        v.row_at("risk", i, ui.Box {}) { mut v =>
+                            hero.text(mut v, "text", risk, t, hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+                        }
+                    }
+                }
+            }
+        }
+        if !rw.error_banner.is_empty() {
+            hero.text(mut v, "error", rw.error_banner, t, hero.Text { size: 11.5, color: .Some(t.danger), width: .Fill })
+        }
+    }
+}

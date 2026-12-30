@@ -1,0 +1,244 @@
+/// Live wiring of Git review flow (`git_flow_*`), Git cache persistence &
+/// read-model projection (`git_cache_*`), host-scoped Git refresh scheduler
+/// (`git_refresh_*`), and remote Git reconciliation (`remote_git_reconcile`)
+/// behind boxed `GitPanel.flow`. Zero steady-state allocations when closed.
+namespace ui_app
+
+pub struct GitFlowUi {
+    pub review: state.GitFlowReview = state.git_flow_review_new()
+    pub cache: state.GitCacheStore = state.git_cache_store_new()
+    pub cache_disk: state.GitCache = state.GitCache {}
+    pub refresh: state.GitRefresh = state.git_refresh_new("", 0)
+    pub world: state.GitRefreshWorld = state.GitRefreshWorld {}
+    pub reconcile: state.RemoteGitReconcile = state.remote_git_reconcile_new()
+    pub repos: std.Box<RepoWorkspaceUi> = std.Box.new(RepoWorkspaceUi.new())
+    pub sticky_action: protocol.GitFlowCommitAction = .Commit
+    pub last_events: Vec<state.GitFlowEvent> = []
+    pub last_step: Option<protocol.GitFlowPanelStep> = .None
+    pub last_sync_label: str = ""
+    pub last_commit_caption: str = ""
+    pub last_persist_writes: u64 = 0
+    pub last_refresh_calls: u64 = 0
+    pub reconciled_revision: u64 = 0
+    pub bound_host: str = ""
+    pub bound_epoch: u64 = 0
+}
+
+pub fn git_flow_ui_new() -> GitFlowUi { GitFlowUi {} }
+
+pub fn Model.git_flow_key(s: Model) -> str {
+    let wt: Option<str> = if s.git.repo.worktree.is_empty() { .None } else { .Some(s.git.repo.worktree.clone()) }
+    state.git_flow_store_key(s.git.repo.project, wt)
+}
+
+pub fn Model.git_flow_build_context(s: Model) -> state.GitFlowActionContext {
+    let key = s.git_flow_key()
+    let branch = s.git.repo.snapshot.status.branch.clone()
+    let has_remote = s.git.repo.snapshot.status.has_remote
+    let has_tracking = !s.git.repo.snapshot.status.tracking.is_empty()
+    let agents: Vec<state.Agent> = []
+    for p in s.connection.providers { agents.push(p.clone()) }
+    state.GitFlowActionContext {
+        key: key.clone(), project_id: s.git.repo.project.clone()
+        location: s.git.repo.location.clone(), worktree_location: s.git.repo.location.clone()
+        worktree_path: s.git.repo.worktree.clone(), worktree_branch: branch.clone()
+        source_branch: "", effective_branch: branch
+        effective_pr_key: state.git_refresh_pr_key(s.git.repo.project, s.git.repo.worktree)
+        has_remote, has_tracking, is_worktree_status: !s.git.repo.worktree.is_empty()
+        is_wsl: false, settings_json: s.connection.settings.clone()
+        language: s.catalog.locale.clone(), agents
+    }
+}
+
+pub fn Model.git_flow_reset(mut s: Model) {
+    let gf = s.git.flow.view_of_mut()
+    state.remote_git_reconcile_dispose(mut gf[0].reconcile, mut s.connection)
+    state.git_cache_store_reset(mut gf[0].cache)
+    gf[0] = git_flow_ui_new()
+}
+
+pub fn Model.git_flow_update(mut s: Model) {
+    let has_work = s.git.visible || !s.git.flow.view().last_events.is_empty() ||
+        s.git.flow.view().reconciled_revision != s.connection.workspace.git.revision
+    if !has_work { return }
+    let now_u64 = if pr_flow_now_ms(s) > 0 { pr_flow_now_ms(s).to_u64() } else { 0u64 }
+    let host_id = s.connection.host_id.clone()
+    let epoch = s.connection.epoch
+    let git_rev = s.connection.workspace.git.revision
+    let tree_changed = s.connection.workspace.git.tree_changed.clone()
+    let status = s.git.repo.snapshot.status
+    let has_changes = !status.staged.is_empty() || !status.unstaged.is_empty() || !status.conflicts.is_empty()
+    let key = s.git_flow_key()
+    let has_pr = s.pr_flow.view().sidebar.view().pr.is_some()
+    let gf = s.git.flow.view_of_mut()
+    if gf[0].bound_host != host_id || gf[0].bound_epoch != epoch {
+        gf[0].bound_host = host_id.clone()
+        gf[0].bound_epoch = epoch
+        gf[0].refresh = state.git_refresh_new(host_id, epoch)
+        let _ = gf[0].review.sync_authority(mut s.connection)
+    }
+    let _ = gf[0].review.update(mut s.connection)
+    let events = state.git_flow_take_events(mut gf[0].review)
+    if !events.is_empty() { gf[0].last_events = move events }
+    let rec = std.mem.replace(mut gf[0].reconcile, state.remote_git_reconcile_new())
+    let _ = state.remote_git_reconcile_poll(mut rec, mut s.connection, mut gf[0].cache)
+    if git_rev != gf[0].reconciled_revision {
+        gf[0].reconciled_revision = git_rev
+        if !tree_changed.is_empty() {
+            let _ = state.remote_git_reconcile_apply_event(
+                mut rec, mut gf[0].cache, "$epoch", std.json.Cursor.new(tree_changed))
+            let world_snap = gf[0].world.clone()
+            let ev_out = state.git_refresh_supervisor_event(
+                mut gf[0].refresh,
+                state.GitRefreshEvent {
+                    kind: "git-tree-changed", project: s.git.repo.project.clone()
+                    worktree_path: s.git.repo.worktree.clone(), git_changed: .Some(true)
+                },
+                world_snap, now_u64)
+            state.git_refresh_apply(mut gf[0].world, ev_out)
+        }
+    }
+    gf[0].reconcile = move rec
+    let panel = gf[0].review.panel(key)
+    let has_tracking = !status.tracking.is_empty()
+    let step = protocol.git_flow_panel_step(protocol.GitFlowPanelStepInput {
+        has_any_changes: has_changes, has_remote: status.has_remote
+        has_tracking, ahead: status.ahead, behind: status.behind
+        commits_ahead: status.ahead, pr_eligible: status.has_remote && !has_pr, has_active_pr: has_pr
+    })
+    gf[0].last_step = step
+    let sync_vm = protocol.git_flow_sync_control(protocol.GitFlowSyncControlInput {
+        has_remote: status.has_remote, has_tracking
+        ahead: status.ahead, behind: status.behind
+        is_syncing: panel.is_syncing, action_phase: panel.action_phase
+        show_phase: true, is_busy: panel.action_phase.is_some()
+    })
+    gf[0].last_sync_label = sync_vm.label
+    let commit_vm = protocol.git_flow_commit_view(protocol.GitFlowCommitViewInput {
+        preferred_action: gf[0].sticky_action
+        availability: protocol.GitFlowCommitAvailability {
+            has_remote: status.has_remote, can_create_pr: status.has_remote && !has_pr
+        }
+        has_staged_changes: !status.staged.is_empty()
+        can_commit_staged: has_changes && status.conflicts.is_empty()
+        is_committing: panel.is_committing, is_generating: panel.is_generating
+        action_phase: panel.action_phase, is_busy: panel.action_phase.is_some()
+    })
+    gf[0].last_commit_caption = commit_vm.primary_label_msgid
+}
+
+pub fn Model.git_flow_commit_action(mut s: Model, action: protocol.GitFlowCommitAction, add_all: bool) -> bool {
+    let ctx = s.git_flow_build_context()
+    let gf = s.git.flow.view_of_mut()
+    gf[0].sticky_action = action
+    match action {
+        .Commit => gf[0].review.commit(mut s.connection, ctx, add_all)
+        .CommitPush => gf[0].review.commit_and_push(mut s.connection, ctx, add_all)
+        .CommitPushPr => gf[0].review.commit_and_create_pr(mut s.connection, ctx, add_all)
+    }
+}
+
+pub fn Model.git_flow_sync_command(mut s: Model, command: protocol.GitFlowSyncCommand) -> bool {
+    let ctx = s.git_flow_build_context()
+    let now_u64 = if pr_flow_now_ms(s) > 0 { pr_flow_now_ms(s).to_u64() } else { 0u64 }
+    let gf = s.git.flow.view_of_mut()
+    let ok = gf[0].review.sync_action(mut s.connection, ctx, command)
+    if ok && (command == .Push || command == .Sync) {
+        let pr_key = state.git_refresh_pr_key(s.git.repo.project, s.git.repo.worktree)
+        let world_snap = gf[0].world.clone()
+        let out = state.git_refresh_start_post_push(
+            mut gf[0].refresh,
+            state.GitRefreshPostPushTarget {
+                project_id: s.git.repo.project.clone(), pr_key
+                branch: s.git.repo.snapshot.status.branch.clone()
+            },
+            world_snap, now_u64)
+        gf[0].last_refresh_calls = out.calls.len()
+        state.git_refresh_apply(mut gf[0].world, out)
+    }
+    ok
+}
+
+pub fn Model.git_flow_revert_file(mut s: Model, path: str) -> bool {
+    let key = s.git_flow_key()
+    let loc = s.git.repo.location.clone()
+    let is_wt = !s.git.repo.worktree.is_empty()
+    let gf = s.git.flow.view_of_mut()
+    gf[0].review.revert_file(mut s.connection, key, loc, is_wt, path)
+}
+
+pub fn Model.git_flow_stage_file(mut s: Model, path: str) -> bool {
+    let key = s.git_flow_key()
+    let loc = s.git.repo.location.clone()
+    let is_wt = !s.git.repo.worktree.is_empty()
+    let gf = s.git.flow.view_of_mut()
+    let _ = state.git_cache_store_stage_file(mut gf[0].cache, key, path, is_wt)
+    gf[0].review.stage_file(mut s.connection, key, loc, is_wt, path)
+}
+
+pub fn Model.git_flow_merge_to_source(mut s: Model, remove_after: bool) -> bool {
+    let ctx = s.git_flow_build_context()
+    let gf = s.git.flow.view_of_mut()
+    gf[0].review.merge_to_source(mut s.connection, ctx, remove_after)
+}
+
+pub fn Model.git_flow_conflict_ready(s: Model) -> bool {
+    let agents: Vec<state.Agent> = []
+    for p in s.connection.providers { agents.push(p.clone()) }
+    let defaults = std.OrderedMap.new<str, state.GitFlowTaskDefaults>()
+    state.git_flow_conflict_can_resolve(agents, s.connection.settings, "posix", defaults)
+}
+
+pub fn Model.git_flow_hydrate_and_persist(mut s: Model, items: Vec<state.GitCacheItem>, now_ms: u64) -> u64 {
+    let loaded = state.git_cache_load(items, now_ms)
+    let gf = s.git.flow.view_of_mut()
+    gf[0].cache_disk = loaded.cache
+    let plan = state.git_cache_persist_plan(gf[0].cache_disk, gf[0].cache.state, now_ms)
+    gf[0].last_persist_writes = plan.writes.len()
+    plan.writes.len()
+}
+
+pub fn Model.git_flow_sync_refresh(mut s: Model, now_ms: u64) -> u64 {
+    let project = s.git.repo.project.clone()
+    let branch = s.git.repo.snapshot.status.branch.clone()
+    let pr_key = state.git_refresh_pr_key(project, s.git.repo.worktree)
+    let gf = s.git.flow.view_of_mut()
+    let ref_state = std.mem.replace(mut gf[0].refresh, state.git_refresh_new("", 0))
+    let eff = state.git_refresh_effect_sync(mut ref_state, gf[0].world, now_ms)
+    let calls = eff.calls.len()
+    state.git_refresh_apply(mut gf[0].world, eff)
+    let reach = state.git_refresh_reachability_sync(mut ref_state, gf[0].world, now_ms)
+    state.git_refresh_apply(mut gf[0].world, reach)
+    let pend = state.git_refresh_sync_pending(mut ref_state, [], gf[0].world, now_ms)
+    state.git_refresh_apply(mut gf[0].world, pend)
+    let single = state.git_refresh_refresh_single_pr(
+        mut ref_state,
+        state.GitRefreshSinglePr {
+            project_id: project.clone(), pr_key, branch
+        },
+        gf[0].world)
+    state.git_refresh_apply(mut gf[0].world, single)
+    let pf_out = state.git_refresh_prefetch_branch_pr(
+        mut ref_state, project, gf[0].world, now_ms)
+    state.git_refresh_apply(mut gf[0].world, pf_out)
+    let done = state.git_refresh_complete_call(
+        mut ref_state, 0, state.GitRefreshReply {}, gf[0].world, now_ms)
+    state.git_refresh_apply(mut gf[0].world, done)
+    gf[0].refresh = move ref_state
+    gf[0].last_refresh_calls = calls
+    calls
+}
+
+pub fn git_flow_step_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    repo_workspace_section(s, mut v, t)
+    let gf = s.git.flow.view()
+    let key = s.git_flow_key()
+    let panel = gf.review.panel(key)
+    if panel.action_phase is .Some(phase) {
+        let caption = s.catalog.text(phase.msgid())
+        v.row("git-flow-phase", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
+            pixel_loader(s, mut v, "spinner", 12.0, t.accent)
+            hero.text(mut v, "label", caption, t, hero.Text { size: 11.5, color: .Some(t.accent), face: ui.FACE_MEDIUM })
+        }
+    }
+}

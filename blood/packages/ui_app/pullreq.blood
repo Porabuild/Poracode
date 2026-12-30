@@ -371,11 +371,7 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             pr[0].set_review_body(value)
         }
         .SubmitReview => {
-            let sent = {
-                let pr = s.pullreq.view_of_mut()
-                pr[0].request_review(mut s.connection)
-            }
-            if sent { s.pr_flow_mark_submit(.Review) }
+            let _ = s.pr_review_submit()
         }
         .CommentDraft { value } => {
             s.pr_flow_capture_comment(value)

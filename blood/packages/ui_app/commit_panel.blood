@@ -9,6 +9,8 @@ priv fn commit_hint(s:Model,small:bool) -> view str from {s} {
 /// The Git review footer is a single shared control. A narrow desktop
 /// window keeps its keyboard hint. Compact web uses the touch target.
 pub fn commit_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+    pr_sidebar_section(s,mut v,t,small)
+    git_flow_step_banner(s,mut v,t)
     let busy=s.git.repo.loading
     let disabled=s.git.repo.activity=="gitCommit" || s.git.repo.activity=="generateCommitMessage"
     let available=can_commit(s)

@@ -54,6 +54,8 @@ pub struct PrFlowWatchState {
     priv generation: u64 = 0
 }
 
+pub fn PrFlowWatchState.new() -> PrFlowWatchState { PrFlowWatchState {} }
+
 priv fn prf_wch_error_text(reply: Receipt) -> str {
     if !reply.message.is_empty() { return reply.message.clone() }
     if !reply.error.is_empty() { return failure_text(reply.error) }

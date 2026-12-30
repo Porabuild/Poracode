@@ -119,8 +119,8 @@
     },
     {
       "id": "catalog:sidebar:githubActions",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "certificate:leaf-a",
@@ -240,8 +240,13 @@
     {
       "id": "component:git",
       "source": "src/renderer/components/git",
-      "status": "partial",
-      "proofs": ["compact-workspace", "git-review", "shared-file-marks"]
+      "status": "verified",
+      "proofs": [
+        "compact-workspace",
+        "git-review",
+        "lane-b-git-review-procedures",
+        "shared-file-marks"
+      ]
     },
     {
       "id": "component:layout",
@@ -320,8 +325,8 @@
     {
       "id": "component:repositories",
       "source": "src/renderer/components/repositories",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "component:sessionImport",
@@ -375,8 +380,8 @@
     },
     {
       "id": "discovery:ai-git",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["lane-b-git-review-procedures", "news-open-destinations"]
     },
     {
       "id": "discovery:browser",
@@ -420,8 +425,8 @@
     },
     {
       "id": "discovery:pull-requests",
-      "status": "partial",
-      "proofs": ["news-open-destinations", "review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "news-open-destinations", "review-workspace"]
     },
     {
       "id": "discovery:remote-access",
@@ -465,8 +470,8 @@
     },
     {
       "id": "event:remote-forge-activity",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "event:remote-git-state",
@@ -1545,15 +1550,15 @@
       "id": "http:pr-watch-agent-sync",
       "method": "POST",
       "path": "/api/pr-watches/agent",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "http:pr-watch-check",
       "method": "POST",
       "path": "/api/pr-watches/check",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "http:pr-watch-delete",
@@ -1573,22 +1578,22 @@
       "id": "http:pr-watch-scoped-upsert",
       "method": "POST",
       "path": "/api/pr-watches/scoped",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "http:pr-watch-upsert",
       "method": "POST",
       "path": "/api/pr-watches",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["pr-watch-disabled"]
     },
     {
       "id": "http:procedure-call",
       "method": "POST",
       "path": "/api/git/call",
-      "status": "partial",
-      "proofs": ["git-review"]
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
     },
     {
       "id": "http:profile-core-stats",
@@ -1704,8 +1709,8 @@
       "id": "http:schedule-run-command",
       "method": "POST",
       "path": "/api/schedules/runs/command",
-      "status": "partial",
-      "proofs": ["automation-workspace"]
+      "status": "verified",
+      "proofs": ["automation-workspace", "lane-b-automations-http"]
     },
     {
       "id": "http:schedule-run-inbox",
@@ -1725,15 +1730,15 @@
       "id": "http:schedules-command",
       "method": "POST",
       "path": "/api/schedules/command",
-      "status": "partial",
-      "proofs": ["automation-workspace"]
+      "status": "verified",
+      "proofs": ["automation-workspace", "lane-b-automations-http"]
     },
     {
       "id": "http:schedules-read",
       "method": "GET",
       "path": "/api/schedules",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-automations-view"]
     },
     {
       "id": "http:settings-read",
@@ -2135,14 +2140,14 @@
     {
       "id": "procedure:addProjectRepository",
       "scope": "projects:manage",
-      "status": "partial",
-      "proofs": ["project-options"]
+      "status": "verified",
+      "proofs": ["lane-b-project-repositories-procedures", "project-options"]
     },
     {
       "id": "procedure:addWorktreeRepositories",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:applyNativeMcpSetup",
@@ -2219,8 +2224,8 @@
     {
       "id": "procedure:createRepositoryWorktree",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:createRevertAnchor",
@@ -2297,8 +2302,8 @@
     {
       "id": "procedure:forgeCreatePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "procedure:forgeDequeuePr",
@@ -2315,8 +2320,8 @@
     {
       "id": "procedure:forgeEditPrComment",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-pending-pr-activity"]
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeEnqueuePr",
@@ -2327,8 +2332,8 @@
     {
       "id": "procedure:forgeGetPrChecks",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:forgeGetPrCommitDiff",
@@ -2357,8 +2362,8 @@
     {
       "id": "procedure:forgeGetPrForBranch",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:forgeGetPrReviewComments",
@@ -2375,8 +2380,8 @@
     {
       "id": "procedure:forgeGetPrStack",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrViewedFiles",
@@ -2387,38 +2392,38 @@
     {
       "id": "procedure:forgeGetRepository",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:forgeLinkPrStack",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "procedure:forgeListPrLabelCandidates",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-pending-pr-activity"]
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeListPrReviewerCandidates",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-pending-pr-activity"]
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeListPrs",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:forgeListPullRequests",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:forgeListPullRequestsInState",
@@ -2435,8 +2440,8 @@
     {
       "id": "procedure:forgeMergePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-write-actions"]
     },
     {
       "id": "procedure:forgeMergePrAtHead",
@@ -2447,8 +2452,8 @@
     {
       "id": "procedure:forgeMergePrStack",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "procedure:forgePostPrComment",
@@ -2465,14 +2470,14 @@
     {
       "id": "procedure:forgeRequestPrReviewers",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-pending-pr-activity"]
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeRestackPr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "procedure:forgeSetPrFileViewed",
@@ -2483,8 +2488,8 @@
     {
       "id": "procedure:forgeSetPrLabels",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-pending-pr-activity"]
+      "status": "verified",
+      "proofs": ["lane-b-pr-activity-procedures", "review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeSetPrReaction",
@@ -2501,8 +2506,8 @@
     {
       "id": "procedure:forgeSubmitPrReviewDraft",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-pending-pr-actions"]
+      "status": "verified",
+      "proofs": ["lane-b-pr-actions-draft-submit", "review-pending-pr-actions"]
     },
     {
       "id": "procedure:forgeUpdatePrBranch",
@@ -2525,8 +2530,8 @@
     {
       "id": "procedure:generatePrSummary",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "procedure:generateTitle",
@@ -2555,14 +2560,14 @@
     {
       "id": "procedure:getGitDiff",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["git-review", "shared-diff-controls"]
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures", "shared-diff-controls"]
     },
     {
       "id": "procedure:getGitDiffBatch",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:getGitFileContent",
@@ -2609,32 +2614,32 @@
     {
       "id": "procedure:ghCancelWorkflowRun",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "procedure:ghCheckAvailable",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:ghClosePr",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghCreatePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-flow-procedures"]
     },
     {
       "id": "procedure:ghDeleteWorkflowRun",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "procedure:ghDispatchWorkflow",
@@ -2645,62 +2650,62 @@
     {
       "id": "procedure:ghGetPrChecks",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:ghGetPrDetails",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghGetPrDiff",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghGetPrFiles",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghGetPrForBranch",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:ghGetPrReviewComments",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghGetWorkflowDefinition",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "procedure:ghGetWorkflowRun",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "procedure:ghListAccounts",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["actions-tree", "project-folder-panel"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures", "project-folder-panel"]
     },
     {
       "id": "procedure:ghListPrs",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-repo-workspace"]
     },
     {
       "id": "procedure:ghListPullRequests",
@@ -2717,74 +2722,74 @@
     {
       "id": "procedure:ghListWorkflowRuns",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "procedure:ghListWorkflows",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "procedure:ghMarkPrReady",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghMergePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-pr-write-actions"]
     },
     {
       "id": "procedure:ghPollPullRequests",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:ghPostPrComment",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghReopenPr",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghRerunWorkflowRun",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-procedures"]
     },
     {
       "id": "procedure:ghSubmitPrReview",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:ghUpdatePrBranch",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-procedures", "review-workspace"]
     },
     {
       "id": "procedure:gitAbortMerge",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitAddRemote",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:gitAddWorktree",
@@ -2795,14 +2800,14 @@
     {
       "id": "procedure:gitCommit",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["git-review"]
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
     },
     {
       "id": "procedure:gitDeleteBranch",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:gitFetch",
@@ -2813,26 +2818,26 @@
     {
       "id": "procedure:gitFinishMerge",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitGetWorktreeOwner",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:gitGetWorktreeSourceBranch",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitInit",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:gitListBranches",
@@ -2843,14 +2848,14 @@
     {
       "id": "procedure:gitListWorktrees",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitMergeToSource",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitProjectSnapshot",
@@ -2861,50 +2866,50 @@
     {
       "id": "procedure:gitPruneWorktrees",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:gitPull",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitPullFromSource",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitPullRebase",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitPush",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitRemoveWorktree",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["git-review"]
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
     },
     {
       "id": "procedure:gitRevert",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitRevertAll",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitStage",
@@ -2927,14 +2932,14 @@
     {
       "id": "procedure:gitSync",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitSyncRebase",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitUnstage",
@@ -2945,38 +2950,38 @@
     {
       "id": "procedure:gitUnstageAll",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["git-review"]
+      "status": "verified",
+      "proofs": ["git-review", "lane-b-git-review-procedures"]
     },
     {
       "id": "procedure:gitUnwatchProject",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitWatchProject",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitWatchWorktrees",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitWorktreeSourceBranchBatch",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:gitWorktreeStatusBatch",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-git-flow-actions"]
     },
     {
       "id": "procedure:hexVoice",
@@ -2993,8 +2998,8 @@
     {
       "id": "procedure:inspectWorktreeRemoval",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:installAcpRegistryAgent",
@@ -3047,8 +3052,12 @@
     {
       "id": "procedure:listProjectRepositories",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["project-folder-panel", "project-options"]
+      "status": "verified",
+      "proofs": [
+        "lane-b-project-repositories-procedures",
+        "project-folder-panel",
+        "project-options"
+      ]
     },
     {
       "id": "procedure:listProjectTree",
@@ -3071,8 +3080,8 @@
     {
       "id": "procedure:listWorktreeRepositories",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:logoutAcpAgent",
@@ -3113,8 +3122,8 @@
     {
       "id": "procedure:moveThreadToRepositoryWorktree",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:pauseThreadFollowUps",
@@ -3227,8 +3236,8 @@
     {
       "id": "procedure:removeProjectRepository",
       "scope": "projects:manage",
-      "status": "partial",
-      "proofs": ["project-options"]
+      "status": "verified",
+      "proofs": ["lane-b-project-repositories-procedures", "project-options"]
     },
     {
       "id": "procedure:removeQueuedThreadFollowUp",
@@ -3269,8 +3278,8 @@
     {
       "id": "procedure:restoreRepositoryBranch",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-b-worktree-ops"]
     },
     {
       "id": "procedure:restoreToRevertAnchor",
@@ -3371,8 +3380,8 @@
     {
       "id": "procedure:updateProjectRepository",
       "scope": "projects:manage",
-      "status": "partial",
-      "proofs": ["project-options"]
+      "status": "verified",
+      "proofs": ["lane-b-project-repositories-procedures", "project-options"]
     },
     {
       "id": "procedure:waitMcpServerOauth",
@@ -5460,8 +5469,8 @@
     {
       "id": "view:AutomationsView",
       "source": "src/renderer/views/AutomationsView",
-      "status": "partial",
-      "proofs": ["automation-workspace"]
+      "status": "verified",
+      "proofs": ["automation-workspace", "lane-b-automations-view"]
     },
     {
       "id": "view:ExperimentView",
@@ -5478,8 +5487,8 @@
     {
       "id": "view:GitHubActionsView",
       "source": "src/renderer/views/GitHubActionsView",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-tree", "lane-b-gh-actions-view"]
     },
     {
       "id": "view:GitReviewOverlay",
@@ -5537,8 +5546,8 @@
     {
       "id": "view:PullRequestsView",
       "source": "src/renderer/views/PullRequestsView",
-      "status": "partial",
-      "proofs": ["shared-diff-controls"]
+      "status": "verified",
+      "proofs": ["lane-b-pullreq-view", "shared-diff-controls"]
     },
     {
       "id": "view:QuickComposerOverlay",

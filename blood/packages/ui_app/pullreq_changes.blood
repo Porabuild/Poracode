@@ -35,6 +35,11 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                         disabled: s.pr_flow.view().viewed_pending
                     }, .PrFlow(.RefreshViewed))
                 }
+                let ws_hidden = s.pr_flow.view().changes_diff.view().hide_whitespace
+                action(mut v, "hide-whitespace", s.catalog.text("Hide whitespace changes"), "", t, ActionStyle {
+                    icon: .Some(.ListFilter), width: 24.0, height: 24.0, glyph: 12.0, label: false, center: true,
+                    muted: !ws_hidden, active: ws_hidden, toggle: .Some(ws_hidden)
+                }, .PrFlow(.ToggleHideWhitespace))
                 if !small && can_review(s) {
                     let label = s.catalog.text("Review changes")
                     app_button(s,mut v, "review", label, t, hero.Button {
@@ -50,8 +55,9 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
             }
             v.col("files", ui.Box { gap: 4.0 }) { mut v =>
                 let pf = s.pr_flow.view()
-                for i in 0..std.num.min(p.detail_files.len(),p.limits.files) {
-                    let file = p.detail_files[i]
+                let ordered = pr_changes_ordered_files(p.detail_files.clone())
+                for i in 0..std.num.min(ordered.len(),p.limits.files) {
+                    let file = ordered[i]
                     let fp = protocol.pr_actions_viewed_fingerprint(.None, file.additions, file.deletions)
                     let viewed_state = pf.viewed.state(s.connection, file.path, fp)
                     let is_viewed = viewed_state == .Viewed
@@ -74,7 +80,15 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 if p.detail_files.len()>p.limits.files {more_review(s,mut v,t,.Files)}
             }
         }
-        if scoped {change_patch(s,mut v,t,small,p.focus.patch)}
+        let cd = s.pr_flow.view().changes_diff.view()
+        let active_key = "${p.selected_key}:${p.detail_generation}:$scoped"
+        if cd.hide_whitespace && cd.cached_key == active_key {
+            if cd.whitespace_only {
+                hero.text(mut v, "ws-only", s.catalog.text("Only whitespace changes"), t, hero.Text { size: 12.0, muted: true })
+            } else {
+                change_patch(s, mut v, t, small, cd.cached_patch)
+            }
+        } else if scoped {change_patch(s,mut v,t,small,p.focus.patch)}
         else {change_patch(s,mut v,t,small,p.patch)}
         let _ = details
     }
@@ -280,17 +294,18 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,pa
 
 priv fn pr_flow_line_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let editor = s.pr_flow.view().line_editor
+    let save_label = if editor.edit_id.is_empty() { s.catalog.text("Add to review") } else { s.catalog.text("Save") }
     v.col("line-editor", ui.Box { gap: 6.0, pad: ui.Insets.all(10.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+        v.key(.Enter, ui.Mods { ctrl: true }, .PrFlow(.SaveLineDraft))
+        v.key(.Enter, ui.Mods { cmd: true }, .PrFlow(.SaveLineDraft))
         let target = "${editor.path}:${editor.line} (${editor.side.wire()})"
         hero.text(mut v, "target", target, t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
-        hero.text(mut v, "local-note", s.catalog.text("Local draft — not sent with Submit review."), t,
-            hero.Text { size: 11.0, color: .Some(t.warning) })
-        app_input(s, mut v, "body", s.catalog.text("Line comment"), editor.body.clone(), t,
+        app_input(s, mut v, "body", s.catalog.text("Review comment"), editor.body.clone(), t,
             hero.Input { size: .Sm }) { move value => .PrFlow(.LineDraftBody { value }) }
         v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
             app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
                 hero.Button { size: .Sm, variant: .Ghost }, .PrFlow(.CancelLineDraft))
-            app_button(s, mut v, "save", s.catalog.text("Save draft"), t,
+            app_button(s, mut v, "save", save_label, t,
                 hero.Button { size: .Sm, variant: .Primary, disabled: editor.body.trim_view().is_empty() }, .PrFlow(.SaveLineDraft))
         }
     }
@@ -298,10 +313,24 @@ priv fn pr_flow_line_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
 
 priv fn pr_flow_comment_slot(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str,
     threads: Vec<protocol.ReviewThread>, drafts: Vec<protocol.PrActionsDraftComment>) {
+    let p = s.pullreq.view()
+    let can_ask = s.pr_ask.session.available && !p.read_only()
     v.col(key, ui.Box { gap: 4.0 }) { mut v =>
         for i in 0..threads.len() {
             let thread = threads[i]
+            let first_body = if !thread.comments.is_empty() { thread.comments[0].body.clone() } else { "" }
             v.col_at("thread", i, ui.Box { gap: 2.0 }) { mut v =>
+                v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    let badge = if thread.resolved { s.catalog.text("Resolved") } else { s.catalog.text("Unresolved") }
+                    hero.text(mut v, "status", badge, t, hero.Text { size: 10.5, muted: true, width: .Fill })
+                    if can_ask {
+                        action(mut v, "ask", s.catalog.text("Add this comment to the agent chat"), "", t, ActionStyle {
+                            extra: .Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                        }, .PrFlow(.Review { action: .AskThread {
+                            path: thread.path.clone(), line: thread.line ?? 0u64, side: thread.side.clone(), body: first_body
+                        } }))
+                    }
+                }
                 for j in 0..thread.comments.len() {
                     let comment = thread.comments[j]
                     v.col_ix(j, ui.Box { gap: 1.0 }) { mut v =>
@@ -313,13 +342,27 @@ priv fn pr_flow_comment_slot(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
         }
         for i in 0..drafts.len() {
             let draft = drafts[i]
+            let outdated = !p.detail_head.is_empty() && draft.head_sha != p.detail_head
             v.row_at("draft", i, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                    hero.text(mut v, "badge", s.catalog.text("Local draft (not sent with review)"), t,
-                        hero.Text { size: 10.5, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+                    let badge = if outdated { s.catalog.text("Outdated") } else { s.catalog.text("Draft") }
+                    hero.text(mut v, "badge", badge, t,
+                        hero.Text { size: 10.5, color: .Some(if outdated { t.warning } else { t.accent }), face: ui.FACE_MEDIUM })
                     hero.text(mut v, "body", draft.body, t, hero.Text { size: 11.5, width: .Fill })
                 }
-                action(mut v, "delete", s.catalog.text("Delete draft"), "", t, ActionStyle {
+                if !outdated && can_ask {
+                    action(mut v, "ask", s.catalog.text("Add this comment to the agent chat"), "", t, ActionStyle {
+                        extra: .Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                    }, .PrFlow(.Review { action: .AskDraft { id: draft.id.clone() } }))
+                }
+                if !outdated {
+                    action(mut v, "edit", s.catalog.text("Edit draft comment"), "", t, ActionStyle {
+                        icon: .Some(.Pencil), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                    }, .PrFlow(.Review { action: .EditLineDraft {
+                        id: draft.id.clone(), path: draft.path.clone(), side: draft.side, line: draft.line, body: draft.body.clone()
+                    } }))
+                }
+                action(mut v, "delete", s.catalog.text("Delete draft comment"), "", t, ActionStyle {
                     icon: .Some(.Trash2), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
                 }, .PrFlow(.DeleteLineDraft { id: draft.id.clone() }))
             }

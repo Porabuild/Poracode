@@ -1,0 +1,144 @@
+namespace ui_app
+
+priv fn pr_rev_seed_changes(mut h: hero.scene.Harness<Model, Msg>, ask_available: bool) {
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    let head = std.text.repeat("a", 40)
+    ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels.", "fix/pixels", head)
+    let src = protocol.Source {
+        forge: "github", host: "https://github.com", repository: "example/app", remote: "origin",
+        account: .Some(protocol.PrAccount { forge: "github", host: "https://github.com", login: "viewer" }),
+        capabilities: protocol.Capabilities {
+            review_decisions: ["comment", "approve", "request-changes"],
+            review_drafts: true, commit_diffs: true
+        }
+    }
+    let raw_diff = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n"
+    let .Ok(patch) = try state.Patch.parse("", false, raw_diff) else { assert false; return }
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].detail_source = .Some(src.clone())
+        pr[0].detail_head = head
+        pr[0].patch = move patch
+        pr[0].detail_files = [protocol.PrFile { path: "src/a.ts", additions: 1, deletions: 1 }]
+        pr[0].detail_threads = [
+            protocol.ReviewThread {
+                id: "t-new", path: "src/a.ts", line: .Some(2), side: "RIGHT", resolved: false,
+                comments: [protocol.Comment { id: "c1", author: protocol.Author { login: "alice" }, body: "Why not keep 2?", created_at: "2026-07-01T00:00:00Z" }]
+            },
+            protocol.ReviewThread {
+                id: "t-old", path: "src/a.ts", line: .Some(2), side: "LEFT", resolved: false,
+                comments: [protocol.Comment { id: "c2", author: protocol.Author { login: "bob" }, body: "Old side remark", created_at: "2026-07-01T00:00:00Z" }]
+            }
+        ]
+        if pr[0].details is .Some(det) {
+            let updated = det.clone()
+            updated.source = .Some(src)
+            pr[0].details = .Some(move updated)
+        }
+        pr[0].tab = .Changes
+        pr[0].revision += 1
+    }
+    h.model.pr_ask.session.available = ask_available
+    h.redraw()
+}
+
+test "pr_review dialog lays each decision as one clickable row with radio control inside and submits drafts via PrReviewActions" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_rev_seed_changes(mut h, true)
+    let cmds = ui.Cmds.new<Msg>()
+    // Add one current-head line draft so PrReviewActions sends forgeSubmitPrReviewDraft
+    h.model.pr_flow_action(.OpenLineDraft { path: "src/a.ts", side: .Right, line: 2 }, mut cmds)
+    h.model.pr_flow_action(.LineDraftBody { value: "Use a constant" }, mut cmds)
+    h.model.pr_flow_action(.SaveLineDraft, mut cmds)
+    h.model.pullreq_action(.ToggleReview)
+    h.redraw()
+    ui_pr_settle(mut h)
+    let base = "surface/pullreq-review/place/panel/decisions"
+    for key in ["comment", "approve", "changes"] {
+        assert h.find("$base/$key/action").is_some()
+        assert h.find("$base/$key/radio-content/radio-control").is_some()
+        let .Some(row_rect) = h.scene.rect_of(hero.scene.id("$base/$key/action")) else { assert false; return }
+        let .Some(radio_rect) = h.scene.rect_of(hero.scene.id("$base/$key/radio-content/radio-control")) else { assert false; return }
+        assert radio_rect.x >= row_rect.x && radio_rect.y >= row_rect.y
+        assert radio_rect.x + radio_rect.w <= row_rect.x + row_rect.w
+        assert radio_rect.y + radio_rect.h <= row_rect.y + row_rect.h
+    }
+    assert ((h.flags("$base/comment/action") ?? 0u8) & ui.CHECKED) != 0u8
+    // With a line draft, Comment review can submit without a summary body via forgeSubmitPrReviewDraft
+    assert ((h.flags("surface/pullreq-review/place/panel/actions/submit/action") ?? 0u8) & ui.DISABLED) == 0u8
+    assert h.click("surface/pullreq-review/place/panel/actions/submit/action")
+    h.redraw()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "forgeSubmitPrReviewDraft"
+    assert std.json.Cursor.new(req.body).field("payload")?.field("expectedHeadSha")?.as_str()? == std.text.repeat("a", 40)
+    assert req.body.contains("\"Use a constant\"")
+    assert h.model.connection.accept(req, 200, "{}", "")
+    h.model.update_pr_flow()
+    h.redraw()
+    assert !h.model.pullreq.view().review_open
+    let key = pr_flow_draft_key(h.model.pullreq.view())
+    assert h.model.pr_flow.view().line_drafts.count(key) == 0
+}
+
+test "pr_review line composer cancels without saving and submits on Ctrl+Enter" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_rev_seed_changes(mut h, true)
+    let key = pr_flow_draft_key(h.model.pullreq.view())
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.pr_flow_action(.OpenLineDraft { path: "src/a.ts", side: .Right, line: 2 }, mut cmds)
+    h.model.pr_flow_action(.LineDraftBody { value: "Dropped" }, mut cmds)
+    h.redraw()
+    assert h.click("surface/pullreq/desktop/detail/detail-pane/content/changes/line-editor/actions/cancel/action")
+    h.redraw()
+    assert !h.model.pr_flow.view().line_editor.open
+    assert h.model.pr_flow.view().line_drafts.count(key) == 0
+    // Reopen and save via Ctrl+Enter keybinding on the composer
+    h.model.pr_flow_action(.OpenLineDraft { path: "src/a.ts", side: .Right, line: 2 }, mut cmds)
+    h.model.pr_flow_action(.LineDraftBody { value: "Via keyboard" }, mut cmds)
+    h.redraw()
+    let box = "surface/pullreq/desktop/detail/detail-pane/content/changes/line-editor/body/edit"
+    h.input(.Focus(hero.scene.id(box)))
+    h.input(.Key { key: .Enter, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert !h.model.pr_flow.view().line_editor.open
+    let head: Option<str> = .Some(h.model.pullreq.view().detail_head.clone())
+    let saved = h.model.pr_flow.view().line_drafts.current(key, head)
+    assert saved.len() == 1 && saved[0].body == "Via keyboard"
+}
+
+test "pr_review changes tab sends draft, new-side thread and old-side thread to agent chat and hides action when unavailable" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    pr_rev_seed_changes(mut h, true)
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.pr_flow_action(.OpenLineDraft { path: "src/a.ts", side: .Right, line: 2 }, mut cmds)
+    h.model.pr_flow_action(.LineDraftBody { value: "Use a named constant" }, mut cmds)
+    h.model.pr_flow_action(.SaveLineDraft, mut cmds)
+    h.redraw()
+    let key = pr_flow_draft_key(h.model.pullreq.view())
+    let head: Option<str> = .Some(h.model.pullreq.view().detail_head.clone())
+    let draft_id = h.model.pr_flow.view().line_drafts.current(key, head)[0].id.clone()
+    let diff = pr_review_surrounding_diff(h.model, "src/a.ts", 2, false)
+    assert diff.contains("+const b = 3;") && diff.contains("-const b = 2;")
+    let draft_ctx = pr_review_ask_context_json("src/a.ts", 2, "RIGHT", "Use a named constant", diff)
+    assert std.json.Cursor.new(draft_ctx).str_or("file", "")? == "src/a.ts"
+    assert std.json.Cursor.new(draft_ctx).u64_or("line", 0)? == 2
+    assert std.json.Cursor.new(draft_ctx).str_or("side", "")? == "new"
+    assert std.json.Cursor.new(draft_ctx).str_or("comment", "")? == "Use a named constant"
+    let old_ctx = pr_review_ask_context_json("src/a.ts", 2, "LEFT", "Old side remark", diff)
+    assert std.json.Cursor.new(old_ctx).str_or("side", "")? == "old"
+    // Triggering AskDraft and AskThread wires through to pr_ask_action without error
+    h.model.pr_flow_action(.Review { action: .AskDraft { id: draft_id } }, mut cmds)
+    h.model.pr_flow_action(.Review { action: .AskThread { path: "src/a.ts", line: 2, side: "LEFT", body: "Old side remark" } }, mut cmds)
+    // When agent chat is unavailable, Ask button is hidden on rendered threads and drafts
+    h.model.pr_ask.session.available = false
+    h.redraw()
+    let lines = "surface/pullreq/desktop/detail/detail-pane/content/changes/diff-lines"
+    assert h.find("$lines/placed/#2/items/thread/#0/head/ask/action").is_none()
+    assert h.find("$lines/placed/#2/items/draft/#0/ask/action").is_none()
+}

@@ -23,11 +23,15 @@ pub enum PrFlowAction {
     GuideStop { index: u64 }
     ToggleFileViewed { path: str, additions: i64, deletions: i64 }
     RefreshViewed
+    ToggleHideWhitespace
     OpenLineDraft { path: str, side: protocol.PrActionsSide, line: u64 }
     LineDraftBody { value: str }
     SaveLineDraft
     CancelLineDraft
     DeleteLineDraft { id: str }
+    Activity { action: PrActivityUiAction }
+    Review { action: PrReviewUiAction }
+    Sidebar { action: PrSidebarAction }
 }
 
 @derive(Copy, Eq)
@@ -62,6 +66,11 @@ pub struct PrFlowUi {
     pub line_drafts: state.PrReviewDrafts = state.PrReviewDrafts.new()
     pub text_drafts: state.PrReviewTextDrafts = state.PrReviewTextDrafts.new()
     pub line_editor: PrFlowLineEditor = PrFlowLineEditor {}
+    pub activity_ui: PrActivityUi = PrActivityUi {}
+    pub review_actions: state.PrReviewActions = state.PrReviewActions.new(protocol.PrActionsScope {}, "", false)
+    pub sidebar: std.Box<PrSidebarUi> = std.Box.new(pr_sidebar_ui_new())
+    pub write: std.Box<PrWriteUi> = std.Box.new(pr_write_ui_new())
+    pub changes_diff: std.Box<PrChangesDiffUi> = std.Box.new(pr_changes_diff_ui_new())
     pub notice: str = ""
     pub error: str = ""
     pub link_thread_id: str = ""
@@ -308,6 +317,7 @@ pub fn Model.pr_flow_on_pullreq_close(mut s: Model) {
     pf[0].viewed_pending = false
     pf[0].viewed_scope = ""
     pf[0].line_editor = PrFlowLineEditor {}
+    pf[0].activity_ui = PrActivityUi {}
     pf[0].last_action = .None
     pf[0].last_action_key = ""
 }
@@ -332,8 +342,10 @@ pub fn Model.pr_flow_on_pullreq_selection_change(mut s: Model) {
             pf[0].viewed.configure(mut s.connection, key, .None)
         }
         pf[0].line_editor = PrFlowLineEditor {}
+        pf[0].activity_ui = PrActivityUi {}
     }
     s.pr_flow_restore_text_drafts()
+    s.pr_review_sync_actions()
 }
 
 pub fn Model.pr_flow_clear_feedback(mut s: Model) {
@@ -344,6 +356,8 @@ pub fn Model.pr_flow_clear_feedback(mut s: Model) {
 }
 
 pub fn Model.reset_pr_flow(mut s: Model) {
+    s.pr_sidebar_reset()
+    s.pr_write_reset()
     let pf = s.pr_flow.view_of_mut()
     pf[0].linker.close(mut s.connection)
     pf[0].control.close(mut s.connection)
@@ -362,10 +376,15 @@ pub fn Model.update_pr_flow(mut s: Model) {
             ui.link.list_loading || ui.link.submitting ||
             ui.checks_eta.loading_runs || !ui.checks_eta.pending_details.is_empty() ||
             ui.guide_pending || ui.guide_open || ui.viewed_pending ||
-            ui.last_action != .None
+            ui.review_actions.submitting || ui.last_action != .None ||
+            ui.sidebar.view().has_work() || ui.write.view().has_work() || s.git.visible
     }
     if !has_work { return }
     let now_ms = pr_flow_now_ms(s)
+    s.pr_activity_ui_tick(now_ms)
+    s.pr_review_update_receipt()
+    s.pr_sidebar_update(now_ms)
+    s.pr_write_update()
     let poll_guide = false
     {
         let pf = s.pr_flow.view_of_mut()
@@ -450,11 +469,11 @@ pub fn Model.update_pr_flow(mut s: Model) {
     }
 }
 
-pub fn Model.pr_flow_action(mut s: Model, action: PrFlowAction, mut cmds: ui.Cmds<Msg>) {
+pub fn Model.pr_flow_action(mut s: Model, event: PrFlowAction, mut cmds: ui.Cmds<Msg>) {
     let _ = cmds
     let now_iso = pr_flow_now_iso(s)
     let now_ms = pr_flow_now_ms(s)
-    match action {
+    match event {
         .OpenLink { thread_id } => pr_flow_link_open(mut s, thread_id)
         .CloseLink => {
             let pf = s.pr_flow.view_of_mut()
@@ -477,6 +496,7 @@ pub fn Model.pr_flow_action(mut s: Model, action: PrFlowAction, mut cmds: ui.Cmd
         .GuideStop { index } => { let pf = s.pr_flow.view_of_mut(); let _ = pf[0].guide.set_stop(index) }
         .ToggleFileViewed { path, additions, deletions } => pr_flow_toggle_viewed(mut s, path, additions, deletions)
         .RefreshViewed => pr_flow_refresh_viewed(mut s)
+        .ToggleHideWhitespace => s.pr_changes_toggle_hide_whitespace()
         .OpenLineDraft { path, side, line } => {
             let pf = s.pr_flow.view_of_mut()
             pf[0].line_editor = PrFlowLineEditor { open: true, path: path.clone(), side, line }
@@ -489,6 +509,9 @@ pub fn Model.pr_flow_action(mut s: Model, action: PrFlowAction, mut cmds: ui.Cmd
             let pf = s.pr_flow.view_of_mut()
             let _ = pf[0].line_drafts.remove(key, id)
         }
+        .Activity { action } => s.pr_activity_ui_action(action)
+        .Review { action } => s.pr_review_ui_action(action, mut cmds)
+        .Sidebar { action } => s.pr_sidebar_action(action)
     }
 }
 

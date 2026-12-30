@@ -14,6 +14,8 @@ pub struct PrFlowHover {
     pub now_ms: u64 = 0
 }
 
+pub fn PrFlowHover.new() -> PrFlowHover { PrFlowHover {} }
+
 pub fn PrFlowHover.tick(mut h: PrFlowHover, now_ms: u64) {
     if now_ms > h.now_ms { h.now_ms = now_ms }
     let now = h.now_ms

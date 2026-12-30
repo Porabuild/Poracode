@@ -96,6 +96,7 @@ pub struct GitPanel {
     pub submission: str = ""
     pub removal: Option<protocol.Worktree> = .None
     pub repo: state.Repository = state.Repository.new()
+    pub flow: std.Box<GitFlowUi> = std.Box.new(git_flow_ui_new())
     pub limit: u64 = 400
     pub invalid: bool = false
     pub observed: u64 = 0
@@ -196,6 +197,7 @@ pub fn Model.refresh_repository(mut s: Model) {
         s.git.commit_doc = hero.TextAreaState.new("")
         s.git.submission = ""
     }
+    s.git_flow_update()
 }
 
 pub fn GitPanel.edit_commit(mut panel: GitPanel, change: ui.FieldChange) -> bool {

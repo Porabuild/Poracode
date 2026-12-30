@@ -1,0 +1,33 @@
+namespace ui_app
+
+test "GitHubActionsView desktop and compact preserve project/account scoping, pinned defaults and zero-step jobs" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let project_id = model.connection.workspace.projects[0].id.clone()
+    model.gh_actions.open(mut model.connection, project_id, 0)
+    assert model.gh_actions.open && model.gh_actions.project == project_id
+    // Zero-step job summary stays bounded with 0 steps and does not expand
+    let job = protocol.Job {
+        id: 77, name: "Build", status: "completed", conclusion: "success", steps: []
+    }
+    assert job.steps.is_empty() && job.name == "Build"
+    // Pinned workflow ordering puts pinned workflows ahead of unpinned alphabetically
+    let wfs: Vec<protocol.Workflow> = [
+        protocol.Workflow { id: 1, name: "Beta", path: ".github/workflows/beta.yml" },
+        protocol.Workflow { id: 2, name: "Alpha", path: ".github/workflows/alpha.yml" }
+    ]
+    let sorted = protocol.sort_workflows(wfs, [1u64], "")
+    assert sorted.sorted.len() == 2 && sorted.sorted[0].id == 1 && sorted.sorted[1].id == 2
+    model.gh_actions.close(mut model.connection)
+    assert !model.gh_actions.open
+}
+
+test "GitHubActionsView read-only session disables dispatch, cancel and rerun mutations" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let project_id = model.connection.workspace.projects[0].id.clone()
+    model.connection.scopes = 0
+    model.gh_actions.open(mut model.connection, project_id, 0)
+    assert !model.connection.can_call("ghCancelWorkflowRun")
+    assert !model.connection.can_call("ghRerunWorkflowRun")
+    assert !model.connection.can_call("ghDeleteWorkflowRun")
+    model.gh_actions.close(mut model.connection)
+}

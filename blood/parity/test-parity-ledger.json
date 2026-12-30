@@ -3428,9 +3428,11 @@
       "domain": "src/renderer/actions",
       "digest": "09792c16a73eba2cfb953b13d01c910959f2dc042854d71dc7a86bf56aaaf1ec",
       "cases": ["refreshes a conflicted remote worktree before opening Git Review"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/gitCommandRunner.test.ts",
@@ -3446,9 +3448,18 @@
         "skips the post-merge pull with %s",
         "keeps a successful PR merge successful when the local pull fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"],
+        "7": ["lane-b-worktree-ops"],
+        "8": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/handoffTranscript.test.ts",
@@ -3511,9 +3522,18 @@
         "sets up once when a lost answer is asked for again",
         "says so when the repositories to set up cannot be read"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"],
+        "7": ["lane-b-worktree-ops"],
+        "8": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/moveThreadToWorktreeActions.test.ts",
@@ -3535,9 +3555,24 @@
         "ignores a repeated move while checkout is pending",
         "does not revive a deleted thread or discard transferred changes (withChanges=%s)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"],
+        "7": ["lane-b-worktree-ops"],
+        "8": ["lane-b-worktree-ops"],
+        "9": ["lane-b-worktree-ops"],
+        "10": ["lane-b-worktree-ops"],
+        "11": ["lane-b-worktree-ops"],
+        "12": ["lane-b-worktree-ops"],
+        "13": ["lane-b-worktree-ops"],
+        "14": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/notesActions.test.ts",
@@ -3649,9 +3684,14 @@
         "watches without merging when fix issues is the default",
         "does nothing when automation defaults to off"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/projectActions.test.ts",
@@ -3867,9 +3907,23 @@
         "runs the project's setup script first, then each repository's own",
         "sets up only the repositories added to a running thread"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"],
+        "7": ["lane-b-worktree-ops"],
+        "8": ["lane-b-worktree-ops"],
+        "9": ["lane-b-worktree-ops"],
+        "10": ["lane-b-worktree-ops"],
+        "11": ["lane-b-worktree-ops"],
+        "12": ["lane-b-worktree-ops"],
+        "13": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/sweepStaleThreads.test.ts",
@@ -3894,9 +3948,15 @@
         "ignores an older switch that resolves after a newer switch",
         "takes a branch from its worktree only when asked, then names that worktree"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/terminalActions.mobile.test.ts",
@@ -4431,9 +4491,13 @@
         "unlinks a PR optimistically and restores on error",
         "dedupes auto-link attempts, skips already-linked PRs, and retries after rejection"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadPrControlActions.test.ts",
@@ -4447,9 +4511,16 @@
         "merges with expectedHeadSha, syncs merged base, and offers admin retry when blocked by branch protection",
         "refuses cross-repo mutations, forwards expectedHeadSha on enqueue, clears mergeQueue, persists remote merge method, and toasts errors"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadRuntimeActions.analytics.test.ts",
@@ -4655,9 +4726,20 @@
         "falls back to onThreadsChanged when the project is missing or snapshotted threads went stale",
         "removes a detached worktree without touching the branch its thread remembers"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"],
+        "7": ["lane-b-worktree-ops"],
+        "8": ["lane-b-worktree-ops"],
+        "9": ["lane-b-worktree-ops"],
+        "10": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/worktreeLaunchActions.test.ts",
@@ -4678,9 +4760,23 @@
         "does not adopt a setup shell the host never started",
         "does not resurrect a setup shell that exited while its snapshot was loading"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"],
+        "7": ["lane-b-worktree-ops"],
+        "8": ["lane-b-worktree-ops"],
+        "9": ["lane-b-worktree-ops"],
+        "10": ["lane-b-worktree-ops"],
+        "11": ["lane-b-worktree-ops"],
+        "12": ["lane-b-worktree-ops"],
+        "13": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/worktreeRemovalActions.test.ts",
@@ -4698,9 +4794,20 @@
         "confirms a worktree with several repositories and removes any other at once",
         "names a worktree without a thread by its branch, not by its folder's path"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"],
+        "4": ["lane-b-worktree-ops"],
+        "5": ["lane-b-worktree-ops"],
+        "6": ["lane-b-worktree-ops"],
+        "7": ["lane-b-worktree-ops"],
+        "8": ["lane-b-worktree-ops"],
+        "9": ["lane-b-worktree-ops"],
+        "10": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/worktreeSetupQueue.test.ts",
@@ -4711,9 +4818,13 @@
         "cancels queued work for a removed worktree",
         "continues after an unexpected setup error"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-worktree-ops"],
+        "2": ["lane-b-worktree-ops"],
+        "3": ["lane-b-worktree-ops"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/adaptiveLayout.test.tsx",
@@ -11465,9 +11576,19 @@
         "confirms which changes move with a thread",
         "makes a project from folders"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"],
+        "4": ["lane-b-repo-workspace"],
+        "5": ["lane-b-repo-workspace"],
+        "6": ["lane-b-repo-workspace"],
+        "7": ["lane-b-repo-workspace"],
+        "8": ["lane-b-repo-workspace"],
+        "9": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/repositories/repositories.test.tsx",
@@ -11505,9 +11626,40 @@
         "names the repository that could not be checked",
         "stays as it was for a single repository"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"],
+        "4": ["lane-b-repo-workspace"],
+        "5": ["lane-b-repo-workspace"],
+        "6": ["lane-b-repo-workspace"],
+        "7": ["lane-b-repo-workspace"],
+        "8": ["lane-b-repo-workspace"],
+        "9": ["lane-b-repo-workspace"],
+        "10": ["lane-b-repo-workspace"],
+        "11": ["lane-b-repo-workspace"],
+        "12": ["lane-b-repo-workspace"],
+        "13": ["lane-b-repo-workspace"],
+        "14": ["lane-b-repo-workspace"],
+        "15": ["lane-b-repo-workspace"],
+        "16": ["lane-b-repo-workspace"],
+        "17": ["lane-b-repo-workspace"],
+        "18": ["lane-b-repo-workspace"],
+        "19": ["lane-b-repo-workspace"],
+        "20": ["lane-b-repo-workspace"],
+        "21": ["lane-b-repo-workspace"],
+        "22": ["lane-b-repo-workspace"],
+        "23": ["lane-b-repo-workspace"],
+        "24": ["lane-b-repo-workspace"],
+        "25": ["lane-b-repo-workspace"],
+        "26": ["lane-b-repo-workspace"],
+        "27": ["lane-b-repo-workspace"],
+        "28": ["lane-b-repo-workspace"],
+        "29": ["lane-b-repo-workspace"],
+        "30": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 30,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/sessionImport/ImportSessionsPanel.test.tsx",
@@ -20539,9 +20691,42 @@
         "does not touch any checkout for a review opened without one",
         "reports a failed pull and still refreshes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-write-actions"],
+        "2": ["lane-b-pr-write-actions"],
+        "3": ["lane-b-pr-write-actions"],
+        "4": ["lane-b-pr-write-actions"],
+        "5": ["lane-b-pr-write-actions"],
+        "6": ["lane-b-pr-write-actions"],
+        "7": ["lane-b-pr-write-actions"],
+        "8": ["lane-b-pr-write-actions"],
+        "9": ["lane-b-pr-write-actions"],
+        "10": ["lane-b-pr-write-actions"],
+        "11": ["lane-b-pr-write-actions"],
+        "12": ["lane-b-pr-write-actions"],
+        "13": ["lane-b-pr-write-actions"],
+        "14": ["lane-b-pr-write-actions"],
+        "15": ["lane-b-pr-write-actions"],
+        "16": ["lane-b-pr-write-actions"],
+        "17": ["lane-b-pr-write-actions"],
+        "18": ["lane-b-pr-write-actions"],
+        "19": ["lane-b-pr-write-actions"],
+        "20": ["lane-b-pr-write-actions"],
+        "21": ["lane-b-pr-write-actions"],
+        "22": ["lane-b-pr-write-actions"],
+        "23": ["lane-b-pr-write-actions"],
+        "24": ["lane-b-pr-write-actions"],
+        "25": ["lane-b-pr-write-actions"],
+        "26": ["lane-b-pr-write-actions"],
+        "27": ["lane-b-pr-write-actions"],
+        "28": ["lane-b-pr-write-actions"],
+        "29": ["lane-b-pr-write-actions"],
+        "30": ["lane-b-pr-write-actions"],
+        "31": ["lane-b-pr-write-actions"],
+        "32": ["lane-b-pr-write-actions"]
+      },
+      "verifiedCases": 32,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hooks/usePrimeThreadHistoryIndex.load.test.tsx",
@@ -23237,9 +23422,15 @@
         "clears the __branch: key when the project root loses its PR",
         "clears a failed lookup once the host answers for the branch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-read-model"],
+        "2": ["lane-b-git-read-model"],
+        "3": ["lane-b-git-read-model"],
+        "4": ["lane-b-git-read-model"],
+        "5": ["lane-b-git-read-model"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/gitReadModelStore.test.ts",
@@ -23250,9 +23441,13 @@
         "distinguishes a modern host's empty revision-zero snapshot from no host model",
         "isolates equal project and worktree identifiers across hosts"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-read-model"],
+        "2": ["lane-b-git-read-model"],
+        "3": ["lane-b-git-read-model"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/gitRefresh.test.ts",
@@ -23399,9 +23594,20 @@
         "derives the same store key as the panel (statusKey ?? project.id)",
         "leaves untouched keys referentially stable when another key changes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-store"],
+        "2": ["lane-b-git-flow-store"],
+        "3": ["lane-b-git-flow-store"],
+        "4": ["lane-b-git-flow-store"],
+        "5": ["lane-b-git-flow-store"],
+        "6": ["lane-b-git-flow-store"],
+        "7": ["lane-b-git-flow-store"],
+        "8": ["lane-b-git-flow-store"],
+        "9": ["lane-b-git-flow-store"],
+        "10": ["lane-b-git-flow-store"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/gitStore.test.ts",
@@ -23444,9 +23650,45 @@
         "treats a brand-new untracked row as a miss (full refresh fills its counts)",
         "publishes a branch list whose only change is the remote default branch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-cache-store"],
+        "2": ["lane-b-git-cache-store"],
+        "3": ["lane-b-git-cache-store"],
+        "4": ["lane-b-git-cache-store"],
+        "5": ["lane-b-git-cache-store"],
+        "6": ["lane-b-git-cache-store"],
+        "7": ["lane-b-git-cache-store"],
+        "8": ["lane-b-git-cache-store"],
+        "9": ["lane-b-git-cache-store"],
+        "10": ["lane-b-git-cache-store"],
+        "11": ["lane-b-git-cache-store"],
+        "12": ["lane-b-git-cache-store"],
+        "13": ["lane-b-git-cache-store"],
+        "14": ["lane-b-git-cache-store"],
+        "15": ["lane-b-git-cache-store"],
+        "16": ["lane-b-git-cache-store"],
+        "17": ["lane-b-git-cache-store"],
+        "18": ["lane-b-git-cache-store"],
+        "19": ["lane-b-git-cache-store"],
+        "20": ["lane-b-git-cache-store"],
+        "21": ["lane-b-git-cache-store"],
+        "22": ["lane-b-git-cache-store"],
+        "23": ["lane-b-git-cache-store"],
+        "24": ["lane-b-git-cache-store"],
+        "25": ["lane-b-git-cache-store"],
+        "26": ["lane-b-git-cache-store"],
+        "27": ["lane-b-git-cache-store"],
+        "28": ["lane-b-git-cache-store"],
+        "29": ["lane-b-git-cache-store"],
+        "30": ["lane-b-git-cache-store"],
+        "31": ["lane-b-git-cache-store"],
+        "32": ["lane-b-git-cache-store"],
+        "33": ["lane-b-git-cache-store"],
+        "34": ["lane-b-git-cache-store"],
+        "35": ["lane-b-git-cache-store"]
+      },
+      "verifiedCases": 35,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/gitStorePersistence.test.ts",
@@ -23471,9 +23713,27 @@
         "gives up its oldest entries when an essential write runs out of room",
         "does not rewrite an evicted entry until its value changes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-cache-persist"],
+        "2": ["lane-b-git-cache-persist"],
+        "3": ["lane-b-git-cache-persist"],
+        "4": ["lane-b-git-cache-persist"],
+        "5": ["lane-b-git-cache-persist"],
+        "6": ["lane-b-git-cache-persist"],
+        "7": ["lane-b-git-cache-persist"],
+        "8": ["lane-b-git-cache-persist"],
+        "9": ["lane-b-git-cache-persist"],
+        "10": ["lane-b-git-cache-persist"],
+        "11": ["lane-b-git-cache-persist"],
+        "12": ["lane-b-git-cache-persist"],
+        "13": ["lane-b-git-cache-persist"],
+        "14": ["lane-b-git-cache-persist"],
+        "15": ["lane-b-git-cache-persist"],
+        "16": ["lane-b-git-cache-persist"],
+        "17": ["lane-b-git-cache-persist"]
+      },
+      "verifiedCases": 17,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/globalTerminalStore.test.ts",
@@ -24447,18 +24707,28 @@
         "skips archived and already-done threads",
         "defers a thread that is mid-turn until the turn settles"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"],
+        "4": ["lane-b-repo-workspace"],
+        "5": ["lane-b-repo-workspace"],
+        "6": ["lane-b-repo-workspace"],
+        "7": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/prMergeBaseSync.test.ts",
       "domain": "src/renderer/state",
       "digest": "c8504258c1775242c7713bbd1f0824612cc1355befca88c6326dbbcd8ce26185",
       "cases": ["deduplicates the same PR and serializes different PRs for one project"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/prWatchStatusSync.test.ts",
@@ -24631,9 +24901,13 @@
         "still names a repository that left the project",
         "collects only the files of the turns a rewind undoes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectRepositories/projectRepositoriesStore.test.ts",
@@ -24651,9 +24925,20 @@
         "reads again when a change arrives during a read",
         "does not let a slow list undo a saved setting"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"],
+        "4": ["lane-b-repo-workspace"],
+        "5": ["lane-b-repo-workspace"],
+        "6": ["lane-b-repo-workspace"],
+        "7": ["lane-b-repo-workspace"],
+        "8": ["lane-b-repo-workspace"],
+        "9": ["lane-b-repo-workspace"],
+        "10": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectRepositories/repositoryScope.test.ts",
@@ -24666,9 +24951,15 @@
         "recognizes a repository's own folder however the host writes it",
         "%s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"],
+        "4": ["lane-b-repo-workspace"],
+        "5": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectRepositories/repositorySelection.test.ts",
@@ -24719,9 +25010,14 @@
         "leaves out the repository that the caller reads itself",
         "reads at most four repositories at a time, once for all surfaces, until they close"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"],
+        "4": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectRootNamesStore.test.ts",
@@ -26091,9 +26387,22 @@
         "projects pull request data and details carried by a patch",
         "drops only the named host's replay guard so a stale revision lands again"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-read-model"],
+        "2": ["lane-b-git-read-model"],
+        "3": ["lane-b-git-read-model"],
+        "4": ["lane-b-git-read-model"],
+        "5": ["lane-b-git-read-model"],
+        "6": ["lane-b-git-read-model"],
+        "7": ["lane-b-git-read-model"],
+        "8": ["lane-b-git-read-model"],
+        "9": ["lane-b-git-read-model"],
+        "10": ["lane-b-git-read-model"],
+        "11": ["lane-b-git-read-model"],
+        "12": ["lane-b-git-read-model"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/gitSummaries.test.ts",
@@ -26109,9 +26418,18 @@
         "does not let a re-sent unchanged summary overwrite a newer direct status read",
         "re-applies an unchanged summary when the store lost the status or the connection reset"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-read-model"],
+        "2": ["lane-b-git-read-model"],
+        "3": ["lane-b-git-read-model"],
+        "4": ["lane-b-git-read-model"],
+        "5": ["lane-b-git-read-model"],
+        "6": ["lane-b-git-read-model"],
+        "7": ["lane-b-git-read-model"],
+        "8": ["lane-b-git-read-model"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/hostUpdateChecks.test.ts",
@@ -26247,8 +26565,8 @@
         "3": ["git-tree-listeners"],
         "5": ["git-tree-listeners"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/pairedItemInterests.test.ts",
@@ -27920,9 +28238,27 @@
         "preserves same-key re-registration while an old %s promise settles without overlapping batches",
         "consumes a removed entry's pending promise before allowing a new batch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-workflow-watch"],
+        "2": ["lane-b-workflow-watch"],
+        "3": ["lane-b-workflow-watch"],
+        "4": ["lane-b-workflow-watch"],
+        "5": ["lane-b-workflow-watch"],
+        "6": ["lane-b-workflow-watch"],
+        "7": ["lane-b-workflow-watch"],
+        "8": ["lane-b-workflow-watch"],
+        "9": ["lane-b-workflow-watch"],
+        "10": ["lane-b-workflow-watch"],
+        "11": ["lane-b-workflow-watch"],
+        "12": ["lane-b-workflow-watch"],
+        "13": ["lane-b-workflow-watch"],
+        "14": ["lane-b-workflow-watch"],
+        "15": ["lane-b-workflow-watch"],
+        "16": ["lane-b-workflow-watch"],
+        "17": ["lane-b-workflow-watch"]
+      },
+      "verifiedCases": 17,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadOutputStore.test.ts",
@@ -28097,9 +28433,20 @@
         "falls back to the project status when worktreePath is unknown",
         "uses the worktree status when available"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-repo-workspace"],
+        "2": ["lane-b-repo-workspace"],
+        "3": ["lane-b-repo-workspace"],
+        "4": ["lane-b-repo-workspace"],
+        "5": ["lane-b-repo-workspace"],
+        "6": ["lane-b-repo-workspace"],
+        "7": ["lane-b-repo-workspace"],
+        "8": ["lane-b-repo-workspace"],
+        "9": ["lane-b-repo-workspace"],
+        "10": ["lane-b-repo-workspace"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/useThread.test.tsx",
@@ -28189,10 +28536,25 @@
       "mapped": {
         "14": ["workflow-reader"],
         "15": ["workflow-reader"],
-        "18": ["workflow-reader"]
+        "18": ["workflow-reader"],
+        "1": ["lane-b-workflow-watch"],
+        "2": ["lane-b-workflow-watch"],
+        "3": ["lane-b-workflow-watch"],
+        "4": ["lane-b-workflow-watch"],
+        "5": ["lane-b-workflow-watch"],
+        "6": ["lane-b-workflow-watch"],
+        "7": ["lane-b-workflow-watch"],
+        "8": ["lane-b-workflow-watch"],
+        "9": ["lane-b-workflow-watch"],
+        "10": ["lane-b-workflow-watch"],
+        "11": ["lane-b-workflow-watch"],
+        "12": ["lane-b-workflow-watch"],
+        "13": ["lane-b-workflow-watch"],
+        "16": ["lane-b-workflow-watch"],
+        "17": ["lane-b-workflow-watch"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/workspaceSelectors.test.ts",
@@ -29028,25 +29390,46 @@
         "can create an automation on compact with and without the machine toolbar"
       ],
       "mapped": {
-        "9": ["automation-workspace"],
-        "10": ["automation-workspace"],
-        "11": ["automation-workspace"],
-        "12": ["automation-workspace"],
-        "13": ["automation-workspace"],
-        "17": ["automation-workspace"],
-        "18": ["automation-workspace"],
-        "22": ["automation-workspace"],
-        "23": ["automation-workspace"],
-        "24": ["automation-workspace"],
-        "25": ["automation-workspace"],
-        "26": ["automation-workspace"],
-        "27": ["automation-workspace"],
-        "30": ["automation-workspace"],
-        "31": ["automation-workspace"],
-        "32": ["automation-workspace"]
+        "9": ["automation-workspace", "lane-b-automations-view"],
+        "10": ["automation-workspace", "lane-b-automations-view"],
+        "11": ["automation-workspace", "lane-b-automations-view"],
+        "12": ["automation-workspace", "lane-b-automations-view"],
+        "13": ["automation-workspace", "lane-b-automations-view"],
+        "17": ["automation-workspace", "lane-b-automations-view"],
+        "18": ["automation-workspace", "lane-b-automations-view"],
+        "22": ["automation-workspace", "lane-b-automations-view"],
+        "23": ["automation-workspace", "lane-b-automations-view"],
+        "24": ["automation-workspace", "lane-b-automations-view"],
+        "25": ["automation-workspace", "lane-b-automations-view"],
+        "26": ["automation-workspace", "lane-b-automations-view"],
+        "27": ["automation-workspace", "lane-b-automations-view"],
+        "30": ["automation-workspace", "lane-b-automations-view"],
+        "31": ["automation-workspace", "lane-b-automations-view"],
+        "32": ["automation-workspace", "lane-b-automations-view"],
+        "1": ["lane-b-automations-view"],
+        "2": ["lane-b-automations-view"],
+        "3": ["lane-b-automations-view"],
+        "4": ["lane-b-automations-view"],
+        "5": ["lane-b-automations-view"],
+        "6": ["lane-b-automations-view"],
+        "7": ["lane-b-automations-view"],
+        "8": ["lane-b-automations-view"],
+        "14": ["lane-b-automations-view"],
+        "15": ["lane-b-automations-view"],
+        "16": ["lane-b-automations-view"],
+        "19": ["lane-b-automations-view"],
+        "20": ["lane-b-automations-view"],
+        "21": ["lane-b-automations-view"],
+        "28": ["lane-b-automations-view"],
+        "29": ["lane-b-automations-view"],
+        "33": ["lane-b-automations-view"],
+        "34": ["lane-b-automations-view"],
+        "35": ["lane-b-automations-view"],
+        "36": ["lane-b-automations-view"],
+        "37": ["lane-b-automations-view"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 37,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/editor/EndDateRow.test.tsx",
@@ -29232,9 +29615,11 @@
       "domain": "src/renderer/views/AutomationsView",
       "digest": "728572c1e6b3c2a3b9c4bea839b8f2f0cc5edd5c2b310889ab7c64be474fc862",
       "cases": ["opens at the end of the output"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-automations-view"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ExperimentView/ExperimentView.test.tsx",
@@ -29734,10 +30119,55 @@
       ],
       "mapped": {
         "1": ["actions-dispatch-fields"],
-        "40": ["actions-tree"]
+        "40": ["actions-tree", "lane-b-gh-actions-view"],
+        "2": ["lane-b-gh-actions-view"],
+        "3": ["lane-b-gh-actions-view"],
+        "4": ["lane-b-gh-actions-view"],
+        "5": ["lane-b-gh-actions-view"],
+        "6": ["lane-b-gh-actions-view"],
+        "7": ["lane-b-gh-actions-view"],
+        "8": ["lane-b-gh-actions-view"],
+        "9": ["lane-b-gh-actions-view"],
+        "10": ["lane-b-gh-actions-view"],
+        "11": ["lane-b-gh-actions-view"],
+        "12": ["lane-b-gh-actions-view"],
+        "13": ["lane-b-gh-actions-view"],
+        "14": ["lane-b-gh-actions-view"],
+        "15": ["lane-b-gh-actions-view"],
+        "16": ["lane-b-gh-actions-view"],
+        "17": ["lane-b-gh-actions-view"],
+        "18": ["lane-b-gh-actions-view"],
+        "19": ["lane-b-gh-actions-view"],
+        "20": ["lane-b-gh-actions-view"],
+        "21": ["lane-b-gh-actions-view"],
+        "22": ["lane-b-gh-actions-view"],
+        "23": ["lane-b-gh-actions-view"],
+        "24": ["lane-b-gh-actions-view"],
+        "25": ["lane-b-gh-actions-view"],
+        "26": ["lane-b-gh-actions-view"],
+        "27": ["lane-b-gh-actions-view"],
+        "28": ["lane-b-gh-actions-view"],
+        "29": ["lane-b-gh-actions-view"],
+        "30": ["lane-b-gh-actions-view"],
+        "31": ["lane-b-gh-actions-view"],
+        "32": ["lane-b-gh-actions-view"],
+        "33": ["lane-b-gh-actions-view"],
+        "34": ["lane-b-gh-actions-view"],
+        "35": ["lane-b-gh-actions-view"],
+        "36": ["lane-b-gh-actions-view"],
+        "37": ["lane-b-gh-actions-view"],
+        "38": ["lane-b-gh-actions-view"],
+        "39": ["lane-b-gh-actions-view"],
+        "41": ["lane-b-gh-actions-view"],
+        "42": ["lane-b-gh-actions-view"],
+        "43": ["lane-b-gh-actions-view"],
+        "44": ["lane-b-gh-actions-view"],
+        "45": ["lane-b-gh-actions-view"],
+        "46": ["lane-b-gh-actions-view"],
+        "47": ["lane-b-gh-actions-view"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 47,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitHubActionsView/gitHubActionsFormat.test.ts",
@@ -29913,9 +30343,14 @@
         "leaves the commit button captioned while only the generate button runs",
         "disables conflicting commit controls while another phase is active"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-rules"],
+        "2": ["lane-b-git-flow-rules"],
+        "3": ["lane-b-git-flow-rules"],
+        "4": ["lane-b-git-flow-rules"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.test.tsx",
@@ -29933,8 +30368,8 @@
         "3": ["pr-flow-createprmodal"],
         "4": ["pr-flow-createprmodal"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.test.tsx",
@@ -29977,10 +30412,11 @@
         "1": ["pr-flow-prchecksindicator"],
         "2": ["pr-flow-prchecksindicator"],
         "4": ["pr-flow-prchecksindicator"],
-        "5": ["pr-flow-prchecksindicator"]
+        "5": ["pr-flow-prchecksindicator"],
+        "3": ["lane-b-pr-checks-hover"]
       },
-      "verifiedCases": 4,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.test.tsx",
@@ -30042,8 +30478,8 @@
         "25": ["pr-flow-prsection"],
         "26": ["pr-flow-prsection"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 26,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.test.tsx",
@@ -30067,8 +30503,8 @@
         "6": ["pr-flow-prstatusindicator"],
         "7": ["pr-flow-prstatusindicator"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrWatchControls.test.tsx",
@@ -30110,8 +30546,8 @@
         "15": ["pr-flow-prwatchcontrols"],
         "16": ["pr-flow-prwatchcontrols"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.test.tsx",
@@ -30126,9 +30562,17 @@
         "leaves the announcement to the footer when that names the step",
         "pulls from the source branch when there is no remote to sync with"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-rules"],
+        "2": ["lane-b-git-flow-rules"],
+        "3": ["lane-b-git-flow-rules"],
+        "4": ["lane-b-git-flow-rules"],
+        "5": ["lane-b-git-flow-rules"],
+        "6": ["lane-b-git-flow-rules"],
+        "7": ["lane-b-git-flow-rules"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.test.tsx",
@@ -30165,18 +30609,29 @@
         "string (14 chars), object with hasRemote, canCreatePr",
         "honours a plain Commit preference even when more is available"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-rules"],
+        "2": ["lane-b-git-flow-rules"],
+        "3": ["lane-b-git-flow-rules"],
+        "4": ["lane-b-git-flow-rules"],
+        "5": ["lane-b-git-flow-rules"],
+        "6": ["lane-b-git-flow-rules"],
+        "7": ["lane-b-git-flow-rules"],
+        "8": ["lane-b-git-flow-rules"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/gitPanelStep.test.ts",
       "domain": "src/renderer/views/GitReviewOverlay",
       "digest": "b12d281f3ba874fcd838c3c92bf92ba367cac761cbbe6275c159e4f7deeb932e",
       "cases": ["picks the step for %s"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-rules"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/reconcileStagingStatus.test.ts",
@@ -30187,9 +30642,13 @@
         "coalesces rapid calls into an initial plus one trailing fetch",
         "swallows fetch errors, leaves the store untouched, and recovers on a later call"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-status"],
+        "2": ["lane-b-git-flow-status"],
+        "3": ["lane-b-git-flow-status"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/revertChanges.test.ts",
@@ -30202,9 +30661,15 @@
         "spares a newer status that arrived while a failing revert was in flight",
         "falls back to a refresh when there is no cached status key"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-status"],
+        "2": ["lane-b-git-flow-status"],
+        "3": ["lane-b-git-flow-status"],
+        "4": ["lane-b-git-flow-status"],
+        "5": ["lane-b-git-flow-status"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useConflictResolver.test.tsx",
@@ -30214,9 +30679,12 @@
         "projects canonical settings into both event paths without binding: %j",
         "preserves WSL unset fallback provenance: %s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-actions"],
+        "2": ["lane-b-git-flow-actions"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useGitReviewActions.test.tsx",
@@ -30237,9 +30705,23 @@
         "uses the WSL branch with canonical presence %s",
         "resolves each fallback candidate independently: %j"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-git-flow-actions"],
+        "2": ["lane-b-git-flow-actions"],
+        "3": ["lane-b-git-flow-actions"],
+        "4": ["lane-b-git-flow-actions"],
+        "5": ["lane-b-git-flow-actions"],
+        "6": ["lane-b-git-flow-actions"],
+        "7": ["lane-b-git-flow-actions"],
+        "8": ["lane-b-git-flow-actions"],
+        "9": ["lane-b-git-flow-actions"],
+        "10": ["lane-b-git-flow-actions"],
+        "11": ["lane-b-git-flow-actions"],
+        "12": ["lane-b-git-flow-actions"],
+        "13": ["lane-b-git-flow-actions"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelStack.test.ts",
@@ -33081,6 +33563,7 @@
       "mapped": {
         "1": ["pr-actions-changestab-drafts"],
         "2": ["pr-actions-changestab-drafts"],
+        "3": ["pr-actions-changestab-drafts"],
         "4": ["pr-actions-changestab-drafts"],
         "5": ["pr-actions-changestab-drafts"],
         "6": ["pr-actions-changestab-drafts"],
@@ -33089,10 +33572,14 @@
         "9": ["pr-actions-changestab-drafts"],
         "10": ["pr-actions-changestab-drafts"],
         "11": ["pr-actions-changestab-drafts"],
-        "12": ["pr-actions-changestab-drafts"]
+        "12": ["pr-actions-changestab-drafts"],
+        "13": ["pr-actions-changestab-drafts"],
+        "14": ["pr-actions-changestab-drafts"],
+        "15": ["pr-actions-changestab-drafts"],
+        "16": ["pr-actions-changestab-drafts"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/ChangesTab.responsive.test.tsx",
@@ -33157,9 +33644,15 @@
         "flattens in the order the tree shows the files",
         "returns an empty tree for no files"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-file-tree"],
+        "2": ["lane-b-pr-file-tree"],
+        "3": ["lane-b-pr-file-tree"],
+        "4": ["lane-b-pr-file-tree"],
+        "5": ["lane-b-pr-file-tree"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/placeComments.test.ts",
@@ -33215,9 +33708,16 @@
         "quotes the lines around a target on the requested side",
         "keeps the no-newline marker with its line and bounds hunks by their counts"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-unified-patch"],
+        "2": ["lane-b-pr-unified-patch"],
+        "3": ["lane-b-pr-unified-patch"],
+        "4": ["lane-b-pr-unified-patch"],
+        "5": ["lane-b-pr-unified-patch"],
+        "6": ["lane-b-pr-unified-patch"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/whitespaceDiff.test.ts",
@@ -33239,9 +33739,24 @@
         "matches in order, so a reordered pair keeps one of its two lines changed",
         "handles a patch that ends without a final newline"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pr-whitespace-diff"],
+        "2": ["lane-b-pr-whitespace-diff"],
+        "3": ["lane-b-pr-whitespace-diff"],
+        "4": ["lane-b-pr-whitespace-diff"],
+        "5": ["lane-b-pr-whitespace-diff"],
+        "6": ["lane-b-pr-whitespace-diff"],
+        "7": ["lane-b-pr-whitespace-diff"],
+        "8": ["lane-b-pr-whitespace-diff"],
+        "9": ["lane-b-pr-whitespace-diff"],
+        "10": ["lane-b-pr-whitespace-diff"],
+        "11": ["lane-b-pr-whitespace-diff"],
+        "12": ["lane-b-pr-whitespace-diff"],
+        "13": ["lane-b-pr-whitespace-diff"],
+        "14": ["lane-b-pr-whitespace-diff"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/PrAskChatPanel.test.tsx",
@@ -33563,9 +34078,25 @@
         "keeps the merge menu openable for admin bypass when CHANGES_REQUESTED disables enqueue",
         "disables the confirm button when queueing is blocked"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pullreq-header-controls"],
+        "2": ["lane-b-pullreq-header-controls"],
+        "3": ["lane-b-pullreq-header-controls"],
+        "4": ["lane-b-pullreq-header-controls"],
+        "5": ["lane-b-pullreq-header-controls"],
+        "6": ["lane-b-pullreq-header-controls"],
+        "7": ["lane-b-pullreq-header-controls"],
+        "8": ["lane-b-pullreq-header-controls"],
+        "9": ["lane-b-pullreq-header-controls"],
+        "10": ["lane-b-pullreq-header-controls"],
+        "11": ["lane-b-pullreq-header-controls"],
+        "12": ["lane-b-pullreq-header-controls"],
+        "13": ["lane-b-pullreq-header-controls"],
+        "14": ["lane-b-pullreq-header-controls"],
+        "15": ["lane-b-pullreq-header-controls"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/header/PrStateMenu.test.tsx",
@@ -33579,9 +34110,16 @@
         "is a plain label for a merged review and while read-only",
         "shows queue position and offers Remove from merge queue for a queued PR"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pullreq-header-controls"],
+        "2": ["lane-b-pullreq-header-controls"],
+        "3": ["lane-b-pullreq-header-controls"],
+        "4": ["lane-b-pullreq-header-controls"],
+        "5": ["lane-b-pullreq-header-controls"],
+        "6": ["lane-b-pullreq-header-controls"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/header/usePrCheckout.test.tsx",
@@ -33900,10 +34438,12 @@
         "toggles the picked reaction and closes the picker"
       ],
       "mapped": {
+        "1": ["pr-activity-prreactions"],
+        "2": ["pr-activity-prreactions"],
         "3": ["pr-activity-prreactions"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.test.tsx",
@@ -33929,6 +34469,7 @@
         "1": ["pr-actions-submitreviewpopover"],
         "2": ["pr-actions-submitreviewpopover"],
         "3": ["pr-actions-submitreviewpopover"],
+        "4": ["pr-actions-submitreviewpopover"],
         "5": ["pr-actions-submitreviewpopover"],
         "6": ["pr-actions-submitreviewpopover"],
         "7": ["pr-actions-submitreviewpopover"],
@@ -33940,8 +34481,8 @@
         "13": ["pr-actions-submitreviewpopover"],
         "14": ["pr-actions-submitreviewpopover"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.test.tsx",
@@ -33966,10 +34507,13 @@
         "4": ["pr-activity-activityfeed"],
         "5": ["pr-activity-activityfeed"],
         "6": ["pr-activity-activityfeed"],
-        "7": ["pr-activity-activityfeed"]
+        "7": ["pr-activity-activityfeed"],
+        "8": ["pr-activity-activityfeed"],
+        "9": ["pr-activity-activityfeed"],
+        "10": ["pr-activity-activityfeed"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.compact.test.tsx",
@@ -33983,8 +34527,8 @@
         "1": ["pr-activity-descriptioncard-compact"],
         "2": ["pr-activity-descriptioncard-compact"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.test.tsx",
@@ -34008,8 +34552,8 @@
         "6": ["pr-activity-descriptioncard"],
         "7": ["pr-activity-descriptioncard"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/LabelPicker.test.tsx",
@@ -34025,8 +34569,8 @@
         "2": ["pr-activity-labelpicker"],
         "3": ["pr-activity-labelpicker"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/RailChecks.test.tsx",
@@ -34081,8 +34625,8 @@
         "10": ["pr-activity-raillabels"],
         "11": ["pr-activity-raillabels"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/RailReviewers.test.tsx",
@@ -34112,8 +34656,8 @@
         "9": ["pr-activity-railreviewers"],
         "10": ["pr-activity-railreviewers"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/SubjectReactions.test.tsx",
@@ -34155,8 +34699,8 @@
         "15": ["pr-activity-subjectreactions"],
         "16": ["pr-activity-subjectreactions"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/SummaryTab.test.tsx",
@@ -34174,6 +34718,7 @@
         "disables every write while the review is read-only"
       ],
       "mapped": {
+        "1": ["pr-activity-summarytab"],
         "2": ["pr-activity-summarytab"],
         "3": ["pr-activity-summarytab"],
         "4": ["pr-activity-summarytab"],
@@ -34183,8 +34728,8 @@
         "8": ["pr-activity-summarytab"],
         "9": ["pr-activity-summarytab"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/activityModel.test.ts",
@@ -34386,9 +34931,14 @@
         "shows exactly one bottom row with the machine picker in the compact layout",
         "has no bottom row on the desktop route"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-b-pullreq-view"],
+        "2": ["lane-b-pullreq-view"],
+        "3": ["lane-b-pullreq-view"],
+        "4": ["lane-b-pullreq-view"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.pending.test.tsx",

@@ -89,42 +89,6 @@ priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
     let _ = small
 }
 
-priv fn review_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: hero.theme.Theme) {
-    let p = s.pullreq.view()
-    let ready = p.readiness()
-    let allowed = if value == "approve" { ready.can_approve }
-        else if value == "request-changes" { ready.can_request_changes }
-        else { ready.can_comment_review }
-    let active = p.review_decision == value
-    action(mut v, key, s.catalog.text(label), s.catalog.text(label), t, ActionStyle {
-        height: 34.0, active, muted: !active, disabled: !allowed, center: true
-        face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-    }, .PullRequests(.SetReviewDecision { value: value.clone() }))
-}
-
 priv fn review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq.view()
-    let panel = hero.Panel { header_icon: .Some(.MessageSquare), padding: 16.0, gap: 10.0 }
-    let title = s.catalog.text("Review changes")
-    modal(s, mut v, "pullreq-review", title, t, panel, Msg.PullRequests(.ToggleReview)) { mut v =>
-        v.row("decisions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            review_choice(s, mut v, "comment", "Comment", "comment", t)
-            review_choice(s, mut v, "approve", "Approve", "approve", t)
-            review_choice(s, mut v, "changes", "Request changes", "request-changes", t)
-        }
-        app_input(s,mut v, "body", s.catalog.text("Review summary"), p.review_body.clone(), t, hero.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.SetReviewBody { value }) }
-        let requires_body = p.review_decision == "request-changes" || p.review_decision == "comment"
-        if requires_body && p.review_body.trim_view().is_empty() {
-            hero.text(mut v, "hint", s.catalog.text("A review or comment body is required."), t, hero.Text { size: 11.5, muted: true })
-        }
-        if !p.action_error.is_empty() { hero.field_error(mut v, "error", p.action_error, t) }
-        v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.ToggleReview))
-            let disabled = p.busy() || p.read_only() || (requires_body && p.review_body.trim_view().is_empty())
-            app_button(s,mut v, "submit", s.catalog.text("Submit review"), t, hero.Button {
-                variant: .Primary, size: .Sm, disabled, pending: p.action_kind == "review"
-            }, .PullRequests(.SubmitReview))
-        }
-    }
-    let _ = small
+    pr_review_dialog(s, mut v, t, small)
 }

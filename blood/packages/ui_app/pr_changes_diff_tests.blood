@@ -1,0 +1,41 @@
+namespace ui_app
+
+test "PR ChangesTab renders files in tree order and toggles live Hide whitespace changes filter" {
+    let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    h.redraw()
+    ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(5, "Whitespace cleanup", "fix/ws", "2026-07-13T11:00:00.000Z", "")]))
+    assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
+    h.redraw()
+    ui_pr_finish_detail(mut h, 5, "Whitespace cleanup", "Reformat only", "fix/ws", std.text.repeat("c", 40))
+    let ws_patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n-\tconst x = 1;\n+    const x = 1;\n const y = 2;\n"
+    let .Ok(parsed) = try state.Patch.parse("", false, ws_patch) else { assert false; return }
+    {
+        let pr = h.model.pullreq.view_of_mut()
+        pr[0].tab = .Changes
+        pr[0].patch = move parsed
+        pr[0].detail_files = [
+            protocol.PrFile { path: "z/last.ts", additions: 1, deletions: 0 },
+            protocol.PrFile { path: "README.md", additions: 1, deletions: 0 },
+            protocol.PrFile { path: "a/top.ts", additions: 1, deletions: 1 },
+        ]
+        pr[0].revision += 1
+    }
+    h.redraw()
+    let base = "surface/pullreq/desktop/detail/detail-pane/content/changes"
+    // Root file README.md renders first in tree display order
+    assert h.speak("$base/files/#0/path").contains("README.md")
+    assert h.speak("$base/files/#1/path").contains("a/top.ts")
+    assert h.speak("$base/files/#2/path").contains("z/last.ts")
+    // Clicking Hide whitespace changes filters the whitespace-only patch live
+    assert h.click("$base/files-head/hide-whitespace/action")
+    h.redraw()
+    assert h.model.pr_flow.view().changes_diff.view().hide_whitespace
+    assert h.model.pr_flow.view().changes_diff.view().whitespace_only
+    assert h.find("$base/ws-only").is_some()
+    // Toggling off restores the original diff
+    assert h.click("$base/files-head/hide-whitespace/action")
+    h.redraw()
+    assert !h.model.pr_flow.view().changes_diff.view().hide_whitespace
+    assert h.find("$base/ws-only").is_none()
+}

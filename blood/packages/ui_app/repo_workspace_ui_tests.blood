@@ -1,0 +1,41 @@
+namespace ui_app
+
+test "RepoWorkspaceUi renders multi-repository list, locks in-use rows, counts branches, warns on drift and confirms removal work" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let project_id = model.connection.workspace.projects[0].id.clone()
+    model.git.visible = true
+    model.git.repo.project = project_id.clone()
+    model.git.repo.snapshot.status.repo = true
+    model.git.repo.snapshot.status.branch = "main"
+    {
+        let gf = model.git.flow.view_of_mut()
+        let rw = gf[0].repos.view_of_mut()
+        rw[0].project_id = project_id.clone()
+        let tok = rw[0].store.begin_list(mut model.connection, project_id)
+        let rows: Vec<state.ProjectRepoEntry> = [
+            state.ProjectRepoEntry { id: "sub", name: "sub", path: "/p/sub", branch: "feat/sub", base_branch_missing: true, additions: 4, deletions: 1, in_use: true },
+            state.ProjectRepoEntry { id: "root", name: "app", path: "/p", is_root: true, branch: "main", additions: 10, deletions: 2 },
+            state.ProjectRepoEntry { id: "gone", name: "gone", path: "/p/gone", state: "missing" },
+        ]
+        let _ = rw[0].store.finish_list(project_id, tok, true, "", false, false, rows)
+        rw[0].default_select_root()
+        assert rw[0].visible_repos().len() == 2 && rw[0].visible_repos()[0].is_root
+        assert rw[0].branch_count() == 2
+        assert rw[0].total_additions() == 14 && rw[0].total_deletions() == 3
+        // In-use repo cannot be toggled; root cannot be unchecked when sole selection
+        assert !rw[0].toggle_repo("sub") && !rw[0].toggle_repo("root")
+        rw[0].move_focus(1)
+        assert rw[0].focused_row == 1
+        rw[0].move_focus(-1)
+        assert rw[0].focused_row == 0
+        rw[0].drift_warning = "sub left main"
+        rw[0].panel = .RemovalConfirm
+        rw[0].loss.rows.push(state.RepositoryWork { id: "root", name: "app", uncommitted: 2, unpushed: 1, kept: false })
+    }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let base = "surface/workspace/git/review/repo-workspace"
+    assert h.find("$base/summary/totals").is_some()
+    assert h.find("$base/drift-warning").is_some()
+    assert h.find("$base/removal-confirm").is_some()
+}

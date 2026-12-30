@@ -956,7 +956,7 @@
     }
   },
   "git-tree-listeners": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/events.blood", "packages/state/git_demand.blood"],
     "checks": [
@@ -10828,18 +10828,23 @@
     ]
   },
   "pr-watch-disabled": {
-    "complete": false,
+    "complete": true,
     "features": ["http:pr-watch-upsert"],
     "implementation": [
       "packages/protocol/semantics.blood",
       "packages/protocol/pr_flow_watch.blood",
-      "packages/state/json_calls.blood"
+      "packages/state/json_calls.blood",
+      "packages/ui_app/pr_sidebar_ui.blood",
+      "packages/ui_app/pr_sidebar_view.blood",
+      "packages/ui_app/commit_panel.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/protocol/pr_watch_contract_tests.blood#a missing automation is a valid nullable PR watch read but an enabled watch requires a helper and configuration",
       "packages/protocol/pr_watch_contract_tests.blood#watch reads distinguish a nullable result from a failed create and guard the request identity",
       "tests/live/review_watch.blood#review_watch",
-      "tests/repository.test.mjs#watch-null-save-delete"
+      "tests/repository.test.mjs#watch-null-save-delete",
+      "packages/ui_app/pr_sidebar_ui_tests.blood#pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent"
     ]
   },
   "review-composer-inbox": {
@@ -11270,7 +11275,7 @@
     }
   },
   "pr-flow-createprmodal": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_flow_checks.blood",
@@ -11291,13 +11296,18 @@
       "packages/state/pr_flow_thread_pr.blood",
       "packages/state/pr_flow_watch.blood",
       "packages/state/pr_flow_watch_agent_sync.blood",
-      "packages/state/pr_flow_watch_status.blood"
+      "packages/state/pr_flow_watch_status.blood",
+      "packages/ui_app/pr_sidebar_ui.blood",
+      "packages/ui_app/pr_sidebar_view.blood",
+      "packages/ui_app/commit_panel.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/state/pr_flow_create_tests.blood#closes only once the pull request exists ($created)",
       "packages/state/pr_flow_create_tests.blood#disables PR controls while another phase owns the panel",
       "packages/state/pr_flow_create_tests.blood#keeps the create button captioned when idle",
-      "packages/state/pr_flow_create_tests.blood#labels the create button with the active phase"
+      "packages/state/pr_flow_create_tests.blood#labels the create button with the active phase",
+      "packages/ui_app/pr_sidebar_ui_tests.blood#pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent"
     ],
     "suites": {
       "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.test.tsx": {
@@ -11350,7 +11360,7 @@
     }
   },
   "pr-flow-prsection": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_flow_checks.blood",
@@ -11371,7 +11381,11 @@
       "packages/state/pr_flow_thread_pr.blood",
       "packages/state/pr_flow_watch.blood",
       "packages/state/pr_flow_watch_agent_sync.blood",
-      "packages/state/pr_flow_watch_status.blood"
+      "packages/state/pr_flow_watch_status.blood",
+      "packages/ui_app/pr_sidebar_ui.blood",
+      "packages/ui_app/pr_sidebar_view.blood",
+      "packages/ui_app/commit_panel.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/state/pr_flow_summary_tests.blood#applies a branch protection bypass to the current layer only",
@@ -11399,7 +11413,8 @@
       "packages/state/pr_flow_summary_tests.blood#shows pending checks instead of a danger status when GitHub blocks a running check",
       "packages/state/pr_flow_summary_tests.blood#shows target branch, diff totals, and passed checks",
       "packages/state/pr_flow_summary_tests.blood#treats a pull request into a shared branch as unstacked",
-      "packages/state/pr_flow_summary_tests.blood#uses the selected merge method for the primary merge action"
+      "packages/state/pr_flow_summary_tests.blood#uses the selected merge method for the primary merge action",
+      "packages/ui_app/pr_sidebar_ui_tests.blood#pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent"
     ],
     "suites": {
       "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.test.tsx": {
@@ -11412,7 +11427,7 @@
     }
   },
   "pr-flow-prstatusindicator": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_flow_checks.blood",
@@ -11433,7 +11448,11 @@
       "packages/state/pr_flow_thread_pr.blood",
       "packages/state/pr_flow_watch.blood",
       "packages/state/pr_flow_watch_agent_sync.blood",
-      "packages/state/pr_flow_watch_status.blood"
+      "packages/state/pr_flow_watch_status.blood",
+      "packages/ui_app/pr_sidebar_ui.blood",
+      "packages/ui_app/pr_sidebar_view.blood",
+      "packages/ui_app/commit_panel.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/state/pr_flow_status_tests.blood#keeps a click-opened dialog open when the pointer leaves the trigger",
@@ -11442,7 +11461,8 @@
       "packages/state/pr_flow_status_tests.blood#renders a single status trigger with only the dot and places details in the popover",
       "packages/state/pr_flow_status_tests.blood#shows merge queue position, state, and ETA inside the popover",
       "packages/state/pr_flow_status_tests.blood#shows merge queue removal reasons, review decisions, and stack blockers in the popover",
-      "packages/state/pr_flow_status_tests.blood#shows soft-block guidance for pending checks and awaiting review instead of the generic reason"
+      "packages/state/pr_flow_status_tests.blood#shows soft-block guidance for pending checks and awaiting review instead of the generic reason",
+      "packages/ui_app/pr_sidebar_ui_tests.blood#pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent"
     ],
     "suites": {
       "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.test.tsx": {
@@ -11452,7 +11472,7 @@
     }
   },
   "pr-flow-prwatchcontrols": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_flow_checks.blood",
@@ -11473,7 +11493,11 @@
       "packages/state/pr_flow_thread_pr.blood",
       "packages/state/pr_flow_watch.blood",
       "packages/state/pr_flow_watch_agent_sync.blood",
-      "packages/state/pr_flow_watch_status.blood"
+      "packages/state/pr_flow_watch_status.blood",
+      "packages/ui_app/pr_sidebar_ui.blood",
+      "packages/ui_app/pr_sidebar_view.blood",
+      "packages/ui_app/commit_panel.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/state/pr_flow_watch_tests.blood#caps the automation slider when the host cannot guard an automatic merge",
@@ -11491,7 +11515,8 @@
       "packages/state/pr_flow_watch_tests.blood#shows a fresh launch error instead of a stale block",
       "packages/state/pr_flow_watch_tests.blood#shows a newly created PR's automation immediately while reconciling it",
       "packages/state/pr_flow_watch_tests.blood#shows the remote connection error when an automation action fails",
-      "packages/state/pr_flow_watch_tests.blood#watches and fixes blockers before auto-merging"
+      "packages/state/pr_flow_watch_tests.blood#watches and fixes blockers before auto-merging",
+      "packages/ui_app/pr_sidebar_ui_tests.blood#pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent"
     ],
     "suites": {
       "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrWatchControls.test.tsx": {
@@ -11595,7 +11620,7 @@
     }
   },
   "pr-actions-submitreviewpopover": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_actions.blood",
@@ -11605,7 +11630,11 @@
       "packages/state/pr_actions_drafts.blood",
       "packages/state/pr_actions_guide.blood",
       "packages/state/pr_actions_review.blood",
-      "packages/state/pr_actions_viewed.blood"
+      "packages/state/pr_actions_viewed.blood",
+      "packages/ui_app/pr_review_submit.blood",
+      "packages/ui_app/pullreq_dialogs.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/protocol/pr_actions_tests.blood#draft preview rows jump to their anchor and comment controls gate drafting",
@@ -11621,12 +11650,13 @@
       "packages/state/pr_actions_review_tests.blood#plain review submits through the legacy call when nothing is drafted",
       "packages/state/pr_actions_review_tests.blood#refuses more than one hundred line comments",
       "packages/state/pr_actions_review_tests.blood#review submit readiness requires a body for comments and change requests but not approvals",
-      "packages/state/pr_actions_review_tests.blood#review trigger counts current drafts and removes them after submission"
+      "packages/state/pr_actions_review_tests.blood#review trigger counts current drafts and removes them after submission",
+      "packages/ui_app/pr_review_submit_tests.blood#pr_review dialog lays each decision as one clickable row with radio control inside and submits drafts via PrReviewActions"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.test.tsx": {
         "digest": "b14c9c1da0cc9a0c64172f0ef2f1372eefad89109f77e7b886eb042c0169379c",
-        "cases": [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
       }
     }
   },
@@ -11715,7 +11745,7 @@
     }
   },
   "pr-actions-changestab-drafts": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_actions.blood",
@@ -11725,24 +11755,30 @@
       "packages/state/pr_actions_drafts.blood",
       "packages/state/pr_actions_guide.blood",
       "packages/state/pr_actions_review.blood",
-      "packages/state/pr_actions_viewed.blood"
+      "packages/state/pr_actions_viewed.blood",
+      "packages/ui_app/pr_review_submit.blood",
+      "packages/ui_app/pullreq_dialogs.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/pr_flow_ui.blood"
     ],
     "checks": [
       "packages/protocol/pr_actions_tests.blood#draft preview rows jump to their anchor and comment controls gate drafting",
       "packages/protocol/pr_actions_tests.blood#place comments anchors threads by host side and drafts by their own side",
       "packages/protocol/pr_actions_tests.blood#place comments lists hidden comments, unanchored threads and drafts from another head",
       "packages/protocol/pr_actions_tests.blood#place comments lists threads whose anchored side does not show the line",
-      "packages/state/pr_actions_drafts_tests.blood#review drafts add, edit and delete drafts per review"
+      "packages/state/pr_actions_drafts_tests.blood#review drafts add, edit and delete drafts per review",
+      "packages/ui_app/pr_review_submit_tests.blood#pr_review line composer cancels without saving and submits on Ctrl+Enter",
+      "packages/ui_app/pr_review_submit_tests.blood#pr_review changes tab sends draft, new-side thread and old-side thread to agent chat and hides action when unavailable"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/changes/ChangesTab.drafts.test.tsx": {
         "digest": "fe0d4ab184bce34966fad54452a140217839c6c7abff1ad3df9bac8f85150ff3",
-        "cases": [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
       }
     }
   },
   "pr-activity-prreactions": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -11764,21 +11800,26 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/protocol/pr_activity_tests.blood#pr activity reaction model matches renderer toggle chips and rollback policy",
-      "packages/state/pr_activity_tests.blood#pr activity empty description reactions still offer the add picker and add optimistically"
+      "packages/state/pr_activity_tests.blood#pr activity empty description reactions still offer the add picker and add optimistically",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity desktop reaction picker lays eight reactions in a 4x2 grid inside viewport and closes on toggle",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity compact reaction picker opens bottom sheet with 48px touch cells"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/parts/PrReactions.test.tsx": {
         "digest": "aaf80622cdcb9a5829f6f660ef8b27195950918cc6abbd29c91294162bcda92e",
-        "cases": [3]
+        "cases": [1, 2, 3]
       }
     }
   },
   "pr-activity-activityfeed": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -11800,23 +11841,27 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/protocol/pr_activity_tests.blood#pr activity conversation activity orders filters and navigates threads",
       "packages/state/pr_activity_views_tests.blood#pr activity comment editing fails retries and disables while read-only or without capability",
       "packages/state/pr_activity_views_tests.blood#pr activity comment editing restricts to own comments sends host payload and reloads",
-      "packages/state/pr_activity_views_tests.blood#pr activity conversation view orders filters threads and empty messages"
+      "packages/state/pr_activity_views_tests.blood#pr activity conversation view orders filters threads and empty messages",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity comment composer posts, blocks empty drafts, and disables while read-only"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.test.tsx": {
         "digest": "31c49176a352e624f575bdc8cea69da15e8499e948f079ef42889e683f77761c",
-        "cases": [1, 2, 3, 4, 5, 6, 7]
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
       }
     }
   },
   "pr-activity-descriptioncard-compact": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -11838,11 +11883,15 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/state/pr_activity_views_tests.blood#pr activity compact description draft keeps the saved card and guards the opened body",
-      "packages/state/pr_activity_views_tests.blood#pr activity description editor keeps drafts across tabs and shows empty state"
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor keeps drafts across tabs and shows empty state",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity rail labels, reviewers and inline description editor dispatch live host calls"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.compact.test.tsx": {
@@ -11852,7 +11901,7 @@
     }
   },
   "pr-activity-descriptioncard": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -11874,13 +11923,17 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/state/pr_activity_views_tests.blood#pr activity description editor is hidden without edit capability or while read-only",
       "packages/state/pr_activity_views_tests.blood#pr activity description editor keeps drafts across tabs and shows empty state",
       "packages/state/pr_activity_views_tests.blood#pr activity description save guards the opened body stays on refusal and cancel discards the draft",
-      "packages/state/pr_activity_views_tests.blood#pr activity description save reads live text guards the opened body and writes the live title"
+      "packages/state/pr_activity_views_tests.blood#pr activity description save reads live text guards the opened body and writes the live title",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity rail labels, reviewers and inline description editor dispatch live host calls"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.test.tsx": {
@@ -11890,7 +11943,7 @@
     }
   },
   "pr-activity-labelpicker": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -11912,10 +11965,14 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
-      "packages/state/pr_activity_tests.blood#pr activity label picker keeps its draft while busy and supports discard filter and truncation"
+      "packages/state/pr_activity_tests.blood#pr activity label picker keeps its draft while busy and supports discard filter and truncation",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity rail labels, reviewers and inline description editor dispatch live host calls"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/LabelPicker.test.tsx": {
@@ -11925,7 +11982,7 @@
     }
   },
   "pr-activity-raillabels": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -11947,7 +12004,10 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/protocol/pr_activity_tests.blood#pr activity label policy matches net diff merged options and optimistic apply",
@@ -11955,7 +12015,8 @@
       "packages/state/pr_activity_tests.blood#pr activity label mutations restore on refusal and keep host changes while editing",
       "packages/state/pr_activity_tests.blood#pr activity label picker keeps its draft while busy and supports discard filter and truncation",
       "packages/state/pr_activity_tests.blood#pr activity label picker snapshots candidates filters and applies only net changes",
-      "packages/state/pr_activity_views_tests.blood#pr activity summary phases and read-only gating cover loading empty and writes"
+      "packages/state/pr_activity_views_tests.blood#pr activity summary phases and read-only gating cover loading empty and writes",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity rail labels, reviewers and inline description editor dispatch live host calls"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/RailLabels.test.tsx": {
@@ -11965,7 +12026,7 @@
     }
   },
   "pr-activity-railreviewers": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -11987,13 +12048,17 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/protocol/pr_activity_tests.blood#pr activity reviewer policy tracks latest submitted state and requested changes",
       "packages/state/pr_activity_tests.blood#pr activity reviewer capability gates stale searches failure retry and cleanup",
       "packages/state/pr_activity_tests.blood#pr activity reviewer picker debounces searches filters choices and sends team requests",
-      "packages/state/pr_activity_tests.blood#pr activity reviewer rows and requested reviewer removal apply optimistically and roll back"
+      "packages/state/pr_activity_tests.blood#pr activity reviewer rows and requested reviewer removal apply optimistically and roll back",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity rail labels, reviewers and inline description editor dispatch live host calls"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/RailReviewers.test.tsx": {
@@ -12003,7 +12068,7 @@
     }
   },
   "pr-activity-subjectreactions": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -12025,7 +12090,10 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/protocol/pr_activity_tests.blood#pr activity reaction model matches renderer toggle chips and rollback policy",
@@ -12033,7 +12101,8 @@
       "packages/state/pr_activity_tests.blood#pr activity reaction failures keep fresh reload counts and reject unsupported or read-only toggles",
       "packages/state/pr_activity_tests.blood#pr activity reactions add remove and roll back with real forge calls",
       "packages/state/pr_activity_tests.blood#pr activity reactions target comments and hide controls without scoped support",
-      "packages/state/pr_activity_views_tests.blood#pr activity reaction holds survive an older reload while toggling and clear after acceptance"
+      "packages/state/pr_activity_views_tests.blood#pr activity reaction holds survive an older reload while toggling and clear after acceptance",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity rail labels, reviewers and inline description editor dispatch live host calls"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/SubjectReactions.test.tsx": {
@@ -12043,7 +12112,7 @@
     }
   },
   "pr-activity-summarytab": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
@@ -12065,18 +12134,22 @@
       "packages/ui_app/review_sections.blood",
       "packages/ui_app/pullreq_changes.blood",
       "packages/app_web/edit.blood",
-      "scripts/web_controls.py"
+      "scripts/web_controls.py",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
     ],
     "checks": [
       "packages/state/pr_activity_views_tests.blood#pr activity stack isolation keeps the chain and opens layers in their own row",
       "packages/state/pr_activity_views_tests.blood#pr activity summary phases and read-only gating cover loading empty and writes",
       "packages/state/pr_activity_views_tests.blood#pr activity summary reports size counts readiness removal queue copy and read-only writes",
-      "packages/state/pr_activity_views_tests.blood#pr activity summary shows merge queue removal notices and awaiting-checks copy"
+      "packages/state/pr_activity_views_tests.blood#pr activity summary shows merge queue removal notices and awaiting-checks copy",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity summary tab renders description, activity, composer, all rail headings and reactions"
     ],
     "suites": {
       "src/renderer/views/PullRequestsOverlay/summary/SummaryTab.test.tsx": {
         "digest": "fab1de1230619478534bec307e3e0f90c7d1c940840f693b3c45acf600bd008c",
-        "cases": [2, 3, 4, 5, 6, 7, 8, 9]
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
       }
     }
   },
@@ -33477,5 +33550,1562 @@
       "packages/ui_app/child_runs_ui_tests.blood#failed older.begin transitions open request cleanly to Unavailable"
     ],
     "suites": {}
+  },
+  "lane-b-pr-activity-procedures": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pr_activity_summary.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/pr_activity_rail.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity reaction model matches renderer toggle chips and rollback policy",
+      "packages/protocol/pr_activity_tests.blood#pr activity label policy matches net diff merged options and optimistic apply",
+      "packages/protocol/pr_activity_tests.blood#pr activity reviewer policy tracks latest submitted state and requested changes",
+      "packages/protocol/pr_activity_tests.blood#pr activity conversation activity orders filters and navigates threads",
+      "packages/protocol/pr_activity_tests.blood#pr activity timeline model merges all sources chronologically and stably",
+      "packages/protocol/pr_activity_tests.blood#pr activity event phrasing covers every known kind and shortens commit refs",
+      "packages/protocol/pr_activity_tests.blood#pr activity wire decoders preserve extras reactions capabilities and truncation",
+      "packages/protocol/pr_activity_tests.blood#pr activity payload builders encode scoped fields and reject invalid limits",
+      "packages/state/pr_activity_tests.blood#pr activity reactions add remove and roll back with real forge calls",
+      "packages/state/pr_activity_tests.blood#pr activity reaction failures keep fresh reload counts and reject unsupported or read-only toggles",
+      "packages/state/pr_activity_tests.blood#pr activity reactions target comments and hide controls without scoped support",
+      "packages/state/pr_activity_tests.blood#pr activity label picker snapshots candidates filters and applies only net changes",
+      "packages/state/pr_activity_tests.blood#pr activity label mutations restore on refusal and keep host changes while editing",
+      "packages/state/pr_activity_tests.blood#pr activity label picker keeps its draft while busy and supports discard filter and truncation",
+      "packages/state/pr_activity_tests.blood#pr activity label failures stale candidate replies and capability gates",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer rows and requested reviewer removal apply optimistically and roll back",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer picker debounces searches filters choices and sends team requests",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer capability gates stale searches failure retry and cleanup",
+      "packages/state/pr_activity_tests.blood#pr activity empty description reactions still offer the add picker and add optimistically",
+      "packages/state/pr_activity_tests.blood#pr activity denied scopes fail cleanly and selection changes release pending effects",
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor keeps drafts across tabs and shows empty state",
+      "packages/state/pr_activity_views_tests.blood#pr activity description save reads live text guards the opened body and writes the live title",
+      "packages/state/pr_activity_views_tests.blood#pr activity description save guards the opened body stays on refusal and cancel discards the draft",
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor is hidden without edit capability or while read-only",
+      "packages/state/pr_activity_views_tests.blood#pr activity compact description draft keeps the saved card and guards the opened body",
+      "packages/state/pr_activity_views_tests.blood#pr activity comment editing restricts to own comments sends host payload and reloads",
+      "packages/state/pr_activity_views_tests.blood#pr activity comment editing fails retries and disables while read-only or without capability",
+      "packages/state/pr_activity_views_tests.blood#pr activity reaction holds survive an older reload while toggling and clear after acceptance",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary reports size counts readiness removal queue copy and read-only writes",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary shows merge queue removal notices and awaiting-checks copy",
+      "packages/state/pr_activity_views_tests.blood#pr activity stack isolation keeps the chain and opens layers in their own row",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary phases and read-only gating cover loading empty and writes",
+      "packages/state/pr_activity_views_tests.blood#pr activity conversation view orders filters threads and empty messages",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline view uses captured reviewer payloads filters and navigates commits and threads",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline adds synthetic opened and merged events from wire metadata",
+      "packages/state/pr_activity_views_tests.blood#pr activity thread replies update comment reactions and clear ones the host omitted",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline empty state and loading phase match the view boundary",
+      "packages/state/pr_activity_views_tests.blood#the description, conversation and inline comment each own their first heart without changing other subjects",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline phrases every lifecycle event and displays commits, reviews, comments and old-side markers in order",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline filters preserve stable ordering and distinct empty states",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline links target a host-scoped commit, old-side thread and unanchored summary",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a deep old-line target is visible on the first frame in either layout and manual scrolling wins",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a failed scoped commit read retries once and releases the token when the view changes",
+      "packages/ui_app/pr_activity_timeline_tests.blood#the source action opens the selected link once and rejects changed identity or untrusted URLs",
+      "packages/ui_app/pr_activity_summary_tests.blood#pr_activity rail labels, reviewers and inline description editor dispatch live host calls"
+    ],
+    "features": [
+      "procedure:forgeEditPrComment",
+      "procedure:forgeListPrLabelCandidates",
+      "procedure:forgeListPrReviewerCandidates",
+      "procedure:forgeRequestPrReviewers",
+      "procedure:forgeSetPrLabels"
+    ],
+    "suites": {}
+  },
+  "lane-b-pr-actions-draft-submit": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/ui_app/pr_review_submit.blood",
+      "packages/ui_app/pr_flow_ui.blood"
+    ],
+    "checks": [
+      "packages/state/pr_actions_review_tests.blood#counts the drafts and submits them with the decision, the head and every comment",
+      "packages/ui_app/pr_review_submit_tests.blood#pr_review dialog lays each decision as one clickable row with radio control inside and submits drafts via PrReviewActions"
+    ],
+    "features": ["procedure:forgeSubmitPrReviewDraft"],
+    "suites": {}
+  },
+  "lane-b-pullreq-procedures": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/pullreq.blood",
+      "packages/protocol/pullreq_checkout.blood",
+      "packages/protocol/pullreq_checks.blood",
+      "packages/protocol/pullreq_decode.blood",
+      "packages/protocol/pullreq_details.blood",
+      "packages/protocol/pullreq_filters.blood",
+      "packages/protocol/pullreq_projection.blood",
+      "packages/protocol/pullreq_projects.blood",
+      "packages/protocol/pullreq_requests.blood",
+      "packages/protocol/pullreq_responses.blood",
+      "packages/protocol/pullreq_search.blood",
+      "packages/protocol/pullreq_stack.blood",
+      "packages/protocol/pullreq_status.blood",
+      "packages/protocol/pullreq_summary.blood",
+      "packages/protocol/repository.blood",
+      "packages/protocol/endpoint.blood",
+      "packages/protocol/gh_actions_format.blood",
+      "packages/state/pullreq.blood",
+      "packages/state/pullreq_actions.blood",
+      "packages/state/pullreq_checkout.blood",
+      "packages/state/pullreq_checks.blood",
+      "packages/state/pullreq_edit.blood",
+      "packages/state/pullreq_list.blood",
+      "packages/state/pullreq_merge.blood",
+      "packages/state/pullreq_navigation.blood",
+      "packages/state/pullreq_receipts.blood",
+      "packages/state/pullreq_search.blood",
+      "packages/state/pullreq_selection.blood",
+      "packages/state/pullreq_snapshot.blood",
+      "packages/state/pullreq_sync.blood",
+      "packages/state/calls.blood",
+      "packages/state/patch.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_actions.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/pullreq_checks.blood",
+      "packages/ui_app/pullreq_controls.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/pullreq_dialogs.blood",
+      "packages/ui_app/pullreq_layout.blood",
+      "packages/ui_app/pullreq_list.blood",
+      "packages/ui_app/pullreq_menus.blood",
+      "packages/ui_app/pullreq_navigation.blood",
+      "packages/ui_app/pullreq_rows.blood",
+      "packages/ui_app/pullreq_summary.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/ui_app/utility.blood",
+      "packages/ui_app/device_settings.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pullreq_checks_tests.blood#pullreq rail shows friendly statuses, a live elapsed clock, and all checks on request",
+      "packages/ui_app/pullreq_checks_tests.blood#pullreq rail opens one external check link and routes an Actions job to the reviewed project",
+      "packages/ui_app/pullreq_checks_tests.blood#pullreq changes keep every line addressable after the first page and fence delayed controls",
+      "packages/ui_app/pullreq_tests.blood#pullreq desktop list filters, reference search and detail navigation",
+      "packages/ui_app/pullreq_tests.blood#pullreq desktop merge split confirmation, admin retry and rejection",
+      "packages/ui_app/pullreq_tests.blood#pullreq desktop edit dialogs, comment composer and review submission",
+      "packages/ui_app/pullreq_tests.blood#pullreq desktop comment composer and review dialog submit mutations",
+      "packages/ui_app/pullreq_tests.blood#pullreq compact phone list bottom bar, review detail, more menu and back flow",
+      "packages/ui_app/pullreq_tests.blood#pullreq compact merge sheet asks before merging",
+      "packages/ui_app/pullreq_tests.blood#pullreq breakpoint keeps desktop browser at 768 and mobile compact at 767",
+      "packages/state/pullreq_capacity_tests.blood#a large review list reads all projects without monopolizing the host queue",
+      "packages/state/pullreq_capacity_tests.blood#review reconnect suspends writes until fresh metadata and rejects stale project locations",
+      "packages/state/pullreq_checkout_tests.blood#pullreq checkout fetches branches, refuses mismatched tips and reads live status before switching",
+      "packages/state/pullreq_checkout_tests.blood#pullreq checkout only publishes a switch after the authoritative branch matches",
+      "packages/state/pullreq_checkout_tests.blood#pullreq new worktrees reuse local branches and select only the created path on the same review",
+      "packages/state/pullreq_checkout_tests.blood#pullreq checkout binds an existing worktree and refuses a superseded project or a failed fetch",
+      "packages/state/pullreq_status_tests.blood#queue ETA rounds at display boundaries and uses localized time units",
+      "packages/state/pullreq_tests.blood#pullreq query qualifiers, structured filters and sorts match the list model",
+      "packages/state/pullreq_tests.blood#pullreq groups, label usage, reference links and stack positions",
+      "packages/state/pullreq_tests.blood#pullreq keys, identities and dedupe prefer local checkouts",
+      "packages/state/pullreq_tests.blood#pullreq checks policy, merge readiness and bypass rules",
+      "packages/state/pullreq_tests.blood#pullreq checkout availability matrix and worktree presence",
+      "packages/state/pullreq_tests.blood#pullreq list is host-bound, fans out, filters state and discards stale replies",
+      "packages/state/pullreq_tests.blood#pullreq list isolates failures per project, dedupes checkouts and refreshes",
+      "packages/state/pullreq_tests.blood#pullreq selection loads details/files/diff/threads/stack and discards stale generations",
+      "packages/state/pullreq_tests.blood#pullreq detail errors retry and host/epoch changes fence stale replies",
+      "packages/state/pullreq_tests.blood#pullreq merge split flow confirms with method menu, head pin and admin retry",
+      "packages/state/pullreq_tests.blood#pullreq merge queue enqueue, dequeue, bypass and policy refusals",
+      "packages/state/pullreq_tests.blood#pullreq close, reopen, draft and ready mutations roll back cleanly",
+      "packages/state/pullreq_tests.blood#pullreq update branch, edit with live body guard, comment and review mutations",
+      "packages/state/pullreq_tests.blood#pullreq refresh keeps cached rows, isolates queued reads and clears on close and host change",
+      "packages/state/pullreq_tests.blood#pullreq guarded merges and queue entries require a valid pinned head even without account metadata",
+      "packages/state/pullreq_tests.blood#pullreq a changed head invalidates a one-shot policy retry",
+      "packages/state/pullreq_tests.blood#pullreq source-scoped acknowledgments wait for authoritative merge confirmation",
+      "tests/pull-requests.test.mjs#pull requests retain one selected owner"
+    ],
+    "features": [
+      "discovery:pull-requests",
+      "procedure:forgeGetPrStack",
+      "procedure:ghGetPrDetails",
+      "procedure:ghGetPrFiles",
+      "procedure:ghGetPrDiff",
+      "procedure:ghGetPrReviewComments",
+      "procedure:ghPostPrComment",
+      "procedure:ghSubmitPrReview",
+      "procedure:ghUpdatePrBranch",
+      "procedure:ghReopenPr",
+      "procedure:ghClosePr",
+      "procedure:ghMarkPrReady"
+    ],
+    "suites": {}
+  },
+  "lane-b-gh-actions-procedures": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/gh_actions.blood",
+      "packages/protocol/gh_actions_decode.blood",
+      "packages/protocol/gh_actions_format.blood",
+      "packages/state/gh_actions.blood",
+      "packages/state/gh_actions_cache.blood",
+      "packages/state/gh_actions_operations.blood",
+      "packages/state/gh_actions_projects.blood",
+      "packages/state/gh_actions_reads.blood",
+      "packages/state/gh_actions_results.blood",
+      "packages/state/gh_actions_selection.blood",
+      "packages/state/gh_actions_sync.blood",
+      "packages/ui_app/gh_actions.blood",
+      "packages/ui_app/gh_actions_compact.blood",
+      "packages/ui_app/gh_actions_controls.blood",
+      "packages/ui_app/gh_actions_desktop.blood",
+      "packages/ui_app/gh_actions_detail.blood",
+      "packages/ui_app/gh_actions_dialogs.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/external.c",
+      "packages/shell_desktop/worker.blood"
+    ],
+    "checks": [
+      "packages/protocol/gh_actions_tests.blood#parses real host workflow, run, definition and account payloads with stable bounds",
+      "packages/protocol/gh_actions_tests.blood#rejects malformed or oversized host payloads instead of promoting partial rows",
+      "packages/protocol/gh_actions_tests.blood#only absolute HTTPS links without credentials or control characters reach the external browser",
+      "packages/state/gh_actions_tests.blood#workflow read binds host, project location and optional account without stale publishing",
+      "packages/state/gh_actions_tests.blood#persisted project account scopes Actions calls and account info stays read-only",
+      "packages/state/gh_actions_tests.blood#changing project clears previous account data and scopes requests to the new project",
+      "packages/state/gh_actions_tests.blood#reopen seeds cached workflows and runs on first frame and revalidates in background",
+      "packages/state/gh_actions_tests.blood#reopening while the first workflow fetch is in flight reuses one request",
+      "packages/state/gh_actions_tests.blood#refresh failure keeps runs on screen while an uncached workflow failure clears the sidebar",
+      "packages/state/gh_actions_tests.blood#definition errors keep dispatch available and closing a failed branch resets it",
+      "packages/state/gh_actions_tests.blood#dispatches declared inputs once, closes on receipt and waits for the new workflow run",
+      "packages/state/gh_actions_tests.blood#mutation rules enforce run state, failed-only choice and host permissions",
+      "packages/state/gh_actions_tests.blood#failed-only job filter and expansion helpers reset for another run",
+      "packages/state/gh_actions_tests.blood#completed run details cache across selections and explicit refresh refetches",
+      "packages/state/gh_actions_tests.blood#deep link opens the run detail, selects its workflow and resets compact navigation",
+      "packages/state/gh_actions_tests.blood#pauses active-run polling while hidden and refreshes immediately when visible",
+      "packages/state/gh_actions_tests.blood#pins select the first pinned default and an explicit pick survives list refresh",
+      "packages/state/gh_actions_tests.blood#opening without a project selects the first active project and reads its location",
+      "packages/state/gh_actions_tests.blood#properties: scope keys remain distinct and cached projections never exceed one owner",
+      "packages/ui_app/gh_actions_tests.blood#desktop filters runs, inspects collapsed jobs and copies the commit",
+      "packages/ui_app/gh_actions_tests.blood#desktop detail receipt renders jobs, failed-only filter, expand-all and copy SHA",
+      "packages/ui_app/gh_actions_tests.blood#desktop dispatch form validates inputs, sends declared values and handles failure",
+      "packages/ui_app/gh_actions_tests.blood#desktop rerun split menu, cancel and delete confirmation require run state and permission",
+      "packages/ui_app/gh_actions_tests.blood#desktop read-only session disables mutation controls without simulative success",
+      "packages/ui_app/gh_actions_tests.blood#empty and failure states surface actionable workflow messages",
+      "packages/ui_app/gh_actions_tests.blood#compact navigates workflows, runs and detail as separate pages",
+      "packages/ui_app/gh_actions_tests.blood#compact workflow menu pins and opens dispatch without leaving the workflow list",
+      "packages/ui_app/gh_actions_tests.blood#compact project picker switches projects and scopes subsequent reads",
+      "packages/ui_app/gh_actions_tests.blood#compact run actions sheet respects run state and read-only permission",
+      "packages/ui_app/gh_actions_tests.blood#reopen paints cached page before reads and deep links show the run page",
+      "packages/ui_app/gh_actions_tests.blood#workflow search reset and available workflow details stay scoped to active workflows",
+      "packages/ui_app/gh_actions_tests.blood#pinned actions are usable through the desktop rail, wide browser and the phone More sheet",
+      "packages/ui_app/gh_actions_tests.blood#visible run links are one-shot and an unshown or stale URL cannot reach the shell"
+    ],
+    "features": [
+      "catalog:sidebar:githubActions",
+      "procedure:ghListWorkflows",
+      "procedure:ghListWorkflowRuns",
+      "procedure:ghListAccounts",
+      "procedure:ghGetWorkflowRun",
+      "procedure:ghGetWorkflowDefinition",
+      "procedure:ghCancelWorkflowRun",
+      "procedure:ghDeleteWorkflowRun",
+      "procedure:ghRerunWorkflowRun"
+    ],
+    "suites": {}
+  },
+  "lane-b-git-review-procedures": {
+    "complete": true,
+    "implementation": [
+      "packages/state/repository.blood",
+      "packages/state/calls.blood",
+      "packages/protocol/procedure.blood",
+      "packages/protocol/repository.blood",
+      "packages/state/connection.blood",
+      "packages/state/patch.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/branch.blood",
+      "packages/state/news_line.blood",
+      "packages/state/news_caption.blood",
+      "packages/state/news_device.blood",
+      "packages/state/news_sources.blood",
+      "packages/state/playlist.blood",
+      "packages/state/news_stream.blood",
+      "packages/ui_app/news.blood",
+      "packages/ui_app/news_view.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/app_web/news.blood",
+      "packages/app_web/browser/news.js",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/state/discovery_catalog.blood",
+      "packages/state/discovery_context.blood",
+      "packages/state/discovery_picks.blood",
+      "packages/state/discovery_signals.blood"
+    ],
+    "checks": [
+      "tests/repository.test.mjs#native Git operations round trip",
+      "tests/repository-browser.test.mjs#Wasm reviews, stages and commits",
+      "tests/live/repository.blood#one stage",
+      "packages/ui_app/changes_tests.blood#Git panel projects line numbers",
+      "packages/ui_app/changes_tests.blood#worktree creation requires a frozen source",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: open declarations"
+    ],
+    "features": [
+      "component:git",
+      "discovery:ai-git",
+      "procedure:getGitDiff",
+      "procedure:gitUnstageAll",
+      "procedure:gitCommit",
+      "procedure:gitRemoveWorktree",
+      "http:procedure-call"
+    ],
+    "suites": {}
+  },
+  "lane-b-automations-http": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/automations.blood",
+      "packages/protocol/automations_agents.blood",
+      "packages/protocol/automations_dates.blood",
+      "packages/protocol/automations_decode.blood",
+      "packages/protocol/automations_drafts.blood",
+      "packages/protocol/automations_encode.blood",
+      "packages/protocol/automations_presentation.blood",
+      "packages/protocol/automations_recurrence.blood",
+      "packages/protocol/automations_requests.blood",
+      "packages/protocol/automations_runs.blood",
+      "packages/protocol/zone_rules.blood",
+      "packages/protocol/zones.blood",
+      "scripts/zone-data.mjs",
+      "packages/ui_app/automations.blood",
+      "packages/ui_app/automations_agents.blood",
+      "packages/ui_app/automations_controls.blood",
+      "packages/ui_app/automations_details.blood",
+      "packages/ui_app/automations_dialogs.blood",
+      "packages/ui_app/automations_editor.blood",
+      "packages/ui_app/automations_events.blood",
+      "packages/ui_app/automations_layout.blood",
+      "packages/ui_app/automations_list.blood",
+      "packages/ui_app/automations_navigation.blood",
+      "packages/ui_app/automations_pickers.blood",
+      "packages/ui_app/automations_presentation.blood",
+      "packages/ui_app/automations_presets.blood",
+      "packages/ui_app/automations_runs.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/app_web/edit.blood",
+      "packages/state/automations.blood",
+      "packages/state/automations_drafts.blood",
+      "packages/state/automations_mutations.blood",
+      "packages/state/automations_runs.blood",
+      "packages/state/automations_signals.blood",
+      "packages/state/automations_snapshot.blood",
+      "packages/state/automations_sync.blood",
+      "packages/state/automations_toggles.blood",
+      "packages/state/events.blood",
+      "packages/state/connection.blood",
+      "packages/protocol/auth.blood",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/time.blood",
+      "packages/shell_desktop/paths.c"
+    ],
+    "checks": [
+      "packages/state/automations_tests.blood#automation snapshot ownership clears old queries retains transient rows and refreshes without stale writes",
+      "packages/state/automations_tests.blood#loads older automation results through the narrow inbox read",
+      "packages/state/automations_tests.blood#automation snapshot ignores older hosts uses the current query and reads only on signals",
+      "packages/state/automations_tests.blood#schedule run details stay live after inbox removal and reject late responses",
+      "packages/state/automations_tests.blood#automation mutations use exact v3 commands, optimistic toggles and late reply guards",
+      "packages/state/automations_tests.blood#automation result triage updates state, archives, cancels and refreshes the inbox",
+      "packages/state/automations_tests.blood#automation host switch, permissions and empty selection are safe",
+      "packages/state/automations_tests.blood#schedule signals invalidate all three reads only once per stream sequence and reset at owner changes",
+      "packages/state/automations_tests.blood#automation options require an advertised protocol version and refresh on reconnect after ready",
+      "packages/state/automations_tests.blood#stale automation controls and read-only views never change enabled state or queue a write",
+      "packages/state/automations_tests.blood#all results use a fresh cursor per page and publish complete snapshots atomically",
+      "packages/state/automations_tests.blood#an older mutation refresh sees the current host filter search and page limit",
+      "packages/state/automations_tests.blood#matching host notifications coalesce after 100ms with one trailing refresh and no idle polling",
+      "packages/state/automations_tests.blood#schedule details follow matching signals after leaving inbox and recover errors without polling",
+      "packages/state/automations_tests.blood#a late detail response cannot replace a different run or the same id on another host",
+      "packages/state/automations_tests.blood#a failed second toggle rolls back to the acknowledged value and a foreign receipt stays fenced",
+      "packages/ui_app/automations_tests.blood#automations show the paired empty state across desktop split, desktop rail, desktop web and compact phone widths",
+      "packages/ui_app/automations_tests.blood#automations desktop detail runs optimistic toggles, editor guards, delete confirmation and option gating",
+      "packages/ui_app/automations_tests.blood#automations compact keeps one pane, opens result triage and lays out the phone editor",
+      "packages/ui_app/automations_tests.blood#automations suggestions, command output and saved result details stay honest in the phone layout",
+      "packages/ui_app/automations_tests.blood#automations split menu starts an agent chat, filters duplicate suggestions and opens linked conversations",
+      "packages/ui_app/automations_tests.blood#the end date field survives an empty edit until a complete local date is entered",
+      "packages/ui_app/automations_tests.blood#execution guardrails follow mode and scope and select the newest eligible conversation",
+      "tests/automations-browser.test.mjs#automation snapshots and suggestions"
+    ],
+    "features": ["http:schedule-run-command", "http:schedules-command"],
+    "suites": {}
+  },
+  "lane-b-project-repositories-procedures": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/project_options.blood",
+      "packages/protocol/project_options_patches.blood",
+      "packages/protocol/project_options_repositories.blood",
+      "packages/state/project_options.blood",
+      "packages/state/project_options_drafts.blood",
+      "packages/state/project_options_fields.blood",
+      "packages/state/project_options_navigation.blood",
+      "packages/state/project_options_overrides.blood",
+      "packages/state/project_options_repositories.blood",
+      "packages/state/project_options_requests.blood",
+      "packages/state/project_options_results.blood",
+      "packages/state/project_options_scripts.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_actions.blood",
+      "packages/ui_app/project_options_dialogs.blood",
+      "packages/ui_app/project_options_general.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_layout.blood",
+      "packages/ui_app/project_options_repositories.blood",
+      "packages/ui_app/project_options_search.blood",
+      "packages/ui_app/project_options_sections.blood",
+      "packages/ui_app/project_options_worktrees.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/drafts.blood"
+    ],
+    "checks": [
+      "packages/protocol/project_options_tests.blood#project-options-data: parse nested scripts, search, plugins and MCP without dropping fields",
+      "packages/protocol/project_options_tests.blood#project-options-copy-patterns: trim lines and drop blanks and comments",
+      "packages/protocol/project_options_tests.blood#project-options-patches: generated commands pass the real host schema unchanged",
+      "packages/protocol/project_options_tests.blood#project-options-rejects: blank names, bad modes and malformed payloads stay client-side",
+      "packages/protocol/project_options_tests.blood#project-options-repositories: parse layouts, states and exact procedure payloads against the contract",
+      "packages/protocol/project_options_tests.blood#project-options-branches: exact gitListBranches payload, current-first unique names and MCP extraction",
+      "packages/state/project_options_tests.blood#project-options-open: exact repository read and response parsing with branches",
+      "packages/state/project_options_tests.blood#project-options-update: host patch, echo, failure rollback and retry keep the same command",
+      "packages/state/project_options_tests.blood#project-options-scripts-actions: exact scripts patches for scripts and action mutations",
+      "packages/state/project_options_tests.blood#project-options-repositories: mutation payloads, failure restore and remove confirm",
+      "packages/state/project_options_tests.blood#project-options-search-plugins: override maps send exact patches and inherit resets",
+      "packages/state/project_options_tests.blood#project-options-permissions-fences: scopes refuse before enqueue and epoch/host changes invalidate pending",
+      "packages/state/project_options_tests.blood#project-options-environment-mcp-relocate: preserve section across machines and read project settings",
+      "packages/state/project_options_tests.blood#project options prefer a newer workspace event to a late acknowledgement",
+      "packages/state/project_options_tests.blood#typing during a project rename survives both acceptance and rejection without an implicit second write",
+      "packages/state/project_options_tests.blood#editing an action preserves saved scripts and cannot publish unrelated drafts",
+      "packages/state/project_options_tests.blood#project options cannot submit to a different owner before reconciliation",
+      "packages/ui_app/project_options_tests.blood#project-options compact index: rows, section mount, back to index and close",
+      "packages/ui_app/project_options_tests.blood#project-options deep link opens the section with compact back to the index",
+      "packages/ui_app/project_options_tests.blood#project-options desktop split: expanded sidebar at 1280 and rail at narrow Desktop, Browser breakpoint at 768",
+      "packages/ui_app/project_options_tests.blood#project-options harness: repository reply refresh, dialog mutation and real request bodies",
+      "packages/ui_app/project_options_tests.blood#project settings from Search consumes Escape before the underlying composer shortcut",
+      "packages/ui_app/project_options_tests.blood#project name has a single field and commits exactly once on Enter or blur",
+      "packages/ui_app/project_options_tests.blood#one machine has no machine scope and the compact repository page follows the host layout",
+      "tests/project-options.test.mjs#a project rename commits once"
+    ],
+    "features": [
+      "procedure:addProjectRepository",
+      "procedure:listProjectRepositories",
+      "procedure:updateProjectRepository",
+      "procedure:removeProjectRepository"
+    ],
+    "suites": {}
+  },
+  "lane-b-pr-checks-hover": {
+    "complete": true,
+    "implementation": [
+      "packages/state/pr_flow_hover.blood",
+      "packages/ui_app/pr_sidebar_ui.blood",
+      "packages/ui_app/pr_sidebar_view.blood",
+      "packages/ui_app/commit_panel.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_sidebar_ui_tests.blood#pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.test.tsx": {
+        "digest": "d39a3dabe4d2e045424fbedc2a07b398cb54070557a6955ec67c166df5cc6089",
+        "cases": [3]
+      }
+    }
+  },
+  "lane-b-pullreq-view": {
+    "complete": true,
+    "implementation": [
+      "packages/ui_app/pullreq_layout.blood",
+      "packages/ui_app/pullreq_list.blood",
+      "packages/ui_app/pullreq.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_sidebar_ui_tests.blood#PullRequestsView desktop shows title, opens selected review, and omits compact bottom row",
+      "packages/ui_app/pr_sidebar_ui_tests.blood#PullRequestsView compact drops list title and shows single bottom bar with machine picker, filter and search"
+    ],
+    "features": ["view:PullRequestsView"],
+    "suites": {
+      "src/renderer/views/PullRequestsView/PullRequestsView.test.tsx": {
+        "digest": "be8018b3e87deb28b7b3af7eada66e24e5a6f3188e53ac921c30a1f1447cd30a",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-b-pr-flow-procedures": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/ui_app/pr_sidebar_ui.blood",
+      "packages/ui_app/pr_sidebar_view.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_sidebar_ui_tests.blood#pr_sidebar wires Create PR modal, status hover, watch controls, stack actions and checks hover intent",
+      "packages/state/pr_flow_create_tests.blood#closes only once the pull request exists ($created)",
+      "packages/state/pr_flow_stack_tests.blood#asks only hosts that report stacks",
+      "packages/state/pr_flow_watch_tests.blood#caps the automation slider when the host cannot guard an automatic merge",
+      "packages/state/pr_flow_agents_tests.blood#pushes the current helper agent for every project"
+    ],
+    "features": [
+      "http:pr-watch-scoped-upsert",
+      "http:pr-watch-agent-sync",
+      "procedure:forgeCreatePr",
+      "procedure:ghCreatePr",
+      "procedure:generatePrSummary",
+      "procedure:forgeLinkPrStack",
+      "procedure:forgeMergePrStack",
+      "procedure:forgeRestackPr"
+    ],
+    "suites": {}
+  },
+  "lane-b-git-cache-store": {
+    "complete": true,
+    "implementation": [
+      "packages/state/git_cache_codec.blood",
+      "packages/state/git_cache_decode.blood",
+      "packages/state/git_cache_equality.blood",
+      "packages/state/git_cache_files.blood",
+      "packages/state/git_cache_model.blood",
+      "packages/state/git_cache_persist.blood",
+      "packages/state/git_cache_projection.blood",
+      "packages/state/git_cache_store.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/ui_app/repository.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_flow_ui_tests.blood#git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile",
+      "packages/state/git_cache_store_tests.blood#clears in-memory and persisted cache state immediately",
+      "packages/state/git_cache_store_tests.blood#clears worktree status without discarding PR or source data",
+      "packages/state/git_cache_store_tests.blood#recomputes released v1 GitHub availability and repository caches without rewriting them",
+      "packages/state/git_cache_store_tests.blood#migrates released v2 raw SSH statuses unconfirmed until a canonical refresh",
+      "packages/state/git_cache_store_tests.blood#skips replacing project records when snapshot data is unchanged",
+      "packages/state/git_cache_store_tests.blood#batches worktree status writes and preserves untouched entries",
+      "packages/state/git_cache_store_tests.blood#preserves matching full diff stats when a summary %s status lands",
+      "packages/state/git_cache_store_tests.blood#preserves non-zero totals when a dirty summary status misses backfill",
+      "packages/state/git_cache_store_tests.blood#preserves non-zero totals when a summary row moves sections and cannot backfill",
+      "packages/state/git_cache_store_tests.blood#clears totals when a summary status reports a genuinely clean tree",
+      "packages/state/git_cache_store_tests.blood#stores a remote summary's aggregate totals directly across repeated updates",
+      "packages/state/git_cache_store_tests.blood#sums stats when staging a file that already has a staged entry (MM)",
+      "packages/state/git_cache_store_tests.blood#sums stats when unstaging a file that already has an unstaged entry",
+      "packages/state/git_cache_store_tests.blood#moves staged conflict files out of the conflict list",
+      "packages/state/git_cache_store_tests.blood#sums stats when stage-all merges unstaged into already-staged entries",
+      "packages/state/git_cache_store_tests.blood#sums stats when unstage-all merges staged into already-unstaged entries",
+      "packages/state/git_cache_store_tests.blood#reverting a file drops only its unstaged row and keeps the staged one",
+      "packages/state/git_cache_store_tests.blood#reverting all clears unstaged rows in the worktree bucket and keeps staged ones",
+      "packages/state/git_cache_store_tests.blood#reverting a file with no unstaged row leaves state untouched",
+      "packages/state/git_cache_store_tests.blood#batches PR updates without rewriting equal entries",
+      "packages/state/git_cache_store_tests.blood#preserves a merged PR after a late %s refresh",
+      "packages/state/git_cache_store_tests.blood#upgrades a pre-forge cache and refreshes identity and safeguards via %s writes",
+      "packages/state/git_cache_store_tests.blood#refreshes detail metadata even when the review content is unchanged",
+      "packages/state/git_cache_store_tests.blood#preserves merged PR details after a late refresh",
+      "packages/state/git_cache_store_tests.blood#skips replacing unchanged PR details",
+      "packages/state/git_cache_store_tests.blood#replaces PR details when check status changes",
+      "packages/state/git_cache_store_tests.blood#replaces PR details when only labels, reviewers, reactions or the timeline change",
+      "packages/state/git_cache_store_tests.blood#git cache: compares detail extras metadata and ignores presence-only changes",
+      "packages/state/git_cache_store_tests.blood#replaces PR details when check timing changes",
+      "packages/state/git_cache_store_tests.blood#returns false for a non-summary incoming status",
+      "packages/state/git_cache_store_tests.blood#returns false when every summary row matches a previous entry",
+      "packages/state/git_cache_store_tests.blood#returns true when a file moved sections (external git add) — key no longer matches",
+      "packages/state/git_cache_store_tests.blood#returns true when the previous snapshot is missing entirely",
+      "packages/state/git_cache_store_tests.blood#treats a brand-new untracked row as a miss (full refresh fills its counts)",
+      "packages/state/git_cache_store_tests.blood#publishes a branch list whose only change is the remote default branch"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/state/gitStore.test.ts": {
+        "digest": "797d56483fc4d93af688bb6abcb87616cbc1b12a34f804a77e6045a486964adc",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35
+        ]
+      }
+    }
+  },
+  "lane-b-git-cache-persist": {
+    "complete": true,
+    "implementation": [
+      "packages/state/git_cache_codec.blood",
+      "packages/state/git_cache_decode.blood",
+      "packages/state/git_cache_equality.blood",
+      "packages/state/git_cache_files.blood",
+      "packages/state/git_cache_model.blood",
+      "packages/state/git_cache_persist.blood",
+      "packages/state/git_cache_projection.blood",
+      "packages/state/git_cache_store.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/ui_app/repository.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_flow_ui_tests.blood#git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile",
+      "packages/state/git_cache_persist_tests.blood#migrates released v2 data without losing warm-start state or renewing its age",
+      "packages/state/git_cache_persist_tests.blood#restores the v2 bytes if migration hits quota and avoids repeated migration writes",
+      "packages/state/git_cache_persist_tests.blood#preserves released cache lifetime across unrelated updates",
+      "packages/state/git_cache_persist_tests.blood#never persists a transient remote fetch problem and still loads statuses without one",
+      "packages/state/git_cache_persist_tests.blood#loads an old cached status that predates the field",
+      "packages/state/git_cache_persist_tests.blood#writes only the changed record and restores current branch and PR data after restart",
+      "packages/state/git_cache_persist_tests.blood#expires the whole cache seven days after its last update without rewriting unchanged entries",
+      "packages/state/git_cache_persist_tests.blood#keeps retained warm data fresh after a deletion-only update",
+      "packages/state/git_cache_persist_tests.blood#retains branch PRs, main-branch source information and summaries without a catalog",
+      "packages/state/git_cache_persist_tests.blood#preserves unknown future records and legacy formats across writes and reset",
+      "packages/state/git_cache_persist_tests.blood#preserves more than 512 useful PR badges without rewriting unchanged records",
+      "packages/state/git_cache_persist_tests.blood#preserves a valid large branch catalog with its order and metadata",
+      "packages/state/git_cache_persist_tests.blood#hydrates special cache keys as ordinary own properties",
+      "packages/state/git_cache_persist_tests.blood#drops malformed records but retains old valid entries while the cache is active",
+      "packages/state/git_cache_persist_tests.blood#retries failed storage writes and clears saved entries on reset",
+      "packages/state/git_cache_persist_tests.blood#gives up its oldest entries when an essential write runs out of room",
+      "packages/state/git_cache_persist_tests.blood#git cache: pr source capabilities round-trip current wire shape",
+      "packages/state/git_cache_persist_tests.blood#does not rewrite an evicted entry until its value changes"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/state/gitStorePersistence.test.ts": {
+        "digest": "267c4ce6d39738c6301295470a53424f8d1f78e0a5a0d06a661640acd821fd51",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "lane-b-git-read-model": {
+    "complete": true,
+    "implementation": [
+      "packages/state/git_cache_codec.blood",
+      "packages/state/git_cache_decode.blood",
+      "packages/state/git_cache_equality.blood",
+      "packages/state/git_cache_files.blood",
+      "packages/state/git_cache_model.blood",
+      "packages/state/git_cache_persist.blood",
+      "packages/state/git_cache_projection.blood",
+      "packages/state/git_cache_store.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/ui_app/repository.blood",
+      "packages/state/remote_git_reconcile.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_flow_ui_tests.blood#git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile",
+      "packages/state/git_cache_projection_tests.blood#projects and clears host polling problems across recovery and old snapshot reconnects",
+      "packages/state/git_cache_projection_tests.blood#projects a canonical PR update into the existing worktree panel cache",
+      "packages/state/git_cache_projection_tests.blood#projects the project-root PR under the __branch: key legacy readers use",
+      "packages/state/git_cache_projection_tests.blood#clears the __branch: key when the project root loses its PR",
+      "packages/state/git_cache_projection_tests.blood#clears a failed lookup once the host answers for the branch",
+      "packages/state/git_cache_projection_tests.blood#updates every target consumer when the canonical PR entity changes",
+      "packages/state/git_cache_projection_tests.blood#distinguishes a modern host's empty revision-zero snapshot from no host model",
+      "packages/state/git_cache_projection_tests.blood#isolates equal project and worktree identifiers across hosts",
+      "packages/state/git_cache_projection_tests.blood#git read model: applies and removes project pull request lists",
+      "packages/state/git_cache_projection_tests.blood#git read model accepts lower revisions on a new snapshot epoch and fences retired and missing identity",
+      "packages/state/git_cache_projection_tests.blood#git read model enforces same owner monotonic patches and fences old epoch callbacks",
+      "packages/state/git_cache_projection_tests.blood#remote project read model prefixes legacy keys and keeps equal identifiers isolated",
+      "packages/state/git_cache_projection_tests.blood#summary projection updates worktree status and prunes removed membership",
+      "packages/state/git_cache_projection_tests.blood#restores a locally cleared worktree status from an unchanged host snapshot",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile accepts a lower gitState revision after a host restart changes snapshotEpoch",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile reconciles cached Git counts from the authoritative shell snapshot",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile reconciles a remote project row from the host Git state snapshot",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile updates cached Git counts when the remote desktop publishes a pull result",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile updates a remote project row from a live host Git state patch",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile refresh uses scoped receipts and recovers after failures",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile fences old epoch receipts and resets authority on a host change",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile prunes summary membership and forget clears replay guards",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile carries host branch PR mappings through pages and patches",
+      "packages/state/remote_git_reconcile_tests.blood#remote git reconcile refuses a malformed patch row without advancing source state"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/state/gitReadModelStore.test.ts": {
+        "digest": "492767087f4cf408cb0fea76daf9d98b1b22e730d0db8d105405f07fb8fa4bfa",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/state/gitReadModelLegacyProjection.test.ts": {
+        "digest": "57cee74599a79f1421953902fa6f5b3cafc7420d62a00c64b296d7421c0cba71",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/state/remoteServers/gitState.test.ts": {
+        "digest": "77e9315ef152873b1db2ad9b3f8e8e40fc5b05c668233a7571eb477a55d1864e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      },
+      "src/renderer/state/remoteServers/gitSummaries.test.ts": {
+        "digest": "a9ed6199d5d2e66553e8c73eb060c49ed8f4775dcf8953753d9fb6b4a1a01105",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "lane-b-git-flow-store": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/git_flow_rules.blood",
+      "packages/state/git_flow_actions.blood",
+      "packages/state/git_flow_commit.blood",
+      "packages/state/git_flow_config.blood",
+      "packages/state/git_flow_controller.blood",
+      "packages/state/git_flow_generation.blood",
+      "packages/state/git_flow_helpers.blood",
+      "packages/state/git_flow_merge.blood",
+      "packages/state/git_flow_mutations.blood",
+      "packages/state/git_flow_receipts.blood",
+      "packages/state/git_flow_status.blood",
+      "packages/state/git_flow_steps.blood",
+      "packages/state/git_flow_store.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/commit_panel.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_flow_ui_tests.blood#git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile",
+      "packages/state/git_flow_store_tests.blood#git-flow store: panel state stays keyed and isolated across keys",
+      "packages/state/git_flow_store_tests.blood#git-flow store: captures a generation result and clears the spinner after the panel is absent",
+      "packages/state/git_flow_store_tests.blood#git-flow store: preserves commit and push flags across a panel switch",
+      "packages/state/git_flow_store_tests.blood#git-flow store: advances and clears the commit push PR pipeline phase",
+      "packages/state/git_flow_store_tests.blood#git-flow store: overlapping actions neither take nor clear another phase slot",
+      "packages/state/git_flow_store_tests.blood#git-flow store: tracks each in-flight action flag independently",
+      "packages/state/git_flow_store_tests.blood#git-flow store: skips no-op writes so revisions do not advance",
+      "packages/state/git_flow_store_tests.blood#git-flow store: holds and clears a pull stash commit across writers",
+      "packages/state/git_flow_store_tests.blood#git-flow store: derives the panel key from worktree path with project fallback",
+      "packages/state/git_flow_store_tests.blood#git-flow store: leaves untouched keys and their versions stable when another key changes",
+      "packages/state/git_flow_store_tests.blood#git-flow store: merge message template fills an empty or stale draft and branch switch clears only an owned PR draft"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/state/gitReviewActionStore.test.ts": {
+        "digest": "7d523973317043e55929969ddff7b5c90cc421c865f1ac680059c71b52cf1c3c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "lane-b-git-flow-rules": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/git_flow_rules.blood",
+      "packages/state/git_flow_actions.blood",
+      "packages/state/git_flow_commit.blood",
+      "packages/state/git_flow_config.blood",
+      "packages/state/git_flow_controller.blood",
+      "packages/state/git_flow_generation.blood",
+      "packages/state/git_flow_helpers.blood",
+      "packages/state/git_flow_merge.blood",
+      "packages/state/git_flow_mutations.blood",
+      "packages/state/git_flow_receipts.blood",
+      "packages/state/git_flow_status.blood",
+      "packages/state/git_flow_steps.blood",
+      "packages/state/git_flow_store.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/commit_panel.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_flow_ui_tests.blood#git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile",
+      "packages/protocol/git_flow_rules_tests.blood#git-flow rules: commit action availability and sticky primary choice match every availability case",
+      "packages/protocol/git_flow_rules_tests.blood#git-flow rules: panel step picks commit, push, sync, PR or nothing across every status row",
+      "packages/protocol/git_flow_rules_tests.blood#git-flow rules: sync control derives labels, actions, alternatives, repository naming and phase visibility",
+      "packages/protocol/git_flow_rules_tests.blood#git-flow rules: commit panel derives idle caption, phase captions, generate-only isolation and busy disabling",
+      "packages/protocol/git_flow_rules_tests.blood#git-flow rules: phase identities, labels and dirty pull detection cover every variant"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.test.ts": {
+        "digest": "bb1a315095cebe64cad73044cc55e0ca4c09f095272004be121195748298c92e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/gitPanelStep.test.ts": {
+        "digest": "b12d281f3ba874fcd838c3c92bf92ba367cac761cbbe6275c159e4f7deeb932e",
+        "cases": [1]
+      },
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.test.tsx": {
+        "digest": "f9e5f48aa065e7d2c545f07c072342b30cafd05f68eb552fcd3646b308a82485",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.test.tsx": {
+        "digest": "6c3593fbea7c6364f2bb37efd0b4e0ad428de7859fa77eec9a346c2ba16bbfa6",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "lane-b-git-flow-status": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/git_flow_rules.blood",
+      "packages/state/git_flow_actions.blood",
+      "packages/state/git_flow_commit.blood",
+      "packages/state/git_flow_config.blood",
+      "packages/state/git_flow_controller.blood",
+      "packages/state/git_flow_generation.blood",
+      "packages/state/git_flow_helpers.blood",
+      "packages/state/git_flow_merge.blood",
+      "packages/state/git_flow_mutations.blood",
+      "packages/state/git_flow_receipts.blood",
+      "packages/state/git_flow_status.blood",
+      "packages/state/git_flow_steps.blood",
+      "packages/state/git_flow_store.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/commit_panel.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_flow_ui_tests.blood#git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile",
+      "packages/state/git_flow_status_tests.blood#git-flow status: single reconcile fetch applies the host status once",
+      "packages/state/git_flow_status_tests.blood#git-flow status: rapid reconcile requests coalesce into one initial and one trailing fetch",
+      "packages/state/git_flow_status_tests.blood#git-flow status: reconcile swallows errors, preserves cache and recovers on the next call",
+      "packages/state/git_flow_status_tests.blood#git-flow status: permission refusals and epoch changes fence reconcile calls and late replies",
+      "packages/state/git_flow_status_tests.blood#git-flow revert: removing a file row is optimistic and success reconciles host status",
+      "packages/state/git_flow_status_tests.blood#git-flow revert: revert all clears every unstaged row immediately and reconciles",
+      "packages/state/git_flow_status_tests.blood#git-flow revert: failure restores the previous status, emits one error and requests refresh without fetching",
+      "packages/state/git_flow_status_tests.blood#git-flow revert: failure spares a newer status that arrived while the revert was in flight",
+      "packages/state/git_flow_status_tests.blood#git-flow revert: no cached status key falls back to refresh after success",
+      "packages/state/git_flow_status_tests.blood#git-flow staging: optimistic stage and unstage update immediately, reconcile on success and retry after failure",
+      "packages/state/git_flow_status_tests.blood#git-flow staging: conflict rows move to staged with modified status and toggle uses the row flag",
+      "packages/state/git_flow_status_tests.blood#git-flow revert: retry after a failure succeeds and reconciles authoritative status",
+      "packages/state/git_flow_status_tests.blood#git-flow status: worktree revert and reconcile target only the linked checkout bucket",
+      "packages/state/git_flow_status_tests.blood#git-flow status: publication copies cached status into the existing Repository snapshot"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/revertChanges.test.ts": {
+        "digest": "38f78849fecc09cd7b65687ca6e608887919fa94aef66a93888539a8f06b3723",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/reconcileStagingStatus.test.ts": {
+        "digest": "2b865d4ec65f4a7b1562e78c3e07a58683b89cf29a1fe91ef77c42bf322a2087",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-b-git-flow-actions": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/git_flow_rules.blood",
+      "packages/state/git_flow_actions.blood",
+      "packages/state/git_flow_commit.blood",
+      "packages/state/git_flow_config.blood",
+      "packages/state/git_flow_controller.blood",
+      "packages/state/git_flow_generation.blood",
+      "packages/state/git_flow_helpers.blood",
+      "packages/state/git_flow_merge.blood",
+      "packages/state/git_flow_mutations.blood",
+      "packages/state/git_flow_receipts.blood",
+      "packages/state/git_flow_status.blood",
+      "packages/state/git_flow_steps.blood",
+      "packages/state/git_flow_store.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/commit_panel.blood",
+      "packages/state/git_refresh.blood",
+      "packages/state/git_refresh_after_push.blood",
+      "packages/state/git_refresh_effects.blood",
+      "packages/state/git_refresh_events.blood",
+      "packages/state/git_refresh_hook.blood",
+      "packages/state/git_refresh_jobs.blood",
+      "packages/state/git_refresh_pr.blood",
+      "packages/state/git_refresh_pr_pending.blood",
+      "packages/state/git_refresh_receipts.blood",
+      "packages/state/git_refresh_schedule.blood",
+      "packages/state/git_refresh_single_pr.blood",
+      "packages/state/git_refresh_snapshots.blood",
+      "packages/state/git_refresh_startup.blood",
+      "packages/state/git_refresh_subscriptions.blood",
+      "packages/state/git_refresh_worktrees.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_flow_ui_tests.blood#git_flow live UI wires step projection, commit/sync controls, cache persist, refresh and remote reconcile",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: commit push PR keeps one continuous phase and emits one PR handoff",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: commit failure clears the phase and never emits a PR handoff",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: push and create PR keeps one continuous phase and emits one PR handoff",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: push failure clears the phase and never emits a PR handoff",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: every sync command reports its phase and clears back to idle",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: failed sync and pull-rebase offer stash-pull retry with preserveLocalChanges",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: commit concluding a conflicted pull reapplies stash commit and clears it",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: branch switch drops the PR draft only when the checkout moves",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: a second tracked action is refused while the phase slot is held",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: panels and in-flight operations stay isolated across worktrees",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: worktree checkout mutations, generation and handoff use the linked location",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: PR summary generation uses descriptors from the project's selected desktop host",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: canonical utility selection travels verbatim through both generation events",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: WSL generation settings use canonical tuple when present and scalar fallback otherwise",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: PR summary retries each auto candidate with its own resolved selection",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: merge to source reports success, conflicts and merge-and-remove",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: pull from source merges, conflicts, requests stash dialog and refreshes worktree status",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: abort and finish merge reapply or preserve stashed changes and surface failures",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: permissions and epoch or host changes fence calls and clear busy state",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: inline generation before commit patches the draft, commits and attributes the generated message",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: background post-commit fetch failure still requests refresh",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: PR handoff prepares generated summary, trims drafts, honours draft flag and keeps drafts on failure",
+      "packages/state/git_flow_controller_tests.blood#git-flow actions: explicit generation retries auto candidates and reports exhaustion",
+      "packages/state/git_flow_controller_tests.blood#git-flow authority change keeps a new session job that reuses an old token",
+      "packages/state/git_flow_controller_tests.blood#shared project ids and receipt numbers do not move pending git actions across client or endpoint changes",
+      "packages/state/git_flow_config_tests.blood#git-flow conflict resolver: canonical settings project one launch config for both dispatch paths without binding",
+      "packages/state/git_flow_config_tests.blood#git-flow conflict resolver: WSL unset fallback preserves canonical and legacy provenance",
+      "packages/state/git_flow_config_tests.blood#git-flow config: canonical utility selection travels verbatim through commit and summary payloads",
+      "packages/state/git_flow_config_tests.blood#git-flow config: canonical selection requires the closed schema and valid binding",
+      "packages/state/git_flow_config_tests.blood#git-flow config: WSL generation settings use canonical tuple when present and scalar fallback otherwise",
+      "packages/state/git_flow_config_tests.blood#git-flow config: fallback candidates resolve selection independently per host descriptor",
+      "packages/state/git_flow_config_tests.blood#git-flow config: host descriptors filter one-shot candidates and honour utility rank and defaults",
+      "packages/state/git_flow_config_tests.blood#git-flow conflict resolver: capability bypass permissions and presentation modes shape the launch"
+    ],
+    "features": [
+      "procedure:ghCheckAvailable",
+      "procedure:ghPollPullRequests",
+      "procedure:gitAbortMerge",
+      "procedure:gitFinishMerge",
+      "procedure:gitGetWorktreeSourceBranch",
+      "procedure:gitListWorktrees",
+      "procedure:gitMergeToSource",
+      "procedure:gitPull",
+      "procedure:gitPullFromSource",
+      "procedure:gitPullRebase",
+      "procedure:gitPush",
+      "procedure:gitRevert",
+      "procedure:gitRevertAll",
+      "procedure:gitSync",
+      "procedure:gitSyncRebase",
+      "procedure:gitUnwatchProject",
+      "procedure:gitWatchProject",
+      "procedure:gitWatchWorktrees",
+      "procedure:gitWorktreeSourceBranchBatch",
+      "procedure:gitWorktreeStatusBatch"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useGitReviewActions.test.tsx": {
+        "digest": "5aa905408977ef876ab782d3926b94a4e4387e5dc69bb2eefbbd561ef7f4e852",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      },
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useConflictResolver.test.tsx": {
+        "digest": "335c3321940b6b5a518378bd04ff797d9339e6a26d02bf655f70e7f76948d75d",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "lane-b-pr-write-actions": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/write_review.blood",
+      "packages/state/write_review.blood",
+      "packages/state/write_review_actions.blood",
+      "packages/state/write_review_replies.blood",
+      "packages/state/write_review_store.blood",
+      "packages/ui_app/pr_write_ui.blood",
+      "packages/ui_app/pr_flow_ui.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_write_workflow_tests.blood#pr_write_ui mounts PrWriteActions on Model with guarded row store and cleanup",
+      "packages/protocol/write_review_tests.blood#preserves the explicitly unconditional no-head route",
+      "packages/protocol/write_review_tests.blood#edit policy trims titles, refuses blanks, and detects stale descriptions",
+      "packages/protocol/write_review_tests.blood#merge base remote and admin bypass policies match the reference",
+      "packages/protocol/write_review_tests.blood#dirty pull detection offers stash only for worktree change errors",
+      "packages/state/write_review_tests.blood#syncs the base checkout after a direct merge without a matching worktree thread",
+      "packages/state/write_review_tests.blood#keeps a successful queued merge request pending without repeating it",
+      "packages/state/write_review_tests.blood#keeps a successful readback-failure merge request pending without repeating it",
+      "packages/state/write_review_tests.blood#keeps an accepted merge pending when readback cannot be dispatched",
+      "packages/state/write_review_tests.blood#keeps an accepted merge pending when readback response is malformed",
+      "packages/state/write_review_tests.blood#discards a held merge completion without retargeting it",
+      "packages/state/write_review_tests.blood#discards a held close completion without retargeting it",
+      "packages/state/write_review_tests.blood#discards a held ready completion without retargeting it",
+      "packages/state/write_review_tests.blood#discards a held update completion without retargeting it",
+      "packages/state/write_review_tests.blood#discards a held merge readback after the current row changes",
+      "packages/state/write_review_tests.blood#suppresses an error from a held merge after replacement",
+      "packages/state/write_review_tests.blood#suppresses an error from a held ready after replacement",
+      "packages/state/write_review_tests.blood#suppresses an error from a held update after replacement",
+      "packages/state/write_review_tests.blood#suppresses an error from a held edit after replacement",
+      "packages/state/write_review_tests.blood#reports a held edit rejection for the same PR",
+      "packages/state/write_review_tests.blood#suppresses a held PR 7 edit rejection after same-source PR 8 replaces it",
+      "packages/state/write_review_tests.blood#does not let a captured admin retry operate on a replacement row",
+      "packages/state/write_review_tests.blood#reports a local sync failure without offering to repeat an accepted merge",
+      "packages/state/write_review_tests.blood#loudly refuses an unsupported supplied head without an unconditional merge",
+      "packages/state/write_review_tests.blood#never drops supplied condition for an invalid head in a merge",
+      "packages/state/write_review_tests.blood#a rejected conditional merge preserves the expected version and never retries unconditionally",
+      "packages/state/write_review_tests.blood#preserves the unconditional no-head merge for a scoped review",
+      "packages/state/write_review_tests.blood#does not send an edit when the source host cannot edit the review",
+      "packages/state/write_review_tests.blood#sends the live description for a title-only edit, not the loaded copy",
+      "packages/state/write_review_tests.blood#sends the live title for a description-only edit",
+      "packages/state/write_review_tests.blood#refuses a description edit started from a stale copy without writing",
+      "packages/state/write_review_tests.blood#writes nothing when neither field is edited or the title is blank",
+      "packages/state/write_review_tests.blood#saves a scoped edit and drops it when the source is replaced first",
+      "packages/state/write_review_tests.blood#keeps the replacement review busy when the old close fails",
+      "packages/state/write_review_tests.blood#shows close in the store before the host answers and keeps it on success",
+      "packages/state/write_review_tests.blood#shows reopen in the store before the host answers and keeps it on success",
+      "packages/state/write_review_tests.blood#shows draft in the store before the host answers and keeps it on success",
+      "packages/state/write_review_tests.blood#restores the previous review and reports the error when close fails",
+      "packages/state/write_review_tests.blood#restores the previous review and reports the error when reopen fails",
+      "packages/state/write_review_tests.blood#restores the previous review and reports the error when draft fails",
+      "packages/state/write_review_tests.blood#does not roll back over a newer poll of the same review but still surfaces the error",
+      "packages/state/write_review_tests.blood#suppresses the error toast when a different review replaced the optimistic one",
+      "packages/state/write_review_tests.blood#re-applies closed state if a background poll overwrote it before close succeeded",
+      "packages/state/write_review_tests.blood#enqueues and dequeues a PR and keeps state unchanged on failure",
+      "packages/state/write_review_tests.blood#links, restacks, and merges stacks while updating prStacks cache",
+      "packages/state/write_review_tests.blood#follows the rewritten remote branch",
+      "packages/state/write_review_tests.blood#still follows it when a poll reports the new head first",
+      "packages/state/write_review_tests.blood#follows the layers a failed restack had already rewritten",
+      "packages/state/write_review_tests.blood#leaves the checkout alone when another branch is checked out",
+      "packages/state/write_review_tests.blood#leaves the checkout alone when the branch did not move",
+      "packages/state/write_review_tests.blood#does not touch any checkout for a review opened without one",
+      "packages/state/write_review_tests.blood#reports a failed pull and still refreshes",
+      "packages/state/write_review_tests.blood#admin retry merges with admin true on the unchanged row",
+      "packages/state/write_review_tests.blood#unsourced conditional merges fail closed without an unconditional fallback",
+      "packages/state/write_review_tests.blood#fails closed without host scopes for optimistic and edit actions",
+      "packages/state/write_review_tests.blood#drops late replies after host epoch change and releases old receipts",
+      "packages/state/write_review_tests.blood#keeps PR read refresh separate from pending write actions",
+      "packages/state/write_review_tests.blood#treats malformed edit read data as a failure without writing",
+      "packages/state/write_review_tests.blood#forwards stack merge numbers and restack target branches",
+      "packages/state/write_review_tests.blood#reports native stacks unavailable when linking returns no stack",
+      "packages/state/write_review_tests.blood#failed stash retry reports the error without offering another retry",
+      "packages/state/write_review_tests.blood#dirty pull failure offers a stash retry that preserves local changes",
+      "packages/state/write_review_tests.blood#rejects a held admin or stash retry after switching to another host"
+    ],
+    "features": ["procedure:forgeMergePr", "procedure:ghMergePr"],
+    "suites": {
+      "src/renderer/hooks/usePrWriteActions.test.tsx": {
+        "digest": "04440f6b01d2b57dce0deffc1aa98bf9306ae548f344bfd8ae2923302f190ebc",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32
+        ]
+      }
+    }
+  },
+  "lane-b-workflow-watch": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/workflow_watch.blood",
+      "packages/state/workflow_watch.blood",
+      "packages/state/workflow_watch_retention.blood",
+      "packages/state/workflow_watch_runs.blood",
+      "packages/ui_app/workflow_watch_ui.blood",
+      "packages/ui_app/workflow.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pr_write_workflow_tests.blood#workflow_watch_ui mounts WorkflowWatch and WorkflowRuns with live thread liveness and bounded idle budget",
+      "packages/protocol/workflow_watch_tests.blood#workflow watch reply accepts null and run payloads and rejects malformed results",
+      "packages/protocol/workflow_watch_tests.blood#workflow watch location canonicalizes valid hosts and rejects malformed locations",
+      "packages/protocol/workflow_watch_tests.blood#workflow watch activity requires a timestamp field and chat stripping preserves the source run",
+      "packages/state/workflow_watch_retention_tests.blood#releases complete chats at zero subscribers while retaining warm stats without mutating prior snapshots",
+      "packages/state/workflow_watch_retention_tests.blood#does not accumulate every visited workflow or its complete chats",
+      "packages/state/workflow_watch_retention_tests.blood#applies a byte budget to inactive summaries while keeping oversized active snapshots intact",
+      "packages/state/workflow_watch_retention_tests.blood#enforces the aggregate summary byte budget before the count limit",
+      "packages/state/workflow_watch_retention_tests.blood#refreshes inactive LRU recency on reuse and refetches an evicted workflow",
+      "packages/state/workflow_watch_retention_tests.blood#keeps actively subscribed evidence and snapshot identity through unrelated cache pressure",
+      "packages/state/workflow_watch_runs_tests.blood#shares one live poll between summary and detail subscribers and releases details only after the last viewer leaves",
+      "packages/state/workflow_watch_runs_tests.blood#refetches all agent details when a terminal warm summary is reopened",
+      "packages/state/workflow_watch_runs_tests.blood#does not overlap requests when a detail viewer joins a pending summary read",
+      "packages/state/workflow_watch_runs_tests.blood#does not let a pending detailed reply restore chats after the last detail viewer leaves",
+      "packages/state/workflow_watch_runs_tests.blood#reloads terminal details when a viewer returns while summary subscribers remain",
+      "packages/state/workflow_watch_runs_tests.blood#keeps snapshots stable for identical results and follows missing/error retry cadence",
+      "packages/state/workflow_watch_runs_tests.blood#drops empty pending entries and consumes the eventual result without rearming a poll",
+      "packages/state/workflow_watch_runs_tests.blood#stops polling for completed, failed and cancelled but retains active details",
+      "packages/state/workflow_watch_runs_tests.blood#fences pending results when the latest manifest transcript directory remote host or project location replaces the owner without losing active subscribers",
+      "packages/state/workflow_watch_runs_tests.blood#does not reuse a warm summary across remote hosts and ignores an obsolete owner's error",
+      "packages/state/workflow_watch_runs_tests.blood#fences an old resolve or reject after zero-ref teardown and same-key resubscribe",
+      "packages/state/workflow_watch_runs_tests.blood#workflow run store rejects malformed sources and unavailable scopes and clears authority changes",
+      "packages/state/workflow_watch_runs_tests.blood#workflow run store retains same-authority subscribers and idle cache through recovery and baseline gaps",
+      "packages/state/workflow_watch_tests.blood#marks a thread live on register and clears on terminal",
+      "packages/state/workflow_watch_tests.blood#keeps a thread live until all its concurrent workflows go terminal",
+      "packages/state/workflow_watch_tests.blood#is idempotent when the same workflow re-registers",
+      "packages/state/workflow_watch_tests.blood#stays working while the manifest is missing, well past the old 30s cliff",
+      "packages/state/workflow_watch_tests.blood#clears a dead launch whose manifest never appears",
+      "packages/state/workflow_watch_tests.blood#clears a dead launch whose manifest read keeps failing",
+      "packages/state/workflow_watch_tests.blood#keeps polling a running manifest and never overlaps ticks",
+      "packages/state/workflow_watch_tests.blood#clears a running manifest when its own progress is stale",
+      "packages/state/workflow_watch_tests.blood#expires repeatedly successful timestamp-free running and unknown snapshots without extending their age on register",
+      "packages/state/workflow_watch_tests.blood#keeps an old registration live when the workflow reports fresh progress",
+      "packages/state/workflow_watch_tests.blood#honors fresh run and agent activity fields beyond the fallback lifetime",
+      "packages/state/workflow_watch_tests.blood#uses fallback age when a duration has no start time and is not an activity timestamp",
+      "packages/state/workflow_watch_tests.blood#retains the longer seen-snapshot fallback for subsequent null and error responses",
+      "packages/state/workflow_watch_tests.blood#fences an old pending terminal or error result after a same-key owner refresh",
+      "packages/state/workflow_watch_tests.blood#does not reset timestamp-free age when the source changes",
+      "packages/state/workflow_watch_tests.blood#preserves same-key re-registration while an old terminal or error promise settles without overlapping batches",
+      "packages/state/workflow_watch_tests.blood#consumes a removed entry's pending promise before allowing a new batch",
+      "packages/state/workflow_watch_tests.blood#workflow watch registration rejects malformed sources and unavailable scopes without marking live",
+      "packages/state/workflow_watch_tests.blood#workflow watch clears and releases pending reads when the connection authority changes",
+      "packages/state/workflow_watch_tests.blood#workflow watch retains same-authority entries through recovery and baseline gaps"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/state/workflowRunStore.test.ts": {
+        "digest": "2e8fbb0ec86eb435886946aeb1344851a76b9615ea2c0ac14e36209cf65c1541",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17]
+      },
+      "src/renderer/state/threadLiveWorkflowStore.test.ts": {
+        "digest": "50dd95e363cf85d4a3de2c9143cd18a0417d94da2df59d154b7b176c0f1e94c7",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "lane-b-automations-view": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/automations.blood",
+      "packages/protocol/automations_agents.blood",
+      "packages/protocol/automations_dates.blood",
+      "packages/protocol/automations_decode.blood",
+      "packages/protocol/automations_drafts.blood",
+      "packages/protocol/automations_encode.blood",
+      "packages/protocol/automations_presentation.blood",
+      "packages/protocol/automations_recurrence.blood",
+      "packages/protocol/automations_requests.blood",
+      "packages/protocol/automations_runs.blood",
+      "packages/protocol/zone_rules.blood",
+      "packages/protocol/zones.blood",
+      "scripts/zone-data.mjs",
+      "packages/ui_app/automations.blood",
+      "packages/ui_app/automations_agents.blood",
+      "packages/ui_app/automations_controls.blood",
+      "packages/ui_app/automations_details.blood",
+      "packages/ui_app/automations_dialogs.blood",
+      "packages/ui_app/automations_editor.blood",
+      "packages/ui_app/automations_events.blood",
+      "packages/ui_app/automations_layout.blood",
+      "packages/ui_app/automations_list.blood",
+      "packages/ui_app/automations_navigation.blood",
+      "packages/ui_app/automations_pickers.blood",
+      "packages/ui_app/automations_presentation.blood",
+      "packages/ui_app/automations_presets.blood",
+      "packages/ui_app/automations_runs.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/app_web/edit.blood",
+      "packages/state/automations.blood",
+      "packages/state/automations_drafts.blood",
+      "packages/state/automations_mutations.blood",
+      "packages/state/automations_runs.blood",
+      "packages/state/automations_signals.blood",
+      "packages/state/automations_snapshot.blood",
+      "packages/state/automations_sync.blood",
+      "packages/state/automations_toggles.blood",
+      "packages/state/events.blood",
+      "packages/state/connection.blood",
+      "packages/protocol/auth.blood",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/time.blood",
+      "packages/shell_desktop/paths.c",
+      "packages/state/news_sources.blood"
+    ],
+    "checks": [
+      "packages/ui_app/automations_parity_tests.blood#ShellOutput opens at the end of output and re-scrolls to end when text updates",
+      "packages/ui_app/automations_parity_tests.blood#AutomationsView renders shell output scroll container, omits open conversation for shell runs, and keeps empty runs state",
+      "packages/ui_app/automations_parity_tests.blood#AutomationsView weekly time zone label, schedules-read route, and heartbeat downgrade rules hold",
+      "packages/ui_app/automations_tests.blood#automations show the paired empty state across desktop split, desktop rail, desktop web and compact phone widths",
+      "packages/ui_app/automations_tests.blood#automations desktop detail runs optimistic toggles, editor guards, delete confirmation and option gating",
+      "packages/ui_app/automations_tests.blood#automations compact keeps one pane, opens result triage and lays out the phone editor",
+      "packages/ui_app/automations_tests.blood#automations suggestions, command output and saved result details stay honest in the phone layout",
+      "packages/ui_app/automations_tests.blood#automations split menu starts an agent chat, filters duplicate suggestions and opens linked conversations",
+      "packages/ui_app/automations_tests.blood#the end date field survives an empty edit until a complete local date is entered",
+      "packages/ui_app/automations_tests.blood#execution guardrails follow mode and scope and select the newest eligible conversation",
+      "packages/ui_app/automations_tests.blood#form document delivery rejects old automation editors and updates only the selected mode",
+      "packages/state/automations_tests.blood#automation snapshot ownership clears old queries retains transient rows and refreshes without stale writes",
+      "packages/state/automations_tests.blood#loads older automation results through the narrow inbox read",
+      "packages/state/automations_tests.blood#automation snapshot ignores older hosts uses the current query and reads only on signals",
+      "packages/state/automations_tests.blood#schedule run details stay live after inbox removal and reject late responses",
+      "packages/state/automations_tests.blood#automation mutations use exact v3 commands, optimistic toggles and late reply guards",
+      "packages/state/automations_tests.blood#automation result triage updates state, archives, cancels and refreshes the inbox",
+      "packages/state/automations_tests.blood#automation host switch, permissions and empty selection are safe",
+      "packages/state/automations_tests.blood#schedule signals invalidate all three reads only once per stream sequence and reset at owner changes",
+      "packages/state/automations_tests.blood#automation options require an advertised protocol version and refresh on reconnect after ready",
+      "packages/state/automations_tests.blood#stale automation controls and read-only views never change enabled state or queue a write",
+      "packages/state/automations_tests.blood#all results use a fresh cursor per page and publish complete snapshots atomically",
+      "packages/state/automations_tests.blood#an older mutation refresh sees the current host filter search and page limit",
+      "packages/state/automations_tests.blood#matching host notifications coalesce after 100ms with one trailing refresh and no idle polling",
+      "packages/state/automations_tests.blood#schedule details follow matching signals after leaving inbox and recover errors without polling",
+      "packages/state/automations_tests.blood#a late detail response cannot replace a different run or the same id on another host",
+      "packages/state/automations_tests.blood#a failed second toggle rolls back to the acknowledged value and a foreign receipt stays fenced",
+      "packages/protocol/automations_tests.blood#automation groups separate finished paused running and attention tasks",
+      "packages/protocol/automations_tests.blood#automation groups order by next run, omit empty groups and match name or instructions",
+      "packages/protocol/automations_tests.blood#run preview strips markdown, prefers errors and shows the last shell line",
+      "packages/protocol/automations_tests.blood#schedule drafts default to declared effort and round-trip Home or project scope",
+      "packages/protocol/automations_tests.blood#schedule drafts round-trip and validate every recurrence family",
+      "packages/protocol/automations_tests.blood#schedule drafts keep safe automation defaults and heartbeat guardrails",
+      "packages/protocol/automations_tests.blood#schedule drafts keep shell commands separate and require real input",
+      "packages/protocol/automations_tests.blood#schedule drafts send null or the whole local end day and reject an end before the next run",
+      "packages/protocol/automations_tests.blood#automation payload parsers accept v3 tasks runs and GUI agent capabilities"
+    ],
+    "features": ["view:AutomationsView", "http:schedules-read"],
+    "suites": {
+      "src/renderer/views/AutomationsView/AutomationsView.test.tsx": {
+        "digest": "804eb646496209e065795ad44f76743360eb38ad2e0a19fc60fe7814d552c26a",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37
+        ]
+      },
+      "src/renderer/views/AutomationsView/results/ShellOutput.test.tsx": {
+        "digest": "728572c1e6b3c2a3b9c4bea839b8f2f0cc5edd5c2b310889ab7c64be474fc862",
+        "cases": [1]
+      }
+    }
+  },
+  "lane-b-gh-actions-view": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/gh_actions.blood",
+      "packages/protocol/gh_actions_decode.blood",
+      "packages/protocol/gh_actions_format.blood",
+      "packages/state/gh_actions.blood",
+      "packages/state/gh_actions_cache.blood",
+      "packages/state/gh_actions_operations.blood",
+      "packages/state/gh_actions_projects.blood",
+      "packages/state/gh_actions_reads.blood",
+      "packages/state/gh_actions_results.blood",
+      "packages/state/gh_actions_selection.blood",
+      "packages/state/gh_actions_sync.blood",
+      "packages/ui_app/gh_actions.blood",
+      "packages/ui_app/gh_actions_compact.blood",
+      "packages/ui_app/gh_actions_controls.blood",
+      "packages/ui_app/gh_actions_desktop.blood",
+      "packages/ui_app/gh_actions_detail.blood",
+      "packages/ui_app/gh_actions_dialogs.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/external.c",
+      "packages/shell_desktop/worker.blood"
+    ],
+    "checks": [
+      "packages/ui_app/gh_actions_parity_tests.blood#GitHubActionsView desktop and compact preserve project/account scoping, pinned defaults and zero-step jobs",
+      "packages/ui_app/gh_actions_parity_tests.blood#GitHubActionsView read-only session disables dispatch, cancel and rerun mutations",
+      "packages/ui_app/gh_actions_tests.blood#desktop filters runs, inspects collapsed jobs and copies the commit",
+      "packages/ui_app/gh_actions_tests.blood#desktop detail receipt renders jobs, failed-only filter, expand-all and copy SHA",
+      "packages/ui_app/gh_actions_tests.blood#desktop dispatch form validates inputs, sends declared values and handles failure",
+      "packages/ui_app/gh_actions_tests.blood#desktop rerun split menu, cancel and delete confirmation require run state and permission",
+      "packages/ui_app/gh_actions_tests.blood#desktop read-only session disables mutation controls without simulative success",
+      "packages/ui_app/gh_actions_tests.blood#empty and failure states surface actionable workflow messages",
+      "packages/ui_app/gh_actions_tests.blood#compact navigates workflows, runs and detail as separate pages",
+      "packages/ui_app/gh_actions_tests.blood#compact workflow menu pins and opens dispatch without leaving the workflow list",
+      "packages/ui_app/gh_actions_tests.blood#compact project picker switches projects and scopes subsequent reads",
+      "packages/ui_app/gh_actions_tests.blood#compact run actions sheet respects run state and read-only permission",
+      "packages/ui_app/gh_actions_tests.blood#reopen paints cached page before reads and deep links show the run page",
+      "packages/ui_app/gh_actions_tests.blood#workflow search reset and available workflow details stay scoped to active workflows",
+      "packages/ui_app/gh_actions_tests.blood#pinned actions are usable through the desktop rail, wide browser and the phone More sheet",
+      "packages/ui_app/gh_actions_tests.blood#visible run links are one-shot and an unshown or stale URL cannot reach the shell",
+      "packages/state/gh_actions_tests.blood#workflow read binds host, project location and optional account without stale publishing",
+      "packages/state/gh_actions_tests.blood#persisted project account scopes Actions calls and account info stays read-only",
+      "packages/state/gh_actions_tests.blood#changing project clears previous account data and scopes requests to the new project",
+      "packages/state/gh_actions_tests.blood#reopen seeds cached workflows and runs on first frame and revalidates in background",
+      "packages/state/gh_actions_tests.blood#reopening while the first workflow fetch is in flight reuses one request",
+      "packages/state/gh_actions_tests.blood#refresh failure keeps runs on screen while an uncached workflow failure clears the sidebar",
+      "packages/state/gh_actions_tests.blood#definition errors keep dispatch available and closing a failed branch resets it",
+      "packages/state/gh_actions_tests.blood#dispatches declared inputs once, closes on receipt and waits for the new workflow run",
+      "packages/state/gh_actions_tests.blood#mutation rules enforce run state, failed-only choice and host permissions",
+      "packages/state/gh_actions_tests.blood#failed-only job filter and expansion helpers reset for another run",
+      "packages/state/gh_actions_tests.blood#completed run details cache across selections and explicit refresh refetches",
+      "packages/state/gh_actions_tests.blood#deep link opens the run detail, selects its workflow and resets compact navigation",
+      "packages/state/gh_actions_tests.blood#pauses active-run polling while hidden and refreshes immediately when visible",
+      "packages/state/gh_actions_tests.blood#pins select the first pinned default and an explicit pick survives list refresh",
+      "packages/state/gh_actions_tests.blood#opening without a project selects the first active project and reads its location",
+      "packages/state/gh_actions_tests.blood#properties: scope keys remain distinct and cached projections never exceed one owner",
+      "packages/protocol/gh_actions_tests.blood#strips the standard .github/workflows/ prefix",
+      "packages/protocol/gh_actions_tests.blood#preserves dynamic and non-standard workflow paths",
+      "packages/protocol/gh_actions_tests.blood#formats intervals cleanly and handles sub-second spans",
+      "packages/protocol/gh_actions_tests.blood#prefers loaded non-skipped job bounds for completed run durations",
+      "packages/protocol/gh_actions_tests.blood#summarizes run counts by status",
+      "packages/protocol/gh_actions_tests.blood#extracts distinct branches in first-seen order",
+      "packages/protocol/gh_actions_tests.blood#filters runs by status, branch, text, SHA, and #number",
+      "packages/protocol/gh_actions_tests.blood#summarizes jobs cleanly",
+      "packages/protocol/gh_actions_tests.blood#falls back to createdAt when startedAt is a Go zero timestamp",
+      "packages/protocol/gh_actions_tests.blood#does not count an active run with a stale conclusion as failed or succeeded in filterRuns",
+      "packages/protocol/gh_actions_tests.blood#serializes declared workflow inputs without JSON",
+      "packages/protocol/gh_actions_tests.blood#dispatch build trims text, keeps booleans and reports missing required fields",
+      "packages/protocol/gh_actions_tests.blood#parses real host workflow, run, definition and account payloads with stable bounds",
+      "packages/protocol/gh_actions_tests.blood#sorts workflows pinned first by name and resolves the pinned default",
+      "packages/protocol/gh_actions_tests.blood#project rows carry an optional validated ghAccount override",
+      "packages/protocol/gh_actions_tests.blood#status labels, tones and safety conclusions follow the shared mapping",
+      "packages/protocol/gh_actions_tests.blood#rejects malformed or oversized host payloads instead of promoting partial rows",
+      "packages/protocol/gh_actions_tests.blood#only absolute HTTPS links without credentials or control characters reach the external browser",
+      "packages/protocol/gh_actions_tests.blood#check links extract run IDs from workflow run and job URLs only"
+    ],
+    "features": ["view:GitHubActionsView"],
+    "suites": {
+      "src/renderer/views/GitHubActionsView/GitHubActionsView.test.tsx": {
+        "digest": "c8dce3aa9732cfa0ddd692491d09f2dbea7443b2c36cd0afecb23b1fc8c87244",
+        "cases": [
+          2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47
+        ]
+      }
+    }
+  },
+  "lane-b-pullreq-header-controls": {
+    "complete": true,
+    "implementation": [
+      "packages/state/pullreq_merge.blood",
+      "packages/ui_app/pullreq_dialogs.blood",
+      "packages/ui_app/pullreq_menus.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/pullreq.blood"
+    ],
+    "checks": [
+      "packages/ui_app/pullreq_header_parity_tests.blood#PrMergeControls confirms preferred method, cancels cleanly, respects blocked/bypass/read-only and merge queue",
+      "packages/ui_app/pullreq_header_parity_tests.blood#PrStateMenu exposes open draft/close, capability-gates draft, marks ready, reopens, hides merged/read-only and offers dequeue",
+      "packages/ui_app/pullreq_tests.blood#pullreq desktop merge split confirmation, admin retry and rejection",
+      "packages/ui_app/pullreq_tests.blood#pullreq compact merge sheet asks before merging"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.test.tsx": {
+        "digest": "fbd312a13fde8578c41fdfe7f5f324237cd3b560d3a166239620c05a39cc5e8b",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      },
+      "src/renderer/views/PullRequestsOverlay/detail/header/PrStateMenu.test.tsx": {
+        "digest": "5f46687bfaef70da20d008454325e8c3886238180d8b8bdede03881e8eace139",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-b-repo-workspace": {
+    "complete": true,
+    "implementation": [
+      "packages/state/repo_workspace.blood",
+      "packages/ui_app/repo_workspace_ui.blood",
+      "packages/ui_app/git_flow_ui.blood",
+      "packages/protocol/remote.blood",
+      "packages/protocol/host_signals.blood",
+      "packages/state/events.blood"
+    ],
+    "checks": [
+      "packages/ui_app/repo_workspace_ui_tests.blood#RepoWorkspaceUi renders multi-repository list, locks in-use rows, counts branches, warns on drift and confirms removal work",
+      "packages/state/repo_workspace_tests.blood#ProjectReposStore coalesces simultaneous reads, keeps stale list on error, distinguishes unsupported host from missing scope, and protects saved settings",
+      "packages/state/repo_workspace_tests.blood#RepositoryScope, RepoStatusBatch and CheckpointRepositories preserve per-repo isolation and bounded concurrency",
+      "packages/state/repo_workspace_tests.blood#GitCapabilities, PrMergeAutoDone, PrMergeBaseSync, remote-forge-activity and forge/gh read procedures hold parity"
+    ],
+    "features": [
+      "component:repositories",
+      "event:remote-forge-activity",
+      "http:pr-watch-check",
+      "procedure:forgeGetPrChecks",
+      "procedure:forgeGetPrForBranch",
+      "procedure:forgeGetRepository",
+      "procedure:forgeListPrs",
+      "procedure:forgeListPullRequests",
+      "procedure:getGitDiffBatch",
+      "procedure:ghGetPrChecks",
+      "procedure:ghGetPrForBranch",
+      "procedure:ghListPrs"
+    ],
+    "suites": {
+      "src/renderer/components/repositories/repositories.test.tsx": {
+        "digest": "ce897626f14b01bf404571387502aa135b35ef96b20d30d10404e633114b12ce",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30
+        ]
+      },
+      "src/renderer/components/repositories/repositories.chromium.test.tsx": {
+        "digest": "dfb6cf4bfa7f90a2a07272835918a4d6d060992dd32fca7e83c7ac9cd005c9c4",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      },
+      "src/renderer/state/projectRepositories/projectRepositoriesStore.test.ts": {
+        "digest": "0bdee369b9a2610d65dc12524400806fa5b32f991fd3834ae27c2ad593c6cc14",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      },
+      "src/renderer/state/projectRepositories/repositoryScope.test.ts": {
+        "digest": "bc17cc274e64172adb764280a895e36e6af4efef6a240ec6f344fba1d9df878a",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/state/projectRepositories/repositoryStatuses.test.ts": {
+        "digest": "800a69e251900a2d463801f9f59bfc9886aeaa28c5d59605dc1937b048d3da97",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/state/projectRepositories/checkpointRepositories.test.ts": {
+        "digest": "826fcaa6c7f4773c1a4a4cad96931a0a2e654437f0e7887394127037381a9373",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/state/useGitCapabilities.test.ts": {
+        "digest": "093e5187fb399d2d7bb5beddbc532d8b403334ba2c99ad77afab41eed8d07e1b",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      },
+      "src/renderer/state/prMergeAutoDone.test.ts": {
+        "digest": "03c613dbbf0e7b0f9a5b387b7651bd4aa038fd824754c4601ce88f0088209a8b",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "src/renderer/state/prMergeBaseSync.test.ts": {
+        "digest": "c8504258c1775242c7713bbd1f0824612cc1355befca88c6326dbbcd8ce26185",
+        "cases": [1]
+      }
+    }
+  },
+  "lane-b-worktree-ops": {
+    "complete": true,
+    "implementation": [
+      "packages/state/worktree_ops.blood",
+      "packages/state/worktree_loss.blood",
+      "packages/state/worktree_launch.blood",
+      "packages/state/command_lifecycle_worktree.blood",
+      "packages/ui_app/repo_workspace_ui.blood",
+      "packages/ui_app/git_flow_ui.blood"
+    ],
+    "checks": [
+      "packages/state/worktree_ops_tests.blood#WorktreeSetupQueue runs serially, cancels removed worktree, adopts host shell, keeps failed tabs and skips exited shells",
+      "packages/state/worktree_ops_tests.blood#WorktreeRepoPlanner and MoveThreadPlanner enforce base-branch blocks, setup ordering, safe runtime stop and uncertain-reply invariants",
+      "packages/state/worktree_ops_tests.blood#WorktreeRemoval, SwitchBranch, ThreadPrControls and worktree/git procedures verify all remaining host mutations"
+    ],
+    "features": [
+      "procedure:addWorktreeRepositories",
+      "procedure:createRepositoryWorktree",
+      "procedure:gitAddRemote",
+      "procedure:gitDeleteBranch",
+      "procedure:gitGetWorktreeOwner",
+      "procedure:gitInit",
+      "procedure:gitPruneWorktrees",
+      "procedure:inspectWorktreeRemoval",
+      "procedure:listWorktreeRepositories",
+      "procedure:moveThreadToRepositoryWorktree",
+      "procedure:restoreRepositoryBranch"
+    ],
+    "suites": {
+      "src/renderer/actions/worktreeSetupQueue.test.ts": {
+        "digest": "cf471812b2423645b5b977528fe00de9f7ee1b18cbd2935a2d18d4d2b7b1b869",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/actions/worktreeLaunchActions.test.ts": {
+        "digest": "77fe9590d81eb79e0f305be17e954ea17a91bb235cd66b0c7c3256f3268dc47d",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      },
+      "src/renderer/actions/repositoryWorktreeActions.test.ts": {
+        "digest": "627a23c722a4ff5990779a93ebaee8717f0b1c5a43996d601076358ffab9129c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      },
+      "src/renderer/actions/moveThreadToWorktreeActions.test.ts": {
+        "digest": "5f07ca7d400a71cd0c721f0a27cde2f4dbc91514490de4efd5250299f637caab",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      },
+      "src/renderer/actions/moveThreadRepositoriesActions.test.ts": {
+        "digest": "4e9d1debe5caa8a42d800b23417327d3e6becbebbc331bad1774786d46f58a2b",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/actions/worktreeActions.test.ts": {
+        "digest": "a89fd688fade8ca0f1657bfc7524c8fa4b1d9c84c16bcb3737ec7de280530771",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      },
+      "src/renderer/actions/worktreeRemovalActions.test.ts": {
+        "digest": "3cb458f99778b44c7675840dedf916a32fbea70f1a7d478feb935d6c5852a6c4",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      },
+      "src/renderer/actions/gitActions.test.ts": {
+        "digest": "09792c16a73eba2cfb953b13d01c910959f2dc042854d71dc7a86bf56aaaf1ec",
+        "cases": [1]
+      },
+      "src/renderer/actions/gitCommandRunner.test.ts": {
+        "digest": "e7d71a4c861945ad54249b528abb5d1f654bc8d4cbc108dcbf0acdabec491ac6",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/actions/switchBranch.test.ts": {
+        "digest": "e2c83b960180ed6b3a5e54dccf5dea663e7ff5fe8b52123955347c6f5f92bc75",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/actions/prAutomationActions.test.ts": {
+        "digest": "333343c6906fb1469ed9e7164880029fd9dcc03d2b3f2fd40ef799a8dfd20a2b",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/actions/threadPrActions.test.ts": {
+        "digest": "312d5196905d2ce4586f2b3265a50871bcf4a518fb071c6e6e923b60fd8419dd",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/actions/threadPrControlActions.test.ts": {
+        "digest": "a5dba13eeb5b9016b6eeeb8b40a6ba8ce8c452f0910c2d3dfadd4621ed227268",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-b-pr-file-tree": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/pr_file_tree.blood",
+      "packages/ui_app/pr_changes_diff.blood",
+      "packages/ui_app/pullreq_changes.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_file_tree_tests.blood#build_pr_file_tree lists files before folders and folds single-child folder chains",
+      "packages/protocol/pr_file_tree_tests.blood#build_pr_file_tree keeps the innermost folder path as the folder key",
+      "packages/protocol/pr_file_tree_tests.blood#build_pr_file_tree does not fold a folder that also holds a file",
+      "packages/protocol/pr_file_tree_tests.blood#flatten_pr_file_tree flattens in the order the tree shows the files",
+      "packages/protocol/pr_file_tree_tests.blood#build_pr_file_tree returns an empty tree for no files",
+      "packages/ui_app/pr_changes_diff_tests.blood#PR ChangesTab renders files in tree order and toggles live Hide whitespace changes filter"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/changes/fileTree.test.ts": {
+        "digest": "27e374034f79f65dfaf802c3d3eae271b82ac7eb57513de545be4f402e093aa7",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-b-pr-unified-patch": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/pr_unified_patch.blood",
+      "packages/ui_app/pr_changes_diff.blood",
+      "packages/ui_app/pr_review_submit.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_unified_patch_tests.blood#pr_patch_rows numbers every hunk line on its own side",
+      "packages/protocol/pr_unified_patch_tests.blood#pr_visible_lines knows which lines each side shows",
+      "packages/protocol/pr_unified_patch_tests.blood#pr_patch_stats counts additions and deletions",
+      "packages/protocol/pr_unified_patch_tests.blood#pr_patch_kind classifies modified, added, deleted, renamed and binary patches",
+      "packages/protocol/pr_unified_patch_tests.blood#pr_snippet_around quotes the lines around a target on the requested side",
+      "packages/protocol/pr_unified_patch_tests.blood#pr_parse_patch keeps the no-newline marker with its line and bounds hunks by their counts"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/changes/unifiedPatch.test.ts": {
+        "digest": "dfc85c9d48075b11e335d7be10b867989cc717b4102a79c09421bcda8a221fd4",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "lane-b-pr-whitespace-diff": {
+    "complete": true,
+    "implementation": [
+      "packages/protocol/pr_whitespace_diff.blood",
+      "packages/ui_app/pr_changes_diff.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/pr_flow_ui.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes returns an untouched patch when no change is whitespace-only",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes returns patches without hunks unchanged",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes hides a tabs-versus-spaces pair and reports a whitespace-only file",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes treats CRLF-only differences as whitespace",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes keeps the new-side text for converted lines and preserves a real insertion",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes matches lines that differ only by inner whitespace",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes does not pair a removed line with an added line in a different change block",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes drops a whitespace-only hunk and keeps the other with its own start lines",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes recounts a hunk header written with explicit single-line counts",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes keeps removed lines that have no whitespace-equal partner",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes drops the no-newline marker with a converted line and keeps the others",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes never hides a pure insertion, even a blank line",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes matches in order, so a reordered pair keeps one of its two lines changed",
+      "packages/protocol/pr_whitespace_diff_tests.blood#pr_hide_whitespace_changes handles a patch that ends without a final newline",
+      "packages/ui_app/pr_changes_diff_tests.blood#PR ChangesTab renders files in tree order and toggles live Hide whitespace changes filter"
+    ],
+    "features": [],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/changes/whitespaceDiff.test.ts": {
+        "digest": "ac3e162ebad6fa13e664b7c9512632457fae7297a3e0099293813efe979ee074",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
   }
 }

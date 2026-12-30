@@ -1,0 +1,94 @@
+namespace protocol
+
+priv fn pwd_t_header() -> str {
+    "diff --git a/f.ts b/f.ts\nindex 111..222 100644\n--- a/f.ts\n+++ b/f.ts"
+}
+
+priv fn pwd_t_patch(body: str) -> str {
+    "${pwd_t_header()}\n$body\n"
+}
+
+test "pr_hide_whitespace_changes returns an untouched patch when no change is whitespace-only" {
+    let input = pwd_t_patch("@@ -1,2 +1,2 @@\n keep\n-old\n+new")
+    let res = pr_hide_whitespace_changes(input)
+    assert res.patch == input && res.hidden_lines == 0 && res.remaining_changes == 2 && !res.whitespace_only
+}
+
+test "pr_hide_whitespace_changes returns patches without hunks unchanged" {
+    let input = "diff --git a/a.png b/a.png\nBinary files a/a.png and b/a.png differ\n"
+    let res = pr_hide_whitespace_changes(input)
+    assert res.patch == input && res.hidden_lines == 0 && res.remaining_changes == 0 && !res.whitespace_only
+}
+
+test "pr_hide_whitespace_changes hides a tabs-versus-spaces pair and reports a whitespace-only file" {
+    let res = pr_hide_whitespace_changes(pwd_t_patch("@@ -1,3 +1,3 @@\n a\n-\tconst x = 1;\n+    const x = 1;\n b"))
+    assert res.whitespace_only && res.hidden_lines == 2 && res.remaining_changes == 0
+    assert res.patch == "${pwd_t_header()}\n"
+}
+
+test "pr_hide_whitespace_changes treats CRLF-only differences as whitespace" {
+    let res = pr_hide_whitespace_changes(pwd_t_patch("@@ -1,2 +1,2 @@\n-line one\r\n-line two\r\n+line one\n+line two changed"))
+    assert res.hidden_lines == 2 && res.remaining_changes == 2 && !res.whitespace_only
+    assert res.patch == pwd_t_patch("@@ -1,2 +1,2 @@\n line one\n-line two\r\n+line two changed")
+}
+
+test "pr_hide_whitespace_changes keeps the new-side text for converted lines and preserves a real insertion" {
+    let input = pwd_t_patch("@@ -10,5 +10,6 @@ function f() {\n ctx\n-  a();\n-  b();\n-  c();\n+    a();\n+    inserted();\n+    b();\n+    c();\n tail")
+    let res = pr_hide_whitespace_changes(input)
+    assert res.hidden_lines == 6 && res.remaining_changes == 1 && !res.whitespace_only
+    assert res.patch == pwd_t_patch("@@ -10,5 +10,6 @@ function f() {\n ctx\n     a();\n+    inserted();\n     b();\n     c();\n tail")
+}
+
+test "pr_hide_whitespace_changes matches lines that differ only by inner whitespace" {
+    let res = pr_hide_whitespace_changes(pwd_t_patch("@@ -1 +1 @@\n-a  +  b\n+a+b"))
+    assert res.whitespace_only
+}
+
+test "pr_hide_whitespace_changes does not pair a removed line with an added line in a different change block" {
+    let input = pwd_t_patch("@@ -1,3 +1,3 @@\n-same\n between\n+same")
+    let res = pr_hide_whitespace_changes(input)
+    assert res.patch == input && res.remaining_changes == 2 && res.hidden_lines == 0
+}
+
+test "pr_hide_whitespace_changes drops a whitespace-only hunk and keeps the other with its own start lines" {
+    let input = pwd_t_patch("@@ -1,2 +1,2 @@\n a\n-  x\n+x\n@@ -20,3 +20,3 @@ section\n c1\n-old\n+new\n c2")
+    let res = pr_hide_whitespace_changes(input)
+    assert !res.whitespace_only && res.hidden_lines == 2 && res.remaining_changes == 2
+    assert res.patch == pwd_t_patch("@@ -20,3 +20,3 @@ section\n c1\n-old\n+new\n c2")
+}
+
+test "pr_hide_whitespace_changes recounts a hunk header written with explicit single-line counts" {
+    let input = pwd_t_patch("@@ -3,1 +3,1 @@\n-  x\n+x\n@@ -9,2 +9,2 @@\n-gone\n+kept\n z")
+    let res = pr_hide_whitespace_changes(input)
+    assert res.patch == pwd_t_patch("@@ -9,2 +9,2 @@\n-gone\n+kept\n z")
+}
+
+test "pr_hide_whitespace_changes keeps removed lines that have no whitespace-equal partner" {
+    let input = pwd_t_patch("@@ -5,4 +5,3 @@\n a\n-  keep \n-gone\n+keep\n z")
+    let res = pr_hide_whitespace_changes(input)
+    assert res.patch == pwd_t_patch("@@ -5,4 +5,3 @@\n a\n keep\n-gone\n z") && res.remaining_changes == 1
+}
+
+test "pr_hide_whitespace_changes drops the no-newline marker with a converted line and keeps the others" {
+    let converted = pr_hide_whitespace_changes(pwd_t_patch("@@ -1 +1 @@\n-x\n\\ No newline at end of file\n+x"))
+    assert converted.whitespace_only
+    let kept = pr_hide_whitespace_changes(pwd_t_patch("@@ -1,3 +1,3 @@\n-  a\n-b\n\\ No newline at end of file\n+a\n+c\n\\ No newline at end of file\n z"))
+    assert kept.patch == pwd_t_patch("@@ -1,3 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n z")
+}
+
+test "pr_hide_whitespace_changes never hides a pure insertion, even a blank line" {
+    let input = pwd_t_patch("@@ -1,2 +1,3 @@\n a\n+\n b")
+    let res = pr_hide_whitespace_changes(input)
+    assert res.patch == input && res.remaining_changes == 1 && !res.whitespace_only
+}
+
+test "pr_hide_whitespace_changes matches in order, so a reordered pair keeps one of its two lines changed" {
+    let res = pr_hide_whitespace_changes(pwd_t_patch("@@ -1,2 +1,2 @@\n-a\n-b\n+b\n+a"))
+    assert res.hidden_lines == 2 && res.remaining_changes == 2
+}
+
+test "pr_hide_whitespace_changes handles a patch that ends without a final newline" {
+    let input = "${pwd_t_header()}\n@@ -1 +1 @@\n-  x\n+x"
+    let res = pr_hide_whitespace_changes(input)
+    assert res.whitespace_only && res.patch == pwd_t_header()
+}

@@ -40,6 +40,8 @@ pub struct PrFlowCreateState {
     priv generation: u64 = 0
 }
 
+pub fn PrFlowCreateState.new() -> PrFlowCreateState { PrFlowCreateState {} }
+
 priv fn prf_crt_error_text(reply: Receipt) -> str {
     if !reply.message.is_empty() { return reply.message.clone() }
     if !reply.error.is_empty() { return failure_text(reply.error) }

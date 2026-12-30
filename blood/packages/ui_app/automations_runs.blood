@@ -16,6 +16,14 @@ fn automation_run_reason(s: Model, reason: str) -> str {
     }
 }
 
+/// Shell output always opens scrolled to the end of the latest log text.
+pub fn shell_output_scroll_end(text: str, previous_text: str, scroll_height: f32, current_scroll: f32) -> f32 {
+    if text != previous_text || current_scroll == 0.0 {
+        return std.f32.max(0.0, scroll_height)
+    }
+    current_scroll
+}
+
 fn automation_run_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
     let data = s.automations.data.view()
     let .Some(run) = data.detail else {
@@ -100,7 +108,13 @@ fn automation_run_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sma
                     font: ui.Font { size_pt: 12.5, face: if shell { ui.FACE_MONO } else { ui.FACE_REGULAR }, explicit_face: true, line_height: 19.0 }
                     color: .Some(hero.ink(t.foreground))
                 }
-                v.text_box("summary", text, .Fill, .Hug, v.style(style))
+                if shell {
+                    v.scroll("summary", ui.Box { max_h: 280.0 }) { mut v =>
+                        v.text_box("shell-output", text, .Fill, .Hug, v.style(style))
+                    }
+                } else {
+                    v.text_box("summary", text, .Fill, .Hug, v.style(style))
+                }
             }
         } else if run.error is .None {
             let message = if run.status == "running" || run.status == "waiting-for-approval" {

@@ -1,0 +1,332 @@
+/// Live Pull Request Summary-tab UI surfaces wired to `state.PrActivityState`:
+/// description inline editor, subject/comment reactions + wrapping 8-reaction
+/// picker (popover on desktop, touch bottom sheet on compact), interactive
+/// labels & reviewers rail pickers, changes/stack rail cards, and activity
+/// feed filtering, ordering, inline comment editing and thread navigation.
+namespace ui_app
+
+pub enum PrActivityUiAction {
+    BeginDescEdit
+    DescDraft { value: str }
+    CancelDescEdit
+    SaveDescEdit
+    ToggleReactionPicker { subject_id: str }
+    CloseReactionPicker
+    ToggleReaction { subject_id: str, content: str, reacted: bool }
+    OpenLabelPicker
+    CloseLabelPicker
+    DiscardLabelDraft
+    LabelFilter { value: str }
+    ToggleLabel { name: str }
+    OpenReviewerPicker
+    CloseReviewerPicker
+    ReviewerQuery { value: str }
+    RetryReviewers
+    SelectReviewer { index: u64 }
+    RemoveReviewer { index: u64 }
+    ToggleActivityFilterMenu
+    SetActivityFilter { filter: str }
+    ToggleActivityOrder
+    OpenActivityThread { path: str, line: u64, side: str }
+    BeginEditComment { id: str, thread_id: str, body: str }
+    EditCommentDraft { value: str }
+    CancelEditComment
+    SaveEditComment
+    OpenChangesTab
+    OpenStackLayer { number: u64 }
+}
+
+pub struct PrActivityUi {
+    pub reaction_picker_subject: Option<str> = .None
+    pub editing_comment_id: str = ""
+    pub editing_comment_thread: str = ""
+    pub editing_comment_expected: str = ""
+    pub editing_comment_body: str = ""
+    pub activity_filter_menu: bool = false
+}
+
+pub fn pr_activity_reaction_label(content: str) -> str {
+    match content {
+        "+1" => "Thumbs up"
+        "-1" => "Thumbs down"
+        "laugh" => "Laugh"
+        "hooray" => "Hooray"
+        "confused" => "Confused"
+        "heart" => "Heart"
+        "rocket" => "Rocket"
+        "eyes" => "Eyes"
+        _ => content.clone()
+    }
+}
+
+priv fn pr_activity_reaction_symbol(content: str) -> str {
+    match content {
+        "+1" => "+1"
+        "-1" => "-1"
+        "laugh" => ":D"
+        "hooray" => "!!"
+        "confused" => ":/"
+        "heart" => "<3"
+        "rocket" => "^"
+        "eyes" => "o_o"
+        _ => content.clone()
+    }
+}
+
+fn pr_activity_filter_label(filter: str) -> str {
+    match filter {
+        "comments" => "Comments"
+        "reviews" => "Reviews"
+        _ => "All activity"
+    }
+}
+
+pub fn Model.pr_activity_ui_reset(mut s: Model) {
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].activity_ui = PrActivityUi {}
+}
+
+pub fn Model.pr_activity_ui_tick(mut s: Model, now_ms: i64) {
+    let due = s.pr_activity.reviewer_search_due_at()
+    if due > 0 && now_ms >= due {
+        let pr = s.pullreq.view_of_mut()
+        let _ = s.pr_activity.tick_reviewer_search(mut pr[0], mut s.connection, now_ms)
+    }
+}
+
+pub fn Model.pr_activity_ui_action(mut s: Model, event: PrActivityUiAction) {
+    let now_ms = pr_flow_now_ms(s)
+    match event {
+        .BeginDescEdit => {
+            let p = s.pullreq.view()
+            let _ = s.pr_activity.begin_description_edit(p)
+        }
+        .DescDraft { value } => {
+            let p = s.pullreq.view()
+            let _ = s.pr_activity.set_description_draft(p, value)
+        }
+        .CancelDescEdit => {
+            let p = s.pullreq.view()
+            let _ = s.pr_activity.cancel_description_edit(p)
+        }
+        .SaveDescEdit => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = s.pr_activity.save_description(mut pr[0], mut s.connection)
+        }
+        .ToggleReactionPicker { subject_id } => {
+            let pf = s.pr_flow.view_of_mut()
+            if pf[0].activity_ui.reaction_picker_subject == .Some(subject_id.clone()) {
+                pf[0].activity_ui.reaction_picker_subject = .None
+            } else {
+                pf[0].activity_ui.reaction_picker_subject = .Some(subject_id.clone())
+            }
+        }
+        .CloseReactionPicker => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.reaction_picker_subject = .None
+        }
+        .ToggleReaction { subject_id, content, reacted } => {
+            {
+                let pf = s.pr_flow.view_of_mut()
+                pf[0].activity_ui.reaction_picker_subject = .None
+            }
+            let pr = s.pullreq.view_of_mut()
+            let _ = s.pr_activity.toggle_reaction(mut pr[0], mut s.connection, subject_id, content, reacted)
+        }
+        .OpenLabelPicker => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = s.pr_activity.open_label_picker(mut pr[0], mut s.connection)
+        }
+        .CloseLabelPicker => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = s.pr_activity.close_label_picker(mut pr[0], mut s.connection)
+        }
+        .DiscardLabelDraft => s.pr_activity.discard_label_draft(mut s.connection)
+        .LabelFilter { value } => s.pr_activity.set_label_filter(value)
+        .ToggleLabel { name } => { let _ = s.pr_activity.toggle_label_draft(name) }
+        .OpenReviewerPicker => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = s.pr_activity.open_reviewer_picker(mut pr[0], mut s.connection, now_ms)
+        }
+        .CloseReviewerPicker => s.pr_activity.close_reviewer_picker(mut s.connection)
+        .ReviewerQuery { value } => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = s.pr_activity.set_reviewer_query(mut pr[0], mut s.connection, value, now_ms)
+        }
+        .RetryReviewers => {
+            let pr = s.pullreq.view_of_mut()
+            let _ = s.pr_activity.retry_reviewer_candidates(mut pr[0], mut s.connection)
+        }
+        .SelectReviewer { index } => {
+            let offered = s.pr_activity.reviewer_offered(s.pullreq.view())
+            if index < offered.len() {
+                let reviewer = offered[index].clone()
+                let pr = s.pullreq.view_of_mut()
+                let _ = s.pr_activity.select_reviewer(mut pr[0], mut s.connection, reviewer)
+            }
+        }
+        .RemoveReviewer { index } => {
+            let rows = s.pr_activity.reviewer_rows(s.pullreq.view())
+            if index < rows.len() {
+                if rows[index].requested is .Some(reviewer) {
+                    let pr = s.pullreq.view_of_mut()
+                    let _ = s.pr_activity.remove_reviewer(mut pr[0], mut s.connection, reviewer)
+                }
+            }
+        }
+        .ToggleActivityFilterMenu => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.activity_filter_menu = !pf[0].activity_ui.activity_filter_menu
+        }
+        .SetActivityFilter { filter } => {
+            {
+                let pf = s.pr_flow.view_of_mut()
+                pf[0].activity_ui.activity_filter_menu = false
+            }
+            s.pr_activity.set_activity_filter(filter)
+        }
+        .ToggleActivityOrder => s.pr_activity.toggle_activity_order()
+        .OpenActivityThread { path, line, side } => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].focus_thread_line(mut s.connection, path, line, side)
+        }
+        .BeginEditComment { id, thread_id, body } => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.editing_comment_id = id.clone()
+            pf[0].activity_ui.editing_comment_thread = thread_id.clone()
+            pf[0].activity_ui.editing_comment_expected = body.clone()
+            pf[0].activity_ui.editing_comment_body = body.clone()
+        }
+        .EditCommentDraft { value } => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.editing_comment_body = value.clone()
+        }
+        .CancelEditComment => {
+            let pf = s.pr_flow.view_of_mut()
+            pf[0].activity_ui.editing_comment_id = ""
+            pf[0].activity_ui.editing_comment_thread = ""
+            pf[0].activity_ui.editing_comment_expected = ""
+            pf[0].activity_ui.editing_comment_body = ""
+        }
+        .SaveEditComment => {
+            let (cid, tid, body, expected) = {
+                let ui = s.pr_flow.view().activity_ui
+                (ui.editing_comment_id.clone(), ui.editing_comment_thread.clone(),
+                 ui.editing_comment_body.clone(), ui.editing_comment_expected.clone())
+            }
+            if cid.is_empty() { return }
+            let target: Option<protocol.Comment> = .None
+            if s.pullreq.view().details is .Some(det) {
+                for c in det.comments { if c.id == cid { target = .Some(c.clone()); break } }
+                if target.is_none() {
+                    for th in det.threads {
+                        for c in th.comments { if c.id == cid { target = .Some(c.clone()); break } }
+                    }
+                }
+            }
+            let .Some(comment) = target else { return }
+            let ok = {
+                let pr = s.pullreq.view_of_mut()
+                s.pr_activity.edit_comment(mut pr[0], mut s.connection, comment, tid, body, expected)
+            }
+            if ok {
+                let pf = s.pr_flow.view_of_mut()
+                pf[0].activity_ui.editing_comment_id = ""
+                pf[0].activity_ui.editing_comment_thread = ""
+                pf[0].activity_ui.editing_comment_expected = ""
+                pf[0].activity_ui.editing_comment_body = ""
+            }
+        }
+        .OpenChangesTab => {
+            let pr = s.pullreq.view_of_mut()
+            pr[0].close_menus()
+            pr[0].tab = .Changes
+            pr[0].revision += 1
+        }
+        .OpenStackLayer { number } => {
+            let match_key = ""
+            let project_id = s.pullreq.view().detail_project.clone()
+            for entry in s.pullreq.view().entries {
+                if entry.project.id == project_id && entry.summary.pr.number == number {
+                    match_key = protocol.entry_key(entry)
+                    break
+                }
+            }
+            if !match_key.is_empty() { let _ = s.select_pullreq(match_key) }
+        }
+    }
+}
+
+priv fn pr_activity_reaction_picker_grid(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
+    small: bool, subject_id: str) {
+    let p = s.pullreq.view()
+    let addable = s.pr_activity.reaction_addable(p)
+    let cell: f32 = if small { 48.0 } else { 32.0 }
+    let cols = 4u64
+    let max_w = std.f32.max(128.0, std.f32.min(v.width() - 32.0, cell * 4.0 + 18.0))
+    v.col("reaction-picker-grid", ui.Box { w: .Fixed(max_w), gap: 4.0, pad: ui.Insets.all(6.0) }) { mut v =>
+        let rows = (addable.len() + cols - 1) / cols
+        for r in 0..rows {
+            v.row_at("row", r, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                for c in 0..cols {
+                    let idx = r * cols + c
+                    if idx >= addable.len() { break }
+                    let content = addable[idx]
+                    let active = s.pr_activity.reaction_active(subject_id, content)
+                    let disabled = s.pr_activity.reaction_chip_disabled(p, subject_id, content)
+                    let label = s.catalog.text(pr_activity_reaction_label(content)).to_owned()
+                    let sym = pr_activity_reaction_symbol(content)
+                    action(mut v, "cell-$idx", label, sym, t, ActionStyle {
+                        width: cell, height: cell, size: 12.0, center: true, active, disabled, toggle: .Some(active)
+                    }, .PrFlow(.Activity { action: .ToggleReaction {
+                        subject_id: subject_id.clone(), content: content.clone(), reacted: !active
+                    } }))
+                }
+            }
+        }
+    }
+}
+
+pub fn pr_activity_reactions_bar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, subject_id: str) {
+    let p = s.pullreq.view()
+    let chips = s.pr_activity.reaction_chips(subject_id)
+    let show_add = s.pr_activity.reaction_control_visible(p)
+    if chips.is_empty() && !show_add { return }
+    let picker_open = s.pr_flow.view().activity_ui.reaction_picker_subject == .Some(subject_id.clone())
+    v.col("reactions", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("chips", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for i in 0..chips.len() {
+                let chip = chips[i]
+                let name = s.catalog.text(pr_activity_reaction_label(chip.content)).to_owned()
+                let a11y = "$name: ${chip.count}"
+                let text = "${pr_activity_reaction_symbol(chip.content)} ${chip.count}"
+                let disabled = s.pr_activity.reaction_chip_disabled(p, subject_id, chip.content)
+                action(mut v, "chip-$i", a11y, text, t, ActionStyle {
+                    height: 24.0, size: 11.0, active: chip.viewer_reacted, disabled
+                    toggle: .Some(chip.viewer_reacted)
+                }, .PrFlow(.Activity { action: .ToggleReaction {
+                    subject_id: subject_id.clone(), content: chip.content.clone(), reacted: !chip.viewer_reacted
+                } }))
+            }
+            if show_add {
+                action(mut v, "add", s.catalog.text("Add reaction"), "", t, ActionStyle {
+                    icon: .Some(.Plus), width: 24.0, height: 24.0, glyph: 12.0, label: false, center: true
+                    muted: true, disabled: s.pr_activity.reaction_disabled(p), expanded: picker_open
+                }, .PrFlow(.Activity { action: .ToggleReactionPicker { subject_id: subject_id.clone() } }))
+            }
+        }
+        if picker_open && show_add {
+            if small {
+                compact_layer(s, mut v, "reaction-sheet", s.catalog.text("Add reaction"), t,
+                    hero.Panel { gap: 8.0, padding: 12.0 }, true,
+                    .PrFlow(.Activity { action: .CloseReactionPicker })) { mut v =>
+                    pr_activity_reaction_picker_grid(s, mut v, t, true, subject_id)
+                }
+            } else {
+                v.col("reaction-popover", ui.Box { style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+                    pr_activity_reaction_picker_grid(s, mut v, t, false, subject_id)
+                }
+            }
+        }
+    }
+}
