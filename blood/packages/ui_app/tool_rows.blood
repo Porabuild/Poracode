@@ -164,3 +164,39 @@ pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, too
         if tool.expanded { call_body(s, mut v, index, item, tool, row, grouped) }
     }
 }
+
+/// Resolved GUI chat base font size used by tool rows (clamped 8..20).
+pub fn tool_row_base_font_px(s: Model) -> f32 {
+    call_base_size(s)
+}
+
+/// Create a fresh collapsed tool-call window shift rig for one group viewport.
+pub fn tool_row_shift_rig() -> state.ChatWindowToolShiftRig {
+    state.ChatWindowToolShiftRig.new()
+}
+
+/// Advance a collapsed tool-call shift rig and return the snapped row pitch.
+pub fn tool_row_shift_sync(
+    mut rig: state.ChatWindowToolShiftRig,
+    keys: [str],
+    font_size: f64,
+    dpr: f64,
+    enabled: bool,
+    first_node: Option<u64>,
+    previous_connected: bool,
+) -> f64 {
+    let copied: Vec<str> = []
+    for key in keys { copied.push(key.clone()) }
+    rig.sync(state.ChatWindowShiftSyncInput {
+        wrap: .Some(1u64),
+        viewport: .Some(2u64),
+        keys: move copied,
+        gui_chat_font_size: font_size,
+        enabled,
+        current_first_node: first_node,
+        previous_first_node_connected: previous_connected,
+        device_pixel_ratio: dpr,
+        viewport_supports_animate: true
+    })
+    state.chat_window_tool_call_row_pitch_px(font_size, dpr)
+}

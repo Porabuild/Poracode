@@ -1,0 +1,193 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn m4c_idle_quick_draft_tick(mut model: Model) {
+    model.update_quick_draft()
+}
+
+priv fn m4c_agent(kind: str, label: str, installed: bool, env: str, distro: str) -> state.Agent {
+    state.Agent {
+        kind: kind.clone(),
+        name: label.clone(),
+        installed,
+        auth: "authenticated",
+        environment: env.clone(),
+        distro: distro.clone(),
+        presentation: "gui",
+        capabilities: "{}",
+        raw: "{}"
+    }
+}
+
+test "m4c chat_window_shift wires font clamps, pitch snapping and shift rig" {
+    let model = new(.Desktop, true)
+    model.chat_size = 7.0
+    assert call_base_size(model) == 8.0
+    assert call_size(model) == 8.0
+    assert tool_row_base_font_px(model) == 8.0
+    model.chat_size = 13.0
+    model.pixel_scale = 2.0
+    assert call_base_size(model) == 13.0
+    assert call_size(model) == 12.0
+    assert call_row_pitch(model) == 21.0
+    model.chat_size = 25.0
+    assert call_base_size(model) == 20.0
+    let rig = tool_row_shift_rig()
+    let pitch = tool_row_shift_sync(mut rig, ["k1", "k2", "k3"], 13.0, 2.0, true, .Some(10u64), true)
+    assert pitch == 21.0
+    assert rig.created.is_empty()
+    let pitch2 = tool_row_shift_sync(mut rig, ["k2", "k3", "k4"], 13.0, 2.0, true, .Some(11u64), false)
+    assert pitch2 == 21.0
+    assert rig.is_animating()
+    assert rig.created.len() == 2
+}
+
+test "m4c row_window_virtual_rows wires transcript cumulative layout and sibling sync" {
+    let t = state.Timeline.new("m4c-thread", "")
+    t.append(state.Item {
+        id: "r0", kind: "assistant_message", status: "completed", authoritative: true, text: "first", drawn_h: 40.0
+    })?
+    t.append(state.Item {
+        id: "r1", kind: "assistant_message", status: "completed", authoritative: true, text: "second", drawn_h: 60.0
+    })?
+    let layout = transcript_virtual_layout(t, true, 600.0, 10.0)
+    assert layout.sizes.len() == 2
+    assert layout.position_at(0) == 10.0
+    assert layout.position_at(1) == 52.0
+    let rows: Vec<state.RowWindowVirtualRow> = [
+        state.RowWindowVirtualRow { index: .Some(0u64), top: .Some(20.0) },
+        state.RowWindowVirtualRow { index: .Some(1u64), top: .Some(50.0) }
+    ]
+    let synced = transcript_sync_virtual_rows(t, true, 600.0, 10.0, .Some(0u64), .Some(20.0), rows)
+    assert synced.changed == 1
+    assert synced.rows[1].top == .Some(62.0)
+    let noop = transcript_sync_virtual_rows(t, true, 600.0, 10.0, .None, .None, rows)
+    assert noop.changed == 0
+}
+
+test "m4c prose_policy_markdown and language normalize fences, tables, chunks and paths" {
+    let short_fence = "```rs\nfn main() {}\n``\n"
+    let prepared = transcript_prepare_prose_markdown(short_fence)
+    assert prepared.contains("```")
+    assert !prepared.contains("\n``\n")
+    let table_raw = "| A | B | C |\n| --- | --- |\n| 1 | 2 | 3 |\n"
+    let table_prepared = transcript_prepare_prose_markdown(table_raw)
+    assert table_prepared.contains("| --- | --- | --- |")
+    let parsed = transcript_parse_prose_markdown(table_raw)
+    assert !parsed.blocks.is_empty()
+    let plain_long = std.text.repeat("a", 8200)
+    let chunked = transcript_build_prose(plain_long)
+    assert chunked.chunked && chunked.chunks.len() == 3 && chunked.markdown.is_none()
+    let rich = transcript_build_prose("**hello**")
+    assert !rich.chunked && rich.markdown.is_some()
+    assert transcript_normalize_code_language(.Some("language-ts")) == .Some("typescript")
+    assert transcript_code_language(.Some("  PY  "), .Some("src/app.rs")) == "python"
+    assert transcript_code_language(.None, .Some("src/main.rs")) == "rust"
+    assert transcript_code_language(.None, .Some("Makefile")) == "plain"
+}
+
+test "m4c command_search_discovery groups profiles, counts installed cards and strips labels" {
+    let model = new(.Desktop, true)
+    model.connection.providers = [
+        m4c_agent("alpha:team", "Alpha Team", true, "", ""),
+        m4c_agent("alpha", "Alpha Code", true, "", ""),
+        m4c_agent("alpha", "Alpha Code", true, "wsl", "Ubuntu"),
+        m4c_agent("beta", "Beta", false, "", ""),
+        m4c_agent("gamma", "Gamma", true, "", "")
+    ]
+    let profiles: Vec<state.AgentProfileDriverDescriptor> = [
+        state.AgentProfileDriverDescriptor { driver: "alpha" }
+    ]
+    let groups = automation_agent_groups(model, profiles)
+    assert groups.len() == 3
+    assert groups[0].kind == "alpha" && groups[0].statuses[0].kind == "alpha"
+    assert automation_discovered_agent_count(model, profiles) == 2
+    let .Some(single_card) = automation_discovery_card(groups[0], false) else { assert false; return }
+    assert single_card.base.is_some() && single_card.detail.len() == 1
+    let .Some(multi_card) = automation_discovery_card(groups[0], true) else { assert false; return }
+    assert multi_card.detail.len() == 3
+    assert automation_profile_label(groups[0].statuses[2], "Alpha Code") == "Team"
+}
+
+test "m4c tree_ops_names opens, caches, retargets and closes root names cleanly" {
+    let model = provide { std.sys.Host } { prepared_composer_model(.Desktop, true)? }
+    model.connection.scopes = protocol.ALL_SCOPES
+    while model.connection.take() is .Some(pending) {
+        let _ = model.connection.accept(pending, 200, "{}", "")
+    }
+    let loc = "{\"kind\":\"posix\",\"path\":\"/fixture/m4c\",\"remoteServerId\":\"paired-host\"}"
+    model.tree_prefs_sync_root_names(.Some(loc.clone()))
+    assert model.tree_ui.root_names_owner != 0
+    let .Some(req) = model.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "listProjectTree"
+    let listing = "{\"result\":{\"directoryPath\":\"\",\"entries\":[{\"name\":\"src\",\"path\":\"src\",\"type\":\"directory\",\"hasChildren\":true},{\"name\":\"README.md\",\"path\":\"README.md\",\"type\":\"file\",\"hasChildren\":false}]}}"
+    assert model.connection.accept(req, 200, listing, "")
+    model.update_tree_prefs()
+    assert model.tree_prefs_root_names(.Some(loc.clone())) == ["src", "README.md"]
+    model.tree_prefs_sync_root_names(.None)
+    assert model.tree_ui.root_names_owner != 0
+    assert model.tree_ui.root_names_location.is_none()
+    model.tree_prefs_leave()
+    assert model.tree_ui.root_names_owner == 0
+    assert model.tree_prefs_root_names(.Some(loc)).is_empty()
+}
+
+test "m4c quick_draft_hydration and lifecycle enforce idle zero-alloc and full state transitions" {
+    let model = new(.Desktop, true)
+    let before = std.perf.heap_allocs()
+    m4c_idle_quick_draft_tick(mut model)
+    assert std.perf.heap_allocs() == before
+    assert !model.quick_draft_loading()
+
+    let cmds = ui.Cmds.new<Msg>()
+    model.quick_draft_action(.Init {
+        managed_desktop: true, persisted_hydrated: false, browser_client: true
+    }, mut cmds)
+    assert model.quick_draft_loading() && model.quick_draft_timer_armed()
+    model.quick_draft_action(.SetStoreHydrated { hydrated: true }, mut cmds)
+    assert model.quick_draft_loading()
+    model.quick_draft_action(.AdvanceHydration { elapsed_ms: state.QUICK_DRAFT_CATALOG_SETTLE_TIMEOUT_MS }, mut cmds)
+    assert !model.quick_draft_loading() && !model.quick_draft_timer_armed()
+    model.quick_draft_action(.SetStoreHydrated { hydrated: false }, mut cmds)
+    assert !model.quick_draft_loading()
+
+    model.quick_draft_action(.BootstrapReadFinished, mut cmds)
+    model.quick_draft_action(.BootstrapTakeConnect, mut cmds)
+    model.quick_draft_action(.BootstrapTakeConnect, mut cmds)
+    assert model.quick_draft_ui.view().persisted_reads == 1
+    assert model.quick_draft_ui.view().connect_attempts == 1
+    model.quick_draft_action(.BootstrapSettled, mut cmds)
+    assert model.quick_draft_ui.view().bootstrap.initial_connect_settled
+
+    model.quick_draft_action(.Toggle, mut cmds)
+    assert model.quick_draft_ui.view().lifecycle.overlay_visible
+    model.quick_draft_action(.Submit { payload: "hello" }, mut cmds)
+    assert model.quick_draft_pending_count() == 1
+    model.quick_draft_action(.MainReady, mut cmds)
+    assert model.quick_draft_pending_count() == 0
+    assert model.quick_draft_ui.view().last_effects.len() == 1
+    assert model.quick_draft_ui.view().last_effects[0].kind == .DeliverSubmission
+
+    let timer_token = model.quick_draft_ui.view().lifecycle.timer_token
+    model.quick_draft_action(.LifecycleTimer { token: timer_token }, mut cmds)
+    assert !model.quick_draft_ui.view().lifecycle.overlay_visible
+
+    model.quick_draft_action(.Toggle, mut cmds)
+    model.quick_draft_action(.PickFilesStart, mut cmds)
+    assert model.quick_draft_dialog_open()
+    model.quick_draft_action(.BlurDismiss, mut cmds)
+    assert model.quick_draft_ui.view().lifecycle.overlay_visible
+    model.quick_draft_action(.PickFilesEnd { overlay_destroyed: false }, mut cmds)
+    assert !model.quick_draft_dialog_open() && model.quick_draft_ui.view().lifecycle.overlay_visible
+
+    model.quick_draft_action(.MainNotReady, mut cmds)
+    model.quick_draft_action(.Submit { payload: "dropped" }, mut cmds)
+    assert model.quick_draft_pending_count() == 1
+    model.quick_draft_action(.Dispose, mut cmds)
+    assert model.quick_draft_pending_count() == 0
+
+    model.reset_quick_draft()
+    let after_reset = std.perf.heap_allocs()
+    m4c_idle_quick_draft_tick(mut model)
+    assert std.perf.heap_allocs() == after_reset
+}

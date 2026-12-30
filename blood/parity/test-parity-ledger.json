@@ -3249,8 +3249,8 @@
         "17": ["handoff-outcome-handoffTranscript-2-covered"],
         "18": ["handoff-outcome-handoffTranscript-2-covered"]
       },
-      "verifiedCases": 11,
-      "status": "partial"
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/moveThreadRepositoriesActions.test.ts",
@@ -3908,8 +3908,8 @@
         "13": ["handoff-outcome-threadCommandOutcomeActions-4-integration"],
         "14": ["handoff-outcome-threadCommandOutcomeActions-4-integration"]
       },
-      "verifiedCases": 7,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadConfigDispatch.integration.test.ts",
@@ -4251,8 +4251,8 @@
         "13": ["handoff-outcome-threadRuntimeActions-6-integration"],
         "14": ["handoff-outcome-threadRuntimeActions-6-integration"]
       },
-      "verifiedCases": 8,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/threadRuntimeActions.uncertain.test.ts",
@@ -5446,11 +5446,17 @@
       "mapped": {
         "1": ["edit-actions-EditContextMenuHost-2-integration"],
         "2": ["edit-actions-EditContextMenuHost-2-integration"],
-        "3": ["edit-actions-EditContextMenuHost-2-integration"],
-        "4": ["edit-actions-EditContextMenuHost-2-integration"],
+        "3": [
+          "edit-actions-EditContextMenuHost-2-integration",
+          "edit-actions-EditContextMenuHost-shortcuts-partial"
+        ],
+        "4": [
+          "edit-actions-EditContextMenuHost-2-integration",
+          "edit-actions-EditContextMenuHost-shortcuts-partial"
+        ],
         "6": ["edit-actions-EditContextMenuHost-2-integration"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 2,
       "status": "partial"
     },
     {
@@ -8124,8 +8130,8 @@
       "mapped": {
         "1": ["find-index-editorfindbridge-1"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/findController.test.ts",
@@ -11022,8 +11028,8 @@
         "10": ["client-login-session-376"],
         "11": ["client-login-session-376"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/utilityTask.test.ts",
@@ -11244,9 +11250,9 @@
       ],
       "mapped": {
         "1": ["skills-marketplace"],
-        "2": ["skills-marketplace"]
+        "2": ["skills-marketplace", "skills-marketplace-directory-partial"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 1,
       "status": "partial"
     },
     {
@@ -11809,8 +11815,8 @@
         "4": ["client-login-session-406"],
         "5": ["client-login-session-406"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/ChatPane.browserImages.test.tsx",
@@ -13099,7 +13105,7 @@
         "13": ["prose-policy-ItemMarkdown-23-covered"],
         "14": ["prose-policy-ItemMarkdown-23-covered"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 11,
       "status": "partial"
     },
     {
@@ -14416,7 +14422,7 @@
         "11": ["prose-policy-languageDetect-26-covered"],
         "12": ["prose-policy-languageDetect-26-covered"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 6,
       "status": "partial"
     },
     {
@@ -15148,7 +15154,7 @@
         "9": ["chat-window-toolCallWindowShift-3-integration"],
         "10": ["chat-window-toolCallWindowShift-3-integration"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 18,
       "status": "partial"
     },
     {
@@ -15578,8 +15584,8 @@
         "12": ["row-window-virtualrowlayout-1"],
         "13": ["row-window-virtualrowlayout-1"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptAnchorScrollTop.test.ts",
@@ -16171,8 +16177,8 @@
         "12": ["side-chat-sidechatactions-9"],
         "10": ["side-chat-sidechatactions-10"]
       },
-      "verifiedCases": 11,
-      "status": "partial"
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/SideChat/sideChatContext.test.ts",
@@ -18132,8 +18138,8 @@
         "12": ["command-search-agentDiscoveryGroups-1-covered"],
         "13": ["command-search-agentDiscoveryGroups-1-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/agentDiscoverySignIn.test.ts",
@@ -21173,21 +21179,21 @@
       ],
       "mapped": {
         "2": ["host-speech"],
-        "3": ["host-speech", "voice-selected-host"],
-        "4": ["host-speech", "voice-selected-host"],
-        "5": ["host-speech", "voice-selected-host"],
-        "7": ["host-speech", "voice-selected-host"],
-        "8": ["host-speech", "voice-selected-host"],
-        "11": ["host-speech", "voice-selected-host"],
-        "12": ["host-speech", "voice-selected-host"],
-        "14": ["host-speech", "voice-selected-host"],
+        "3": ["voice-selected-host"],
+        "4": ["voice-selected-host"],
+        "5": ["voice-selected-host"],
         "6": ["voice-selected-host"],
+        "7": ["voice-selected-host"],
+        "8": ["voice-selected-host"],
+        "11": ["voice-selected-host"],
+        "12": ["voice-selected-host"],
+        "14": ["voice-selected-host"],
         "15": ["voice-selected-host"],
         "16": ["reviewed-speech-setup"],
         "17": ["reviewed-speech-setup"],
         "18": ["reviewed-speech-setup"]
       },
-      "verifiedCases": 13,
+      "verifiedCases": 14,
       "status": "partial"
     },
     {
@@ -28592,8 +28598,8 @@
         "3": ["file-tabs-fileeditorscope-partial"],
         "4": ["file-tabs-fileeditorscope-partial"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.test.tsx",
@@ -32843,8 +32849,8 @@
       ],
       "mapped": {
         "1": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
-        "2": ["review-checkout"],
-        "3": ["review-checkout"],
+        "2": ["review-checkout", "review-checkout-availability-partial"],
+        "3": ["review-checkout", "review-checkout-availability-partial"],
         "4": ["review-checkout"],
         "8": ["review-checkout"],
         "9": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
@@ -32862,7 +32868,7 @@
         "26": ["review-checkout", "m3a-harvest-e-pullreq-checkout"],
         "27": ["review-checkout", "m3a-harvest-e-pullreq-checkout"]
       },
-      "verifiedCases": 14,
+      "verifiedCases": 16,
       "status": "partial"
     },
     {
@@ -33654,30 +33660,30 @@
       ],
       "mapped": {
         "1": ["client-quick-draft-1288"],
-        "2": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "3": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "4": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "5": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "6": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "7": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "8": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "9": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "10": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "11": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "12": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "13": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "14": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "15": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "16": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
-        "17": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "18": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
-        "19": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
-        "20": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"],
-        "21": ["client-quick-draft-1288", "m2c2-harvest-c-quick-draft-project"],
-        "22": ["client-quick-draft-1288", "m2c2-harvest-quick-draft-session"]
+        "2": ["m2c2-harvest-quick-draft-session"],
+        "3": ["m2c2-harvest-quick-draft-session"],
+        "4": ["m2c2-harvest-quick-draft-session"],
+        "5": ["m2c2-harvest-quick-draft-session"],
+        "6": ["m2c2-harvest-quick-draft-session"],
+        "7": ["m2c2-harvest-quick-draft-session"],
+        "8": ["m2c2-harvest-quick-draft-session"],
+        "9": ["m2c2-harvest-quick-draft-session"],
+        "10": ["m2c2-harvest-quick-draft-session"],
+        "11": ["m2c2-harvest-quick-draft-session"],
+        "12": ["m2c2-harvest-quick-draft-session"],
+        "13": ["m2c2-harvest-quick-draft-session"],
+        "14": ["m2c2-harvest-quick-draft-session"],
+        "15": ["m2c2-harvest-quick-draft-session"],
+        "17": ["m2c2-harvest-quick-draft-session"],
+        "20": ["m2c2-harvest-quick-draft-session"],
+        "22": ["m2c2-harvest-quick-draft-session"],
+        "16": ["m2c2-harvest-c-quick-draft-project"],
+        "18": ["m2c2-harvest-c-quick-draft-project"],
+        "19": ["m2c2-harvest-c-quick-draft-project"],
+        "21": ["m2c2-harvest-c-quick-draft-project"]
       },
-      "verifiedCases": 21,
-      "status": "partial"
+      "verifiedCases": 22,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/SettingsOverlay.test.tsx",

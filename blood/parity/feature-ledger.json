@@ -1986,7 +1986,7 @@
       "id": "http:thread-transfer-upload",
       "method": "POST",
       "path": "/api/thread-transfers/{transferId}/package",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["thread-transfer-upload-partial"]
     },
     {
@@ -2514,7 +2514,7 @@
     {
       "id": "procedure:generateCommitMessage",
       "scope": "session:operate",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["commit-message-control"]
     },
     {
@@ -2976,7 +2976,7 @@
     {
       "id": "procedure:hexVoice",
       "scope": "session:operate",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["host-speech"]
     },
     {
@@ -3006,8 +3006,8 @@
     {
       "id": "procedure:installMarketplaceSkill",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["skills-marketplace"]
+      "status": "verified",
+      "proofs": ["skills-marketplace", "skills-marketplace-directory-partial"]
     },
     {
       "id": "procedure:invokeThreadSessionAction",
@@ -3054,8 +3054,8 @@
     {
       "id": "procedure:listSkillMarketplace",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["skills-marketplace"]
+      "status": "verified",
+      "proofs": ["skills-marketplace", "skills-marketplace-directory-partial"]
     },
     {
       "id": "procedure:listThreadSessionActions",
@@ -5309,12 +5309,12 @@
     },
     {
       "id": "shortcut:git.open",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["review-mode"]
     },
     {
       "id": "shortcut:git.submit-form",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["commit-message-control"]
     },
     {
@@ -5344,8 +5344,8 @@
     },
     {
       "id": "shortcut:quick-composer.toggle",
-      "status": "partial",
-      "proofs": ["desktop-quick-shortcut"]
+      "status": "verified",
+      "proofs": ["desktop-quick-shortcut", "desktop-quick-shortcut-command-partial"]
     },
     {
       "id": "shortcut:script.${action.id}.run",
@@ -5364,13 +5364,13 @@
     },
     {
       "id": "shortcut:tab.next",
-      "status": "partial",
-      "proofs": ["editor-remaining"]
+      "status": "verified",
+      "proofs": ["editor-remaining", "editor-tab-cycle-shortcuts"]
     },
     {
       "id": "shortcut:tab.previous",
-      "status": "partial",
-      "proofs": ["editor-remaining"]
+      "status": "verified",
+      "proofs": ["editor-remaining", "editor-tab-cycle-shortcuts"]
     },
     {
       "id": "shortcut:terminal.command.run",

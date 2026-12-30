@@ -468,6 +468,73 @@ export function createMetadataCacheAdapter(options = {}) {
     }
   }
 
+  async function purgeHost(host) {
+    if (!isValidScopePart(host)) {
+      return { deleted: 0, refused: true };
+    }
+    const prefix = `${host}\0`;
+    const db = await openDatabase();
+    return await new Promise((resolve, reject) => {
+      const { transaction, timedOut, clearDeadline } = beginTransaction(
+        db,
+        "readwrite",
+        "Purging the browser metadata cache",
+        reject,
+      );
+      const store = transaction.objectStore(METADATA_CACHE_STORE_NAME);
+      const keys = [];
+      let deleted = 0;
+      const fail = (error) => {
+        if (timedOut()) return;
+        clearDeadline();
+        try {
+          transaction.abort();
+        } catch {
+          // Already finished; rejection below still settles the caller.
+        }
+        reject(error);
+      };
+      const request = store.openCursor();
+      request.onsuccess = () => {
+        if (timedOut()) return;
+        const cursor = request.result;
+        if (cursor === null) {
+          for (const key of keys) {
+            store.delete(key);
+            deleted += 1;
+          }
+          return;
+        }
+        const record = cursor.value;
+        if (
+          typeof cursor.primaryKey === "string" &&
+          cursor.primaryKey.startsWith(prefix) &&
+          record?.formatVersion === METADATA_OPS_RECORD_FORMAT_VERSION
+        ) {
+          keys.push(cursor.primaryKey);
+        }
+        cursor.continue();
+      };
+      request.onerror = () =>
+        fail(request.error ?? new Error("Unable to purge the browser metadata cache."));
+      transaction.oncomplete = () => {
+        if (timedOut()) return;
+        clearDeadline();
+        resolve({ deleted });
+      };
+      transaction.onerror = () => {
+        if (timedOut()) return;
+        clearDeadline();
+        reject(transaction.error ?? new Error("Unable to purge the browser metadata cache."));
+      };
+      transaction.onabort = () => {
+        if (timedOut()) return;
+        clearDeadline();
+        reject(transaction.error ?? new Error("Browser metadata cache purge aborted."));
+      };
+    });
+  }
+
   function close() {
     closed = true;
     const pending = databasePromise;
@@ -484,6 +551,7 @@ export function createMetadataCacheAdapter(options = {}) {
     deleteRecord,
     readLegacy,
     removeLegacyIfMatch,
+    purgeHost,
     close,
   };
 }
@@ -492,6 +560,7 @@ export function metadataCache(port, redraw, options = {}) {
   const adapter = createMetadataCacheAdapter(options);
   let closed = false;
   const inFlight = new Set();
+  const hostPurges = new Map();
 
   try {
     port.metadataCacheAvailable?.(adapter.available());
@@ -508,6 +577,14 @@ export function metadataCache(port, redraw, options = {}) {
     if (closed || !effect || typeof effect.id !== "number") return;
     const scope = effect.scope;
     const kind = effect.kind;
+    if (kind === "PurgeHost") {
+      try {
+        await adapter.purgeHost(scope?.host);
+      } catch {
+        // Failed purge still leaves in-memory state cleared for the switched host.
+      }
+      return;
+    }
     try {
       if (kind === "ReadRecord") {
         const result = await adapter.readRecord(scope);
@@ -554,7 +631,15 @@ export function metadataCache(port, redraw, options = {}) {
     const effects = port.metadataCacheEffects?.();
     if (!Array.isArray(effects) || effects.length === 0) return;
     for (const effect of effects) {
-      const task = runEffect(effect);
+      const host = effect?.scope?.host;
+      const priorPurge = typeof host === "string" ? hostPurges.get(host) : undefined;
+      const task = priorPurge ? priorPurge.then(() => runEffect(effect)) : runEffect(effect);
+      if (effect?.kind === "PurgeHost" && typeof host === "string" && isValidScopePart(host)) {
+        hostPurges.set(host, task);
+        void task.finally(() => {
+          if (hostPurges.get(host) === task) hostPurges.delete(host);
+        });
+      }
       inFlight.add(task);
       void task.finally(() => inFlight.delete(task));
     }

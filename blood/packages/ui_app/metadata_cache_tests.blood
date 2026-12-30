@@ -79,3 +79,51 @@ test "metadata cache: host switch purge does not mutate unsent draft state" {
     if h.model.unsent.store.wanted { h.model.save_drafts() }
     assert h.model.unsent.store.document() == draft_before
 }
+
+test "metadata cache outbox stays zero-alloc when idle and drains write, delete, and purge effects" {
+    let h = provide { std.sys.Host } { mcache_test_harness(.Browser)? }
+    let old_host = h.model.composer.host.clone()
+    let old_scope = state.MetadataOpsScope { host: old_host.clone(), name: "poracode-app-v2" }
+    let keep_scope = state.MetadataOpsScope { host: "other-host", name: "poracode-app-v2" }
+    {
+        let cache = h.model.metadata_cache.view()
+        let before = std.perf.heap_allocs()
+        assert !state.metadata_ops_cache_has_outbox(cache)
+        assert std.perf.heap_allocs() == before
+    }
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let _ = state.metadata_ops_cache_write(mut cache[0], old_scope, mcache_test_snapshot("v1"), 1u64)
+        assert state.metadata_ops_cache_has_outbox(cache[0])
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        let out = state.metadata_ops_cache_outbox(cache[0])
+        assert out.len() == 1u64 && out[0].kind == .WriteRecord
+        assert out[0].scope.host == old_host && out[0].scope.name == "poracode-app-v2"
+        state.metadata_ops_cache_clear_outbox(mut cache[0])
+        assert !state.metadata_ops_cache_has_outbox(cache[0])
+        let reply = protocol.MetadataOpsWriteReply {
+            kind: .Committed, revision: 1u64, format_version: 1u64, total_bytes: 32u64
+        }
+        let _ = state.metadata_ops_cache_complete_record_write(mut cache[0], out[0].id, reply, false, "")
+        let _ = state.metadata_ops_cache_remove(mut cache[0], old_scope)
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        let del = state.metadata_ops_cache_outbox(cache[0])
+        assert del.len() == 1u64 && del[0].kind == .DeleteRecord
+        let _ = state.metadata_ops_cache_write(mut cache[0], keep_scope, mcache_test_snapshot("keep"), 2u64)
+        state.metadata_ops_cache_pump_ready(mut cache[0])
+        assert state.metadata_ops_cache_outbox(cache[0]).len() == 2u64
+    }
+    h.model.connection.host_id = "other-host"
+    h.model.reconcile()
+    {
+        let cache = h.model.metadata_cache.view_of_mut()
+        let purged = state.metadata_ops_cache_purged_hosts(cache[0])
+        let kept = state.metadata_ops_cache_outbox(cache[0])
+        assert purged.len() == 1u64 && purged[0] == old_host
+        assert kept.len() == 1u64 && kept[0].scope.host == "other-host" && kept[0].kind == .WriteRecord
+        state.metadata_ops_cache_clear_outbox(mut cache[0])
+        let before = std.perf.heap_allocs()
+        assert !state.metadata_ops_cache_has_outbox(cache[0])
+        assert std.perf.heap_allocs() == before
+    }
+}

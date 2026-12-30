@@ -86,3 +86,32 @@ test "HTTP allows canonical thread transfer upload headers and rejects mismatche
     with_body.body = "{}"
     assert (try header(with_body, target)).is_err()
 }
+
+test "HTTP emits bounded project-command result header and rejects invalid values" {
+    let target = protocol.address("https://[::1]:49152/relay")?
+    let req = protocol.Request {
+        endpoint: "https://[::1]:49152/relay", path: "/api/projects/command", method: "POST"
+        bearer: "opaque", operation: "project-command", serial: 1, epoch: 1
+        command: "session-import-project:1:1", body: "{\"kind\":\"add-existing\",\"path\":\"/repo\"}"
+        project_command_result: protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    }
+    let bytes = header(req, target)?
+    assert bytes.contains("x-poracode-command-id: session-import-project:1:1\r\n")
+    assert bytes.contains("x-poracode-project-command-result: bounded-v1\r\n")
+
+    let injected = req.clone()
+    injected.project_command_result = "bounded-v1\r\nother: yes"
+    assert (try header(injected, target)).is_err()
+
+    let unknown = req.clone()
+    unknown.project_command_result = "future-v2"
+    assert (try header(unknown, target)).is_err()
+
+    let no_command = req.clone()
+    no_command.command = ""
+    assert (try header(no_command, target)).is_err()
+
+    let wrong_op = req.clone()
+    wrong_op.operation = "thread-command"
+    assert (try header(wrong_op, target)).is_err()
+}

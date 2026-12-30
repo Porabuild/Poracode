@@ -191,11 +191,16 @@ pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
     }
     if (s.scopes & required) != required { fail .Scopes }
     if route.auth == "bearer" && s.grant.access.is_empty() { fail .Grant }
+    let project_command_result = if operation == "project-command" &&
+        command.starts_with("session-import-project:") &&
+        s.descriptor is .Some(env) && env.project_command_results {
+        protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED.clone()
+    } else { "" }
     s.next_id += 1
     s.queue.push(protocol.Request {
         epoch: s.epoch, serial: s.next_id, operation: operation.clone(), path: move path
         endpoint: s.endpoint.clone(), method: route.method.clone(), body: body.clone()
-        pin: s.pin.clone(), command: command.clone(), required,upload
+        pin: s.pin.clone(), command: command.clone(), project_command_result, required, upload
     })
 }
 

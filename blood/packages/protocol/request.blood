@@ -14,6 +14,7 @@ pub struct Request {
     pub bearer: str = ""
     pub pin: str = ""
     pub command: str = ""
+    pub project_command_result: str = ""
     pub required: u64 = 0
     pub upload:Option<UploadRange> = .None
 }

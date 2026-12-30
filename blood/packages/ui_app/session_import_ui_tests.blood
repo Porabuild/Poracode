@@ -131,12 +131,18 @@ test "begin_import polls batch to completion, drains panel and action notices, a
     si_ui_dispatch(mut model, .ToggleSelected { id: "sample:one", selected: true })
     si_ui_dispatch(mut model, .BeginImport)
     assert model.session_import.view().panel.busy
-    assert model.session_import_pending_project_declaration().is_none()
     let .Some(proj_req) = model.connection.take() else { assert false; return }
     assert proj_req.operation == "project-command"
+    assert !proj_req.command.is_empty()
+    assert proj_req.project_command_result == protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    let .Some(decl) = model.session_import_pending_project_declaration() else { assert false; return }
+    assert decl.command_id == proj_req.command
+    assert decl.header == protocol.SESSION_IMPORT_PROJECT_RESULT_HEADER
+    assert decl.value == protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED
     let project_row = "{\"id\":\"host-project\",\"name\":\"Workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/repo/alpha\"},\"createdAt\":\"2026-09-01T00:00:00.000Z\"}"
-    assert model.connection.accept(proj_req, 200, "{\"projects\":[$project_row],\"project\":$project_row,\"created\":false}", "")
+    assert model.connection.accept(proj_req, 200, "{\"ok\":true,\"project\":$project_row}", "")
     model.update_session_import()
+    assert model.session_import_pending_project_declaration().is_none()
     let .Some(thread_req) = model.connection.take() else { assert false; return }
     assert thread_req.operation == "thread-command"
     assert model.connection.accept(thread_req, 200, "{\"ok\":true}", "")
@@ -178,4 +184,33 @@ test "leaving import and resetting on host change close panel, dispose actions, 
     assert model.session_import.view().cache.len() == 0u64
     assert model.session_import.view().actions.batches.is_empty()
     assert model.session_import.view().notices.is_empty()
+}
+
+test "session import falls back to legacy project-command response when project_command_results is false" {
+    let model = provide { std.sys.Host } { si_ui_model(.Desktop, true)? }
+    let .Some(desc) = std.mem.replace(mut model.connection.descriptor, .None) else { assert false; return }
+    desc.project_command_results = false
+    model.connection.descriptor = .Some(move desc)
+    model.open_options("import", true)
+    let .Some(scan) = model.connection.take() else { assert false; return }
+    let s1 = si_ui_session_json("sample:one", "sample", "one", "/s/one.jsonl", "/repo/alpha", true, "Find lantern", "sample-model")
+    assert si_ui_accept_list(mut model, scan, si_ui_listing(s1, "\"sample\"", "\"/repo/alpha\"", false))
+    model.update_session_import()
+    si_ui_dispatch(mut model, .ToggleSelected { id: "sample:one", selected: true })
+    si_ui_dispatch(mut model, .BeginImport)
+    assert model.session_import_pending_project_declaration().is_none()
+    let .Some(proj_req) = model.connection.take() else { assert false; return }
+    assert proj_req.operation == "project-command"
+    assert proj_req.command.is_empty()
+    assert proj_req.project_command_result.is_empty()
+    let project_row = "{\"id\":\"host-project\",\"name\":\"Workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/repo/alpha\"},\"createdAt\":\"2026-09-01T00:00:00.000Z\"}"
+    assert model.connection.accept(proj_req, 200, "{\"projects\":[$project_row],\"project\":$project_row,\"created\":false}", "")
+    model.update_session_import()
+    let .Some(thread_req) = model.connection.take() else { assert false; return }
+    assert thread_req.operation == "thread-command"
+    assert model.connection.accept(thread_req, 200, "{\"ok\":true}", "")
+    model.update_session_import()
+    assert !model.session_import.view().panel.busy
+    assert model.session_import.view().notices.len() == 1u64
+    assert model.session_import.view().notices[0].msgid == protocol.SESSION_IMPORT_MSG_IMPORTED_ONE
 }

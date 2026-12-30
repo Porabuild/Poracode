@@ -50,6 +50,9 @@ pub enum Msg {
     SessionImport { action: SessionImportAction }
     ThreadTransfer { action: ThreadTransferAction }
     PrFlow { action: PrFlowAction }
+    QuickDraft { action: QuickDraftAction }
+    LoginFlow { action: LoginFlowAction }
+    HandoffOutcome { action: HandoffAction }
     Side(SideEvent)
     /// Ctrl+Tab: the next or previous recently viewed conversation.
     RecentChat(bool)
@@ -216,6 +219,9 @@ pub struct Model {
     pub session_import:std.Box<SessionImportUi>=std.Box.new(session_import_ui_new())
     pub thread_transfer:std.Box<ThreadTransferUi>=std.Box.new(thread_transfer_ui_new())
     pub pr_flow:std.Box<PrFlowUi>=std.Box.new(pr_flow_ui_new())
+    pub quick_draft_ui:std.Box<QuickDraftUi>=std.Box.new(quick_draft_ui_new())
+    pub login_flow:std.Box<LoginSessionUi>=std.Box.new(login_session_ui_new())
+    pub handoff_ui:std.Box<HandoffUi>=std.Box.new(handoff_ui_new())
     pub side:SideList=SideList.new()
     pub row_sync:state.RowSync=state.RowSync.new()
     pub hold:Hold=Hold {}

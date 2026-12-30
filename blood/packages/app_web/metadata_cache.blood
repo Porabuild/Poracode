@@ -189,20 +189,111 @@ pub fn metadata_cache_available(handle: u64, ok: bool) -> bool {
     true
 }
 
-/// Drain pending serialized metadata cache effects for the browser adapter.
-///
-/// Note: `state.MetadataOpsCache` and generated `app_web.State` do not yet
-/// carry an effect outbox queue for `MetadataOpsCacheOutput` returned by pump
-/// or completion calls; this returns `0` until a snapshot producer attaches
-/// one.
+priv fn mcache_effect_kind_name(kind: state.MetadataOpsEffectKind) -> str {
+    match kind {
+        .ReadRecord => "ReadRecord"
+        .WriteRecord => "WriteRecord"
+        .DeleteRecord => "DeleteRecord"
+        .ReadLegacy => "ReadLegacy"
+        .RemoveLegacyIfMatch => "RemoveLegacyIfMatch"
+    }
+}
+
+priv fn mcache_encode_write_input(input: protocol.MetadataOpsRecordWriteInput) -> str {
+    let out = "{\"key\":${std.json.encode(input.key)},\"value\":${input.value.encode()},\"bytes\":${input.bytes},\"expectedRevision\":${input.expected_revision},\"totalBudgetBytes\":${input.total_budget_bytes},\"truncated\":${input.truncated},\"droppedThreadCount\":${input.dropped_thread_count}"
+    if input.migrated_from is .Some(source) {
+        out.push(",\"migratedFrom\":${std.json.encode(source)}")
+    }
+    if input.migrated_fingerprint is .Some(fp) {
+        out.push(",\"migratedFingerprint\":${std.json.encode(fp)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn mcache_encode_effect(effect: state.MetadataOpsEffect) -> str {
+    let scope = "{\"host\":${std.json.encode(effect.scope.host)},\"name\":${std.json.encode(effect.scope.name)}}"
+    let out = "{\"id\":${effect.id},\"kind\":${std.json.encode(mcache_effect_kind_name(effect.kind))},\"scope\":$scope"
+    if effect.kind == .WriteRecord {
+        out.push(",\"writeInput\":${mcache_encode_write_input(effect.write_input)}")
+    } else if effect.kind == .RemoveLegacyIfMatch {
+        out.push(",\"fingerprint\":${std.json.encode(effect.fingerprint)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn mcache_encode_batch(purged: Vec<str>, effects: Vec<state.MetadataOpsEffect>) -> str {
+    let payload = "["
+    let first = true
+    for i in 0..purged.len() {
+        if !first { payload.push(",") }
+        first = false
+        payload.push("{\"id\":0,\"kind\":\"PurgeHost\",\"scope\":{\"host\":${std.json.encode(purged[i])},\"name\":\"\"}}")
+    }
+    for i in 0..effects.len() {
+        if !first { payload.push(",") }
+        first = false
+        payload.push(mcache_encode_effect(effects[i]))
+    }
+    payload.push("]")
+    move payload
+}
+
+priv fn mcache_fail_dropped_effects(mut cache: state.MetadataOpsCache, effects: Vec<state.MetadataOpsEffect>) {
+    let message = "Metadata cache effect exceeded bridge limit."
+    for i in 0..effects.len() {
+        let effect = effects[i]
+        match effect.kind {
+            .ReadRecord => {
+                let _ = state.metadata_ops_cache_complete_record_read(mut cache, effect.id, .None, true, message)
+            }
+            .WriteRecord => {
+                let reply = protocol.MetadataOpsWriteReply { kind: .Failed }
+                let _ = state.metadata_ops_cache_complete_record_write(mut cache, effect.id, reply, true, message)
+            }
+            .DeleteRecord => {
+                let reply = protocol.MetadataOpsDeleteReply { kind: .Failed }
+                let _ = state.metadata_ops_cache_complete_record_delete(mut cache, effect.id, reply, true, message)
+            }
+            .ReadLegacy => {
+                let _ = state.metadata_ops_cache_complete_legacy_read(
+                    mut cache, effect.id, state.MetadataOpsLegacyReadReply {})
+            }
+            .RemoveLegacyIfMatch => {
+                let _ = state.metadata_ops_cache_complete_legacy_remove(mut cache, effect.id)
+            }
+        }
+    }
+}
+
+/// Drain pending serialized metadata cache effects and host purges for the
+/// browser adapter. Idle frames return `0` without allocating.
 @export("poracode_metadata_cache_effects")
 pub fn metadata_cache_effects(handle: u64, mut out: [u8]) -> u32 {
-    let _ = out
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    let cache = s.model.metadata_cache.view()
-    let _ = state.metadata_ops_cache_stats(cache)
-    0u32
+    let has_work = {
+        let cache = s.model.metadata_cache.view()
+        state.metadata_ops_cache_has_outbox(cache)
+    }
+    if !has_work { return 0u32 }
+    let cache = s.model.metadata_cache.view_of_mut()
+    state.metadata_ops_cache_pump_ready(mut cache[0])
+    let purged = state.metadata_ops_cache_purged_hosts(cache[0])
+    let effects = state.metadata_ops_cache_outbox(cache[0])
+    if purged.is_empty() && effects.is_empty() { return 0u32 }
+    let payload = mcache_encode_batch(purged, effects)
+    if payload.len() > METADATA_CACHE_REPLY_LIMIT {
+        state.metadata_ops_cache_clear_outbox(mut cache[0])
+        mcache_fail_dropped_effects(mut cache[0], effects)
+        return 0u32
+    }
+    if out.len() >= payload.len() {
+        for i in 0..payload.len() { out[i] = payload.byte(i) }
+        state.metadata_ops_cache_clear_outbox(mut cache[0])
+    }
+    payload.len().to_u32()
 }
 
 /// Deliver an adapter reply for one issued effect:

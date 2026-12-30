@@ -419,3 +419,40 @@ fn transcript_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
         }
     }
 }
+
+/// Build a cumulative unit-height layout matching the transcript column.
+pub fn transcript_virtual_layout(
+    t: state.Timeline,
+    grouped: bool,
+    width: f32,
+    start: f32,
+) -> state.RowWindowVirtualLayout {
+    let sizes: Vec<f64> = []
+    let i = 0u64
+    let gi = 0u64
+    while transcript_unit(t, grouped, mut i, mut gi) is .Some(unit) {
+        sizes.push((unit_height(t, unit, width) + TRANSCRIPT_GAP).to_f64())
+    }
+    state.RowWindowVirtualLayout { start: start.to_f64(), sizes }
+}
+
+/// Reconcile mounted sibling row positions following `anchor_unit` against
+/// the transcript's cumulative virtual layout without touching invalid inputs.
+pub fn transcript_sync_virtual_rows(
+    t: state.Timeline,
+    grouped: bool,
+    width: f32,
+    head: f32,
+    anchor_unit: Option<u64>,
+    anchor_top: Option<f64>,
+    rows: [state.RowWindowVirtualRow],
+) -> state.RowWindowVirtualSync {
+    let layout = transcript_virtual_layout(t, grouped, width, head)
+    let current: Option<state.RowWindowVirtualCurrent> = match anchor_unit {
+        .Some(index) => .Some(state.RowWindowVirtualCurrent {
+            index: .Some(index), container_top: anchor_top
+        })
+        .None => .None
+    }
+    state.row_window_sync_virtual_rows(rows, current, layout)
+}

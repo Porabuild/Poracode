@@ -11,9 +11,14 @@ const previews = new Set([
   "image/bmp",
 ]);
 const uploadOperations = new Set(["attachment-upload", "attachment-upload-chunk"]);
+const MAX_TRANSFER_CHUNK_BYTES = 4194304;
+const MAX_TRANSFER_TOTAL_BYTES = 536870912;
+const transferPathPattern =
+  /^\/api\/thread-transfers\/([A-Za-z0-9][A-Za-z0-9-]{7,63})\/package\?offset=(\d+)&total=(\d+)&sha256=([0-9a-f]{64})$/u;
 export function selectedFiles(port, redraw) {
   const surface = document.getElementById("surface");
   const files = new Map(),
+    transfers = new Map(),
     layers = new Map();
   let next = 1,
     closed = false,
@@ -28,8 +33,16 @@ export function selectedFiles(port, redraw) {
     if (file.url) URL.revokeObjectURL(file.url);
     files.delete(handle);
   }
+  function releaseTransfer(handle) {
+    const entry = transfers.get(handle);
+    if (!entry) return;
+    for (const controller of entry.readers) controller.abort();
+    entry.readers.clear();
+    transfers.delete(handle);
+  }
   function reset() {
     for (const key of files.keys()) forget(key);
+    for (const key of transfers.keys()) releaseTransfer(key);
     for (const node of layers.values()) node.remove();
     layers.clear();
     if (chooser) {
@@ -134,6 +147,7 @@ export function selectedFiles(port, redraw) {
       const { upload } = req;
       if (
         !upload ||
+        upload.transfer === true ||
         !uploadOperations.has(req.operation) ||
         req.method !== "POST" ||
         !req.bearer ||
@@ -157,7 +171,76 @@ export function selectedFiles(port, redraw) {
       return file.blob.slice(offset, offset + count, "application/octet-stream");
     },
     finish(req, controller) {
-      if (req.upload) files.get(req.upload.handle)?.readers.delete(controller);
+      if (req.upload && req.upload.transfer !== true)
+        files.get(req.upload.handle)?.readers.delete(controller);
+    },
+    registerTransfer(handle, bytes) {
+      if (closed || !Number.isSafeInteger(handle) || handle <= 0 || transfers.has(handle))
+        return false;
+      let entry = null;
+      if (typeof Blob === "function" && bytes instanceof Blob) {
+        if (bytes.size <= 0 || bytes.size > MAX_TRANSFER_TOTAL_BYTES) return false;
+        entry = { blob: bytes, bytes: null, size: bytes.size, readers: new Set() };
+      } else if (bytes instanceof Uint8Array) {
+        if (bytes.byteLength <= 0 || bytes.byteLength > MAX_TRANSFER_TOTAL_BYTES) return false;
+        entry = { blob: null, bytes, size: bytes.byteLength, readers: new Set() };
+      } else if (bytes instanceof ArrayBuffer) {
+        if (bytes.byteLength <= 0 || bytes.byteLength > MAX_TRANSFER_TOTAL_BYTES) return false;
+        entry = {
+          blob: null,
+          bytes: new Uint8Array(bytes),
+          size: bytes.byteLength,
+          readers: new Set(),
+        };
+      } else {
+        return false;
+      }
+      transfers.set(handle, entry);
+      return true;
+    },
+    releaseTransfer,
+    readTransfer(req, controller) {
+      const upload = req?.upload;
+      if (
+        closed ||
+        !upload ||
+        upload.transfer !== true ||
+        req.operation !== "thread-transfer-upload" ||
+        req.method !== "POST" ||
+        !req.bearer ||
+        req.body
+      )
+        throw Error("Unexpected transfer upload request");
+      const { handle, offset, count, total } = upload;
+      const match = typeof req.path === "string" ? transferPathPattern.exec(req.path) : null;
+      if (
+        !match ||
+        !Number.isSafeInteger(handle) ||
+        handle <= 0 ||
+        !Number.isSafeInteger(offset) ||
+        !Number.isSafeInteger(count) ||
+        !Number.isSafeInteger(total) ||
+        offset < 0 ||
+        count <= 0 ||
+        count > MAX_TRANSFER_CHUNK_BYTES ||
+        total <= 0 ||
+        total > MAX_TRANSFER_TOTAL_BYTES ||
+        offset >= total ||
+        count > total - offset ||
+        match[2] !== String(offset) ||
+        match[3] !== String(total)
+      )
+        throw Error("Invalid transfer upload request");
+      const entry = transfers.get(handle);
+      if (!entry || entry.size !== total) throw Error("Stale transfer lease");
+      if (controller) entry.readers.add(controller);
+      if (entry.blob) return entry.blob.slice(offset, offset + count, "application/octet-stream");
+      return entry.bytes.subarray(offset, offset + count);
+    },
+    finishTransfer(req, controller) {
+      if (req?.upload?.transfer === true) {
+        transfers.get(req.upload.handle)?.readers.delete(controller);
+      }
     },
     frame(frame) {
       if (closed) return;

@@ -68,6 +68,8 @@ pub fn Model.reconcile_thread_commands(mut s:Model) {
                 }
             }
         } else if effect.kind=="close-thread" && s.connection.phase==.Live {
+            let active_handoff=!s.handoff_ui.view().input.thread.is_empty() && s.handoff_ui.view().input.thread==effect.thread
+            if active_handoff { s.reset_handoff() }
             let path="/api/threads/${protocol.encode_param(effect.thread)}/close"
             if (try s.connection.enqueue("thread-close",state.Command {path:move path})).is_err() {
                 let seq=s.connection.cursor
@@ -113,4 +115,19 @@ fn thread_done_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
             .ToggleDone {epoch:c.epoch,selection:s.thread_docks.panel_generation,done:row.done},.None,false)
         break
     }
+}
+
+pub fn Model.thread_handoff_transcript(s:Model,thread_id:str,source_label:str,context_size:Option<str>)->Option<state.CrewPolicyHandoffExtracted> {
+    handoff_build_transcript_for_thread(s,thread_id,source_label,context_size)
+}
+
+pub fn Model.thread_handoff_preview(s:Model,payload:str,is_user:bool,max_chars:u64)->str {
+    let _=s
+    handoff_format_message_preview(payload,is_user,max_chars)
+}
+
+pub fn Model.thread_submit_handoff(mut s:Model,thread_id:str,prompt:str,segments:Vec<protocol.PromptSegment>,client_context:str)->bool {
+    let cmds=ui.Cmds.new<Msg>()
+    s.handoff_action(.SubmitThread {thread_id:thread_id.clone(),prompt:prompt.clone(),segments:segments.clone(),client_context:client_context.clone()},mut cmds)
+    s.handoff_ui.view().input.stage==.Sending
 }

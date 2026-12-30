@@ -195,11 +195,17 @@ priv fn connect(target: protocol.Address, pin: str) -> Stream needs { Network } 
 priv fn header(req: protocol.Request, target: protocol.Address) -> str fails { Failure } {
     if !protocol.valid_path(req.path) || !protocol.valid_path("${target.prefix}${req.path}") ||
         !protocol.header_value(req.bearer) || !protocol.header_value(req.command) ||
+        !protocol.header_value(req.project_command_result) ||
         (req.method != "GET" && req.method != "POST" && req.method != "DELETE") { fail .Invalid }
     let result = "${req.method} ${target.prefix}${req.path} HTTP/1.1\r\nHost: ${target.authority}\r\n"
     result.push("x-poracode-protocol-version: ${protocol.VERSION}\r\nAccept-Encoding: identity\r\nConnection: close\r\n")
     if !req.bearer.is_empty() { result.push("Authorization: Bearer ${req.bearer}\r\n") }
     if !req.command.is_empty() { result.push("x-poracode-command-id: ${req.command}\r\n") }
+    if !req.project_command_result.is_empty() {
+        if req.operation != "project-command" || req.command.is_empty() ||
+            req.project_command_result != protocol.SESSION_IMPORT_PROJECT_RESULT_BOUNDED { fail .Invalid }
+        result.push("${protocol.SESSION_IMPORT_PROJECT_RESULT_HEADER}: ${req.project_command_result}\r\n")
+    }
     if req.upload is .Some(part) {
         let allowed_upload = if part.transfer {
             req.operation == "thread-transfer-upload" && protocol.transfer_part_matches(part, req.path)

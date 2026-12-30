@@ -1,0 +1,286 @@
+/// Quick Composer window hydration gate, remote-server bootstrap, and device
+/// lifecycle state wiring. `quick_draft_ui_new()` uses pure literals and
+/// `update_quick_draft()` performs zero heap allocations when closed or idle.
+namespace ui_app
+
+pub enum QuickDraftAction {
+    Init { managed_desktop: bool, persisted_hydrated: bool, browser_client: bool }
+    SetStoreHydrated { hydrated: bool }
+    SetCatalogStatus { status: str }
+    SetManagedDesktop { managed_desktop: bool }
+    AdvanceHydration { elapsed_ms: u64 }
+    BootstrapReadFinished
+    BootstrapTakeConnect
+    BootstrapSettled
+    MainReady
+    MainNotReady
+    Toggle
+    Submit { payload: str }
+    RequestDismiss
+    BlurDismiss
+    FinishDismiss
+    LifecycleTimer { token: u64 }
+    PickFilesStart
+    PickFilesEnd { overlay_destroyed: bool }
+    SyncPresence { presence: state.QuickDraftWindowPresence }
+    Dispose
+    DrainEffects
+}
+
+pub struct QuickDraftUi {
+    pub initialized: bool = false
+    pub hydration: state.QuickDraftHydration = state.QuickDraftHydration {}
+    pub bootstrap: state.QuickDraftRemoteBootstrap = state.QuickDraftRemoteBootstrap {}
+    pub lifecycle: state.QuickDraftLifecycle = state.QuickDraftLifecycle {}
+    pub last_effects: Vec<state.QuickDraftLifecycleEffect> = []
+    pub last_elapsed_ms: u64 = 0
+    pub connect_attempts: u64 = 0
+    pub persisted_reads: u64 = 0
+    pub ready_notified: bool = false
+    pub dismissed: bool = false
+}
+
+/// Pure literal constructor so `Model` creation does zero initialization work.
+pub fn quick_draft_ui_new() -> QuickDraftUi { QuickDraftUi {} }
+
+priv fn quick_draft_init_inner(
+    mut qd: QuickDraftUi,
+    managed_desktop: bool,
+    persisted_hydrated: bool,
+    browser_client: bool,
+) {
+    qd.hydration = state.quick_draft_hydration_new(managed_desktop)
+    qd.bootstrap = state.quick_draft_remote_bootstrap_new(state.QuickDraftBootstrapConfig {
+        persisted_hydrated, browser_client
+    })
+    qd.lifecycle = state.quick_draft_lifecycle_new()
+    qd.last_effects.clear()
+    qd.last_elapsed_ms = 0
+    qd.connect_attempts = 0
+    qd.persisted_reads = 0
+    qd.ready_notified = !state.quick_draft_hydration_initial_loading(qd.hydration)
+    qd.dismissed = false
+    qd.initialized = true
+}
+
+priv fn quick_draft_drain_inner(mut qd: QuickDraftUi) {
+    if qd.lifecycle.effects.is_empty() { return }
+    let batch = state.quick_draft_lifecycle_take_effects(mut qd.lifecycle)
+    qd.last_effects = move batch
+}
+
+pub fn Model.quick_draft_loading(s: Model) -> bool {
+    let qd = s.quick_draft_ui.view()
+    if !qd.initialized { return false }
+    state.quick_draft_hydration_initial_loading(qd.hydration)
+}
+
+pub fn Model.quick_draft_timer_armed(s: Model) -> bool {
+    let qd = s.quick_draft_ui.view()
+    if !qd.initialized { return false }
+    state.quick_draft_hydration_timer_armed(qd.hydration)
+}
+
+pub fn Model.quick_draft_dialog_open(s: Model) -> bool {
+    let qd = s.quick_draft_ui.view()
+    state.quick_draft_lifecycle_is_dialog_open(qd.lifecycle)
+}
+
+pub fn Model.quick_draft_pending_count(s: Model) -> u64 {
+    let qd = s.quick_draft_ui.view()
+    state.quick_draft_lifecycle_pending_count(qd.lifecycle)
+}
+
+pub fn Model.quick_draft_on_toggle(mut s: Model, opening: bool) {
+    let managed = s.surface == .Desktop && s.managed
+    let store_ready = s.connection.phase == .Live || s.connection.revision > 0
+    let browser = s.surface == .Browser
+    let qd = s.quick_draft_ui.view_of_mut()
+    if !qd[0].initialized {
+        quick_draft_init_inner(mut qd[0], managed, store_ready, browser)
+    }
+    if opening {
+        let _ = state.quick_draft_lifecycle_toggle(mut qd[0].lifecycle)
+    } else if state.quick_draft_lifecycle_request_dismiss(mut qd[0].lifecycle) {
+        qd[0].dismissed = true
+    }
+    quick_draft_drain_inner(mut qd[0])
+}
+
+pub fn Model.reset_quick_draft(mut s: Model) {
+    let qd = s.quick_draft_ui.view_of_mut()
+    if qd[0].initialized {
+        state.quick_draft_remote_bootstrap_unmount(mut qd[0].bootstrap)
+        state.quick_draft_lifecycle_dispose(mut qd[0].lifecycle)
+    }
+    qd[0] = quick_draft_ui_new()
+}
+
+pub fn Model.update_quick_draft(mut s: Model) {
+    let active = {
+        let qd = s.quick_draft_ui.view()
+        s.quick.visible || s.quick_drawing || s.quick_requested || qd.initialized
+    }
+    if !active { return }
+    let managed = s.surface == .Desktop && s.managed
+    let browser = s.surface == .Browser
+    let phase = s.connection.phase
+    let store_ready = phase == .Live || s.connection.revision > 0
+    let native_loaded = s.connection.native_loaded
+    let overlay_present = s.quick.session.mounted || s.quick_drawing || s.quick.visible
+    let overlay_visible = s.quick.visible
+    let qd = s.quick_draft_ui.view_of_mut()
+    if !qd[0].initialized {
+        quick_draft_init_inner(mut qd[0], managed, store_ready, browser)
+    }
+    if qd[0].hydration.managed_desktop != managed {
+        state.quick_draft_hydration_set_managed(mut qd[0].hydration, managed)
+    }
+    if qd[0].hydration.store_hydrated != store_ready {
+        state.quick_draft_hydration_set_store(mut qd[0].hydration, store_ready)
+    }
+    let catalog_status = if native_loaded { "ready" }
+        else if phase == .Refused { "failed" }
+        else { "starting" }
+    if qd[0].hydration.catalog_status != catalog_status {
+        state.quick_draft_hydration_set_catalog(mut qd[0].hydration, catalog_status)
+    }
+    qd[0].ready_notified = !state.quick_draft_hydration_initial_loading(qd[0].hydration)
+    if !qd[0].lifecycle.disposed {
+        if qd[0].lifecycle.overlay_present != overlay_present ||
+            qd[0].lifecycle.overlay_visible != overlay_visible ||
+            qd[0].lifecycle.overlay_destroyed ||
+            !qd[0].lifecycle.main_present ||
+            qd[0].lifecycle.main_destroyed {
+            state.quick_draft_lifecycle_set_window_presence(mut qd[0].lifecycle, state.QuickDraftWindowPresence {
+                main_present: true,
+                main_destroyed: false,
+                overlay_present,
+                overlay_visible,
+                overlay_destroyed: false
+            })
+        }
+        let main_ready = phase == .Live
+        if main_ready && !state.quick_draft_lifecycle_is_main_ready(qd[0].lifecycle) {
+            let _ = state.quick_draft_lifecycle_main_ready(mut qd[0].lifecycle)
+        } else if !main_ready && state.quick_draft_lifecycle_is_main_ready(qd[0].lifecycle) {
+            state.quick_draft_lifecycle_mark_main_not_ready(mut qd[0].lifecycle)
+        }
+    }
+    if qd[0].bootstrap.needs_connect && !qd[0].bootstrap.connect_started && phase == .Live {
+        if state.quick_draft_remote_bootstrap_take_connect(mut qd[0].bootstrap) {
+            qd[0].connect_attempts += 1
+        }
+    }
+    if qd[0].bootstrap.connect_pending && phase == .Live {
+        state.quick_draft_remote_bootstrap_settled(mut qd[0].bootstrap)
+    }
+    quick_draft_drain_inner(mut qd[0])
+}
+
+pub fn Model.quick_draft_action(mut s: Model, action: QuickDraftAction, mut cmds: ui.Cmds<Msg>) {
+    let _ = cmds
+    let managed = s.surface == .Desktop && s.managed
+    let store_ready = s.connection.phase == .Live || s.connection.revision > 0
+    let browser = s.surface == .Browser
+    let qd = s.quick_draft_ui.view_of_mut()
+    match action {
+        .Init { managed_desktop, persisted_hydrated, browser_client } => {
+            quick_draft_init_inner(mut qd[0], managed_desktop, persisted_hydrated, browser_client)
+        }
+        .SetStoreHydrated { hydrated } => {
+            state.quick_draft_hydration_set_store(mut qd[0].hydration, hydrated)
+            qd[0].ready_notified = !state.quick_draft_hydration_initial_loading(qd[0].hydration)
+        }
+        .SetCatalogStatus { status } => {
+            state.quick_draft_hydration_set_catalog(mut qd[0].hydration, status)
+            qd[0].ready_notified = !state.quick_draft_hydration_initial_loading(qd[0].hydration)
+        }
+        .SetManagedDesktop { managed_desktop } => {
+            state.quick_draft_hydration_set_managed(mut qd[0].hydration, managed_desktop)
+            qd[0].ready_notified = !state.quick_draft_hydration_initial_loading(qd[0].hydration)
+        }
+        .AdvanceHydration { elapsed_ms } => {
+            if state.quick_draft_hydration_advance(mut qd[0].hydration, elapsed_ms) {
+                qd[0].last_elapsed_ms = elapsed_ms
+            }
+            qd[0].ready_notified = !state.quick_draft_hydration_initial_loading(qd[0].hydration)
+        }
+        .BootstrapReadFinished => {
+            if state.quick_draft_remote_bootstrap_read_finished(mut qd[0].bootstrap) {
+                qd[0].persisted_reads += 1
+            }
+        }
+        .BootstrapTakeConnect => {
+            if state.quick_draft_remote_bootstrap_take_connect(mut qd[0].bootstrap) {
+                qd[0].connect_attempts += 1
+            }
+        }
+        .BootstrapSettled => {
+            state.quick_draft_remote_bootstrap_settled(mut qd[0].bootstrap)
+        }
+        .MainReady => {
+            if !qd[0].initialized { quick_draft_init_inner(mut qd[0], managed, store_ready, browser) }
+            let _ = state.quick_draft_lifecycle_main_ready(mut qd[0].lifecycle)
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .MainNotReady => {
+            state.quick_draft_lifecycle_mark_main_not_ready(mut qd[0].lifecycle)
+        }
+        .Toggle => {
+            if !qd[0].initialized { quick_draft_init_inner(mut qd[0], managed, store_ready, browser) }
+            let _ = state.quick_draft_lifecycle_toggle(mut qd[0].lifecycle)
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .Submit { payload } => {
+            if !qd[0].initialized { quick_draft_init_inner(mut qd[0], managed, store_ready, browser) }
+            let _ = state.quick_draft_lifecycle_submit(mut qd[0].lifecycle, payload)
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .RequestDismiss => {
+            if !qd[0].initialized { quick_draft_init_inner(mut qd[0], managed, store_ready, browser) }
+            if state.quick_draft_lifecycle_request_dismiss(mut qd[0].lifecycle) {
+                qd[0].dismissed = true
+            }
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .BlurDismiss => {
+            if !qd[0].initialized { quick_draft_init_inner(mut qd[0], managed, store_ready, browser) }
+            if state.quick_draft_lifecycle_blur_dismiss(mut qd[0].lifecycle) {
+                qd[0].dismissed = true
+            }
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .FinishDismiss => {
+            state.quick_draft_lifecycle_finish_dismiss(mut qd[0].lifecycle)
+            qd[0].dismissed = true
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .LifecycleTimer { token } => {
+            let _ = state.quick_draft_lifecycle_timer_elapsed(mut qd[0].lifecycle, token)
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .PickFilesStart => {
+            if !qd[0].initialized { quick_draft_init_inner(mut qd[0], managed, store_ready, browser) }
+            let _ = state.quick_draft_lifecycle_pick_files_start(mut qd[0].lifecycle)
+        }
+        .PickFilesEnd { overlay_destroyed } => {
+            let _ = state.quick_draft_lifecycle_pick_files_end(mut qd[0].lifecycle, overlay_destroyed)
+            quick_draft_drain_inner(mut qd[0])
+        }
+        .SyncPresence { presence } => {
+            if !qd[0].initialized { quick_draft_init_inner(mut qd[0], managed, store_ready, browser) }
+            state.quick_draft_lifecycle_set_window_presence(mut qd[0].lifecycle, presence)
+        }
+        .Dispose => {
+            state.quick_draft_remote_bootstrap_unmount(mut qd[0].bootstrap)
+            state.quick_draft_lifecycle_dispose(mut qd[0].lifecycle)
+        }
+        .DrainEffects => {
+            if !qd[0].lifecycle.effects.is_empty() {
+                let _ = state.quick_draft_lifecycle_take_effects(mut qd[0].lifecycle)
+            }
+            qd[0].last_effects.clear()
+        }
+    }
+}

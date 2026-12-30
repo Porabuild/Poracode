@@ -70,5 +70,17 @@ pub fn metadata_ops_cache_purge_host(mut cache: MetadataOpsCache, host: str) -> 
         if cache.hosts[i].host != host { kept_hosts.push(cache.hosts[i].clone()) }
     }
     cache.hosts = move kept_hosts
+
+    let kept_outbox: Vec<MetadataOpsEffect> = []
+    for i in 0..cache.outbox.len() {
+        if cache.outbox[i].scope.host != host { kept_outbox.push(cache.outbox[i].clone()) }
+    }
+    cache.outbox = move kept_outbox
+    if !host.is_empty() && !cache.purged_hosts.contains(host.clone()) {
+        if cache.purged_hosts.len() >= 64u64 {
+            let _ = cache.purged_hosts.try_remove(0)
+        }
+        cache.purged_hosts.push(host.clone())
+    }
     out
 }

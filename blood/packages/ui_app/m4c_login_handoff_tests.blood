@@ -1,0 +1,246 @@
+namespace ui_app
+
+priv fn m4c_lh_take(mut m: Model, operation: str) -> Option<protocol.Request> {
+    while m.connection.take() is .Some(sent) {
+        if sent.operation == operation { return .Some(sent) }
+        if sent.operation != "send" { let _ = m.connection.accept(sent, 200, "{}", "") }
+    }
+    .None
+}
+
+priv fn m4c_lh_call(mut m: Model, name: str) -> Option<protocol.Request>
+    fails { std.json.Bad, protocol.Rejection } {
+    while m4c_lh_take(mut m, "procedure-call") is .Some(sent) {
+        if protocol.call_name(sent.body)? == name { return .Some(sent) }
+        let _ = m.connection.accept(sent, 200, "{}", "")
+    }
+    .None
+}
+
+priv fn m4c_lh_model() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(.Desktop, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.wall_ms = 1_700_000_000_000i64
+    let raw = r#"{"id":"t-ho","projectId":"p-ho","title":"Handoff thread","agentKind":"sample","config":{"model":"basic"},"status":"idle","attention":"none","canResumeWithConfig":true,"sessionRef":{"providerSessionId":"ses_1","discoveredAt":"2026-01-01T00:00:00.000Z"},"presentationMode":"gui","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}"#
+    m.connection.workspace.projects = [state.Project {
+        id: "p-ho", name: "Repo", path: "/repo",
+        location: r#"{"kind":"posix","path":"/repo"}"#,
+        raw: r#"{"id":"p-ho","name":"Repo","location":{"kind":"posix","path":"/repo"},"createdAt":"2026-01-01T00:00:00.000Z"}"#
+    }]
+    m.connection.workspace.threads = [state.thread(std.json.Cursor.new(raw))?]
+    m.connection.workspace.index_threads()
+    m.connection.timeline = state.Timeline.new("t-ho", m.connection.nonce)
+    m.page = .Conversation
+    move m
+}
+
+priv fn m4c_lh_provider_envelope(auth_state: str) -> str {
+    let caps = r#"{"models":[],"efforts":[],"modelEfforts":{},"modes":[],"approvalPolicies":[],"sandboxModes":[],"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"supportsDirectInput":false,"supportsResume":false}"#
+    "{\"result\":{\"fromCache\":false,\"windows\":[{\"kind\":\"fixture\",\"label\":\"Fixture\",\"installed\":true,\"authState\":${std.json.encode(auth_state)},\"capabilities\":$caps,\"loginCommand\":\"fixture login\",\"authMethods\":[{\"id\":\"terminal\",\"name\":\"Terminal\",\"type\":\"terminal\",\"env\":{\"PRIVATE\":\"fixture\"}}]}],\"wsl\":[]}}"
+}
+
+priv fn m4c_lh_usage_body(provider_id: str, status: str, fetched_at: u64) -> str {
+    "{\"fromCache\":false,\"snapshots\":[{\"providerId\":${std.json.encode(provider_id)},\"status\":${std.json.encode(status)},\"fetchedAt\":$fetched_at,\"windows\":[]}]}"
+}
+
+priv fn m4c_lh_checkpoint_reply(item: str) -> str {
+    "{\"result\":{\"checkpoint\":{\"threadId\":\"t-ho\",\"checkpointItemId\":${std.json.encode(item)},\"ref\":\"refs/poracode/$item\",\"commit\":\"1111111\",\"capturedAt\":\"2026-01-01T00:00:00.000Z\"}}}"
+}
+
+test "m4c login_flow and handoff update hooks allocate zero bytes when idle" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let before_login = std.perf.heap_allocs()
+    model.update_login_flow()
+    assert std.perf.heap_allocs() == before_login
+    let before_handoff = std.perf.heap_allocs()
+    model.update_handoff()
+    assert std.perf.heap_allocs() == before_handoff
+}
+
+test "m4c login_flow provider flow discovers, admits terminal, refreshes on command complete, and resets" {
+    let model = provide { std.sys.Host } { m4c_lh_model()? }
+    let cmds = ui.Cmds.new<Msg>()
+    model.login_flow_action(.StartProvider {
+        target: state.LoginFlowTarget {
+            agent_kind: "fixture", env_kind: "posix", distro: "",
+            runtime: "", method_id: "terminal", terminal: true
+        }
+    }, mut cmds)
+    let .Some(req) = m4c_lh_call(mut model, "refreshAgentStatuses")? else { assert false; return }
+    assert model.connection.accept(req, 200, m4c_lh_provider_envelope("missing"), "")
+    model.update_login_flow()
+    assert model.login_flow.view().provider.phase == "awaiting-admission"
+    model.login_flow_action(.AdmitProvider { admitted: true, error: "" }, mut cmds)
+    assert model.login_flow.view().provider.opened && model.login_terminal.is_open()
+    let shell_id = model.login_flow.view().provider.shell_id.clone()
+    let .Some(start) = m4c_lh_take(mut model, "terminal-start") else { assert false; return }
+    assert model.connection.accept(start, 200, r#"{"ok":true}"#, "")
+    // Route finished terminal command through login_terminal_refresh() when not owned by alerts.
+    model.login_terminal.results.push(state.LoginTerminalResult { shell_id, exit_code: 0 })
+    model.login_terminal_refresh()
+    let .Some(post) = m4c_lh_call(mut model, "refreshAgentStatuses")? else { assert false; return }
+    assert model.connection.accept(post, 200, m4c_lh_provider_envelope("authenticated"), "")
+    model.update_login_flow()
+    assert model.login_flow.view().provider.post_status is .Some(st) && st.auth_state == "authenticated"
+    // Retry and cancel remain wired cleanly; reset clears all state.
+    model.login_flow_action(.RetryProvider, mut cmds)
+    let .Some(retry_req) = m4c_lh_call(mut model, "refreshAgentStatuses")? else { assert false; return }
+    model.login_flow_action(.CancelProvider, mut cmds)
+    assert model.login_flow.view().provider.phase == "cancelled"
+    assert model.connection.accept(retry_req, 200, m4c_lh_provider_envelope("authenticated"), "")
+    model.reset_login_flow()
+    assert model.login_flow.view().provider.phase.is_empty() && model.login_flow.view().error.is_empty()
+}
+
+test "m4c login_flow usage helpers, intent drain, remote gating, and usage_prefs_sync integration" {
+    let model = provide { std.sys.Host } { m4c_lh_model()? }
+    let cmds = ui.Cmds.new<Msg>()
+    let desc = protocol.LoginSessionUsageDescriptor {
+        id: "fixture-hybrid", needs_login: true, browser_login: true, api_key_fallback: true
+    }
+    assert model.login_flow_sync_usage_response(m4c_lh_usage_body("fixture-hybrid", "auth-missing", 10), "fixture-hybrid")
+    assert model.login_flow.view().usage.snapshot("fixture-hybrid") is .Some(s1) && s1.status == "auth-missing"
+    let offer = usage_prefs_login_offer(model, desc.clone(), "fixture-hybrid")
+    assert offer.can_browser_sign_in && offer.can_api_key_sign_in
+    assert login_flow_refresh_payload("fixture-hybrid") == "{\"providerIds\":[\"fixture-hybrid\"],\"force\":true}"
+
+    // Browser sign-in, overlay close cancel intent, and completion refresh.
+    model.login_flow_action(.StartUsageBrowser { desc: desc.clone(), provider_id: "fixture-hybrid" }, mut cmds)
+    assert model.login_flow.view().last_offer_api_key_supported
+    let started = model.login_flow_take_usage_intents()
+    assert started.len() == 1 && started[0].kind == "usage-login-start"
+    model.login_flow_action(.UsageOverlayChanged { open: true }, mut cmds)
+    model.login_flow_action(.UsageOverlayChanged { open: false }, mut cmds)
+    let .Some(cancelled) = model.login_flow_take_usage_intent() else { assert false; return }
+    assert cancelled.kind == "usage-login-cancel"
+    model.login_flow_action(.CompleteUsageBrowser {
+        outcome: state.LoginOutcome { ok: true, cancelled: false, error: "" }
+    }, mut cmds)
+    let .Some(refresh_req) = m4c_lh_call(mut model, "refreshProviderUsage")? else { assert false; return }
+    assert protocol.field_json(std.json.Cursor.new(refresh_req.body), "payload")? == login_flow_refresh_payload("fixture-hybrid")
+    assert model.connection.accept(refresh_req, 200, "{\"result\":${m4c_lh_usage_body("fixture-hybrid", "ok", 20)}}", "")
+    model.update_login_flow()
+    assert model.login_flow.view().usage.has_stored("fixture-hybrid")
+    assert model.login_flow.view().usage.stored_get("fixture-hybrid") is .Some(true)
+    assert model.login_flow.view().usage.snapshot("fixture-hybrid") is .Some(s2) && s2.status == "ok"
+
+    // API key submit/drain and sign-out clear path.
+    model.login_flow_action(.StartUsageSignout { provider_id: "fixture-hybrid" }, mut cmds)
+    model.login_flow_action(.DrainUsageIntents, mut cmds)
+    let signout_intents = model.login_flow_take_usage_intents()
+    assert signout_intents.len() == 1 && signout_intents[0].kind == "usage-login-clear"
+    model.login_flow_action(.CompleteUsageSignout { resolved: true, error: "" }, mut cmds)
+    let .Some(so_refresh) = m4c_lh_call(mut model, "refreshProviderUsage")? else { assert false; return }
+    assert model.connection.accept(so_refresh, 200, "{\"result\":${m4c_lh_usage_body("fixture-hybrid", "auth-missing", 30)}}", "")
+    model.update_login_flow()
+    assert model.login_flow.view().usage.stored_get("fixture-hybrid") is .Some(false)
+
+    model.login_flow_action(.SetUsageApiKey { value: "  sk-demo  " }, mut cmds)
+    model.login_flow_action(.SubmitUsageApiKey { desc: desc.clone(), provider_id: "fixture-hybrid" }, mut cmds)
+    let key_intents = model.login_flow_take_usage_intents()
+    assert key_intents.len() == 1 && key_intents[0].kind == "usage-api-key" && key_intents[0].value == "sk-demo"
+    model.login_flow_action(.CompleteUsageApiKey { ok: true, error: "" }, mut cmds)
+    let .Some(key_refresh) = m4c_lh_call(mut model, "refreshProviderUsage")? else { assert false; return }
+    assert model.connection.accept(key_refresh, 200, "{\"result\":${m4c_lh_usage_body("fixture-hybrid", "ok", 40)}}", "")
+    model.update_login_flow()
+    assert model.login_flow.view().usage.has_stored("fixture-hybrid")
+
+    // Remote flag hides local login affordances; usage_prefs_sync skips remote host snapshots.
+    model.login_flow_action(.SetUsageRemote { remote: true }, mut cmds)
+    let remote_offer = usage_prefs_login_offer(model, desc.clone(), "fixture-hybrid")
+    assert !remote_offer.supports_login && !remote_offer.can_sign_in && !remote_offer.can_sign_out
+    model.login_flow_action(.SetUsageRemote { remote: false }, mut cmds)
+    model.usage_prefs.scope = .Some("paired-host")
+    model.usage_prefs.current.snapshots = [state.UsageSnapshotData {
+        provider_id: "synced-local", status: "ok", fetched_at: 99
+    }]
+    model.usage_prefs.current.last_read_at = 99
+    model.usage_prefs_sync_ui()
+    assert model.login_flow.view().usage.snapshot("synced-local").is_none()
+    model.usage_prefs.scope = .None
+    model.usage_prefs.view_generation += 1
+    model.usage_prefs_sync_ui()
+    assert model.login_flow.view().usage.snapshot("synced-local") is .Some(synced) && synced.fetched_at == 99
+
+    // Explicit refresh and release_read discard unfinished reply cleanly; reset clears stored state.
+    model.login_flow_action(.RefreshUsageProvider { provider_id: "fixture-hybrid" }, mut cmds)
+    let .Some(pending) = m4c_lh_call(mut model, "refreshProviderUsage")? else { assert false; return }
+    model.login_flow_action(.ReleaseUsageRead, mut cmds)
+    assert model.connection.accept(pending, 200, "{\"result\":${m4c_lh_usage_body("fixture-hybrid", "error", 50)}}", "")
+    assert model.connection.receipts_idle()
+    model.reset_login_flow()
+    assert !model.login_flow.view().usage.has_stored("fixture-hybrid")
+}
+
+test "m4c handoff_ui submits with checkpoint and optimistic paint, resumes unknown session, and returns to zero allocs" {
+    let model = provide { std.sys.Host } { m4c_lh_model()? }
+    assert model.thread_submit_handoff("t-ho", "hello", [protocol.prompt_text("hello")], "")
+    assert model.handoff_ui.view().events.len() >= 2
+    assert model.connection.timeline.items.len() == 1
+    let .Some(cp) = m4c_lh_call(mut model, "createFileCheckpoint")? else { assert false; return }
+    let item = std.json.Cursor.new(cp.body).field("payload")?.field("checkpointItemId")?.as_str()?
+    assert model.connection.accept(cp, 200, m4c_lh_checkpoint_reply(item), "")
+    let .Some(send) = m4c_lh_take(mut model, "thread-send") else { assert false; return }
+    assert model.connection.accept(send, 422, "{\"error\":{\"code\":\"unknown_thread_session\",\"message\":\"Unknown thread session: t-ho\"}}", "")
+    model.update_handoff()
+    assert model.handoff_ui.view().input.stage == .Resuming
+    assert model.handoff_ui.view().checkpoints.len() == 1
+    let .Some(resume) = m4c_lh_take(mut model, "thread-start-existing") else { assert false; return }
+    assert model.connection.accept(resume, 200, "{\"threadId\":\"t-ho\"}", "")
+    model.update_handoff()
+    assert model.handoff_ui.view().input.delivery == "accepted" && model.handoff_ui.view().input.resumed
+    assert !model.handoff_ui.view().checkpoint_pending
+    assert model.handoff_ui.view().touched_threads == ["t-ho"]
+    let before = std.perf.heap_allocs()
+    model.update_handoff()
+    assert std.perf.heap_allocs() == before
+    model.reset_handoff()
+    assert model.handoff_ui.view().input.stage == .Idle
+    assert model.handoff_ui.view().events.is_empty() && model.handoff_ui.view().checkpoints.is_empty()
+}
+
+test "m4c handoff_ui transcript helpers, SubmitPerform, local reconcile, and close-thread reset" {
+    let model = provide { std.sys.Host } { m4c_lh_model()? }
+    let cmds = ui.Cmds.new<Msg>()
+    assert handoff_resolve_budget(.None) == 400000
+    assert handoff_resolve_budget(.Some("1k")) == 1400
+    let user_payload = r#"{"content":[{"kind":"text","text":"ASK first sentence"}]}"#
+    assert model.thread_handoff_preview(user_payload, true, 9) == "ASK first\n[message truncated]"
+    assert model.thread_handoff_preview(user_payload, false, 8) == "[message truncated]\nsentence"
+    model.connection.timeline.append(state.Item {
+        id: "u1", kind: "user_message", status: "completed", payload: user_payload
+    })?
+    model.handoff_action(.BuildTranscript {
+        thread_id: "t-ho", source_label: "Sample", context_size: .Some("32k")
+    }, mut cmds)
+    assert model.handoff_ui.view().last_budget == 44800
+    assert model.handoff_ui.view().last_transcript_header.contains("Sample session")
+    assert model.handoff_ui.view().last_transcript is .Some(tr) && tr.summary.contains("ASK first sentence")
+    let direct = model.thread_handoff_transcript("t-ho", "Sample", .None)
+    assert direct is .Some(tr2) && tr2.content_kind == "transcript"
+    model.handoff_action(.ClearTranscript, mut cmds)
+    assert model.handoff_ui.view().last_transcript.is_none()
+
+    // SubmitPerform on working thread triggers local reconcile; close-thread resets handoff_ui.
+    let thread = model.connection.workspace.threads[0].clone()
+    thread.status = "working"
+    model.handoff_action(.SubmitPerform {
+        thread,
+        options: state.HandoffOutcomeSubmitOptions {
+            prompt: "ping", segments: [protocol.prompt_text("ping")],
+            allow_resume: false, project_location: r#"{"kind":"posix","path":"/repo"}"#
+        }
+    }, mut cmds)
+    let .Some(send) = m4c_lh_take(mut model, "thread-send") else { assert false; return }
+    assert model.connection.accept(send, 200, "{\"ok\":true}", "")
+    model.update_handoff()
+    let req_id = model.handoff_ui.view().pending_local_snapshots_request
+    assert req_id != 0
+    model.handoff_action(.FailLocalSnapshots { request_id: req_id }, mut cmds)
+    assert model.handoff_ui.view().pending_local_snapshots_request == 0
+    model.thread_commands = state.command_lifecycle_attached(model.connection)
+    model.thread_commands.effects.push(state.CommandLifecycleEffect { kind: "close-thread", thread: "t-ho" })
+    model.reconcile_thread_commands()
+    assert model.handoff_ui.view().input.stage == .Idle && model.handoff_ui.view().input.thread.is_empty()
+}

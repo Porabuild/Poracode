@@ -29,8 +29,20 @@ priv fn call_font(size: f32, face: u8 = ui.FACE_MONO) -> ui.Font {
     ui.Font { size_pt: size, line_height: size * 1.25, face, explicit_face: true }
 }
 
+/// Clamped base GUI chat font size in CSS px.
+fn call_base_size(s: Model) -> f32 {
+    state.chat_window_gui_chat_base_font_px(s.chat_size.to_f64()).to_f32()
+}
+
 /// Commands and tools print one step below the chat text.
-fn call_size(s: Model) -> f32 { std.f32.max(8.0, s.chat_size - 1.0) }
+fn call_size(s: Model) -> f32 {
+    state.chat_window_gui_chat_command_font_px(s.chat_size.to_f64()).to_f32()
+}
+
+/// Snapped collapsed-row pitch (height + gap) for the active chat font size and scale.
+fn call_row_pitch(s: Model) -> f32 {
+    state.chat_window_tool_call_row_pitch_px(s.chat_size.to_f64(), s.pixel_scale.to_f64()).to_f32()
+}
 
 fn call_mark(mark: state.CallMark) -> Lucide {
     match mark {
@@ -139,7 +151,9 @@ fn call_line(s: Model, mut v: ui.View<Msg>, key: str, row: state.CallRow, shape:
     let size = call_size(s)
     let line = std.f32.ceil(size * 1.25)
     let pad: f32 = if shape.grouped { 0.0 } else { 8.0 }
-    let rise = if shape.grouped { std.f32.max(18.0, line + 4.0) } else { line + 8.0 }
+    let rise = if shape.grouped {
+        std.f32.max(18.0, call_row_pitch(s) - state.CHAT_WINDOW_ROW_GAP_PX.to_f32())
+    } else { line + 8.0 }
     let height = if touch && small && message.is_some() { std.f32.max(32.0, rise) } else { rise }
     let id = v.scope_id().child(key)
     v.row(key, ui.Box { h: .Fixed(height), align: .Center }) { mut v =>

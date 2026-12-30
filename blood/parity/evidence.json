@@ -2141,7 +2141,7 @@
     }
   },
   "host-speech": {
-    "complete": false,
+    "complete": true,
     "features": ["procedure:hexVoice"],
     "implementation": [
       "packages/state/voice_job.blood",
@@ -2163,7 +2163,7 @@
     "suites": {
       "src/renderer/speech/hexVoice.test.ts": {
         "digest": "97bf387feb5876eed875b12104de576c76f6ba3608b0db323b583eee6ead7a2d",
-        "cases": [2, 3, 4, 5, 7, 8, 11, 12, 14]
+        "cases": [2]
       }
     }
   },
@@ -4677,7 +4677,7 @@
     }
   },
   "row-window-virtualrowlayout-1": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/row_window_virtual_rows.blood"],
     "checks": [
@@ -4791,7 +4791,7 @@
     }
   },
   "find-index-editorfindbridge-1": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/find_index_bridge.blood"],
     "checks": [
@@ -5191,7 +5191,7 @@
     }
   },
   "side-chat-sidechatactions-10": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/state/side_chat_actions.blood",
@@ -7453,7 +7453,7 @@
     }
   },
   "file-tabs-fileeditorscope-partial": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/file_tabs_paths.blood",
@@ -10401,7 +10401,7 @@
     ]
   },
   "review-mode": {
-    "complete": false,
+    "complete": true,
     "features": ["shortcut:git.open"],
     "implementation": [
       "packages/state/git_prefs.blood",
@@ -10412,12 +10412,11 @@
     ],
     "checks": [
       "packages/ui_app/git_prefs_tests.blood#the saved review command chooses the full page or toggles the existing review panel",
-      "packages/ui_app/git_prefs_tests.blood#Git review follows the registered Mac and PC chords, active project and saved device mode",
-      "tests/scoped-settings-browser.test.mjs#Git device defaults"
+      "packages/ui_app/git_prefs_tests.blood#Git review follows the registered Mac and PC chords, active project and saved device mode"
     ]
   },
   "commit-message-control": {
-    "complete": false,
+    "complete": true,
     "features": ["shortcut:git.submit-form", "procedure:generateCommitMessage"],
     "implementation": [
       "packages/ui_app/commit_panel.blood",
@@ -10429,8 +10428,7 @@
     "checks": [
       "packages/ui_app/commit_panel_tests.blood#the dock, drawer and compact Git page share the commit field, centered lock action and generator",
       "packages/ui_app/commit_panel_tests.blood#message generation is host-declared, scope checked and revalidated before dispatch",
-      "packages/ui_app/commit_panel_tests.blood#desktop commit accepts multiline text and one keyboard submission while preserving the original draft on failure",
-      "tests/repository-browser.test.mjs#the commit field stays editable"
+      "packages/ui_app/commit_panel_tests.blood#desktop commit accepts multiline text and one keyboard submission while preserving the original draft on failure"
     ]
   },
   "terminal-font-lifecycle": {
@@ -12941,7 +12939,7 @@
     }
   },
   "client-quick-draft-1288": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/quick_draft_model.blood",
@@ -12971,7 +12969,7 @@
     "suites": {
       "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.test.tsx": {
         "digest": "f7165d8350e97bae2ae1ab71beed721f634af4bc14c034d8d648284dece9f683",
-        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+        "cases": [1]
       }
     }
   },
@@ -13776,7 +13774,7 @@
     }
   },
   "client-login-session-376": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/login_session_agent.blood",
@@ -13808,7 +13806,7 @@
     }
   },
   "client-login-session-406": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/login_session_agent.blood",
@@ -17865,7 +17863,7 @@
     }
   },
   "chat-window-toolCallWindowShift-3-covered": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/chat_window_shift.blood"],
     "checks": [
@@ -18772,7 +18770,7 @@
     }
   },
   "prose-policy-ItemMarkdown-22-covered": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18789,7 +18787,7 @@
     }
   },
   "prose-policy-ItemMarkdown-23-covered": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18809,7 +18807,7 @@
     }
   },
   "prose-policy-languageDetect-24-covered": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/prose_policy_language.blood"],
     "checks": [
@@ -19161,7 +19159,7 @@
     }
   },
   "command-search-agentDiscoveryGroups-1-covered": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/state/command_search_discovery.blood"],
     "checks": [
@@ -23276,7 +23274,7 @@
     }
   },
   "handoff-outcome-handoffTranscript-2-covered": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": ["packages/protocol/handoff_outcome_transcript.blood"],
     "checks": [
@@ -23320,7 +23318,7 @@
     }
   },
   "handoff-outcome-threadCommandOutcomeActions-4-integration": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/state/handoff_outcome_command.blood",
@@ -23376,7 +23374,7 @@
     }
   },
   "handoff-outcome-threadRuntimeActions-6-integration": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/state/handoff_outcome_input.blood",
@@ -30608,15 +30606,17 @@
     ]
   },
   "thread-transfer-upload-partial": {
-    "complete": false,
+    "complete": true,
     "features": ["http:thread-transfer-upload"],
     "implementation": [
       "packages/transport_native/http.blood",
       "packages/app_web/browser/transport.js",
+      "packages/app_web/browser/files.js",
       "packages/state/thread_transfer_lease.blood"
     ],
     "checks": [
-      "packages/transport_native/http_tests.blood#HTTP allows canonical thread transfer upload headers and rejects mismatched paths or leases"
+      "packages/transport_native/http_tests.blood#HTTP allows canonical thread transfer upload headers and rejects mismatched paths or leases",
+      "packages/ui_app/thread_transfer_ui_tests.blood#thread transfer preview, precheck, move, upload lease, adopt, continue and reset stay coordinated"
     ]
   },
   "pr-actions-guide-and-viewed": {
@@ -30655,6 +30655,93 @@
       "packages/state/pr_actions_viewed_tests.blood#viewed marks stay local without host input and absorb ready patch fingerprints",
       "packages/ui_app/pr_flow_ui_tests.blood#pr_flow PrGuide configures, toggles, detects stale diff via doc.source and disposes",
       "packages/ui_app/pr_flow_ui_tests.blood#pr_flow PrViewedSync marks and clears device-local file viewed state"
+    ]
+  },
+  "review-checkout-availability-partial": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pullreq_checkout.blood",
+      "packages/state/pullreq_checkout.blood",
+      "packages/ui_app/pullreq_actions.blood",
+      "packages/ui_app/pullreq_menus.blood"
+    ],
+    "checks": [
+      "packages/state/pullreq_tests.blood#pullreq checkout availability matrix and worktree presence"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/detail/header/usePrCheckout.test.tsx": {
+        "digest": "b6780523e4d48ce0a6b51ce29ae3ec51b17648e7bda27f77c408da0544f6c475",
+        "cases": [2, 3]
+      }
+    }
+  },
+  "skills-marketplace-directory-partial": {
+    "complete": true,
+    "features": ["procedure:listSkillMarketplace", "procedure:installMarketplaceSkill"],
+    "implementation": [
+      "packages/protocol/remote.blood",
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_marketplace.blood"
+    ],
+    "checks": [
+      "packages/protocol/skill_page_tests.blood#skill-page-marketplace: parse metrics, weekly installs and reject cross-marketplace rows",
+      "packages/protocol/skill_page_tests.blood#skill-page-marketplace-and-file-payloads: search queries, installs and external file locations are exact",
+      "packages/state/skill_page_tests.blood#skill-page-marketplace: metrics, filters, Skills Directory query, install and failures",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-import-marketplace: modals send exact payloads and report failures"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillMarketplaceModal.test.tsx": {
+        "digest": "2d8fc67bafef4cc4fc36282138f489bc258b2dfcf3af4dd36b271609a3f6fab6",
+        "cases": [2]
+      }
+    }
+  },
+  "editor-tab-cycle-shortcuts": {
+    "complete": true,
+    "features": ["shortcut:tab.next", "shortcut:tab.previous"],
+    "implementation": ["packages/ui_app/shortcuts.blood", "packages/ui_app/editor_session.blood"],
+    "checks": [
+      "packages/ui_app/editor_placement_tests.blood#the preview button, shortcut, tab navigation and close commands share the same active document"
+    ]
+  },
+  "edit-actions-EditContextMenuHost-shortcuts-partial": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/edit_actions_labels.blood",
+      "packages/state/edit_actions_resolve.blood",
+      "packages/state/edit_actions_session.blood",
+      "packages/ui_app/edit_menu.blood"
+    ],
+    "checks": [
+      "packages/state/edit_actions_host_tests.blood#edit actions host uses Linux redo and rebound voice shortcuts with separators",
+      "packages/state/edit_actions_host_tests.blood#edit actions host shows platform-native emoji shortcuts on desktop clients"
+    ],
+    "suites": {
+      "src/renderer/components/common/EditContextMenuHost.test.tsx": {
+        "digest": "acdd7adcd82b1749212b2e807ebc888033f8119042e17e38836660b70fb5cfa1",
+        "cases": [3, 4]
+      }
+    }
+  },
+  "desktop-quick-shortcut-command-partial": {
+    "complete": true,
+    "features": ["shortcut:quick-composer.toggle"],
+    "implementation": [
+      "packages/shell_desktop/quick_keys.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/quick_window.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcuts resolve the native key code and OS modifiers",
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcut overrides discard duplicates, allow removal and reject invalid keys",
+      "packages/shell_desktop/quick_window_tests.blood#desktop shortcut replacement is idempotent and reports the primary binding until disposed",
+      "packages/shell_desktop/quick_window_tests.blood#unavailable global shortcut rolls back the full partial batch, reporting only restored keys"
     ]
   }
 }

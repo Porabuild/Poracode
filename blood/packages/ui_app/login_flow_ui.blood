@@ -1,0 +1,332 @@
+/// Live UI state, actions, and zero-alloc idle reconciliation for provider
+/// terminal login discovery and usage-provider login affordances.
+namespace ui_app
+
+pub enum LoginFlowAction {
+    StartProvider { target: state.LoginFlowTarget }
+    RetryProvider
+    AdmitProvider { admitted: bool, error: str }
+    ProviderCommandComplete { shell_id: str }
+    CancelProvider
+    SetUsageRemote { remote: bool }
+    SetUsageStored { provider_id: str, stored: bool }
+    SyncUsageResponse { raw: str, provider_id: str }
+    StartUsageBrowser { desc: protocol.LoginSessionUsageDescriptor, provider_id: str }
+    UsageOverlayChanged { open: bool }
+    CompleteUsageBrowser { outcome: state.LoginOutcome }
+    SetUsageApiKey { value: str }
+    SubmitUsageApiKey { desc: protocol.LoginSessionUsageDescriptor, provider_id: str }
+    CompleteUsageApiKey { ok: bool, error: str }
+    StartUsageSignout { provider_id: str }
+    CompleteUsageSignout { resolved: bool, error: str }
+    RefreshUsageProvider { provider_id: str }
+    ReleaseUsageRead
+    DrainUsageIntents
+}
+
+pub struct LoginSessionUi {
+    pub provider: state.LoginSessionProviderFlow = state.LoginSessionProviderFlow.new()
+    pub usage: state.LoginSessionUsageState = state.LoginSessionUsageState.new()
+    pub usage_intents: Vec<state.LoginSessionIntent> = []
+    pub last_offer: protocol.LoginSessionUsageOffer = protocol.LoginSessionUsageOffer {}
+    pub last_offer_provider: str = ""
+    pub last_offer_api_key_supported: bool = false
+    pub last_refresh_payload: str = ""
+    pub synced_usage_read_at: u64 = 0
+    pub synced_usage_count: u64 = 0
+    pub error: str = ""
+}
+
+pub fn login_session_ui_new() -> LoginSessionUi { LoginSessionUi {} }
+
+priv fn login_flow_clone_desc(desc: protocol.LoginSessionUsageDescriptor) -> protocol.LoginSessionUsageDescriptor {
+    protocol.LoginSessionUsageDescriptor {
+        id: desc.id.clone(),
+        needs_login: desc.needs_login,
+        mechanism_api_key: desc.mechanism_api_key,
+        api_key_fallback: desc.api_key_fallback,
+        browser_login: desc.browser_login,
+        browser_balance: desc.browser_balance,
+        needs_browser_session: desc.needs_browser_session,
+        browser_session_for_details: desc.browser_session_for_details
+    }
+}
+
+priv fn login_flow_drain_intents(mut lf: LoginSessionUi) {
+    if lf.usage.intents.is_empty() { return }
+    for intent in lf.usage.take_intents() {
+        lf.usage_intents.push(intent.clone())
+    }
+}
+
+priv fn login_flow_record_offer(mut lf: LoginSessionUi, desc: protocol.LoginSessionUsageDescriptor, provider_id: str) {
+    lf.last_offer_api_key_supported = protocol.login_session_usage_supports_api_key(login_flow_clone_desc(desc))
+    let snapshot = lf.usage.snapshot(provider_id)
+    let access = protocol.LoginAccess { stored: lf.usage.has_stored(provider_id), remote: lf.usage.remote }
+    lf.last_offer = protocol.login_session_usage_offer(desc, snapshot, access)
+    lf.last_offer_provider = provider_id.clone()
+}
+
+pub fn login_flow_usage_offer(s: Model, desc: protocol.LoginSessionUsageDescriptor, provider_id: str) -> protocol.LoginSessionUsageOffer {
+    let lf = s.login_flow.view()
+    let snapshot = lf.usage.snapshot(provider_id)
+    let stored = lf.usage.has_stored(provider_id)
+    let remote = lf.usage.remote || usage_remote_client(s)
+    protocol.login_session_usage_offer(desc, snapshot, protocol.LoginAccess { stored, remote })
+}
+
+pub fn login_flow_refresh_payload(provider_id: str) -> str {
+    protocol.login_session_usage_refresh_payload(provider_id)
+}
+
+pub fn Model.login_flow_sync_usage_response(mut s: Model, raw: str, provider_id: str) -> bool {
+    let parsed: Option<protocol.LoginSessionUsageResponse> = try protocol.login_session_usage_read_response(raw)
+    let .Some(response) = parsed else {
+        let lf = s.login_flow.view_of_mut()
+        lf[0].error = "Invalid response"
+        return false
+    }
+    let found = protocol.login_session_usage_response_find(response, provider_id)
+    let lf = s.login_flow.view_of_mut()
+    if found is .Some(snapshot) {
+        lf[0].usage.set_snapshot(snapshot)
+        lf[0].error = ""
+        return true
+    }
+    false
+}
+
+pub fn Model.login_flow_sync_usage_snapshot(mut s: Model, snapshot: state.UsageSnapshotData) {
+    let has_credits = snapshot.credits.is_some()
+    let captured: Option<u64> = .None
+    if snapshot.credits is .Some(credits) {
+        captured = credits.captured_at
+    }
+    let projected = protocol.LoginSessionUsageSnapshot {
+        provider_id: snapshot.provider_id.clone(),
+        status: snapshot.status.clone(),
+        fetched_at: snapshot.fetched_at,
+        window_count: snapshot.windows.len(),
+        has_cost: snapshot.cost.is_some(),
+        has_credits,
+        credits_captured_at: captured
+    }
+    let lf = s.login_flow.view_of_mut()
+    lf[0].usage.set_snapshot(projected)
+}
+
+pub fn Model.login_flow_provider_command_complete(mut s: Model, shell_id: str) -> bool {
+    let lf = s.login_flow.view_of_mut()
+    lf[0].provider.notify_command_complete(mut s.connection, shell_id)
+}
+
+pub fn Model.login_flow_take_usage_intent(mut s: Model) -> Option<state.LoginSessionIntent> {
+    let lf = s.login_flow.view_of_mut()
+    if !lf[0].usage_intents.is_empty() {
+        return .Some(lf[0].usage_intents.try_remove(0) ?? state.LoginSessionIntent {})
+    }
+    lf[0].usage.take_intent()
+}
+
+pub fn Model.login_flow_take_usage_intents(mut s: Model) -> Vec<state.LoginSessionIntent> {
+    let lf = s.login_flow.view_of_mut()
+    let out = std.mem.replace(mut lf[0].usage_intents, [])
+    for intent in lf[0].usage.take_intents() {
+        out.push(intent.clone())
+    }
+    move out
+}
+
+pub fn Model.reset_login_flow(mut s: Model) {
+    let lf = s.login_flow.view_of_mut()
+    lf[0].provider.cancel(mut s.connection)
+    lf[0].usage.release_read(mut s.connection)
+    lf[0] = login_session_ui_new()
+}
+
+pub fn Model.update_login_flow(mut s: Model) {
+    let has_work = {
+        let lf = s.login_flow.view()
+        lf.provider.pending.token != 0 || lf.provider.post_pending.token != 0 ||
+            lf.usage.refresh_pending.token != 0 || !lf.usage.intents.is_empty()
+    }
+    if !has_work { return }
+    let is_windows = s.platform == "windows"
+    let needs_projects = s.login_flow.view().provider.pending.token != 0
+    let projects: Vec<state.LoginSessionProject> = []
+    if needs_projects {
+        for p in s.connection.workspace.projects {
+            projects.push(state.login_session_project_from_state(p))
+        }
+    }
+    let lf = s.login_flow.view_of_mut()
+    if lf[0].provider.pending.token != 0 || lf[0].provider.post_pending.token != 0 {
+        lf[0].provider.update(mut s.connection, projects, is_windows)
+        if !lf[0].provider.error.is_empty() {
+            lf[0].error = lf[0].provider.error.clone()
+        }
+    }
+    if lf[0].usage.refresh_pending.token != 0 {
+        let _ = lf[0].usage.update(mut s.connection)
+        if !lf[0].usage.refresh_failure.is_empty() {
+            lf[0].error = lf[0].usage.refresh_failure.clone()
+        } else if lf[0].usage.refresh_pending.token == 0 {
+            lf[0].error = ""
+        }
+    }
+    login_flow_drain_intents(mut lf[0])
+}
+
+pub fn Model.login_flow_action(mut s: Model, action: LoginFlowAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .StartProvider { target } => {
+            let owned = state.LoginFlowTarget {
+                agent_kind: target.agent_kind.clone(),
+                env_kind: target.env_kind.clone(),
+                distro: target.distro.clone(),
+                runtime: target.runtime.clone(),
+                method_id: target.method_id.clone(),
+                terminal: target.terminal
+            }
+            let lf = s.login_flow.view_of_mut()
+            if lf[0].provider.start_flow(mut s.connection, owned) {
+                lf[0].error = ""
+            } else {
+                lf[0].error = lf[0].provider.error.clone()
+            }
+        }
+        .RetryProvider => {
+            let lf = s.login_flow.view_of_mut()
+            if lf[0].provider.retry(mut s.connection) {
+                lf[0].error = ""
+            } else {
+                lf[0].error = lf[0].provider.error.clone()
+            }
+        }
+        .AdmitProvider { admitted, error } => {
+            let now = s.connection.clock()
+            let opened = false
+            {
+                let lf = s.login_flow.view_of_mut()
+                opened = lf[0].provider.admit(mut s.login_terminal.session, admitted, error.clone(), now)
+                if opened { lf[0].error = "" } else { lf[0].error = lf[0].provider.error.clone() }
+            }
+            if opened {
+                cmds.focus(login_grid())
+                s.login_terminal_refresh()
+            }
+        }
+        .ProviderCommandComplete { shell_id } => {
+            let _ = s.login_flow_provider_command_complete(shell_id.clone())
+        }
+        .CancelProvider => {
+            let lf = s.login_flow.view_of_mut()
+            lf[0].provider.cancel(mut s.connection)
+        }
+        .SetUsageRemote { remote } => {
+            let lf = s.login_flow.view_of_mut()
+            lf[0].usage.set_remote(remote)
+        }
+        .SetUsageStored { provider_id, stored } => {
+            let lf = s.login_flow.view_of_mut()
+            lf[0].usage.set_stored(provider_id.clone(), stored)
+        }
+        .SyncUsageResponse { raw, provider_id } => {
+            let _ = s.login_flow_sync_usage_response(raw.clone(), provider_id.clone())
+        }
+        .StartUsageBrowser { desc, provider_id } => {
+            let remote = usage_remote_client(s)
+            let lf = s.login_flow.view_of_mut()
+            if remote { lf[0].usage.set_remote(true) }
+            let ok = lf[0].usage.start_browser_login(mut s.connection, login_flow_clone_desc(desc), provider_id.clone())
+            login_flow_record_offer(mut lf[0], login_flow_clone_desc(desc), provider_id.clone())
+            if ok {
+                lf[0].error = ""
+                login_flow_drain_intents(mut lf[0])
+            } else if !lf[0].usage.local_error.is_empty() {
+                lf[0].error = lf[0].usage.local_error.clone()
+            }
+        }
+        .UsageOverlayChanged { open } => {
+            let lf = s.login_flow.view_of_mut()
+            lf[0].usage.overlay_changed(open)
+            login_flow_drain_intents(mut lf[0])
+        }
+        .CompleteUsageBrowser { outcome } => {
+            let owned = state.LoginOutcome {
+                ok: outcome.ok, cancelled: outcome.cancelled, error: outcome.error.clone()
+            }
+            let lf = s.login_flow.view_of_mut()
+            let ok = lf[0].usage.complete_browser_login(mut s.connection, owned)
+            if ok {
+                lf[0].error = lf[0].usage.refresh_failure.clone()
+            } else {
+                lf[0].error = lf[0].usage.local_error.clone()
+            }
+        }
+        .SetUsageApiKey { value } => {
+            let lf = s.login_flow.view_of_mut()
+            lf[0].usage.set_api_key(value.clone())
+        }
+        .SubmitUsageApiKey { desc, provider_id } => {
+            let remote = usage_remote_client(s)
+            let lf = s.login_flow.view_of_mut()
+            if remote { lf[0].usage.set_remote(true) }
+            let ok = lf[0].usage.submit_api_key(mut s.connection, login_flow_clone_desc(desc), provider_id.clone())
+            login_flow_record_offer(mut lf[0], login_flow_clone_desc(desc), provider_id.clone())
+            if ok {
+                lf[0].error = ""
+                login_flow_drain_intents(mut lf[0])
+            } else if !lf[0].usage.local_error.is_empty() {
+                lf[0].error = lf[0].usage.local_error.clone()
+            }
+        }
+        .CompleteUsageApiKey { ok, error } => {
+            let lf = s.login_flow.view_of_mut()
+            let done = lf[0].usage.complete_api_key(mut s.connection, ok, error.clone())
+            if done {
+                lf[0].error = lf[0].usage.refresh_failure.clone()
+            } else {
+                lf[0].error = lf[0].usage.local_error.clone()
+            }
+        }
+        .StartUsageSignout { provider_id } => {
+            let remote = usage_remote_client(s)
+            let lf = s.login_flow.view_of_mut()
+            if remote { lf[0].usage.set_remote(true) }
+            let ok = lf[0].usage.start_signout(mut s.connection, provider_id.clone())
+            if ok {
+                lf[0].error = ""
+                login_flow_drain_intents(mut lf[0])
+            } else if !lf[0].usage.local_error.is_empty() {
+                lf[0].error = lf[0].usage.local_error.clone()
+            }
+        }
+        .CompleteUsageSignout { resolved, error } => {
+            let lf = s.login_flow.view_of_mut()
+            let done = lf[0].usage.complete_signout(mut s.connection, resolved, error.clone())
+            if done {
+                lf[0].error = lf[0].usage.refresh_failure.clone()
+            } else {
+                lf[0].error = lf[0].usage.local_error.clone()
+            }
+        }
+        .RefreshUsageProvider { provider_id } => {
+            let payload = login_flow_refresh_payload(provider_id.clone())
+            let lf = s.login_flow.view_of_mut()
+            lf[0].last_refresh_payload = payload
+            let ok = lf[0].usage.refresh(mut s.connection, provider_id.clone())
+            lf[0].error = if ok { "" } else { lf[0].usage.refresh_failure.clone() }
+        }
+        .ReleaseUsageRead => {
+            let lf = s.login_flow.view_of_mut()
+            lf[0].usage.release_read(mut s.connection)
+        }
+        .DrainUsageIntents => {
+            let lf = s.login_flow.view_of_mut()
+            while lf[0].usage.take_intent() is .Some(intent) {
+                lf[0].usage_intents.push(move intent)
+            }
+        }
+    }
+}

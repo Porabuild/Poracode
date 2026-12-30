@@ -49,7 +49,7 @@ fn quick_view(s:Model,mut v:ui.View<Msg>) {
                         quick_message(s,mut v,state.QUICK_DRAFT_OFFLINE_MESSAGE,false)
                     } else if !pending && s.connection.picker.is_empty() {
                         project_choice(s,mut v,false)
-                        quick_message(s,mut v,if s.connection.native_loaded {"No supported agents detected"} else {"Detecting agents…"},false)
+                        quick_message(s,mut v,if s.connection.native_loaded && !s.quick_draft_loading() {"No supported agents detected"} else {"Detecting agents…"},false)
                     } else {
                         if s.quick.verify_failed {
                             v.row("verification",ui.Box {align:.Center,gap:12.0}) {mut v=>

@@ -1094,6 +1094,17 @@ export async function transport(port, redraw, options) {
         return;
       }
     }
+    if (req.project_command_result) {
+      if (
+        req.operation !== "project-command" ||
+        !req.command ||
+        req.project_command_result !== "bounded-v1" ||
+        /[\r\n\0]/u.test(req.project_command_result)
+      ) {
+        send(req, 400);
+        return;
+      }
+    }
     const controller = new AbortController();
     active.add(controller);
     const timer = setTimeout(() => controller.abort(), req.upload ? 120000 : 30000);
@@ -1101,6 +1112,9 @@ export async function transport(port, redraw, options) {
       const headers = { "x-poracode-protocol-version": String(options.version) };
       if (req.bearer) headers.Authorization = "Bearer " + req.bearer;
       if (req.command) headers["x-poracode-command-id"] = req.command;
+      if (req.project_command_result) {
+        headers["x-poracode-project-command-result"] = "bounded-v1";
+      }
       const body = req.upload
         ? isTransferUpload
           ? localFiles.readTransfer(req, controller)
@@ -1431,6 +1445,12 @@ export async function transport(port, redraw, options) {
           void execute(req).catch(() => send(req, 0));
         }
       });
+    },
+    registerTransfer(handle, bytes) {
+      return closed ? false : localFiles.registerTransfer(handle, bytes);
+    },
+    releaseTransfer(handle) {
+      localFiles.releaseTransfer(handle);
     },
     close() {
       closed = true;

@@ -350,6 +350,9 @@ pub fn Model.reconcile(mut s: Model) {
         s.reset_session_import()
         s.reset_thread_transfer()
         s.reset_pr_flow()
+        s.reset_quick_draft()
+        s.reset_login_flow()
+        s.reset_handoff()
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()
@@ -397,6 +400,9 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_pr_flow()
     s.update_session_import()
     s.update_thread_transfer()
+    s.update_quick_draft()
+    s.update_login_flow()
+    s.update_handoff()
     s.update_notices()
     s.update_server_page()
     s.update_memory_page()

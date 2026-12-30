@@ -60,6 +60,7 @@ pub fn Model.quick_action(mut s:Model,event:QuickAction) {
     if s.surface!=.Desktop {return}
     if event==.Toggle && (!s.quick.visible || s.quick.session.phase==.Closing) {
         s.quick_requested=true
+        s.quick_draft_on_toggle(true)
         return
     }
     if !s.quick.visible {return}
@@ -69,6 +70,7 @@ pub fn Model.quick_action(mut s:Model,event:QuickAction) {
     }
     if event==.Toggle || s.quick_drawing {
         s.quick.dismiss(s.connection.clock(),event==.AddProject)
+        s.quick_draft_on_toggle(false)
     }
 }
 
@@ -84,6 +86,7 @@ pub fn QuickBuffer.show(mut buffer:QuickBuffer,mut s:Model,now:u64) {
     buffer.voice.enabled=s.voice.enabled
     s.quick_requested=false
     s.quick.open(s.connection,now)
+    s.update_quick_draft()
     if s.quick.session.pending_form.is_some() {return}
     let current=state.QuickDraftView {kind:if s.page==.Conversation {"thread"} else {"draft"},
         project_id:s.selected_project.clone(),focused_pane_id:s.connection.timeline.thread.clone(),
@@ -130,6 +133,7 @@ pub fn Model.quick_tick(mut s:Model,now:u64) {
     if !s.quick_drawing || !s.quick.session.mounted {return}
     if !s.quick.owns(s.connection) {
         s.quick=state.QuickPanel.new()
+        s.reset_quick_draft()
         return
     }
     s.voice.enabled=s.audio.showVoiceInputButton
@@ -148,6 +152,7 @@ pub fn Model.quick_tick(mut s:Model,now:u64) {
         }
     }
     s.quick.refresh_agents(mut s.connection)
+    s.update_quick_draft()
     if !s.quick.visible {return}
     if s.quick.session.phase==.Closing {
         if s.voice.active() {s.voice_action(.Discard)}

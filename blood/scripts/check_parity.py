@@ -206,7 +206,7 @@ def proof_index(proofs, entries, suites):
                 raise ValueError(f"test anchor missing in {target}")
             if file.endswith("_tests.blood"):
                 # Guarded property tests declare input parameters after their title.
-                declared = re.search(r'^test "' + re.escape(anchor) + r'[^"\n]*"\s*(?:\([^(){}\n]+\)\s*)?\{(.*?)^\}',
+                declared = re.search(r'^test "' + re.escape(anchor) + r'(?:\\.|[^"\\\n])*"\s*(?:\([^(){}\n]+\)\s*)?\{(.*?)^\}',
                                      text, re.S | re.M)
                 if not declared or "assert " not in declared[1]:
                     raise ValueError(f"no guarded assertions at {target}")

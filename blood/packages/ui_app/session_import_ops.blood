@@ -69,6 +69,7 @@ priv fn session_import_panel_options(s: Model) -> state.SessionImportPanelOption
 
 priv fn session_import_host_config(s: Model) -> state.SessionImportHostConfig {
     let session_import = if s.connection.descriptor is .Some(env) { env.session_import } else { false }
+    let project_command_results = if s.connection.descriptor is .Some(env) { env.project_command_results } else { false }
     let label = if !s.connection.label.is_empty() { s.connection.label.clone() }
         else if s.connection.descriptor is .Some(env) { env.label.clone() }
         else { "" }
@@ -78,9 +79,7 @@ priv fn session_import_host_config(s: Model) -> state.SessionImportHostConfig {
         connected: s.connection.phase == .Live,
         label,
         session_import,
-        // Transports do not emit x-poracode-project-command-result: bounded-v1 yet,
-        // so request legacy full project-command responses accepted by the decoder.
-        project_command_results: false,
+        project_command_results,
         case_insensitive_posix: host_platform == "darwin",
     }
 }

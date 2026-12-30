@@ -31,6 +31,9 @@ pub struct TreeUi {
     pub observed_value: str = ""
     pub observed_host: str = ""
     pub observed_epoch: u64 = 0
+    pub root_names: state.TreeOps = state.TreeOps.new()
+    pub root_names_owner: u64 = 0
+    pub root_names_location: Option<str> = .None
 }
 
 pub fn TreeUi.new() -> TreeUi {
@@ -53,8 +56,44 @@ pub fn Model.tree_prefs_enter(mut s: Model) {
 }
 
 pub fn Model.tree_prefs_leave(mut s: Model) {
+    s.tree_prefs_close_root_names()
     s.tree_prefs.release(mut s.connection)
     s.tree_ui = TreeUi.new()
+}
+
+/// Open or retarget the shared root-name cache owner for `location`.
+/// Passing `.None` registers an idle owner without dispatching a host read.
+pub fn Model.tree_prefs_sync_root_names(mut s: Model, location: Option<str>) {
+    let copy: Option<str> = match location {
+        .Some(loc) => .Some(loc.clone())
+        .None => .None
+    }
+    let stored: Option<str> = match location {
+        .Some(loc) => .Some(loc.clone())
+        .None => .None
+    }
+    let owner = s.tree_ui.root_names_owner
+    if owner == 0 {
+        let opened = s.tree_ui.root_names.names_open(mut s.connection, copy)
+        s.tree_ui.root_names_owner = opened
+    } else {
+        s.tree_ui.root_names.names_set(mut s.connection, owner, copy)
+    }
+    s.tree_ui.root_names_location = move stored
+}
+
+/// Close the root-name cache owner and prune any unowned pending requests.
+pub fn Model.tree_prefs_close_root_names(mut s: Model) {
+    let owner = s.tree_ui.root_names_owner
+    if owner == 0 { return }
+    s.tree_ui.root_names.names_close(mut s.connection, owner)
+    s.tree_ui.root_names_owner = 0
+    s.tree_ui.root_names_location = .None
+}
+
+/// Read cached root-level entry names for `location` without issuing an RPC.
+pub fn Model.tree_prefs_root_names(s: Model, location: Option<str>) -> Vec<str> {
+    s.tree_ui.root_names.names_for(location)
 }
 
 pub fn Model.tree_prefs_sync_picker(mut s: Model) {
@@ -101,6 +140,10 @@ priv fn tree_prefs_verify_write(mut s: Model) {
 }
 
 pub fn Model.update_tree_prefs(mut s: Model) {
+    if s.tree_ui.root_names_owner != 0 && !s.tree_ui.root_names.names.requests.is_empty() {
+        let now = s.connection.clock()
+        s.tree_ui.root_names.update(mut s.connection, now)
+    }
     let active = s.page == .Settings && s.directory.active == "worktrees" && !s.directory.suspended
     if !active && !s.tree_prefs.active && !s.tree_prefs.read_active &&
         !s.tree_prefs.browser.open && s.tree_prefs.browser.token == 0 {

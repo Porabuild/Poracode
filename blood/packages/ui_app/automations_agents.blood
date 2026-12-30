@@ -144,3 +144,35 @@ fn automation_create_with_agent(mut s: Model) {
     s.composer.current.doc = hero.TextAreaState.new(seed)
     s.composer.current.invalid = false
 }
+
+/// Group discovered host agents into provider-agnostic cards; profile-capable
+/// drivers arrive through `profiles`.
+pub fn automation_agent_groups(
+    s: Model,
+    profiles: [state.AgentProfileDriverDescriptor],
+) -> Vec<state.AgentDiscoveryGroup> {
+    state.group_discovered_agents(s.connection.providers, profiles)
+}
+
+/// Count installed base and standalone discovered agents (excluding profiles
+/// and duplicate environments).
+pub fn automation_discovered_agent_count(
+    s: Model,
+    profiles: [state.AgentProfileDriverDescriptor],
+) -> u64 {
+    state.count_discovered_agent_groups(s.connection.providers, profiles)
+}
+
+/// Project one discovered-agent card into header, optional base badge, and
+/// detail rows (profiles only in single-env, every status in multi-env).
+pub fn automation_discovery_card(
+    group: state.AgentDiscoveryGroup,
+    multi_env: bool,
+) -> Option<state.DiscoveryCardRows> {
+    state.discovery_card_rows(group, multi_env)
+}
+
+/// Short display label for a profile status nested under its base agent card.
+pub fn automation_profile_label(status: state.Agent, base_label: str) -> str {
+    state.profile_row_label(status, base_label)
+}

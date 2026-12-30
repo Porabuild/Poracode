@@ -16,7 +16,10 @@ fn Model.login_terminal_refresh(mut s: Model) {
     let now = s.connection.clock()
     s.login_terminal.pump(mut s.connection, now)
     for result in s.login_terminal.take_results() {
-        let _ = s.alerts.complete_terminal_login(mut s.connection, result, s.catalog)
+        let shell_id = result.shell_id.clone()
+        if !s.alerts.complete_terminal_login(mut s.connection, result, s.catalog) {
+            let _ = s.login_flow_provider_command_complete(shell_id)
+        }
     }
 }
 
