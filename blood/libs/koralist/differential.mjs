@@ -40,6 +40,7 @@ function compare(m, ref, top, height, overscan, count) {
 for (const n of [0, 1, 2, 20, 800, 10000, 100000]) {
   const heights = Array.from({ length: n }, (_, i) => (i % 23 ? 1 + pick(300) / 4 : 630));
   const m = model(heights);
+  let failed = false;
   try {
     for (const [height, overscan] of [
       [0, 0],
@@ -58,8 +59,11 @@ for (const n of [0, 1, 2, 20, 800, 10000, 100000]) {
         compare(m, ref, top, height, overscan, n);
       }
     }
+  } catch (err) {
+    failed = true;
+    throw err;
   } finally {
-    m.close();
+    m.close(failed);
   }
 }
 
@@ -69,6 +73,7 @@ const h = [12, 150, 88, 600, 11, 42];
 const m = model(h, 1200);
 let top = 72.5;
 let view = 60;
+let failed = false;
 try {
   for (let step = 0; step < 1200; step++) {
     const op = pick(7);
@@ -104,8 +109,11 @@ try {
     if (next !== undefined) assert.equal(next, top, `anchor drift at step ${step}`);
     compare(m, ref, top, view, 3, h.length);
   }
+} catch (err) {
+  failed = true;
+  throw err;
 } finally {
-  m.close();
+  m.close(failed);
 }
 console.log(`TanStack: ${ranges} ranges, ${jumps} jumps, 1200 state transitions`);
 
@@ -116,6 +124,7 @@ for (const pinned of [false, true]) {
   const values = Array.from({ length: 200 }, (_, i) => 24 + ((i * 7) % 41));
   const a = model(values);
   const b = reference(values, 300, 4, pinned);
+  let liveFailed = false;
   try {
     let scroll = pinned ? b.getTotalSize() - 300 : 2800;
     b.scrollOffset = scroll;
@@ -133,13 +142,17 @@ for (const pinned of [false, true]) {
       const ref = b.calculateRange();
       assert.deepEqual(w.slice(0, 2), [ref.startIndex, ref.endIndex + 1]);
     }
+  } catch (err) {
+    liveFailed = true;
+    throw err;
   } finally {
-    a.close();
+    a.close(liveFailed);
   }
 }
 console.log("640 live TanStack resizeItem adjustments");
 
 const decimal = model(Array.from({ length: 15 }, () => 0.1));
+let decimalFailed = false;
 try {
   const edge = decimal.jump(7, 0, 0, 0.2);
   assert.equal(decimal.frame(0, edge)[1], 7);
@@ -152,11 +165,15 @@ try {
     const boundary = decimal.jump(i, 0, 0, 0.025);
     assert.deepEqual(decimal.frame(boundary, 0.025).slice(0, 2), [i, i + 1]);
   }
+} catch (err) {
+  decimalFailed = true;
+  throw err;
 } finally {
-  decimal.close();
+  decimal.close(decimalFailed);
 }
 
 const sticky = model(new Array(10).fill(20));
+let stickyFailed = false;
 try {
   assert.equal(sticky.change(3, 0, 1, 40, 60), 40);
   assert.equal(sticky.change(3, 5, 1, 40, 60), 40);
@@ -167,13 +184,17 @@ try {
     2,
   );
   assert.deepEqual(Array.from(sticky.view(sticky.out, 2)), [2, 20]);
+} catch (err) {
+  stickyFailed = true;
+  throw err;
 } finally {
-  sticky.close();
+  sticky.close(stickyFailed);
 }
 console.log("Decimal bounds and sticky keyboard targets passed");
 
 const timeline = Array.from({ length: 300 }, (_, i) => 16 + (i % 41) * 0.25);
 const history = model(timeline, 3600);
+let historyFailed = false;
 try {
   let scroll = 2437.5;
   for (let batch = 0; batch < 24; batch++) {
@@ -201,7 +222,10 @@ try {
     compare(history, reference(timeline, 320, 3), next, 320, 3, timeline.length);
     scroll = next - 60;
   }
+} catch (err) {
+  historyFailed = true;
+  throw err;
 } finally {
-  history.close();
+  history.close(historyFailed);
 }
 console.log(`Including 24 history pages, ${ranges} TanStack ranges and ${jumps} jumps matched`);

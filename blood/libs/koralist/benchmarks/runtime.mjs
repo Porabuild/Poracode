@@ -24,9 +24,16 @@ export function wasm() {
       blocks.push([ptr, n]);
       return ptr;
     },
-    close() {
-      for (const [ptr, size] of blocks.reverse()) api.blood_free(ptr, size);
-      blocks.length = 0;
+    close(trapped = false) {
+      const allocated = blocks.splice(0).reverse();
+      if (
+        trapped ||
+        (typeof api.__blood_last_trap_ptr === "function" &&
+          (api.__blood_last_trap_ptr() >>> 0) !== 0)
+      ) {
+        return;
+      }
+      for (const [ptr, size] of allocated) api.blood_free(ptr, size);
     },
   };
 }

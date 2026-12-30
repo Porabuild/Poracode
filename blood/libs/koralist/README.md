@@ -1,6 +1,6 @@
 # Koralist
 
-Variable-height list geometry and a keyed viewport for Blood 0.0.25, C and
+Variable-height list geometry and a keyed viewport for Blood 0.0.28, C and
 WebAssembly. Apache-2.0. The portable core needs no capabilities, UI toolkit,
 runtime service or global registry. Each list owns its own measurements.
 
@@ -78,7 +78,8 @@ runtime prefix is `koralist_rt`, so multiple static Blood libraries can link
 together. Enter and leave each calling thread and inspect the trap code
 immediately after a refused call. On Wasm run the constructors once, use
 `blood_alloc(n, 16)`, refresh typed arrays after memory growth and release
-every buffer with its original size.
+every buffer with its original size; after any trapping export the Wasm
+instance is retired, so discard and recreate it instead of calling `blood_free`.
 
 All lengths count elements. Supply valid aligned spans, with mutable storage
 exclusive for the call. A null pointer is valid only for a zero length.

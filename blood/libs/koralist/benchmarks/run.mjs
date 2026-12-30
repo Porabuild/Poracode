@@ -38,6 +38,7 @@ for (const row of rows) {
   const heights = Float64Array.from({ length: n }, (_, i) => 12 + ((i * 1777) % 155) / 4);
   const m = model(heights);
   const { api, tree, out, slots } = m;
+  let failed = false;
   try {
     const buf = m.view(out, 11);
     const ref = reference(heights, 720, 5);
@@ -68,7 +69,10 @@ for (const row of rows) {
       }),
     );
     assert.ok(median < 50000 && wasm.median_ns < 50000);
+  } catch (err) {
+    failed = true;
+    throw err;
   } finally {
-    m.close();
+    m.close(failed);
   }
 }

@@ -4,6 +4,7 @@ import { model } from "./benchmarks/model.mjs";
 
 const m = model([40, 35, 18.5, 58, 60], 1);
 const { api, data, tree, slots, out, view } = m;
+let failed = false;
 try {
   assert.equal(api.koralist_init(data, 5, 0, 0), 7);
   const state = new Uint8Array(api.memory.buffer, tree, slots * 48);
@@ -58,6 +59,9 @@ try {
   assert.deepEqual(m.frame(460, 80), [4, 5, 4, 5, 460, 420, 580, -1, 0, 0, 6]);
   assert.equal(api.koralist_allocs(), initial);
   compare(Buffer.concat([frame, navigation, new Uint8Array(api.memory.buffer, out, 88)]));
+} catch (err) {
+  failed = true;
+  throw err;
 } finally {
-  m.close();
+  m.close(failed);
 }
