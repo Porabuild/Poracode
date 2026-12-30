@@ -192,3 +192,105 @@ test "providers custom-providers mcp and Phase 3 stubs match contract" {
         }
     }
 }
+
+test "retire_thread_runtime and sessions stop/archive/done wire through ThreadSessionService" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, provider_child.Native, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admin-retire-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Ok((svc, db)) = mk_test_svc(tmp.path()) else { assert false; return }
+        let sup_cfg = supervisor_host_core.SupervisorConfig.new(tmp.path(), "11111111-2222-4333-8444-555555555555", 1)
+        let .Ok(sup) = supervisor_host_providers.ThreadSessionService.new(sup_cfg, false, "ep-adm") else {
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+            assert false
+            return
+        }
+        defer {
+            supervisor_host_providers.ThreadSessionService.dispose(move sup)
+            db.with_mutex { mut d => d.clean_shutdown() }
+            std.sync.Shared.release_mutex(move db)
+            HostAdminService.release(move svc)
+        }
+
+        // 1. Nonexistent thread with live supervisor returns Ok(true) (Rust host_admin/tests.rs:916).
+        assert svc.retire_thread_runtime(mut sup, "nonexistent-thread", 1001) == .Ok(true)
+
+        // Create project + orphaned launching thread + active pending-start thread + archive/done threads.
+        let proj_dir = std.path.join(tmp.path(), "proj")
+        std.sys.Fs.create_dir(proj_dir)?
+        let .Ok(pa) = svc.execute_command(hostdb.parse_json("{\"action\":\"projects-add\",\"path\":${hostd_core.json_escape(proj_dir)}}")?, .None, 2000) else { assert false; return }
+        let proj_id = pa.copy_at("project").owned_at("id") ?? ""
+
+        for tid in ["t-orphan", "t-pending", "t-arch", "t-done"] {
+            let save_req = hostdb.parse_json("{\"thread\":{\"id\":${hostd_core.json_escape(tid)},\"projectId\":${hostd_core.json_escape(proj_id)},\"title\":\"S\",\"agentKind\":\"generic\",\"presentationMode\":\"gui\",\"status\":\"launching\",\"archived\":false,\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"},\"sortOrder\":0}")?
+            let saved = db.with_mutex { mut d => d.exec_op_code("upsert_thread", move save_req) }
+            assert saved.is_ok()
+        }
+
+        // 2. sessions-stop settles orphaned launching thread to inactive and returns retired=true.
+        let .Ok(stopped) = svc.execute_command_live(
+            mut sup,
+            hostdb.parse_json("{\"action\":\"sessions-stop\",\"threadId\":\"t-orphan\"}")?,
+            .None,
+            3000
+        ) else { assert false; return }
+        assert stopped.bool_at("retired") == .Some(true)
+        assert stopped.str_at("threadId") == .Some("t-orphan")
+        let orphan_row = db.with_mutex { mut d => {
+            let q = hostdb.J.object(); q.set_text("id", "t-orphan")
+            d.exec_op_code("read_thread", move q)
+        } }
+        let .Ok(orow) = orphan_row else { assert false; return }
+        assert orow.str_at("status") == .Some("inactive")
+
+        // 3. Active pending start prevents confirmation on sessions-stop and sessions-update(archive).
+        assert sup.begin_pending_start("t-pending")
+        match svc.execute_command_live(
+            mut sup,
+            hostdb.parse_json("{\"action\":\"sessions-stop\",\"threadId\":\"t-pending\"}")?,
+            .None,
+            3100
+        ) {
+            .Err(m) => assert m.contains("not confirmed"),
+            .Ok(_) => assert false,
+        }
+        match svc.execute_command_live(
+            mut sup,
+            hostdb.parse_json("{\"action\":\"sessions-update\",\"threadId\":\"t-pending\",\"change\":{\"kind\":\"archive\"}}")?,
+            .None,
+            3101
+        ) {
+            .Err(m) => assert m.contains("Metadata was not changed"),
+            .Ok(_) => assert false,
+        }
+        let pend_row = db.with_mutex { mut d => {
+            let q = hostdb.J.object(); q.set_text("id", "t-pending")
+            d.exec_op_code("read_thread", move q)
+        } }
+        let .Ok(prow) = pend_row else { assert false; return }
+        assert prow.bool_at("archived") == .Some(false)
+        sup.finish_pending_start("t-pending")
+
+        // 4. sessions-update archive and done retire orphaned launching rows and persist metadata.
+        let .Ok(arch_res) = svc.execute_command_live(
+            mut sup,
+            hostdb.parse_json("{\"action\":\"sessions-update\",\"threadId\":\"t-arch\",\"change\":{\"kind\":\"archive\"}}")?,
+            .None,
+            3200
+        ) else { assert false; return }
+        assert arch_res.str_at("runtime") == .Some("retired")
+        assert arch_res.copy_at("session").bool_at("archived") == .Some(true)
+        assert arch_res.copy_at("session").str_at("storedStatus") == .Some("inactive")
+
+        let .Ok(done_res) = svc.execute_command_live(
+            mut sup,
+            hostdb.parse_json("{\"action\":\"sessions-update\",\"threadId\":\"t-done\",\"change\":{\"kind\":\"done\"}}")?,
+            .None,
+            3201
+        ) else { assert false; return }
+        assert done_res.str_at("runtime") == .Some("retired")
+        assert done_res.copy_at("session").bool_at("done") == .Some(true)
+        assert done_res.copy_at("session").str_at("storedStatus") == .Some("inactive")
+    }
+}

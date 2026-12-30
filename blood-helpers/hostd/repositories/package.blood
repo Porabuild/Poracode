@@ -4,11 +4,14 @@ Package {
         Dep { name: "wire", caps: [] }
         Dep { name: "oscrypto", caps: [], allow_ffi: true }
         Dep { name: "paths", caps: [.Fs, .Env], allow_ffi: true }
+        Dep { name: "provider_child", caps: [], allow_ffi: true }
         Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }
         Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "hostd_db", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "hostd_transport", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "supervisor_host_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "supervisor_host_providers", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
-    test_caps: [.Env, .Fs, .Clock, .Process]
+    test_caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
 }

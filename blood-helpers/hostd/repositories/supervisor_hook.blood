@@ -1,0 +1,181 @@
+namespace hostd_repositories
+
+// Linear live supervisor hook owning ThreadSessionService directly (keeping
+// Copy-only SupervisorHook.Unavailable intact for callers not yet migrated).
+pub linear enum LiveSupervisorHook {
+    Unavailable
+    Live(supervisor_host_providers.ThreadSessionService)
+}
+
+pub fn LiveSupervisorHook.dispose(move hook: LiveSupervisorHook)
+    needs { std.sys.Process, provider_child.Native } {
+    match move hook {
+        .Unavailable => (),
+        .Live(svc) => supervisor_host_providers.ThreadSessionService.dispose(move svc),
+    }
+}
+
+priv fn map_sup_err(err: supervisor_host_core.SupervisorError) -> DomainError {
+    domain_err(err.status, err.code, err.message)
+}
+
+priv fn map_cmd_err(err: supervisor_host_core.SupervisorCommandResult) -> DomainError {
+    domain_err(err.status, err.code, err.message)
+}
+
+pub fn close_thread_live(
+    mut svc: supervisor_host_providers.ThreadSessionService,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    now_ms: u64
+) -> Result<(), DomainError> needs { hostdb.Engine, std.sys.Clock } {
+    match svc.close_thread(mut db, mut bus, thread_id, now_ms) {
+        .Ok(()) => .Ok(()),
+        .Err(err) => .Err(map_sup_err(err)),
+    }
+}
+
+pub fn retire_thread_runtime_live(
+    mut svc: supervisor_host_providers.ThreadSessionService,
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    now_ms: u64
+) -> Result<bool, DomainError> needs { hostdb.Engine, std.sys.Clock } {
+    match svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms) {
+        .Ok(retired) => .Ok(retired),
+        .Err(err) => .Err(map_sup_err(err)),
+    }
+}
+
+// Lock-ordered helper (`db -> bus`) for callers holding shared handles alongside
+// an owned/borrowed ThreadSessionService.
+pub fn retire_thread_runtime_ordered(
+    mut svc: supervisor_host_providers.ThreadSessionService,
+    db_shared: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    bus_shared: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    thread_id: str,
+    now_ms: u64
+) -> Result<bool, DomainError> needs { hostdb.Engine, std.sys.Clock } {
+    let res = db_shared.with_mutex { mut db => {
+        bus_shared.with_mutex { mut bus => {
+            svc.retire_thread_runtime(mut db, mut bus, thread_id, now_ms)
+        } }
+    } }
+    match res {
+        .Ok(retired) => .Ok(retired),
+        .Err(err) => .Err(map_sup_err(err)),
+    }
+}
+
+pub fn run_extended_thread_command_live(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    removals: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
+    mut svc: supervisor_host_providers.ThreadSessionService,
+    thread_id: str,
+    body: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
+    let kind = body.str_at("kind") ?? ""
+    let ok_reply = hostdb.J.object()
+    ok_reply.set("ok", .Bool(true))
+    match kind {
+        "close" => {
+            close_thread_live(mut svc, mut db, mut bus, thread_id, now_ms)?
+            .Ok(ok_reply)
+        },
+        "retire" => {
+            let retired = retire_thread_runtime_live(mut svc, mut db, mut bus, thread_id, now_ms)?
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            out.set("retired", .Bool(retired))
+            .Ok(out)
+        },
+        "stop" => {
+            let has_gen = body.str_at("generationHex") is .Some(g) && !g.to_owned().trim().is_empty()
+            if has_gen {
+                let stopped = supervisor_host_providers.dispatch_live_supervisor_command(
+                    mut svc, "stop", thread_id, body, now_ms
+                )
+                return match stopped {
+                    .Ok(v) => {
+                        let _ = svc.settle_orphaned_thread_inactive(mut db, mut bus, thread_id, now_ms)
+                        .Ok(v)
+                    },
+                    .Err(err) => .Err(map_cmd_err(err)),
+                }
+            }
+            close_thread_live(mut svc, mut db, mut bus, thread_id, now_ms)?
+            .Ok(ok_reply)
+        },
+        "interrupt" | "close-worktree" => {
+            match supervisor_host_providers.dispatch_live_supervisor_command(mut svc, kind, thread_id, body, now_ms) {
+                .Ok(v) => .Ok(v),
+                .Err(err) => .Err(map_cmd_err(err)),
+            }
+        },
+        "start" => {
+            for bad in ["commandOverride", "argsOverride", "env", "extra"] {
+                if body.has(bad) {
+                    return .Err(domain_err(400, "invalid_request", "Process launch overrides are not allowed."))
+                }
+            }
+            if body.has("providerSwitch") {
+                return .Err(domain_err(400, "provider_switch_route_invalid", "Provider switches must use the existing-thread start endpoint."))
+            }
+            if body.has("repositories") && body.has("worktreePath") {
+                return .Err(domain_err(400, "invalid_request", "repositories and worktreePath cannot be combined."))
+            }
+            refuse_experiment_candidates(mut db, [thread_id.clone()])?
+            if body.has("repositories") {
+                return .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
+            }
+            if body.bool_at("isNewWorktree") == .Some(true) && body.str_at("worktreePath").is_some() {
+                return .Err(domain_err(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured."))
+            }
+            let pid = req_nonempty_trimmed(body, "projectId")?
+            let _ = req_nonempty_trimmed(body, "worktreePath")?
+            let _ = req_nonempty_trimmed(body, "agentKind")?
+            if (removals.with_mutex { mut r => r.refused_start(thread_id, pid) }) is .Some(err) {
+                return .Err(err)
+            }
+            match supervisor_host_providers.dispatch_live_supervisor_command(mut svc, "start", thread_id, body, now_ms) {
+                .Ok(reply) => {
+                    let save = hostdb.J.object()
+                    save.set_text("kind", "launch")
+                    save.set_text("threadId", thread_id)
+                    save.set("payload", body.clone())
+                    let _ = db.exec_op_code("catalog_save_thread", move save)
+                    publish_threads_changed(mut bus, [thread_id.clone()], false)
+                    .Ok(reply)
+                },
+                .Err(err) => .Err(map_cmd_err(err)),
+            }
+        },
+        // Keep prepare-worktree and import-session returning honest 503 via standard validation.
+        _ => run_extended_thread_command(mut db, mut bus, removals, thread_id, body, now_ms),
+    }
+}
+
+pub fn run_thread_command_live(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    removals: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
+    mut svc: supervisor_host_providers.ThreadSessionService,
+    thread_id: str,
+    body: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, DomainError> needs { hostdb.Engine, std.sys.Clock, oscrypto.Native } {
+    let kind = body.str_at("kind") ?? ""
+    if kind.is_empty() {
+        return .Err(domain_err(400, "invalid_request", "Thread command kind is required."))
+    }
+    match kind {
+        "close" | "retire" | "stop" | "interrupt" | "close-worktree" | "start" | "prepare-worktree" | "import-session" => {
+            run_extended_thread_command_live(mut db, mut bus, removals, mut svc, thread_id, body, now_ms)
+        },
+        _ => run_thread_command_guarded(mut db, mut bus, removals, thread_id, body, now_ms),
+    }
+}

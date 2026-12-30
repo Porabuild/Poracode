@@ -147,6 +147,34 @@ pub fn HostAdminService.execute_command(
     }
 }
 
+pub fn HostAdminService.retire_thread_runtime(
+    svc: HostAdminService,
+    mut sup: supervisor_host_providers.ThreadSessionService,
+    thread_id: str,
+    now_ms: u64
+) -> Result<bool, str> needs { hostdb.Engine, std.sys.Clock } {
+    retire_thread_runtime(mut sup, svc.db, svc.bus, thread_id, now_ms)
+}
+
+pub fn HostAdminService.execute_command_live(
+    svc: HostAdminService,
+    mut sup: supervisor_host_providers.ThreadSessionService,
+    command: hostdb.J,
+    endpoint_override: Option<str>,
+    now_ms: u64
+) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, hostdb.Engine, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.CryptoNative, hostd_core.SignalNative } {
+    if !svc.enabled {
+        return .Err("Host administration is unavailable on this owner.")
+    }
+    let action = command.owned_at("action") ?? ""
+    match action {
+        "sessions-stop" => handle_sessions_stop_live(mut sup, svc.db, svc.bus, command, now_ms),
+        "sessions-update" => handle_sessions_update_live(mut sup, svc.db, svc.bus, command, now_ms),
+        _ => svc.execute_command(command, endpoint_override, now_ms),
+    }
+}
+
 pub fn HostAdminService.execute_validated(
     svc: HostAdminService,
     admin_version: u64,

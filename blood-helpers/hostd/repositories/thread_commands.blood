@@ -391,6 +391,7 @@ pub fn run_extended_thread_command(
                 return .Err(domain_err(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured."))
             }
             let pid = req_nonempty_trimmed(body, "projectId")?
+            let _ = req_nonempty_trimmed(body, "worktreePath")?
             if (removals.with_mutex { mut r => r.refused_start(thread_id, pid) }) is .Some(err) {
                 return .Err(err)
             }

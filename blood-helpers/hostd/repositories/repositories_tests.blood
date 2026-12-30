@@ -140,3 +140,99 @@ test "PCTXFR01 transfer package round-trips and rejects corruption and invalid i
     }
     }
 }
+
+priv fn pick_acp_provider_kind() -> str {
+    for cap in supervisor_host_providers.capability_registry() {
+        if cap.first_class_acp_registry_id.is_some() { return cap.kind.clone() }
+    }
+    ""
+}
+
+test "start validates required worktreePath and LiveSupervisorHook handles start close retire and 503" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, provider_child.Native, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-hook-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+    defer db.clean_shutdown()
+    let bus = hostd_transport.EventBusData.new()
+    let rem = std.sync.Shared.new_mutex(RemovalsState.new())
+    defer std.sync.Shared.release_mutex(move rem)
+
+    let add = hostdb.J.object()
+    add.set_text("kind", "add-existing")
+    add.set_text("path", tmp.path())
+    add.set_text("name", "HookProj")
+    let res = run_project_command(mut db, mut bus, add, 1735689600000)?
+    let .Some(proj) = res.project else { assert false; return }
+    let pid = proj.text_at("id")
+
+    // 1. Missing worktreePath on "start" returns 400 invalid_request BEFORE saving launch record!
+    let start_no_wt = hostdb.J.object()
+    start_no_wt.set_text("kind", "start")
+    start_no_wt.set_text("projectId", pid)
+    start_no_wt.set_text("agentKind", "generic")
+    match run_extended_thread_command(mut db, mut bus, rem, "t-missing-wt", start_no_wt, 1735689600100) {
+        .Err(e) => {
+            assert e.status == 400
+            assert e.code == "invalid_request"
+        },
+        .Ok(_) => assert false,
+    }
+    let chk_missing = hostdb.J.object()
+    chk_missing.set_text("id", "t-missing-wt")
+    let .Ok(missing_row) = db.exec_op_code("read_thread", move chk_missing) else { assert false; return }
+    assert missing_row.is_null()
+
+    // 2. Live supervisor hook: start -> stop -> orphaned launching close/retire -> prepare-worktree 503.
+    let agent = pick_acp_provider_kind()
+    assert !agent.is_empty()
+    let sup_cfg = supervisor_host_core.SupervisorConfig.new(tmp.path(), "11111111-2222-4333-8444-555555555555", 1)
+    let .Ok(svc) = supervisor_host_providers.ThreadSessionService.new(sup_cfg, false, "ep-repo") else {
+        assert false; return
+    }
+    defer supervisor_host_providers.ThreadSessionService.dispose(move svc)
+
+    let start_ok = hostdb.J.object()
+    start_ok.set_text("kind", "start")
+    start_ok.set_text("projectId", pid)
+    start_ok.set_text("worktreePath", tmp.path())
+    start_ok.set_text("agentKind", agent)
+    let started = match run_thread_command_live(mut db, mut bus, rem, mut svc, "t-live-1", start_ok, 1735689600200) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    assert started.bool_at("ok") == .Some(true)
+    assert started.str_at("status") == .Some("admitted")
+    let gen_hex = started.owned_at("generationHex") ?? ""
+    assert gen_hex.len() == 32
+    assert !svc.has_live_sidecar_process()
+
+    let stop_cmd = hostdb.J.object()
+    stop_cmd.set_text("kind", "stop")
+    stop_cmd.set_text("generationHex", gen_hex)
+    assert run_thread_command_live(mut db, mut bus, rem, mut svc, "t-live-1", stop_cmd, 1735689600300).is_ok()
+
+    // Seed an orphaned launching row with no active session and verify close resets it to inactive.
+    let orphan = hostdb.parse_json("{\"thread\":{\"id\":\"t-orphan\",\"projectId\":${hostd_core.json_escape(pid)},\"title\":\"Orphan\",\"agentKind\":\"generic\",\"presentationMode\":\"gui\",\"status\":\"launching\",\"archived\":false,\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"},\"sortOrder\":0}")?
+    assert db.exec_op_code("upsert_thread", move orphan).is_ok()
+    let seq_before = bus.remote_current_seq()
+    let close_cmd = hostdb.J.object()
+    close_cmd.set_text("kind", "close")
+    assert run_thread_command_live(mut db, mut bus, rem, mut svc, "t-orphan", close_cmd, 1735689600400).is_ok()
+    let chk_orphan = hostdb.J.object()
+    chk_orphan.set_text("id", "t-orphan")
+    let .Ok(after_row) = db.exec_op_code("read_thread", move chk_orphan) else { assert false; return }
+    assert after_row.str_at("status") == .Some("inactive")
+    assert bus.remote_current_seq() > seq_before
+
+    // Unimplemented prepare-worktree and import-session still fail closed with honest 503.
+    let prep_wt = hostdb.J.object()
+    prep_wt.set_text("kind", "prepare-worktree")
+    prep_wt.set_text("projectId", pid)
+    prep_wt.set_text("worktreePath", tmp.path())
+    match run_thread_command_live(mut db, mut bus, rem, mut svc, "t-live-1", prep_wt, 1735689600500) {
+        .Err(e) => assert e.status == 503,
+        .Ok(_) => assert false,
+    }
+    }
+}
