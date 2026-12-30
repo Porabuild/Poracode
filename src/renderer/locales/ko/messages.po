@@ -1558,6 +1558,10 @@ msgid "Active: Blood"
 msgstr "사용 중: Blood"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Active: Electron"
+msgstr "사용 중: Electron"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Active: Rust"
 msgstr "사용 중: Rust"
 
@@ -2377,6 +2381,10 @@ msgstr "이 컴퓨터의 환경 변수로 인해 텔레메트리가 꺼져 있�
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "An environment variable selects the backend."
 msgstr "환경 변수로 백엔드가 지정되어 있습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "An environment variable selects the frontend."
+msgstr "환경 변수로 프런트엔드가 지정되어 있습니다."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "An expected worktree owner requires a branch"
@@ -6864,6 +6872,10 @@ msgstr "디자이너"
 msgid "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence."
 msgstr "디자인 시스템과 플랫폼 가이드라인에 맞춰 UI를 설계하고 구현하며, 실행 중인 앱에서 스크린샷으로 검증하고 변경 사항을 근거와 함께 보고합니다."
 
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Desktop app only"
+msgstr "데스크톱 앱 전용"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Desktop endpoint"
 msgstr "데스크톱 엔드포인트"
@@ -8568,6 +8580,10 @@ msgstr "실패"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Fallback project"
 msgstr "대체 프로젝트"
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "Fallback to Electron"
+msgstr "Electron으로 전환됨"
 
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "Fallback to Rust"
@@ -21231,6 +21247,30 @@ msgstr "자동화를 계속하려면 승인이 필요합니다."
 #: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
 msgid "The Blood credential store is unavailable."
 msgstr "Blood 자격 증명 저장소를 사용할 수 없습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend binary is missing."
+msgstr "Blood 프런트엔드 바이너리가 누락되었습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend exited unexpectedly."
+msgstr "Blood 프런트엔드가 예기치 않게 종료되었습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed its startup handshake."
+msgstr "Blood 프런트엔드 시작 핸드셰이크에 실패했습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend failed verification."
+msgstr "Blood 프런트엔드를 검증하지 못했습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend is unavailable on this system."
+msgstr "이 시스템에서는 Blood 프런트엔드를 사용할 수 없습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/ExperimentalSettings.tsx
+msgid "The Blood frontend took too long to start."
+msgstr "Blood 프런트엔드 시작 시간이 초과되었습니다."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The branch name was taken there, so the work continues on {branch}."

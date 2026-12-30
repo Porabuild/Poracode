@@ -12,7 +12,12 @@ import {
   useSharedSettings,
   waitForPendingSharedSettings,
 } from "@/renderer/state/sharedSettingsStore";
-import { pendingHelperRestart, type ExperimentalRuntime } from "@/shared/experimentalRuntime";
+import {
+  pendingFrontendRestart,
+  pendingHelperRestart,
+  type ExperimentalRuntime,
+  type FrontendFallbackReason,
+} from "@/shared/experimentalRuntime";
 import {
   SETTINGS_MISSING_REVISION,
   SETTINGS_TRANSACTION_VERSION,
@@ -59,6 +64,19 @@ function FallbackAlert({ reason }: { reason: NonNullable<ExperimentalRuntime["fa
   return <InlineAlert tone="warning">{explanations[reason]}</InlineAlert>;
 }
 
+function FrontendFallbackAlert({ reason }: { reason: FrontendFallbackReason }) {
+  const { t } = useLingui();
+  const explanations: Record<FrontendFallbackReason, string> = {
+    missing: t`The Blood frontend binary is missing.`,
+    invalid: t`The Blood frontend failed verification.`,
+    timeout: t`The Blood frontend took too long to start.`,
+    unavailable: t`The Blood frontend is unavailable on this system.`,
+    handshake: t`The Blood frontend failed its startup handshake.`,
+    crashed: t`The Blood frontend exited unexpectedly.`,
+  };
+  return <InlineAlert tone="warning">{explanations[reason]}</InlineAlert>;
+}
+
 export function ExperimentalSettings(props: SettingsHostTarget = {}) {
   const { t } = useLingui();
   const host = useScopedHostSettings(props);
@@ -96,6 +114,7 @@ export function ExperimentalSettings(props: SettingsHostTarget = {}) {
   }, [local]);
 
   async function save<Field extends keyof Choice>(field: Field, value: Choice[Field]) {
+    if (field === "bloodFrontend" && !local) return;
     setSaving(true);
     try {
       if (local) await saveLocal(field, value);
@@ -123,7 +142,10 @@ export function ExperimentalSettings(props: SettingsHostTarget = {}) {
     }
   }
 
-  const pending = runtime && choice && pendingHelperRestart(choice, runtime);
+  const pendingBackend = Boolean(runtime && choice && pendingHelperRestart(choice, runtime));
+  const pendingFrontend = Boolean(
+    local && runtime && frontend !== undefined && pendingFrontendRestart(frontend, runtime),
+  );
   const disabled = !runtime || !host.canWrite || saving || restarting;
   const unavailable = t`Unavailable in this build`;
   const status = runtime?.fallbackReason
@@ -131,6 +153,22 @@ export function ExperimentalSettings(props: SettingsHostTarget = {}) {
     : runtime?.activeBackend === "blood"
       ? t`Active: Blood`
       : t`Active: Rust`;
+  const frontendStatus = !local
+    ? t`Desktop app only`
+    : runtime?.frontendFallbackReason
+      ? t`Fallback to Electron`
+      : runtime?.activeFrontend === "blood"
+        ? t`Active: Blood`
+        : runtime?.frontendAvailable
+          ? t`Active: Electron`
+          : unavailable;
+  const frontendEnabled = Boolean(
+    local &&
+    !disabled &&
+    frontend !== undefined &&
+    !runtime?.frontendEnvironmentOverride &&
+    (runtime?.frontendAvailable || Boolean(frontend)),
+  );
   return (
     <SettingsPage title={t`Experimental`}>
       <SettingsSection title={t`Runtimes`}>
@@ -159,12 +197,12 @@ export function ExperimentalSettings(props: SettingsHostTarget = {}) {
           <SettingRow
             anchorId="experimental.frontend"
             title={t`Blood Frontend`}
-            description={runtime?.frontendAvailable ? undefined : unavailable}
+            description={<span role="status">{frontendStatus}</span>}
           >
             <ToggleSwitch
               aria-label={t`Blood Frontend`}
-              isSelected={Boolean(frontend && runtime?.frontendAvailable)}
-              isDisabled={disabled || frontend === undefined || !runtime?.frontendAvailable}
+              isSelected={local && Boolean(frontend)}
+              isDisabled={!frontendEnabled}
               onChange={(enabled) => void save("bloodFrontend", enabled)}
             />
           </SettingRow>
@@ -173,18 +211,25 @@ export function ExperimentalSettings(props: SettingsHostTarget = {}) {
         {runtime?.environmentOverride && (
           <InlineAlert tone="info">{t`An environment variable selects the backend.`}</InlineAlert>
         )}
-        {pending &&
-          !saving &&
-          (local ? (
-            <Button
-              size="sm"
-              variant="primary"
-              isDisabled={restarting}
-              onPress={() => void restart()}
-            >{t`Restart to apply`}</Button>
-          ) : (
-            <InlineAlert tone="info">{t`Restart the host to apply this change.`}</InlineAlert>
-          ))}
+        {local && runtime?.frontendFallbackReason && (
+          <FrontendFallbackAlert reason={runtime.frontendFallbackReason} />
+        )}
+        {local && runtime?.frontendEnvironmentOverride && (
+          <InlineAlert tone="info">{t`An environment variable selects the frontend.`}</InlineAlert>
+        )}
+        {!saving &&
+          (local
+            ? (pendingBackend || pendingFrontend) && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  isDisabled={restarting}
+                  onPress={() => void restart()}
+                >{t`Restart to apply`}</Button>
+              )
+            : pendingBackend && (
+                <InlineAlert tone="info">{t`Restart the host to apply this change.`}</InlineAlert>
+              ))}
       </SettingsSection>
     </SettingsPage>
   );
