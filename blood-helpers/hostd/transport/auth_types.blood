@@ -28,6 +28,7 @@ pub struct AuthSession {
     pub refresh_token_hash: Option<str> = .None
     pub refresh_expires_at_ms: Option<u64> = .None
     pub ephemeral: bool = false
+    pub session_ttl_ms: u64 = ACCESS_TTL_MS
 }
 
 pub struct PairingRecord {
@@ -91,16 +92,17 @@ pub struct AuthStoreData {
     pub tickets: Vec<WsTicket> = []
     pub env_ws_tickets: Vec<EnvWsTicket> = []
     pub revoked_session_ids: Vec<str> = []
+    pub raw_pairing_credentials: str = "[]"
 }
 
-pub fn sha256_hex(input: str) -> str needs { oscrypto.Native } {
-    let d = oscrypto.sha256(std.bytes.of_str(input)) ?? Vec.filled<u8>(32, 0)
-    std.enc.hex_str(d)
+pub fn sha256_hex_opt(input: str) -> Option<str> needs { oscrypto.Native } {
+    let d = oscrypto.sha256(std.bytes.of_str(input))?
+    .Some(std.enc.hex_str(d))
 }
 
-pub fn random_token(prefix: str) -> str needs { oscrypto.Native } {
-    let bytes = oscrypto.random(32) ?? Vec.filled<u8>(32, 0)
-    "$prefix${std.enc.base64_str(bytes, .UrlNoPad)}"
+pub fn random_token_opt(prefix: str) -> Option<str> needs { oscrypto.Native } {
+    let bytes = oscrypto.random(32)?
+    .Some("$prefix${std.enc.base64_str(bytes, .UrlNoPad)}")
 }
 
 pub fn constant_eq(a: str, b: str) -> bool needs { oscrypto.Native } {
@@ -109,4 +111,29 @@ pub fn constant_eq(a: str, b: str) -> bool needs { oscrypto.Native } {
 
 pub fn has_scope(scopes: Vec<str>, required: str) -> bool {
     scopes.contains(required)
+}
+
+pub struct AuthError {
+    pub status: u64
+    pub code: str
+    pub message: str
+}
+
+pub fn auth_err(status: u64, code: str, message: str) -> AuthError {
+    AuthError { status, code: code.clone(), message: message.clone() }
+}
+
+pub fn narrow_scopes(granted: Vec<str>, req_scopes: Option<Vec<str>>) -> Vec<str> fails { AuthError } {
+    let .Some(wanted) = req_scopes else { return granted.clone() }
+    let narrowed: Vec<str> = []
+    for w in wanted {
+        if !has_scope(granted, w) {
+            fail auth_err(403, "missing_scope", "Requested scope exceeds grant: $w")
+        }
+        if !narrowed.contains(w) { narrowed.push(w.clone()) }
+    }
+    if narrowed.is_empty() {
+        fail auth_err(400, "invalid_scope", "Requested scope list is empty.")
+    }
+    narrowed
 }

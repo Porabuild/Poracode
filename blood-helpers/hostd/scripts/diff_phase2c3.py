@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_phase1 import http_req, stop_hostd  # noqa: E402
+from diff_common import http_req, read_line_with_timeout, stop_hostd  # noqa: E402
 
 
 def spawn_http_once(status: str, body: str) -> tuple[int, threading.Thread]:
@@ -164,8 +164,9 @@ def exercise_staging_admit(binary: Path, label: str) -> None:
             stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True,
         )
         try:
-            ready = json.loads(proc.stdout.readline())
-            gen = ready["ownerGeneration"]
+            staging_line = json.loads(read_line_with_timeout(proc.stdout, 15.0))
+            assert staging_line.get("type") == "staging", f"{label} expected staging event first: {staging_line}"
+            gen = staging_line["ownerGeneration"]
             us = sp.run([str(binary), "--upgrade-status", "--root", str(root), "--owner-generation", gen], capture_output=True, text=True, timeout=15)
             assert us.returncode == 0 and json.loads(us.stdout)["admission"] == "held", f"{label} staged status: {us.stdout} {us.stderr}"
             bad = sp.run(
@@ -178,6 +179,8 @@ def exercise_staging_admit(binary: Path, label: str) -> None:
                 capture_output=True, text=True, timeout=10,
             )
             assert good.returncode == 0 and json.loads(good.stdout)["admission"] == "open", f"{label} good admit: {good.stdout} {good.stderr}"
+            ready_line = json.loads(read_line_with_timeout(proc.stdout, 15.0))
+            assert ready_line.get("type") == "ready" and ready_line.get("port", 0) > 0, f"{label} expected ready after admit: {ready_line}"
             stop = sp.run([str(binary), "--host-stop", "--root", str(root)], capture_output=True, text=True, timeout=10)
             assert stop.returncode == 0 and stop.stdout.strip() == "stopped"
             assert proc.wait(timeout=10) == 0

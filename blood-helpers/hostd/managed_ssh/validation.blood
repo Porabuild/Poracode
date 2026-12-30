@@ -22,16 +22,32 @@ pub fn valid_ssh_target(value: str) -> bool {
 }
 
 pub fn valid_lower_hex_sha256(value: str) -> bool {
-    if value.len() != 64 { return false }
-    for i in 0..64 {
-        let b = value.byte(i)
-        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    hostd_core.is_valid_sha256_hex(value)
+}
+
+pub fn valid_uuid_str(value: str) -> bool {
+    hostd_core.valid_uuid_ir(value)
+}
+
+pub fn valid_ssh_host_arg(host: str) -> bool {
+    if host.is_empty() || host.len() > 255 || host.starts_with("-") { return false }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if b <= 32 || b == 127 || b == 47 || b == 92 { return false }
     }
     true
 }
 
-pub fn valid_uuid_str(value: str) -> bool {
-    hostd_environment_proxy.valid_uuid_str(value)
+priv fn valid_ssh_path_arg(p: str, forbid_ws_quotes: bool) -> bool {
+    if p.is_empty() || p.starts_with("-") { return false }
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b == 0 || b == 10 || b == 13 { return false }
+        if forbid_ws_quotes && (b == 9 || b == 32 || b == 34 || b == 39 || b == 61) {
+            return false
+        }
+    }
+    true
 }
 
 pub fn valid_upload_archive_path(value: str, hash: str) -> bool {
@@ -68,7 +84,8 @@ pub fn ssh_base_args(params: hostdb.J, scp: bool) -> Result<Vec<str>, str> {
     if !valid_ssh_target(target) { return .Err("Invalid SSH target.") }
     let args: Vec<str> = [if scp { "-q" } else { "-T" }]
     if params.owned_at("sshConfigFile") is .Some(cfg) {
-        if !cfg.is_empty() { args.push("-F"); args.push(cfg) }
+        if !valid_ssh_path_arg(cfg, false) { return .Err("Invalid SSH config file.") }
+        args.push("-F"); args.push(cfg)
     }
     args.push("-o"); args.push("BatchMode=yes")
     args.push("-o"); args.push("ConnectTimeout=10")
@@ -85,7 +102,7 @@ pub fn ssh_base_args(params: hostdb.J, scp: bool) -> Result<Vec<str>, str> {
         let .Some(kh_path) = kh.owned_at("userKnownHostsFile") else {
             return .Err("Invalid SSH known-hosts file.")
         }
-        if kh_path.is_empty() { return .Err("Invalid SSH known-hosts file.") }
+        if !valid_ssh_path_arg(kh_path, true) { return .Err("Invalid SSH known-hosts file.") }
         let global_kh = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
         args.push("-o"); args.push("StrictHostKeyChecking=yes")
         args.push("-o"); args.push("UserKnownHostsFile=$kh_path")
@@ -108,7 +125,8 @@ pub fn ssh_base_args(params: hostdb.J, scp: bool) -> Result<Vec<str>, str> {
         args.push(std.text.show(p))
     }
     if params.owned_at("identityFile") is .Some(id) {
-        if !id.is_empty() { args.push("-i"); args.push(id) }
+        if !valid_ssh_path_arg(id, false) { return .Err("Invalid SSH identity file.") }
+        args.push("-i"); args.push(id)
     }
     .Ok(args)
 }
@@ -157,31 +175,13 @@ pub fn fingerprint_key_blob(blob: str) -> Option<str> needs { oscrypto.Native } 
     .Some("SHA256:$enc")
 }
 
-priv fn split_ws(line: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let start: u64 = 0
-    let in_tok = false
-    for i in 0..line.len() {
-        let b = line.byte(i)
-        let ws = b == 32 || b == 9 || b == 13 || b == 10
-        if ws {
-            if in_tok { out.push(line[start..i].clone()); in_tok = false }
-        } else if !in_tok {
-            start = i
-            in_tok = true
-        }
-    }
-    if in_tok { out.push(line[start..line.len()].clone()) }
-    out
-}
-
 pub fn parse_keys(text: str) -> Result<hostdb.J, str> needs { oscrypto.Native } {
     if text.len() > MAX_SSH_OUTPUT { return .Err("SSH key data exceeded its limit.") }
     let list: Vec<(u8, str, str, str, str)> = []
     for raw in text.split("\n") {
         let line = raw.trim()
         if line.is_empty() || line.starts_with("#") { continue }
-        let fields = split_ws(line)
+        let fields = hostd_core.split_ascii_ws(line)
         if fields.len() < 3 || fields[0].starts_with("@") || !known_key_type(fields[1]) { continue }
         if !valid_key_type_chars(fields[1]) { continue }
         let .Some(fp) = fingerprint_key_blob(fields[2]) else { continue }

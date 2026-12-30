@@ -1,5 +1,9 @@
 // Cross-platform safe filesystem primitives for Wave 4 poracode-hostd.
 // All functions are stateless OS syscalls safe to call from concurrent workers.
+// UPSTREAM(blood/static-msvc-crt): Blood passes -fms-runtime-lib=dll for C objects.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -12,9 +16,12 @@ static void write_u64_le(uint8_t *p, uint64_t v) {
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <accctrl.h>
+#include <aclapi.h>
 
 static int utf8_to_wide(const uint8_t *s, size_t len, wchar_t *out, int cap) {
     if (len == 0) { if (cap > 0) out[0] = 0; return 0; }
+    if (!s || memchr(s, 0, len) != NULL) return -1;
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)s, (int)len, out, cap - 1);
     if (n <= 0) return -1;
     out[n] = 0;
@@ -100,6 +107,28 @@ int32_t pc_hd_fs_stat(const uint8_t *path, size_t path_len, uint8_t follow, uint
     return rc;
 }
 
+static int build_owner_only_dacl(ACL **out_dacl, uint8_t is_dir);
+
+static HANDLE win_create_private_handle(const wchar_t *wpath, DWORD access, DWORD share, DWORD disp, DWORD flags) {
+    if (!wpath) return INVALID_HANDLE_VALUE;
+    ACL *dacl = NULL;
+    if (build_owner_only_dacl(&dacl, 0) != 1) return INVALID_HANDLE_VALUE;
+    SECURITY_DESCRIPTOR sd;
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) &&
+        SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE) &&
+        SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = &sd;
+        sa.bInheritHandle = FALSE;
+        h = CreateFileW(wpath, access, share, &sa, disp, flags, NULL);
+    }
+    LocalFree(dacl);
+    return h;
+}
+
 int64_t pc_hd_fs_open_nofollow(const uint8_t *path, size_t path_len, uint32_t flags) {
     if (!path || path_len == 0 || path_len > 4095) return -1;
     wchar_t wpath[4096];
@@ -109,11 +138,19 @@ int64_t pc_hd_fs_open_nofollow(const uint8_t *path, size_t path_len, uint32_t fl
     if (flags & 1u) access |= GENERIC_WRITE;
     if (access == 0) access = GENERIC_READ;
     DWORD disp = (flags & 2u) ? CREATE_NEW : OPEN_EXISTING;
-    HANDLE h = CreateFileW(wpath, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, disp, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD cflags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE h = (flags & 2u)
+        ? win_create_private_handle(wpath, access, share, disp, cflags)
+        : CreateFileW(wpath, access, share, NULL, disp, cflags, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) return -2;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(h);
         return -1;
     }
     return (int64_t)(intptr_t)h;
@@ -179,9 +216,88 @@ int32_t pc_hd_fs_hardlink(const uint8_t *src, size_t src_len, const uint8_t *dst
     return -1;
 }
 
-int32_t pc_hd_fs_chmod_private(const uint8_t *path, size_t path_len, uint8_t is_dir) {
-    (void)path; (void)path_len; (void)is_dir;
+static int build_owner_only_dacl(ACL **out_dacl, uint8_t is_dir) {
+    *out_dacl = NULL;
+    HANDLE token = NULL;
+    union { TOKEN_USER user; uint8_t room[256]; } owner;
+    DWORD count = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) ||
+        !GetTokenInformation(token, TokenUser, &owner, sizeof(owner), &count)) {
+        if (token) CloseHandle(token);
+        return -1;
+    }
+    EXPLICIT_ACCESSW entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.grfAccessPermissions = FILE_ALL_ACCESS;
+    entry.grfAccessMode = SET_ACCESS;
+    entry.grfInheritance = is_dir ? SUB_CONTAINERS_AND_OBJECTS_INHERIT : NO_INHERITANCE;
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entry.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    entry.Trustee.ptstrName = (LPWSTR)owner.user.User.Sid;
+    DWORD code = SetEntriesInAclW(1, &entry, NULL, out_dacl);
+    CloseHandle(token);
+    if (code != ERROR_SUCCESS || !*out_dacl) {
+        if (*out_dacl) { LocalFree(*out_dacl); *out_dacl = NULL; }
+        return -1;
+    }
     return 1;
+}
+
+int32_t pc_hd_os_write_private(const uint8_t *path, size_t path_len, const uint8_t *data, size_t data_len) {
+    if (!path || path_len == 0 || path_len > 4095 || (data_len > 0 && !data)) return -1;
+    wchar_t wpath[4096];
+    if (utf8_to_wide(path, path_len, wpath, 4096) < 0) return -1;
+    HANDLE h = win_create_private_handle(
+        wpath, GENERIC_WRITE, 0, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT
+    );
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    size_t sent = 0;
+    int ok = 1;
+    while (sent < data_len) {
+        DWORD want = (data_len - sent) > 0x7fffffffu ? 0x7fffffffu : (DWORD)(data_len - sent);
+        DWORD put = 0;
+        if (!WriteFile(h, data + sent, want, &put, NULL) || put == 0) { ok = 0; break; }
+        sent += (size_t)put;
+    }
+    if (ok && !FlushFileBuffers(h)) ok = 0;
+    if (!CloseHandle(h)) ok = 0;
+    if (!ok) {
+        DeleteFileW(wpath);
+        return -1;
+    }
+    return 1;
+}
+
+int32_t pc_hd_fs_chmod_private(const uint8_t *path, size_t path_len, uint8_t is_dir) {
+    if (!path || path_len == 0 || path_len > 4095) return -1;
+    wchar_t wpath[4096];
+    if (utf8_to_wide(path, path_len, wpath, 4096) < 0) return -1;
+    DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (is_dir ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+    HANDLE h = CreateFileW(
+        wpath, WRITE_DAC | READ_CONTROL | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, flags, NULL
+    );
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(h);
+        return -1;
+    }
+    ACL *dacl = NULL;
+    if (build_owner_only_dacl(&dacl, is_dir) != 1) {
+        CloseHandle(h);
+        return -1;
+    }
+    DWORD code = SetSecurityInfo(
+        h, SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        NULL, NULL, dacl, NULL
+    );
+    LocalFree(dacl);
+    CloseHandle(h);
+    return code == ERROR_SUCCESS ? 1 : -1;
 }
 
 #else
@@ -195,7 +311,7 @@ int32_t pc_hd_fs_chmod_private(const uint8_t *path, size_t path_len, uint8_t is_
 #include <unistd.h>
 
 static char *dup_cstr(const uint8_t *s, size_t len) {
-    if (!s || len == 0 || len > 65536) return NULL;
+    if (!s || len == 0 || len > 65536 || memchr(s, 0, len) != NULL) return NULL;
     char *p = malloc(len + 1);
     if (!p) return NULL;
     memcpy(p, s, len);
@@ -339,8 +455,41 @@ int32_t pc_hd_fs_hardlink(const uint8_t *src, size_t src_len, const uint8_t *dst
 int32_t pc_hd_fs_chmod_private(const uint8_t *path, size_t path_len, uint8_t is_dir) {
     char *p = dup_cstr(path, path_len);
     if (!p) return -1;
-    int rc = chmod(p, is_dir ? 0700 : 0600);
+    int oflags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (is_dir ? O_DIRECTORY : O_NONBLOCK);
+    int fd = open(p, oflags);
     free(p);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || (is_dir ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode))) {
+        close(fd);
+        return -1;
+    }
+    int rc = fchmod(fd, is_dir ? 0700 : 0600);
+    close(fd);
     return rc == 0 ? 1 : -1;
+}
+
+int32_t pc_hd_os_write_private(const uint8_t *path, size_t path_len, const uint8_t *data, size_t data_len) {
+    if (data_len > 0 && !data) return -1;
+    char *p = dup_cstr(path, path_len);
+    if (!p) return -1;
+    int fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { free(p); return -1; }
+    int ok = 1;
+    size_t sent = 0;
+    while (sent < data_len) {
+        ssize_t n = write(fd, data + sent, data_len - sent);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = 0;
+            break;
+        }
+        sent += (size_t)n;
+    }
+    if (ok && fsync(fd) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    if (!ok) unlink(p);
+    free(p);
+    return ok ? 1 : -1;
 }
 #endif

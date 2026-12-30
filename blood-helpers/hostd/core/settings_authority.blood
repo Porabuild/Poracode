@@ -4,14 +4,19 @@ namespace hostd_core
 pub fn telemetry_hard_disabled() -> bool needs { std.sys.Env } {
     if std.sys.Env.var("PORACODE_TELEMETRY_ENABLED") is .Some(v) {
         let trimmed = v.trim()
-        if trimmed == "0" || std.text.eq_ignore_ascii_case(trimmed, "false") { return true }
+        if trimmed == "0" || std.text.eq_ignore_ascii_case(trimmed, "false")
+            || std.text.eq_ignore_ascii_case(trimmed, "no")
+            || std.text.eq_ignore_ascii_case(trimmed, "off") { return true }
     }
     if std.sys.Env.var("DO_NOT_TRACK") is .Some(v) {
         let trimmed = v.trim()
-        if trimmed == "1" || std.text.eq_ignore_ascii_case(trimmed, "true") { return true }
+        if trimmed == "1" || std.text.eq_ignore_ascii_case(trimmed, "true")
+            || std.text.eq_ignore_ascii_case(trimmed, "yes")
+            || std.text.eq_ignore_ascii_case(trimmed, "on") { return true }
     }
     if std.sys.Env.var("CI") is .Some(v) {
-        if !v.trim().is_empty() && v.trim() != "0" && !std.text.eq_ignore_ascii_case(v.trim(), "false") {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() && trimmed != "0" && !std.text.eq_ignore_ascii_case(trimmed, "false") {
             return true
         }
     }
@@ -25,10 +30,46 @@ pub fn telemetry_allowed(settings_json: str) -> bool needs { std.sys.Env } {
     let doc = wire.parse(std.bytes.of_str(settings_json)) catch { std.json.Bad { .. } => return false }
     if doc.get_view("privacy") is .Some(priv_node) {
         if priv_node.is_object() {
-            return json_bool(priv_node, "analyticsEnabled") == .Some(true)
+            return json_bool(priv_node, "productAnalytics") == .Some(true)
         }
     }
     false
+}
+
+pub fn is_remote_writable_setting_key(key: str) -> bool {
+    hostd_generated.is_remote_settings_key(key)
+}
+
+pub fn is_remote_readable_setting_key(key: str) -> bool {
+    is_remote_writable_setting_key(key) || key == "newsLineEnabled" || key == "newsLineActivity"
+}
+
+pub fn is_forbidden_setting_key_name(key: str) -> bool {
+    let norm = std.bytes.Bytes.with_capacity(key.len())
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b == 45 || b == 95 { continue }
+        norm.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    let n = std.bytes.Bytes.into_str_lossy(move norm)
+    n == "providerconfigs"
+        || n == "privacy"
+        || n == "sdkapikey"
+        || n == "secret"
+        || n == "secrets"
+        || n == "password"
+        || n == "passwd"
+        || n == "credential"
+        || n == "credentials"
+        || n == "privatekey"
+        || n == "accesstoken"
+        || n == "refreshtoken"
+        || n == "authtoken"
+        || n.ends_with("apikey")
+        || n.contains("secret")
+        || n.contains("password")
+        || n.contains("credential")
+        || n.contains("privatekey")
 }
 
 priv fn floor_div(a: i64, b: i64) -> i64 {

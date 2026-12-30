@@ -1,0 +1,149 @@
+namespace hostd_managed_ssh
+
+priv fn write_ctrl_status(conn: hostd_transport.Conn, status: u16) needs { hostd_transport.NetNative } {
+    let reason = hostd_transport.reason_phrase(status.to_u64())
+    let _ = conn.write_all(std.bytes.of_str("HTTP/1.1 $status $reason\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+}
+
+priv fn read_ctrl_http(conn: hostd_transport.Conn) -> Option<(str, str, Vec<(str, str)>, Vec<u8>)>
+    needs { hostd_transport.NetNative } {
+    let buf = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(4096, 0)
+    let head_end: u64 = 0
+    loop {
+        if hostd_transport.find_header_end(buf) is .Some(pos) { head_end = pos + 4; break }
+        if buf.len() >= 8192 { return .None }
+        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+        if n <= 0 { return .None }
+        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let head = std.text.from_utf8_slice(buf.view_range(0, head_end)) catch { std.Malformed { .. } => return .None }
+    let lines = head.split("\r\n")
+    if lines.is_empty() { return .None }
+    for line in lines {
+        for j in 0..line.len() {
+            let b = line.byte(j)
+            if b == 0 || b == 10 || b == 13 { return .None }
+        }
+    }
+    let rparts = lines[0].split(" ")
+    if rparts.len() != 3 || !rparts[2].starts_with("HTTP/1.") { return .None }
+    let method = rparts[0].clone()
+    let path = rparts[1].clone()
+    let headers: Vec<(str, str)> = []
+    let content_len: u64 = 0
+    let seen_cl = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let ci = line.find(":") catch { NotFound { .. } => return .None }
+        let raw_key = line[0..ci].clone()
+        let val = line[ci + 1..line.len()].trim()
+        if !wire.header_token(raw_key) || !hostd_transport.is_valid_header_value(val) { return .None }
+        let key = std.text.ascii_lower_str(raw_key)
+        if key == "transfer-encoding" { return .None }
+        if key == "content-length" {
+            let parsed = std.num.parse_u64(val) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            if seen_cl && parsed != content_len { return .None }
+            seen_cl = true
+            content_len = parsed
+        }
+        headers.push((key, val))
+    }
+    if content_len > HOST_CONTROL_MAX_REQUEST_BYTES { return .None }
+    let body = Vec.with_capacity<u8>(content_len)
+    for i in head_end..buf.len() {
+        if body.len() < content_len { body.push(buf.byte(i)) }
+    }
+    while body.len() < content_len {
+        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+        if n <= 0 { return .None }
+        for i in 0..n.to_u64() {
+            if body.len() < content_len { body.push(scratch[i]) }
+        }
+    }
+    .Some((method, path, headers, body))
+}
+
+pub fn ctrl_hdr(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for (k, v) in headers {
+        if k == name { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn build_status_json(cfg: HostControlConfig, st: HostControlState) -> hostdb.J {
+    let build = hostdb.J.object()
+    build.set_text("version", cfg.build.version)
+    if cfg.build.source_revision is .Some(sr) { build.set_text("sourceRevision", sr) } else { build.set("sourceRevision", .Null) }
+    if cfg.build.entrypoint_sha256 is .Some(es) { build.set_text("entrypointSha256", es) } else { build.set("entrypointSha256", .Null) }
+    build.set_text("root", cfg.build.root)
+    build.set_text("layoutKind", cfg.build.layout_kind)
+    let out = hostdb.J.object()
+    out.set_text("profileNamespace", cfg.profile_namespace)
+    out.set_text("dataRoot", cfg.base_dir)
+    out.set_text("mode", cfg.mode)
+    out.set_text("state", st.state)
+    out.set_text("admission", st.admission)
+    if st.endpoint is .Some(ep) { out.set_text("endpoint", ep) } else { out.set("endpoint", .Null) }
+    out.set("build", move build)
+    out
+}
+
+priv fn build_describe_json(cfg: HostControlConfig, st: HostControlState) -> hostdb.J {
+    let ops = hostdb.J.array()
+    ops.push(.Str("describe"))
+    ops.push(.Str("issue-pairing"))
+    let caps = hostdb.J.array()
+    for c in hostd_core.capabilities() { caps.push(.Str(c.clone())) }
+    let out = hostdb.J.object()
+    out.set_text("profileNamespace", cfg.profile_namespace)
+    out.set_text("dataRoot", cfg.base_dir)
+    out.set_text("mode", cfg.mode)
+    out.set_text("state", st.state)
+    out.set("operations", move ops)
+    out.set("capabilities", move caps)
+    out.set("remoteProtocolVersion", .Int(hostd_core.REMOTE_PROTOCOL_VERSION.to_i64()))
+    if st.endpoint is .Some(ep) { out.set_text("endpoint", ep) } else { out.set("endpoint", .Null) }
+    out
+}
+
+priv fn valid_control_envelope(doc: hostdb.J) -> Option<(str, str, str, hostdb.J)> {
+    if !doc.is_object() { return .None }
+    for k in doc.keys() {
+        let ok = match k {
+            "version" | "requestId" | "ownerGeneration" | "operation" | "payload" => true,
+            _ => false
+        }
+        if !ok { return .None }
+    }
+    if doc.unsigned_at("version") != .Some(HOST_CONTROL_PROTOCOL_VERSION) { return .None }
+    let req_id = doc.owned_at("requestId")?
+    let owner_gen = doc.owned_at("ownerGeneration")?
+    if !valid_uuid_str(req_id) || !valid_uuid_str(owner_gen) { return .None }
+    let op = doc.owned_at("operation")?
+    let payload = doc.copy_at("payload")
+    if !payload.is_object() { return .None }
+    match op {
+        "describe" | "status" | "upgrade-status" | "shutdown" => {
+            if !payload.keys().is_empty() { return .None }
+        },
+        "issue-pairing" => {
+            for pk in payload.keys() {
+                if pk != "preset" { return .None }
+            }
+            if payload.get("preset").is_some() {
+                let p = payload.owned_at("preset")?
+                if p != "operator" && p != "viewer" { return .None }
+            }
+        },
+        "admit" => {
+            if payload.keys().len() != 2 { return .None }
+            let ev = payload.owned_at("expectedVersion")?
+            let es = payload.owned_at("expectedEntrypointSha256")?
+            if ev.is_empty() || ev.len() > 128 || !valid_lower_hex_sha256(es) { return .None }
+        },
+        _ => return .None
+    }
+    .Some((req_id, owner_gen, op, payload))
+}

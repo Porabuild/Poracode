@@ -65,7 +65,26 @@ pub fn parse_command_id(req: hostd_transport.HttpRequest) -> Result<Option<str>,
     }
 }
 
+pub fn attach_runtime_notice_json(raw_json: str, notice: Option<hostdb.J>) -> str {
+    let .Some(n) = notice else { return raw_json.clone() }
+    let t = raw_json.trim()
+    if t.len() < 2 || !t.starts_with("{") || !t.ends_with("}") { return raw_json.clone() }
+    let body = t[0..t.len() - 1].trim()
+    let sep = if body.len() <= 1 { "" } else { "," }
+    "$body$sep\"runtimeNotice\":${n.serde()}}"
+}
+
 priv fn map_catalog_read_result(val: hostdb.J, is_shell: bool, now_ms: u64, keep_alive: bool) -> hostd_transport.HttpResponse {
+    map_catalog_read_result_with_notice(val, is_shell, .None, now_ms, keep_alive)
+}
+
+priv fn map_catalog_read_result_with_notice(
+    val: hostdb.J,
+    is_shell: bool,
+    notice: Option<hostdb.J>,
+    now_ms: u64,
+    keep_alive: bool
+) -> hostd_transport.HttpResponse {
     if val.get("$$poracodeReadFailure") is .Some(failure) {
         let kind = failure.str_at("kind") ?? "read_failure"
         let msg = failure.str_at("message") ?? "Catalog read refused."
@@ -89,10 +108,8 @@ priv fn map_catalog_read_result(val: hostdb.J, is_shell: bool, now_ms: u64, keep
         return hostd_transport.error_response(503, "read_failure", msg, keep_alive)
     }
     if !is_shell {
-        if val.as_str() is .Some(raw) {
-            return hostd_transport.json_response(200, raw.to_owned(), keep_alive)
-        }
-        return hostd_transport.json_response(200, val.serde(), keep_alive)
+        let raw_json = if val.as_str() is .Some(raw) { raw.to_owned() } else { val.serde() }
+        return hostd_transport.json_response(200, attach_runtime_notice_json(raw_json, notice), keep_alive)
     }
     if val.str_at("jsonPrefix") is .Some(prefix) {
         let ts = hostd_core.json_escape(hostd_core.now_iso(now_ms))
@@ -157,18 +174,24 @@ pub fn handle_snapshot(ctx: ServerContext, req: hostd_transport.HttpRequest, now
 pub fn handle_project_list(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native } {
     if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-    if req.query_param("reads") == .Some(REMOTE_BOUNDED_READS) {
-        let neg = hostdb.J.object()
-        neg.set("caps", resolve_catalog_caps(req))
-        neg.set_text("mode", req.query_param("mode") ?? "page")
-        neg.set("projectLimit", .Int(req_query_i64(req, "projectLimit") ?? 50))
-        let params = hostdb.J.object()
-        params.set("negotiation", move neg)
-        if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
-        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
-        return match res {
-            .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
-            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    if req.query_param("reads") is .Some(reads) {
+        if reads != REMOTE_BOUNDED_READS {
+            if req.header(REMOTE_PROTOCOL_VERSION_HEADER).is_some() {
+                return hostd_transport.error_response(400, "invalid_bounded_read", "reads must be \"bounded-v1\" when present.", req.keep_alive)
+            }
+        } else {
+            let neg = hostdb.J.object()
+            neg.set("caps", resolve_catalog_caps(req))
+            neg.set_text("mode", req.query_param("mode") ?? "page")
+            neg.set("projectLimit", .Int(req_query_i64(req, "projectLimit") ?? 50))
+            let params = hostdb.J.object()
+            params.set("negotiation", move neg)
+            if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
+            let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_project_page", move params) }
+            return match res {
+                .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
+                .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+            }
         }
     }
     let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_projects", hostdb.J.object()) }
@@ -223,7 +246,7 @@ pub fn handle_project_notes(ctx: ServerContext, req: hostd_transport.HttpRequest
                     empty.set("revision", .Null)
                     hostd_transport.json_response(200, "{\"notes\":${empty.serde()}}", req.keep_alive)
                 } else {
-                    hostd_transport.json_response(200, "{\"notes\":${val.serde()}}", req.keep_alive)
+                    hostd_transport.json_response(200, "{\"notes\":${val.serde()},\"guardedWrites\":1}", req.keep_alive)
                 }
             },
             .Err((code, _)) => {
@@ -261,7 +284,16 @@ pub fn handle_project_notes(ctx: ServerContext, req: hostd_transport.HttpRequest
                     } else if status == "conflict" {
                         hostd_transport.error_response(409, "project_notes_conflict", "Project notes changed since they were read.", req.keep_alive)
                     } else {
-                        hostd_transport.json_response(200, "{\"result\":{\"status\":\"saved\",\"notes\":${val.copy_at("notes").serde()}}}", req.keep_alive)
+                        let notes_val = val.copy_at("notes")
+                        ctx.bus.with_mutex { mut b => {
+                            let ev = hostdb.J.object()
+                            ev.set_text("type", "project-notes-updated")
+                            ev.set_text("kind", "project-notes-updated")
+                            ev.set_text("projectId", project_id)
+                            ev.set("notes", notes_val.clone())
+                            let _ = b.publish("project-notes-updated", ev.serde())
+                        } }
+                        hostd_transport.json_response(200, "{\"result\":{\"status\":\"saved\",\"notes\":${notes_val.serde()}}}", req.keep_alive)
                     }
                 },
                 .Err((code, msg)) => {
@@ -283,7 +315,22 @@ pub fn handle_project_notes(ctx: ServerContext, req: hostd_transport.HttpRequest
         p.set("notes", move notes)
         let res = ctx.db.with_mutex { mut db => db.exec_op_code("set_project_notes", move p) }
         return match res {
-            .Ok(_) => hostd_transport.json_response(200, "{}", req.keep_alive),
+            .Ok(_) => {
+                let rp = hostdb.J.object()
+                rp.set_text("projectId", project_id)
+                let read_back = ctx.db.with_mutex { mut db => db.exec_op_code("read_project_notes", move rp) }
+                if read_back is .Ok(saved_notes) {
+                    ctx.bus.with_mutex { mut b => {
+                        let ev = hostdb.J.object()
+                        ev.set_text("type", "project-notes-updated")
+                        ev.set_text("kind", "project-notes-updated")
+                        ev.set_text("projectId", project_id)
+                        ev.set("notes", saved_notes.clone())
+                        let _ = b.publish("project-notes-updated", ev.serde())
+                    } }
+                }
+                hostd_transport.json_response(200, "{}", req.keep_alive)
+            },
             .Err((code, msg)) => {
                 if code == "project_not_found" {
                     hostd_transport.error_response(404, "project_not_found", "Project not found.", req.keep_alive)

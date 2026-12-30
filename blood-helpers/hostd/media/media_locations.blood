@@ -151,16 +151,7 @@ pub fn authorize_location(db: hostd_db.EmbeddedDb, requested: hostdb.J, include_
 }
 
 pub fn has_parent_segment(raw: str) -> bool {
-    let replaced = std.bytes.Bytes.with_capacity(raw.len())
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
-        replaced.push_byte(if b == 92 { 47 } else { b })
-    }
-    let norm = std.bytes.Bytes.into_str_lossy(move replaced)
-    for seg in norm.split("/") {
-        if seg == ".." { return true }
-    }
-    false
+    hostd_core.has_parent_segment(raw)
 }
 
 pub fn basename_of(raw: str) -> str {

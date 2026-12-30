@@ -94,30 +94,27 @@ pub fn valid_mcp_name(name: str) -> bool {
 }
 
 pub fn validate_project_name(raw: str) -> Result<(), DomainError> {
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 32 || b == 127 {
+            return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
+        }
+    }
     let name = raw.trim()
     if name.is_empty() || name == "." || name == ".." || name.len() > MAX_PROJECT_NAME_UNITS {
         return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
     }
     for i in 0..name.len() {
         let b = name.byte(i)
-        if b < 32 || b == 127 || b == 47 || b == 92 || b == 58 || b == 42 || b == 63 || b == 34 || b == 60 || b == 62 || b == 124 {
+        if b == 47 || b == 92 || b == 58 || b == 42 || b == 63 || b == 34 || b == 60 || b == 62 || b == 124 {
             return .Err(domain_err(400, "invalid_project_name", "That project name is not allowed."))
         }
     }
     .Ok(())
 }
 
-priv fn has_dotdot_segment(path: str) -> bool {
-    for part in path.split("/") {
-        for sub in part.split("\\") {
-            if sub == ".." { return true }
-        }
-    }
-    false
-}
-
 pub fn validate_project_path(path: str, is_windows: bool) -> Result<(), DomainError> {
-    if path.contains("\0") || has_dotdot_segment(path) {
+    if path.contains("\0") || hostd_core.has_parent_segment(path) {
         return .Err(domain_err(400, "invalid_project_path", "Use an absolute project path without \"..\" segments."))
     }
     let abs = if is_windows {
@@ -262,36 +259,6 @@ priv fn register_project_row(
     if workspace_id is .Some(ws) { next.set_text("workspaceId", ws) }
     let saved = save_project_diff(mut db, existing, next)?
     .Ok(ProjectCommandResult { project: .Some(saved), created: .Some(false), effect_started: true })
-}
-
-priv fn apply_project_patch(prev: hostdb.J, patch: hostdb.J) -> Result<hostdb.J, DomainError> {
-    if !patch.is_object() {
-        return .Err(domain_err(400, "invalid_project", "patch is required."))
-    }
-    let next = prev.clone()
-    for field in patch.keys() {
-        let val = patch.copy_at(field)
-        match field {
-            "icon" | "scripts" | "searchSettings" | "worktreeLocation" | "mcpServers" |
-            "ghAccount" | "worktreeBaseBranch" | "pinnedBranches" | "pluginOverrides" => {
-                if val.is_null() { let _ = next.remove(field) } else { next.set(field, move val) }
-            },
-            "name" => {
-                if val.as_str() is .Some(n) {
-                    validate_project_name(n)?
-                    next.set_text("name", n)
-                } else {
-                    return .Err(domain_err(400, "invalid_project", "name is not valid."))
-                }
-            },
-            "disabled" => {
-                if val.is_bool() { next.set("disabled", move val) }
-                else { return .Err(domain_err(400, "invalid_project", "disabled is not valid.")) }
-            },
-            _ => {}
-        }
-    }
-    .Ok(next)
 }
 
 pub fn run_project_command(

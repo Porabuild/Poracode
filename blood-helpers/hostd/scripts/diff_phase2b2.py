@@ -10,48 +10,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_phase1 import http_req, start_hostd, stop_hostd  # noqa: E402
-from diff_phase2a import pair  # noqa: E402
-
-
-def err_code(data: bytes) -> str:
-    try:
-        parsed = json.loads(data)
-        err = parsed.get("error")
-        if isinstance(err, dict):
-            return str(err.get("code", ""))
-    except Exception:
-        pass
-    return ""
-
-
-def raw_ws_upgrade_status(host: str, port: int, target: str) -> tuple[int, str]:
-    with socket.create_connection((host, port), timeout=5) as sock:
-        req = (
-            f"GET {target} HTTP/1.1\r\n"
-            f"Host: {host}:{port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-            "Sec-WebSocket-Version: 13\r\n\r\n"
-        )
-        sock.sendall(req.encode("utf-8"))
-        chunks = []
-        sock.settimeout(3)
-        while True:
-            try:
-                buf = sock.recv(4096)
-            except socket.timeout:
-                break
-            if not buf:
-                break
-            chunks.append(buf)
-            if b"\r\n\r\n" in b"".join(chunks):
-                break
-        raw = b"".join(chunks)
-        head, _, body = raw.partition(b"\r\n\r\n")
-        status = int(head.split(b" ", 2)[1])
-        return status, err_code(body)
+from diff_common import err_code, http_req, pair, raw_ws_upgrade_status, start_hostd, stop_hostd  # noqa: E402
 
 
 def exercise_phase2b2(binary: Path, label: str) -> dict:

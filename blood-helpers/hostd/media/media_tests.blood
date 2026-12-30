@@ -139,5 +139,85 @@ test "image store handles single-use tickets, previews, PCV1 variants, and liste
     let lb = hostdb.J.object()
     lb.set_text("id", "l2"); lb.set("applicationProtocol", .Int(1)); lb.set_text("host", "127.0.0.1"); lb.set("port", .Int(0))
     assert lm.dispatch("host.listener.bind", lb).is_ok()
+    // Non-object tls and requested tls fail closed.
+    let bad_tls = hostdb.J.object()
+    bad_tls.set_text("id", "l3"); bad_tls.set("applicationProtocol", .Int(1)); bad_tls.set_text("host", "127.0.0.1"); bad_tls.set("port", .Int(0)); bad_tls.set_text("tls", "nope")
+    assert lm.dispatch("host.listener.bind", bad_tls).is_err()
+    let obj_tls = hostdb.J.object()
+    obj_tls.set_text("id", "l4"); obj_tls.set("applicationProtocol", .Int(1)); obj_tls.set_text("host", "127.0.0.1"); obj_tls.set("port", .Int(0)); obj_tls.set("tls", hostdb.J.object())
+    assert lm.dispatch("host.listener.bind", obj_tls).is_err()
+    // Orphan .variant-write-<32hex>.tmp is swept on list; wrong-dir commit fails without dropping write.
+    let orphan = std.path.join(var_dir, ".variant-write-0123456789abcdef0123456789abcdef.tmp")
+    std.sys.Fs.write(orphan, std.bytes.of_str("stale"))?
+    let lv = hostdb.J.object(); lv.set_text("dir", var_dir)
+    assert store.dispatch(tmp.path(), "host.imageVariant.list", lv).is_ok()
+    assert !(std.sys.Fs.exists(orphan)?)
+    assert valid_image_mime(std.bytes.of_str("image/png"))
+    assert !valid_image_mime(std.bytes.of_str("image/png;x=y"))
+    assert !valid_image_mime(std.bytes.of_str("image/"))
+    }
+}
+
+test "static web reserves /v1 and /forward, accepts case-insensitive Bytes=, streams ranged 206 >64 KiB" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative, hostdb.Zlib } {
+    assert is_reserved_static_path("/v1/agent-event")
+    assert is_reserved_static_path("/forward/abc")
+    let tmp = std.r#test.TempDir.with_prefix("hostd-range-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "assets"))?
+    let big = Vec.filled<u8>(100000, 65)
+    std.sys.Fs.write(std.path.join(tmp.path(), "assets/big.bin"), big)?
+    let .Ok(web) = StaticWeb.open(tmp.path()) else { assert false; return }
+    match web.serve("GET", "/assets/big.bin", "", .Some("Bytes=0-9"), .None, .None) {
+        .Found { status, body, .. } => assert status == 206 && body.len() == 10,
+        _ => assert false
+    }
+    match web.serve("GET", "/assets/big.bin", "", .Some("bytes=200000-200005"), .None, .None) {
+        .Found { status, headers, .. } => {
+            assert status == 416
+            for (k, _) in headers { assert k != "content-length" }
+        },
+        _ => assert false
+    }
+    match web.serve("HEAD", "/assets/big.bin", "", .Some("bytes=200000-200005"), .None, .None) {
+        .Found { status, headers, .. } => {
+            assert status == 416
+            for (k, _) in headers { assert k != "content-length" }
+        },
+        _ => assert false
+    }
+    let big_path = std.path.join(tmp.path(), "assets/big.bin")
+    let .Ok(.Some(st)) = hostd_core.lstat_info(big_path) else { assert false; return }
+    let entry = AuthorizedMedia {
+        canonical_path: hostd_core.canonicalize_path(big_path) ?? big_path,
+        content_type: "application/octet-stream", attachment: true, name: "big.bin",
+        expires_ms: 9999999999999, version: st,
+    }
+    match prepare_authorized_media(entry, true, .Some("bytes=10-79999"), .Stream) {
+        .StreamFd { status, fd, offset, total, .. } => {
+            let _ = hostd_core.FsNative.close(fd)
+            assert status == 206 && offset == 10 && total == 79990
+        },
+        _ => assert false
+    }
+    }
+}
+
+test "upload manager sweeps idle sessions across scopes and dispose_all cleans up" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-uall-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let mgr = UploadManager.new()
+    let r1 = mgr.create(UploadCreateReq { base_dir: tmp.path(), scope: "s1", thread_id: "t1", name: "a.txt", size: 4, chunk_opt: .Some(4) }, 1000, 500)
+    assert r1.status == 200
+    let r1_id = hostdb.parse_json(r1.json)?.owned_at("uploadId") ?? ""
+    assert !r1_id.is_empty()
+    // Cross-scope sweep at t=2000 expires s1 without leaking s1's upload id into s2's expiredUploadIds.
+    let r2 = mgr.create(UploadCreateReq { base_dir: tmp.path(), scope: "s2", thread_id: "t2", name: "b.txt", size: 4, chunk_opt: .Some(4) }, 2000, 500)
+    assert r2.status == 200
+    assert r2.json.contains("\"expiredUploadIds\":[]") && !r2.json.contains(r1_id)
+    assert mgr.sessions.len() == 1
+    mgr.dispose_all()
+    assert mgr.sessions.is_empty()
     }
 }

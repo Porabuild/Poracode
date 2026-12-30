@@ -67,6 +67,24 @@ def scratch_env(work: Path) -> dict[str, str]:
     env["BLOOD_NO_VERDICT_CACHE"] = "1"
     env["PORACODE_TELEMETRY_ENABLED"] = "0"
     env["DO_NOT_TRACK"] = "1"
+    if sys.platform == "darwin":
+        # UPSTREAM(blood/macos-deployment-floor): match crates/verification/workspace.py floor.
+        env.setdefault("MACOSX_DEPLOYMENT_TARGET", "15.0")
+    if sys.platform == "linux" and "BLOOD_CC" not in env:
+        # UPSTREAM(blood/packed-relocations-linker): use the same linker as the helper build.
+        clang = resolved / "blood-clang"
+        clang.write_text('#!/bin/sh\nexec clang -fuse-ld=lld "$@"\n', encoding="utf-8")
+        clang.chmod(0o700)
+        env["BLOOD_CC"] = str(clang)
+    if os.name == "nt":
+        # UPSTREAM(blood/static-msvc-crt): align Windows CRT with static archives.
+        import windows_release
+
+        cl = shutil.which("cl.exe", path=env.get("PATH", ""))
+        if not cl or not Path(cl).with_name("link.exe").is_file():
+            raise ValueError("use an MSVC developer prompt with the x64 toolchain")
+        env["PATH"] = str(Path(cl).parent) + os.pathsep + env["PATH"]
+        windows_release.configure(env, resolved / "msvc")
     return env
 
 
@@ -74,6 +92,8 @@ def hostd_members() -> list[str]:
     members = []
     for manifest in sorted(HOSTD.rglob("package.blood")):
         rel = manifest.parent.relative_to(HOSTD).as_posix()
+        if rel == "generated" or rel.startswith("generated/"):
+            continue
         members.append(rel)
     return members
 
@@ -161,13 +181,18 @@ def stage(work: Path, *, with_hostdb: bool = True, with_crates: bool = True) -> 
                 vendor = out / pkg / "vendor"
                 (vendor / "lib").mkdir(parents=True, exist_ok=True)
                 (vendor / "include").mkdir(parents=True, exist_ok=True)
+                copied_ssl = []
                 for lib_name in ("libssl.a", "libcrypto.a", "libssl.lib", "libcrypto.lib"):
                     cand = ssl_src / "lib" / lib_name
                     if cand.is_file():
                         shutil.copyfile(cand, vendor / "lib" / lib_name)
+                        copied_ssl.append(lib_name)
                 inc_src = ssl_src / "include/openssl"
-                if inc_src.is_dir():
-                    shutil.copytree(inc_src, vendor / "include/openssl", dirs_exist_ok=True)
+                if not inc_src.is_dir() or not copied_ssl:
+                    raise RuntimeError(f"OpenSSL prefix {ssl_src} is missing required headers or static archives")
+                shutil.copytree(inc_src, vendor / "include/openssl", dirs_exist_ok=True)
+    elif any((out / pkg).is_dir() for pkg in ("hostd/core", "hostd/transport")):
+        raise RuntimeError("OpenSSL static prefix not found; set OPENSSL_PREFIX")
 
     brotli_prefix = os.environ.get("BROTLI_PREFIX")
     if brotli_prefix is None and sys.platform == "darwin":
@@ -179,13 +204,18 @@ def stage(work: Path, *, with_hostdb: bool = True, with_crates: bool = True) -> 
         vendor = out / "hostd/remote_http_bridge/vendor"
         (vendor / "lib").mkdir(parents=True, exist_ok=True)
         (vendor / "include").mkdir(parents=True, exist_ok=True)
+        copied_br = []
         for lib_name in ("libbrotlidec.a", "libbrotlicommon.a", "brotlidec.lib", "brotlicommon.lib"):
             cand = br_src / "lib" / lib_name
             if cand.is_file():
                 shutil.copyfile(cand, vendor / "lib" / lib_name)
+                copied_br.append(lib_name)
         inc_br = br_src / "include/brotli"
-        if inc_br.is_dir():
-            shutil.copytree(inc_br, vendor / "include/brotli", dirs_exist_ok=True)
+        if not inc_br.is_dir() or not copied_br:
+            raise RuntimeError(f"Brotli prefix {br_src} is missing required headers or static archives")
+        shutil.copytree(inc_br, vendor / "include/brotli", dirs_exist_ok=True)
+    elif (out / "hostd/remote_http_bridge").is_dir():
+        raise RuntimeError("Brotli static prefix not found; set BROTLI_PREFIX")
 
     if with_crates and (CRATES / "package.lock").is_file():
         shutil.copyfile(CRATES / "package.lock", out / "package.lock")

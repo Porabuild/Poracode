@@ -72,8 +72,8 @@ test "relay endpoint parsing and loopback-only path detection" {
     assert valid_ws_target("/socket?x=1")
     assert !valid_ws_target("//other")
     assert !valid_ws_target("/x#frag")
-    assert strip_reserved_cookies("a=1; __Host-poracode-forward=sec; lc_forward=x; b=2") == .Some("a=1; b=2")
-    assert strip_reserved_cookies("lc_relay=only").is_none()
+    assert hostd_environment_proxy.strip_reserved_forward_cookies("a=1; __Host-poracode-forward=sec; lc_forward=x; b=2") == .Some("a=1; b=2")
+    assert hostd_environment_proxy.strip_reserved_forward_cookies("lc_relay=only").is_none()
 }
 
 test "relay config resolution enforces exclusivity and secret persistence" {
@@ -106,7 +106,7 @@ test "relay config resolution enforces exclusivity and secret persistence" {
 }
 
 test "frame reader rejects masked server frames with close 1002" {
-    provide { hostd_transport.NetNative, oscrypto.Native } {
+    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live } {
     let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
     assert lfd >= 0
     let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
@@ -214,18 +214,18 @@ test "relay client connects, verifies forwardOrigin HMAC, forwards req, blocks /
                     let _ = sc.write_all(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"))
                     let tail = std.bytes.Bytes.new()
                     if buf.len() > end + 4 { tail.push_bytes(buf.view_range(end + 4, buf.len())) }
-                    if server_read_masked_frame(sc, mut tail) is .Some((OP_TEXT, reg_bytes)) {
+                    if server_read_masked_frame(sc, mut tail) is .Some((reg_op, reg_bytes)) && reg_op == OP_TEXT {
                         let reg_doc = hostdb.parse_json(std.text.from_utf8_lossy(reg_bytes)) catch { hostdb.Unreadable { .. } => hostdb.J.Null }
                         if (reg_doc.owned_at("t") ?? "") == "register" {
                             let reply = "{\"t\":\"registered\",\"serverId\":\"srv-1\",\"publicUrl\":\"https://relay.example.test/s/1\",\"forwardOrigin\":{\"baseUrl\":\"https://fwd.example.test\",\"ownerId\":\"$owner_id\"}}"
                             let _ = server_write_unmasked(sc, OP_TEXT, std.bytes.of_str(reply))
                             let _ = server_write_unmasked(sc, OP_TEXT, std.bytes.of_str("{\"t\":\"req\",\"id\":\"r1\",\"method\":\"GET\",\"path\":\"/healthz\",\"headers\":{}}"))
-                            if server_read_masked_frame(sc, mut tail) is .Some((OP_TEXT, r1_bytes)) {
+                            if server_read_masked_frame(sc, mut tail) is .Some((r1_op, r1_bytes)) && r1_op == OP_TEXT {
                                 let d1 = hostdb.parse_json(std.text.from_utf8_lossy(r1_bytes)) catch { hostdb.Unreadable { .. } => hostdb.J.Null }
                                 if (d1.unsigned_at("status") ?? 0) == 200 { ok_flag.with_mutex { mut v => { v = true } } }
                             }
                             let _ = server_write_unmasked(sc, OP_TEXT, std.bytes.of_str("{\"t\":\"req\",\"id\":\"r2\",\"method\":\"GET\",\"path\":\"/%6detrics\",\"headers\":{}}"))
-                            if server_read_masked_frame(sc, mut tail) is .Some((OP_TEXT, r2_bytes)) {
+                            if server_read_masked_frame(sc, mut tail) is .Some((r2_op, r2_bytes)) && r2_op == OP_TEXT {
                                 let d2 = hostdb.parse_json(std.text.from_utf8_lossy(r2_bytes)) catch { hostdb.Unreadable { .. } => hostdb.J.Null }
                                 if (d2.unsigned_at("status") ?? 0) == 403 { m_flag.with_mutex { mut v => { v = true } } }
                             }
@@ -262,12 +262,187 @@ test "relay ws channel validates paths, binary envelopes, droppable frames, and 
     assert decode_binary_envelope([2, 0, 1, 97]).is_none()
     assert decode_binary_envelope([1, 0, 5, 97]).is_none()
 
-    assert is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"browser-frame\",\"data\":\"\"}"))
-    assert is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"terminal-output\",\"data\":\"x\"}"))
-    assert !is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"terminal-output\",\"cursorSync\":{\"seq\":1}}"))
-    assert !is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"thread-state\"}"))
+    provide { oscrypto.Native } {
+        let key = "dGhlIHNhbXBsZSBub25jZQ=="
+        let acc = oscrypto.ws_accept(key) ?? ""
+        assert hostd_transport.validate_ws_upgrade_response(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $acc\r\nsec-websocket-extensions: permessage-deflate"), key, true) is .Err(_)
+        assert hostd_transport.validate_ws_upgrade_response(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $acc\r\nSec-WebSocket-Protocol: chat"), key, true) is .Err(_)
+        assert hostd_transport.validate_ws_upgrade_response(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $acc"), key, true) is .Ok(())
+    }
+}
 
-    assert has_disallowed_ws_negotiation(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nsec-websocket-extensions: permessage-deflate"))
-    assert has_disallowed_ws_negotiation(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Protocol: chat"))
-    assert !has_disallowed_ws_negotiation(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket"))
+priv fn accept_ws_upgrade_for_test(sc: hostd_transport.Conn, mut tail: std.bytes.Bytes) -> bool
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let buf = std.bytes.Bytes.new(); let scratch = Vec.filled<u8>(4096, 0)
+    while hostd_transport.find_header_end(buf).is_none() {
+        let n = sc.read(mut scratch.items.slice_mut(0, 4096))
+        if n <= 0 { return false }
+        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let .Some(end) = hostd_transport.find_header_end(buf) else { return false }
+    let key = ""
+    for line in std.text.from_utf8_lossy(buf.view_range(0, end)).split("\r\n") {
+        if std.text.ascii_lower_str(line).starts_with("sec-websocket-key:") {
+            if (try line.find(":")) is .Ok(ci) { key = line[ci + 1..line.len()].trim() }
+        }
+    }
+    if buf.len() > end + 4 { tail.push_bytes(buf.view_range(end + 4, buf.len())) }
+    sc.write_all(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${oscrypto.ws_accept(key) ?? ""}\r\n\r\n"))
+}
+
+test "relay forwards slow HTTP concurrently with ping and returns 502 on truncated Content-Length" {
+    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        // 1. Truncated Content-Length must map to 502.
+        let tfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        let tport = hostd_transport.NetNative.tcp_port(tfd).to_u16()
+        let fwd_st = std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(tport))
+        defer std.sync.Shared.release_mutex(move fwd_st)
+        scope {
+            let tsrv = fork {
+                let cfd = hostd_transport.NetNative.tcp_accept(tfd, 3000)
+                hostd_transport.NetNative.tcp_close(tfd)
+                if cfd >= 0 {
+                    let hc = hostd_transport.Conn { fd: cfd }
+                    let _ = hc.write_all(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort"))
+                    hc.close()
+                }
+            }
+            let r = forward_to_local_http(
+                RelayLocalTarget { port: tport, hop: "h" },
+                RelayRequest { id: "tr1", method: "GET", path: "/short", headers: [] },
+                fwd_st
+            )
+            std.tasks.Task.join_ok(move tsrv)
+            assert r.status == 502
+        }
+        // 2. Slow HTTP request must not block control ping -> pong.
+        let rfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        let hfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        let rport = hostd_transport.NetNative.tcp_port(rfd).to_u16()
+        let hport = hostd_transport.NetNative.tcp_port(hfd).to_u16()
+        let fwd2 = std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(hport))
+        let stop2 = std.sync.Shared.new_mutex<bool>(false)
+        let pong_before_res = std.sync.Shared.new_mutex<bool>(false)
+        defer {
+            std.sync.Shared.release_mutex(move fwd2)
+            std.sync.Shared.release_mutex(move stop2)
+            std.sync.Shared.release_mutex(move pong_before_res)
+        }
+        scope {
+            let slow_http = fork {
+                let cfd = hostd_transport.NetNative.tcp_accept(hfd, 5000)
+                hostd_transport.NetNative.tcp_close(hfd)
+                if cfd >= 0 {
+                    let hc = hostd_transport.Conn { fd: cfd }
+                    let left = std.bytes.Bytes.new()
+                    let _ = hostd_transport.read_http_request(hc, mut left)
+                    let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 300)
+                    let _ = hostd_transport.write_response(hc, hostd_transport.json_response(200, "{\"slow\":true}", false))
+                    hc.close()
+                }
+            }
+            let relay_srv = fork {
+                let stop = stop2.share(); let flag = pong_before_res.share()
+                defer std.sync.Shared.release_mutex(move stop)
+                defer std.sync.Shared.release_mutex(move flag)
+                let cfd = hostd_transport.NetNative.tcp_accept(rfd, 5000)
+                hostd_transport.NetNative.tcp_close(rfd)
+                if cfd >= 0 {
+                    let sc = hostd_transport.Conn { fd: cfd }
+                    let tail = std.bytes.Bytes.new()
+                    if accept_ws_upgrade_for_test(sc, mut tail) {
+                        let _ = server_read_masked_frame(sc, mut tail)
+                        let _ = server_write_unmasked(sc, OP_TEXT, std.bytes.of_str("{\"t\":\"registered\",\"serverId\":\"s\",\"publicUrl\":\"https://r.test/s\"}"))
+                        let _ = server_write_unmasked(sc, OP_TEXT, std.bytes.of_str("{\"t\":\"req\",\"id\":\"slow1\",\"method\":\"GET\",\"path\":\"/slow\",\"headers\":{}}"))
+                        let _ = server_write_unmasked(sc, OP_TEXT, std.bytes.of_str("{\"t\":\"ping\",\"id\":\"p1\"}"))
+                        if server_read_masked_frame(sc, mut tail) is .Some((_, b1)) {
+                            if std.text.from_utf8_lossy(b1).contains("\"t\":\"pong\"") {
+                                flag.with_mutex { mut v => { v = true } }
+                            }
+                        }
+                        let _ = server_read_masked_frame(sc, mut tail)
+                        stop.with_mutex { mut s => { s = true } }
+                    }
+                    sc.close()
+                }
+            }
+            let .Ok(link) = connect_and_register(RelayClientConfig { relay_addr: "ws://127.0.0.1:$rport", server_id: "s", secret: "k" }) else { assert false }
+            let mlink = link
+            pump_until_disconnect(mut mlink, RelayLocalTarget { port: hport, hop: "h" }, fwd2, stop2)
+            std.tasks.Task.join_ok(move relay_srv)
+            std.tasks.Task.join_ok(move slow_http)
+        }
+        assert pong_before_res.with_mutex { mut v => v }
+    }
+}
+
+test "frame reader yields Timeout on partial frame without stalling the pump" {
+    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live } {
+        let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd >= 0
+        let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+        let cfd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+        assert cfd >= 0
+        let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+        assert sfd >= 0
+        hostd_transport.NetNative.tcp_close(lfd)
+        let client = hostd_transport.Conn { fd: cfd }
+        let server = hostd_transport.Conn { fd: sfd }
+        defer client.close()
+        defer server.close()
+        let _ = hostd_transport.NetNative.tcp_set_timeout(client.fd, 50)
+        let rd = ClientFrameReader.with_initial([])
+        assert server.write_all([129, 2]) // partial frame header, payload pending
+        let t0 = hostd_core.now_unix_ms()
+        assert rd.read_frame(client) is .Timeout
+        assert hostd_core.now_unix_ms() - t0 < 2000
+        assert server.write_all([104, 105]) // "hi"
+        match rd.read_frame(client) {
+            .Frame(f) => assert f.opcode == OP_TEXT && std.bytes.eq(f.payload, [104, 105]),
+            _ => assert false
+        }
+    }
+}
+
+test "relay pump shuts down promptly while peer holds partial frame header" {
+    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let rfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert rfd >= 0
+        let rport = hostd_transport.NetNative.tcp_port(rfd).to_u16()
+        let stop = std.sync.Shared.new_mutex<bool>(false)
+        let fwd = std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(0))
+        defer {
+            std.sync.Shared.release_mutex(move stop)
+            std.sync.Shared.release_mutex(move fwd)
+        }
+        let elapsed: u64 = 9999
+        scope {
+            let srv = fork {
+                let stop_srv = stop.share()
+                defer std.sync.Shared.release_mutex(move stop_srv)
+                let sfd = hostd_transport.NetNative.tcp_accept(rfd, 2000)
+                hostd_transport.NetNative.tcp_close(rfd)
+                if sfd >= 0 {
+                    let sc = hostd_transport.Conn { fd: sfd }
+                    let tail = std.bytes.Bytes.new()
+                    if accept_ws_upgrade_for_test(sc, mut tail) {
+                        let _ = server_read_masked_frame(sc, mut tail)
+                        let _ = server_write_unmasked(sc, OP_TEXT, std.bytes.of_str("{\"t\":\"registered\",\"serverId\":\"s\",\"publicUrl\":\"https://r.test/s\"}"))
+                        let _ = sc.write_all([129u8]) // 1-byte partial header, held open
+                        let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 150)
+                        stop_srv.with_mutex { mut s => { s = true } }
+                        let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 1000)
+                    }
+                    sc.close()
+                }
+            }
+            let .Ok(link) = connect_and_register(RelayClientConfig { relay_addr: "ws://127.0.0.1:$rport", server_id: "s", secret: "k" }) else { assert false; return }
+            let t0 = hostd_core.now_unix_ms()
+            let mlink = link
+            pump_until_disconnect(mut mlink, RelayLocalTarget { port: 1, hop: "h" }, fwd, stop)
+            elapsed = hostd_core.now_unix_ms() - t0
+            std.tasks.Task.join_ok(move srv)
+        }
+        assert elapsed < 1000
+    }
 }

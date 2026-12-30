@@ -116,44 +116,6 @@ priv fn trim_trailing_slash(s: str) -> str {
     s[0..end].clone()
 }
 
-priv fn parse_hex_size(raw: str) -> Option<u64> {
-    if raw.is_empty() || raw.len() > 16 { return .None }
-    let acc: u64 = 0
-    for i in 0..raw.len() {
-        let nib = std.enc.hex_nibble(raw.byte(i))?
-        acc = (acc << 4) | nib.to_u64()
-    }
-    .Some(acc)
-}
-
-priv fn decode_chunked_bytes(raw: [u8], max_bytes: u64) -> Result<Vec<u8>, str> {
-    let out = std.bytes.Bytes.new()
-    let pos: u64 = 0
-    loop {
-        let line_end = std.bytes.find(raw, pos, raw.len(), "\r\n")
-        if line_end >= raw.len() { return .Err("device_preview_read_failed") }
-        let line = std.text.from_utf8_slice(raw[pos..line_end]) catch {
-            std.Malformed { .. } => return .Err("device_preview_read_failed")
-        }
-        let semi = line.find(";") ?? line.len()
-        let .Some(chunk_len) = parse_hex_size(line[0..semi].trim()) else {
-            return .Err("device_preview_read_failed")
-        }
-        pos = line_end + 2
-        if chunk_len == 0 {
-            if pos + 2 > raw.len() { return .Err("device_preview_read_failed") }
-            return .Ok(std.bytes.Bytes.into_vec(move out))
-        }
-        if out.len() + chunk_len > max_bytes { return .Err("device_preview_too_large") }
-        if pos + chunk_len + 2 > raw.len() { return .Err("device_preview_read_failed") }
-        if raw[pos + chunk_len] != 13 || raw[pos + chunk_len + 1] != 10 {
-            return .Err("device_preview_read_failed")
-        }
-        out.push_bytes(raw[pos..pos + chunk_len])
-        pos = pos + chunk_len + 2
-    }
-}
-
 pub fn proxy_preview_http(base_http: str, path: str, token: Option<str>) -> DeviceHttpReply
     needs { hostd_transport.NetNative } {
     if !is_valid_loopback_http(base_http) {
@@ -186,81 +148,26 @@ pub fn proxy_preview_http(base_http: str, path: str, token: Option<str>) -> Devi
         return err_reply(502, "device_preview_unreachable", "Device preview upstream failed.")
     }
 
-    let raw = std.bytes.Bytes.new()
-    let scratch = Vec.filled<u8>(65536, 0)
-    let head_end: u64 = 0
-    loop {
-        if hostd_transport.find_header_end(raw) is .Some(pos) {
-            head_end = pos
-            break
+    let raw = hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts {
+        max_head_bytes: 65536,
+        max_body_bytes: MAX_PREVIEW_HTTP_BYTES,
+    }) catch {
+        err => {
+            return match err.kind {
+                .TooLarge => err_reply(502, "device_preview_too_large", "Device preview response exceeded its limit."),
+                .Malformed => err_reply(502, "device_preview_read_failed", "Failed reading device preview stream."),
+                .ReadFailed => err_reply(502, "device_preview_unreachable", "Device preview upstream failed."),
+            }
         }
-        if raw.len() > 65536 {
-            return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
-        }
-        let n = conn.read(mut scratch.items.slice_mut(0, 65536))
-        if n <= 0 {
-            return err_reply(502, "device_preview_unreachable", "Device preview upstream failed.")
-        }
-        raw.push_bytes(scratch.view_of()[0..n.to_u64()])
     }
-    let head_text = std.text.from_utf8_slice(raw.view_range(0, head_end)) catch {
-        std.Malformed { .. } => return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
-    }
-    let lines = head_text.split("\r\n")
-    if lines.is_empty() {
-        return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
-    }
-    let parts = lines[0].split(" ")
-    let status: u64 = if parts.len() >= 2 { (try std.num.parse_u64(parts[1])).ok() ?? 502 } else { 502 }
     let ctype = "application/octet-stream"
-    let chunked = false
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if (try line.find(":")) is .Ok(ci) {
-            let k = std.text.ascii_lower_str(line[0..ci].trim())
-            let v = line[ci + 1..line.len()].trim()
-            if k == "content-type" {
-                ctype = v
-            } else if k == "transfer-encoding" && std.text.ascii_lower_str(v).contains("chunked") {
-                chunked = true
-            }
-        }
-    }
-    let body = std.bytes.Bytes.new()
-    if raw.len() > head_end + 4 {
-        body.push_bytes(raw.view_range(head_end + 4, raw.len()))
-    }
-    let wire_cap: u64 = if chunked { MAX_PREVIEW_HTTP_BYTES + 1048576 } else { MAX_PREVIEW_HTTP_BYTES }
-    while body.len() <= wire_cap {
-        let n = conn.read(mut scratch.items.slice_mut(0, 65536))
-        if n == 0 { break }
-        if n < 0 {
-            return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
-        }
-        body.push_bytes(scratch.view_of()[0..n.to_u64()])
-    }
-    if body.len() > wire_cap {
-        return err_reply(502, "device_preview_too_large", "Device preview response exceeded its limit.")
-    }
-    let final_body: Vec<u8> = if chunked {
-        match decode_chunked_bytes(body, MAX_PREVIEW_HTTP_BYTES) {
-            .Ok(decoded) => decoded,
-            .Err(code) => {
-                let msg = if code == "device_preview_too_large" {
-                    "Device preview response exceeded its limit."
-                } else {
-                    "Failed reading device preview stream."
-                }
-                return err_reply(502, code, msg)
-            }
-        }
-    } else {
-        std.bytes.Bytes.into_vec(move body)
+    for (k, v) in raw.headers {
+        if k == "content-type" { ctype = v.clone(); break }
     }
     DeviceHttpReply {
-        status,
+        status: raw.status,
         content_type: ctype,
-        body: final_body,
+        body: raw.body,
         cache_control: .Some("no-store"),
     }
 }

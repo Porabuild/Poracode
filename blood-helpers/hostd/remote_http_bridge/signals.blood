@@ -1,0 +1,113 @@
+namespace hostd_remote_http_bridge
+
+pub struct BridgeErr {
+    pub code: str
+    pub message: str
+}
+
+pub struct SignalEntry {
+    pub request_id: str
+    pub generation: u64
+    pub cancelled: bool = false
+    pub credit: u64 = 0
+    pub active_fd: i64 = -1
+    pub received_bytes: u64 = 0
+    pub sent_bytes: u64 = 0
+    pub phase: u8 = 0
+}
+
+pub struct WorkItem {
+    pub descriptor: OpenDescriptor
+    pub body: Option<Vec<u8>>
+    pub max_response_body_bytes: u64
+}
+
+pub enum EngineMsg {
+    StdinLine(Vec<u8>)
+    StdinOversized
+    StdinEof
+    OutLine(str)
+    TaskFinished { request_id: str, generation: u64, err: Option<BridgeErr> }
+    Tick
+}
+
+pub fn signal_is_cancelled(signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>, rid: str, gen: u64) -> bool {
+    signals.with_mutex { mut list => {
+        for e in list {
+            if e.request_id == rid && e.generation == gen { return e.cancelled }
+        }
+        true
+    } }
+}
+
+pub fn signal_set_fd(signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>, rid: str, gen: u64, fd: i64) {
+    signals.with_mutex { mut list => {
+        for i in 0..list.len() {
+            if list[i].request_id == rid && list[i].generation == gen { list[i].active_fd = fd; return }
+        }
+    } }
+}
+
+pub fn signal_set_phase(signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>, rid: str, gen: u64, phase: u8) {
+    signals.with_mutex { mut list => {
+        for i in 0..list.len() {
+            if list[i].request_id == rid && list[i].generation == gen { list[i].phase = phase; return }
+        }
+    } }
+}
+
+pub fn signal_add_received(signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>, rid: str, gen: u64, n: u64, max_bytes: u64) -> bool {
+    signals.with_mutex { mut list => {
+        for i in 0..list.len() {
+            if list[i].request_id == rid && list[i].generation == gen {
+                list[i].received_bytes += n
+                return list[i].received_bytes > max_bytes
+            }
+        }
+        false
+    } }
+}
+
+priv fn take_credit(signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>, rid: str, gen: u64, want: u64) -> Option<u64>
+    needs { hostd_transport.NetNative } {
+    loop {
+        let action: i64 = signals.with_mutex { mut list => {
+            let res: i64 = -1
+            for i in 0..list.len() {
+                if list[i].request_id == rid && list[i].generation == gen {
+                    if list[i].cancelled { res = -1 }
+                    else if list[i].credit > 0 {
+                        let take = std.num.min(list[i].credit, want)
+                        list[i].credit -= take
+                        list[i].sent_bytes += take
+                        res = take.to_i64()
+                    } else {
+                        res = 0
+                    }
+                    break
+                }
+            }
+            res
+        } }
+        if action < 0 { return .None }
+        if action > 0 { return .Some(action.to_u64()) }
+        let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 10)
+    }
+}
+
+pub fn emit_credit_gated(
+    bytes: [u8],
+    desc: OpenDescriptor,
+    signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
+    out_ch: std.sync.Channel<EngineMsg>
+) -> Result<(), BridgeErr> needs { hostd_transport.NetNative } {
+    let off: u64 = 0
+    while off < bytes.len() {
+        let want = std.num.min(bytes.len() - off, STREAM_CHUNK_EMIT_CAP)
+        let .Some(allowed) = take_credit(signals, desc.request_id, desc.generation, want) else { return .Ok(()) }
+        let line = fmt_chunk(desc.request_id, desc.generation, bytes[off..off + allowed])
+        let _ = out_ch.send(.OutLine(line))
+        off += allowed
+    }
+    .Ok(())
+}

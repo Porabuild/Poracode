@@ -3,6 +3,7 @@ namespace hostd_ws
 pub fn serve_ws_connection(
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest,
+    initial: [u8],
     session_id: str,
     scopes: Vec<str>,
     bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
@@ -17,12 +18,16 @@ pub fn serve_ws_connection(
         conn.close()
         return
     }
-    let conn_id = oscrypto.uuid() ?? "ws-conn"
+    let .Some(conn_id) = oscrypto.uuid() else {
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(500, "internal_error", "Random generator unavailable.", false))
+        conn.close()
+        return
+    }
     let registered_relay = false
     if req.query_param("crossHostReadRelay") is .Some(raw_relay) {
         if raw_relay.starts_with("v1.") {
             let nonce = raw_relay[3..raw_relay.len()].clone()
-            if valid_uuid_v4(nonce) && hostd_transport.has_scope(scopes, "session:operate") {
+            if hostd_core.valid_uuid_v4(nonce) && hostd_transport.has_scope(scopes, "session:operate") {
                 let ok = relay.with_mutex { mut r => r.connect_socket(conn_id, session_id, nonce) }
                 if !ok {
                     conn.close()
@@ -43,7 +48,8 @@ pub fn serve_ws_connection(
         active_ws.with_mutex { mut a => { a = a.saturating_sub(1) } }
         conn.close()
     }
-    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 50)
+    let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 15000)
+    let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 5000)
 
     let epoch = ""
     let last_seq: u64 = 0
@@ -53,15 +59,12 @@ pub fn serve_ws_connection(
     bus.with_mutex { mut b => {
         epoch = b.remote_epoch.clone()
         last_seq = b.remote_current_seq()
-        let ready = "{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}"
-        replay_frames.push(ready)
+        replay_frames.push("{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}")
         if after_raw is .Some(raw_seq) {
             let parsed = std.num.parse_u64(raw_seq) catch { std.Malformed { .. } | std.Overflow { .. } => u64.MAX }
             match b.remote_replay_after(parsed, req_epoch ?? "") {
                 .Replay(events) => {
-                    for ev in events {
-                        replay_frames.push(ev.to_ws_frame_json())
-                    }
+                    for ev in events { replay_frames.push(ev.to_ws_frame_json()) }
                 },
                 .ResyncRequired { current_seq, epoch: cur_epoch } => {
                     replay_frames.push("{\"type\":\"resync-required\",\"seq\":$current_seq,\"epoch\":${hostd_core.json_escape(cur_epoch)}}")
@@ -74,15 +77,19 @@ pub fn serve_ws_connection(
     }
 
     let recv_buf = std.bytes.Bytes.new()
+    if !initial.is_empty() { recv_buf.push_bytes(initial) }
     let scratch = Vec.filled<u8>(4096, 0)
+    let frag_opcode: Option<u8> = .None
+    let frag_buf = std.bytes.Bytes.new()
     let closed = false
+    let need_read = recv_buf.is_empty()
     while !closed {
         if (shutdown.with_mutex { mut s => s }) {
             let _ = conn.write_all(encode_close(CLOSE_GOING_AWAY, "shutdown"))
             return
         }
-        let revoked = auth.with_mutex { mut a => a.is_session_revoked(session_id) }
-        if revoked {
+        let now_ms = hostd_core.now_unix_ms()
+        if !(auth.with_mutex { mut a => a.session_exists(session_id, now_ms) }) {
             let _ = conn.write_all(encode_close(CLOSE_POLICY_VIOLATION, "session revoked"))
             return
         }
@@ -111,33 +118,44 @@ pub fn serve_ws_connection(
         for frame in pending {
             if !conn.write_all(encode_text(frame)) { return }
         }
-        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-        if n == 0 { return }
-        if n > 0 {
-            recv_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
-            loop {
-                match decode_frame(recv_buf) {
-                    .More => break,
-                    .Error(code) => {
-                        let _ = conn.write_all(encode_close(code, "protocol error"))
-                        return
-                    },
-                    .Frame { frame, consumed } => {
-                        let next = std.bytes.Bytes.new()
-                        if consumed < recv_buf.len() {
-                            next.push_bytes(recv_buf.view_range(consumed, recv_buf.len()))
+        if need_read || recv_buf.is_empty() {
+            let wr = if conn.has_pending() { 1 } else { conn.wait_readable(50) }
+            if wr < 0 { return }
+            if wr == 1 {
+                let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+                if n == 0 || n == -1 { return }
+                if n > 0 {
+                    recv_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+                    need_read = false
+                }
+            } else {
+                continue
+            }
+        }
+        loop {
+            match decode_frame(recv_buf) {
+                .More => { need_read = true; break },
+                .Error(code) => {
+                    let _ = conn.write_all(encode_close(code, "protocol error"))
+                    return
+                },
+                .Frame { frame, consumed } => {
+                    recv_buf.consume(consumed)
+                    let fop = frame.opcode
+                    if fop == OP_CLOSE {
+                        let _ = conn.write_all(encode_close(CLOSE_NORMAL, ""))
+                        closed = true
+                        break
+                    } else if fop == OP_PING {
+                        if !conn.write_all(encode_frame(OP_PONG, frame.payload)) { return }
+                    } else if fop == OP_PONG {
+                    } else if fop == OP_TEXT || fop == OP_BINARY {
+                        if frag_opcode.is_some() {
+                            let _ = conn.write_all(encode_close(CLOSE_PROTOCOL_ERROR, "interleaved frame"))
+                            return
                         }
-                        recv_buf = next
-                        match frame.opcode {
-                            OP_CLOSE => {
-                                let _ = conn.write_all(encode_close(CLOSE_NORMAL, ""))
-                                closed = true
-                                break
-                            },
-                            OP_PING => {
-                                if !conn.write_all(encode_frame(OP_PONG, frame.payload)) { return }
-                            },
-                            OP_TEXT => {
+                        if frame.fin {
+                            if fop == OP_TEXT {
                                 let text = std.text.from_utf8(frame.payload) catch {
                                     std.Malformed { .. } => {
                                         let _ = conn.write_all(encode_close(CLOSE_INVALID_PAYLOAD, "invalid utf-8"))
@@ -145,8 +163,34 @@ pub fn serve_ws_connection(
                                     }
                                 }
                                 if !handle_client_text(conn, text, hostd_core.now_unix_ms(), conn_id, scopes, relay) { return }
-                            },
-                            _ => {}
+                            }
+                        } else {
+                            frag_opcode = .Some(fop)
+                            frag_buf = std.bytes.Bytes.new()
+                            frag_buf.push_bytes(frame.payload)
+                        }
+                    } else if fop == OP_CONT {
+                        let .Some(op) = frag_opcode else {
+                            let _ = conn.write_all(encode_close(CLOSE_PROTOCOL_ERROR, "unexpected continuation"))
+                            return
+                        }
+                        if frame.payload.len() > MAX_MESSAGE_BYTES || frame.payload.len() > MAX_MESSAGE_BYTES - frag_buf.len() {
+                            let _ = conn.write_all(encode_close(CLOSE_MESSAGE_TOO_BIG, "message too big"))
+                            return
+                        }
+                        frag_buf.push_bytes(frame.payload)
+                        if frame.fin {
+                            let whole = std.mem.replace(mut frag_buf, std.bytes.Bytes.new())
+                            frag_opcode = .None
+                            if op == OP_TEXT {
+                                let text = std.text.from_utf8(std.bytes.Bytes.into_vec(move whole)) catch {
+                                    std.Malformed { .. } => {
+                                        let _ = conn.write_all(encode_close(CLOSE_INVALID_PAYLOAD, "invalid utf-8"))
+                                        return
+                                    }
+                                }
+                                if !handle_client_text(conn, text, hostd_core.now_unix_ms(), conn_id, scopes, relay) { return }
+                            }
                         }
                     }
                 }
@@ -163,25 +207,23 @@ priv fn handle_client_text(
     scopes: Vec<str>,
     relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>
 ) -> bool needs { hostd_transport.NetNative } {
-    let doc = wire.parse(std.bytes.of_str(text)) catch { std.json.Bad { .. } => return true }
+    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
     if !doc.is_object() { return true }
-    let kind = wire.string(doc, "type")
+    let kind = doc.str_at("type") ?? ""
     if kind == "ping" {
-        let id = wire.string(doc, "id")
         let out = std.bytes.Bytes.with_capacity(96)
         out.push_str("{\"type\":\"pong\",\"receivedAt\":$now_ms")
-        if !id.is_empty() {
-            out.push_str(",\"id\":${hostd_core.json_escape(id)}")
+        if doc.str_at("id") is .Some(id) {
+            if !id.is_empty() { out.push_str(",\"id\":${hostd_core.json_escape(id)}") }
         }
-        if hostd_core.json_u64(doc, "sentAt") is .Some(sent_at) {
+        if doc.unsigned_at("sentAt") is .Some(sent_at) {
             out.push_str(",\"sentAt\":$sent_at")
         }
         out.push_byte(125)
         return conn.write_all(encode_text(std.bytes.Bytes.into_str_lossy(move out)))
     }
     if kind == "cross-host-read-result" && hostd_transport.has_scope(scopes, "session:operate") {
-        let parsed = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
-        relay.with_mutex { mut r => r.respond(conn_id, parsed) }
+        relay.with_mutex { mut r => r.respond(conn_id, doc) }
     }
     true
 }

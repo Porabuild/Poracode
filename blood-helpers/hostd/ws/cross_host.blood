@@ -58,40 +58,8 @@ pub fn CrossHostReadRelay.new() -> CrossHostReadRelay needs { oscrypto.Native } 
     }
 }
 
-priv fn is_ascii_hex(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
-}
-
-pub fn valid_uuid_v4(s: str) -> bool {
-    if s.len() != 36 { return false }
-    for i in 0..36 {
-        let b = s.byte(i)
-        if i == 8 || i == 13 || i == 18 || i == 23 {
-            if b != 45 { return false }
-        } else if !is_ascii_hex(b) {
-            return false
-        }
-    }
-    if s.byte(14) != 52 { return false }
-    let v = s.byte(19)
-    v == 56 || v == 57 || v == 97 || v == 98 || v == 65 || v == 66
-}
-
-pub fn utf16_len(s: str) -> u64 {
-    let units: u64 = 0
-    let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if b < 128 { units += 1; i += 1 }
-        else if (b & 224) == 192 { units += 1; i += 2 }
-        else if (b & 240) == 224 { units += 1; i += 3 }
-        else { units += 2; i += 4 }
-    }
-    units
-}
-
 priv fn valid_cross_host_id(s: str, max_units: u64) -> bool {
-    if s.is_empty() || utf16_len(s) > max_units { return false }
+    if s.is_empty() || hostd_core.utf16_len(s) > max_units { return false }
     for i in 0..s.len() {
         let b = s.byte(i)
         if b < 32 || b == 127 { return false }
@@ -122,7 +90,7 @@ priv fn parse_ttl_ms(doc: hostdb.J) -> Option<u64> {
 }
 
 pub fn CrossHostReadRelay.connect_socket(mut r: CrossHostReadRelay, id: str, principal: str, nonce: str) -> bool {
-    if !valid_uuid_v4(nonce) { return false }
+    if !hostd_core.valid_uuid_v4(nonce) { return false }
     for s in r.sockets {
         if s.principal == principal && s.nonce == nonce { return false }
     }
@@ -210,7 +178,7 @@ pub fn CrossHostReadRelay.register(
     if !valid_cross_host_id(target_thread_id, 512) ||
        !valid_cross_host_id(source_thread_id, 512) ||
        !valid_cross_host_id(source_host_id, 256) ||
-       !valid_uuid_v4(grant_id) {
+       !hostd_core.valid_uuid_v4(grant_id) {
         return .None
     }
 

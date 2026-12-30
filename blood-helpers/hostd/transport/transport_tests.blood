@@ -18,7 +18,7 @@ test "auth store handles pairing exchange, refresh rotation, replay grace and re
     let tmp = std.r#test.TempDir.with_prefix("hostd-auth-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let s = AuthStoreData.new(tmp.path())
-    let p = s.mint_pairing(operator_scopes(), .Some("test"), 1000, .None)
+    let .Some(p) = s.mint_pairing(operator_scopes(), .Some("test"), 1000, .None) else { assert false; return }
     let first = s.exchange_pairing(p, 1001)?
     assert (try s.exchange_pairing(p, 1002)).is_err()
     assert s.verify_access(first.access_token, 1003).is_some()
@@ -30,17 +30,105 @@ test "auth store handles pairing exchange, refresh rotation, replay grace and re
     // Using third access token clears grace; reusing first refresh revokes session.
     assert s.verify_access(third.access_token, 3001).is_some()
     let reused = try s.rotate_refresh(first.refresh_token, 4000)
-    assert reused.is_err()
+    match reused {
+        .Err(AuthError { code, .. }) => assert code == "refresh_token_reused",
+        .Ok(_) => assert false
+    }
     assert s.is_session_revoked(first.session_id)
     assert s.verify_access(third.access_token, 4001).is_none()
     let _ = second
 
+    // Reuse revocation must stick in memory even if auth persistence fails.
+    let bad_root = std.path.join(tmp.path(), "no-such-dir")
+    let s_bad = AuthStoreData.new(bad_root)
+    let .Some(pb) = s_bad.mint_pairing(operator_scopes(), .None, 1000, .None) else { assert false; return }
+    let eb = s_bad.exchange_pairing(pb, 1001)?
+    let rb = s_bad.rotate_refresh(eb.refresh_token, 2000)?
+    let _ = rb
+    // Overwrite state path with a missing nested path after minting so persist fails.
+    s_bad.path = std.path.join(bad_root, "missing/sub/auth.json")
+    assert s_bad.verify_access(rb.access_token, 2001).is_some()
+    let reused_bad = try s_bad.rotate_refresh(eb.refresh_token, 3000)
+    assert reused_bad is .Err(AuthError { code: "refresh_token_reused", .. })
+    assert s_bad.is_session_revoked(eb.session_id)
+    assert s_bad.verify_access(rb.access_token, 3001).is_none()
+
     // WS tickets are single-use and check revocation.
-    let p2 = s.mint_pairing(operator_scopes(), .None, 5000, .None)
+    let .Some(p2) = s.mint_pairing(operator_scopes(), .None, 5000, .None) else { assert false; return }
     let ex2 = s.exchange_pairing(p2, 5001)?
-    let ticket = s.mint_ws_ticket(ex2.session_id, 5002)
-    assert s.consume_ws_ticket(ticket, 5003) == .Some(ex2.session_id)
+    let ticket = s.mint_ws_ticket(ex2.session_id, 5002) ?? ""
+    assert !ticket.is_empty()
+    assert s.consume_ws_ticket(ticket, 5003) == .Some(ex2.session_id.clone())
     assert s.consume_ws_ticket(ticket, 5004).is_none()
+    // Expired session rejects WS ticket even before ticket TTL expires.
+    let exp_ticket = s.mint_ws_ticket(ex2.session_id, 5005) ?? ""
+    assert s.consume_ws_ticket(exp_ticket, 5001 + ACCESS_TTL_MS).is_none()
+    }
+}
+
+test "relay binding opens Node HKDF AES-GCM fixture and rejects tampered tokens" {
+    provide { oscrypto.Native, hostd_core.CryptoNative } {
+    let .Ok(rb) = RelayBinding.new("synthetic-server", "synthetic-enrollment-secret") else { assert false }
+    let fixture = "lcb1_AAECAwQFBgcICQoLA1zUzkwTAk8FGo11rn9ayuEQdca_gzlTxu3CeZqIrZNUxqlp5cM"
+    assert rb.unbind(fixture) == .Some("synthetic-access-token")
+    let .Ok(other_srv) = RelayBinding.new("other-server", "synthetic-enrollment-secret") else { assert false }
+    assert other_srv.unbind(fixture).is_none()
+    let .Ok(bound) = rb.bind("synthetic-refresh-token") else { assert false }
+    assert rb.unbind(bound) == .Some("synthetic-refresh-token")
+    for bad in ["", "raw-token", "lcb1_", "lcb1_!!!", "lcb1_AA"] {
+        assert rb.unbind(bad).is_none()
+    }
+    }
+}
+
+test "http parser rejects header whitespace, bare LF, and duplicate TE/CL" {
+    assert parse_request_head(std.bytes.of_str("GET / HTTP/1.1\r\nHost : 127.0.0.1\r\n")).is_none()
+    assert parse_request_head(std.bytes.of_str("GET /a\nb HTTP/1.1\r\nHost: 127.0.0.1\r\n")).is_none()
+    assert parse_request_head(std.bytes.of_str("POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: gzip\r\n")).is_none()
+    assert parse_request_head(std.bytes.of_str("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n")).is_none()
+    assert decode_chunked_bounded(std.bytes.of_str("1\r\naXX0\r\n\r\n"), 64) is .Err(())
+    assert decode_chunked_bounded(std.bytes.of_str("ffffffffffffffff\r\n"), 64) is .Err(())
+}
+
+test "read_http_response streams chunks incrementally and rejects malformed headers" {
+    provide { NetNative, std.tasks.PoolTasks } {
+        let cases: Vec<(str, bool, str)> = [
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n", true, "hello world"),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n", false, ""),
+            ("HTTP/1.1 200 OK\r\nbad-header-no-colon\r\nContent-Length: 0\r\n\r\n", false, ""),
+            ("HTTP/1.1 200 OK\r\nHost : 127.0.0.1\r\nContent-Length: 0\r\n\r\n", false, ""),
+        ]
+        for (raw_resp, expect_ok, expect_body) in cases {
+            let lfd = NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+            assert lfd >= 0
+            let port = NetNative.tcp_port(lfd).to_u16()
+            let payload = std.bytes.of_str(raw_resp)
+            scope {
+                let srv = fork {
+                    let sfd = NetNative.tcp_accept(lfd, 2000)
+                    NetNative.tcp_close(lfd)
+                    if sfd >= 0 {
+                        let sc = Conn { fd: sfd }
+                        let _ = sc.write_all(payload)
+                        sc.close()
+                    }
+                }
+                let cfd = NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+                assert cfd >= 0
+                let cli = Conn { fd: cfd }
+                let res = read_http_response(cli, HttpResponseReadOpts { max_head_bytes: 4096, max_body_bytes: 1024 })
+                cli.close()
+                std.tasks.Task.join_ok(move srv)
+                if expect_ok {
+                    match res {
+                        .Ok(r) => assert std.text.from_utf8_lossy(r.body) == expect_body,
+                        .Err(_) => assert false
+                    }
+                } else {
+                    assert res is .Err(_)
+                }
+            }
+        }
     }
 }
 

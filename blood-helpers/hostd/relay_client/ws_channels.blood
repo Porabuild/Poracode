@@ -4,7 +4,6 @@ pub const MAX_CHANNELS: u64 = 32
 pub const MAX_CHANNEL_MESSAGE: u64 = 8388608
 pub const MAX_CHANNEL_QUEUED: u64 = 8388608
 pub const MAX_TOTAL_QUEUED: u64 = 16777216
-pub const DROPPABLE_BACKLOG: u64 = 1500000
 
 pub fn valid_channel_id(id: str) -> bool {
     !id.is_empty() && id.len() <= 128
@@ -43,26 +42,17 @@ pub fn encode_binary_envelope(id: str, data: [u8]) -> Option<Vec<u8>> {
     .Some(std.bytes.Bytes.into_vec(move out))
 }
 
-pub fn is_droppable_stream_frame(data: [u8]) -> bool {
-    let text = std.text.from_utf8_slice(data) catch { std.Malformed { .. } => return false }
-    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return false }
-    if !doc.is_object() { return false }
-    let kind = doc.owned_at("type") ?? ""
-    kind == "browser-frame" || (kind == "terminal-output" && doc.get("cursorSync").is_none())
-}
-
 pub struct ChannelSlot {
     pub id: str
     pub conn: hostd_transport.Conn
     pub reader: ClientFrameReader
-    pub event_stream: bool
+    pub forward_id: Option<str> = .None
     pub frag_opcode: Option<u8> = .None
-    pub frag_buf: Vec<u8> = []
+    pub frag_buf: std.bytes.Bytes
 }
 
 pub struct RelayChannels {
     pub slots: Vec<ChannelSlot> = []
-    pub queued_bytes: u64 = 0
 }
 
 pub fn RelayChannels.new() -> RelayChannels { RelayChannels {} }
@@ -90,29 +80,19 @@ priv fn connect_local_ws(target: RelayLocalTarget, path: str) -> Option<(hostd_t
         .Ok(c) => c,
         .Err(_) => return .None
     }
-    let .Some(nonce) = oscrypto.random(16) else { conn.close(); return .None }
-    let key = std.enc.base64_str(nonce, .Standard)
-    let req = "GET $path HTTP/1.1\r\nHost: 127.0.0.1:${target.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nX-Poracode-Relay-Request: ${target.hop}\r\n\r\n"
-    if !conn.write_all(std.bytes.of_str(req)) { conn.close(); return .None }
-    let buf = std.bytes.Bytes.with_capacity(512)
-    let scratch = Vec.filled<u8>(4096, 0)
-    let head_end: u64 = 0
-    loop {
-        if hostd_transport.find_header_end(buf) is .Some(pos) { head_end = pos; break }
-        if buf.len() > MAX_HANDSHAKE_HEAD_BYTES { conn.close(); return .None }
-        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-        if n <= 0 { conn.close(); return .None }
-        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    let hs = match hostd_transport.ws_client_handshake(conn, hostd_transport.WsClientHandshakeOpts {
+        authority: "127.0.0.1:${target.port}",
+        path: path.clone(),
+        extra_headers: [("X-Poracode-Relay-Request", target.hop.clone())],
+        max_head_bytes: MAX_HANDSHAKE_HEAD_BYTES,
+    }) {
+        .Ok(v) => v,
+        .Err(_) => {
+            conn.close()
+            return .None
+        }
     }
-    if validate_handshake_head(buf.view_range(0, head_end), key) is .Err(_) {
-        conn.close()
-        return .None
-    }
-    let rest = std.bytes.Bytes.new()
-    if buf.len() > head_end + 4 {
-        rest.push_bytes(buf.view_range(head_end + 4, buf.len()))
-    }
-    .Some((conn, std.bytes.Bytes.into_vec(move rest)))
+    .Some((conn, hs.leftover))
 }
 
 priv fn RelayChannels.remove_id(mut rc: RelayChannels, id: str) needs { hostd_transport.NetNative } {
@@ -126,20 +106,21 @@ priv fn RelayChannels.remove_id(mut rc: RelayChannels, id: str) needs { hostd_tr
 pub fn RelayChannels.close_all(mut rc: RelayChannels) needs { hostd_transport.NetNative } {
     for s in rc.slots { s.conn.close() }
     rc.slots = []
-    rc.queued_bytes = 0
 }
 
-pub fn RelayChannels.handle_binary(mut rc: RelayChannels, payload: [u8])
+pub fn RelayChannels.handle_binary(mut rc: RelayChannels, control_conn: hostd_transport.Conn, payload: [u8])
     needs { hostd_transport.NetNative, oscrypto.Native } {
     let .Some((id, data)) = decode_binary_envelope(payload) else { return }
     if data.len() > MAX_CHANNEL_MESSAGE {
         rc.remove_id(id)
+        let _ = write_text_frame(control_conn, ws_close_json(id))
         return
     }
     for s in rc.slots {
         if s.id == id {
             if !write_masked_frame(s.conn, OP_BINARY, data) {
                 rc.remove_id(id)
+                let _ = write_text_frame(control_conn, ws_close_json(id))
             }
             return
         }
@@ -191,7 +172,7 @@ pub fn RelayChannels.handle_frame(
             return
         }
         let opened: Option<(hostd_transport.Conn, Vec<u8>)> = .None
-        let event_stream = false
+        let forward_id: Option<str> = .None
         if doc.get("forward") is .Some(raw_fwd) {
             if !raw_fwd.is_object() {
                 let _ = write_text_frame(control_conn, ws_close_json(id))
@@ -204,27 +185,28 @@ pub fn RelayChannels.handle_frame(
                 let _ = write_text_frame(control_conn, ws_close_json(id))
                 return
             }
-            let .Some(fwd) = authorize_forward_ws(forwards, RelayForwardContext { forward_id: fid, origin: orig }, cookie, path, now_ms) else {
+            let .Some(fwd) = authorize_forward_ws(forwards, RelayForwardContext { forward_id: fid.clone(), origin: orig }, cookie, path, now_ms) else {
                 let _ = write_text_frame(control_conn, ws_close_json(id))
                 return
             }
+            forward_id = .Some(fid)
             opened = connect_forward_ws(fwd, path)
         } else {
             if !valid_local_ws_path(path) {
                 let _ = write_text_frame(control_conn, ws_close_json(id))
                 return
             }
-            event_stream = true
             opened = connect_local_ws(target, path)
         }
         let .Some((ch_conn, initial)) = opened else {
             let _ = write_text_frame(control_conn, ws_close_json(id))
             return
         }
-        let _ = hostd_transport.NetNative.tcp_set_timeout(ch_conn.fd, 5)
+        let _ = hostd_transport.NetNative.tcp_set_write_timeout(ch_conn.fd, 15000)
+        let _ = hostd_transport.NetNative.tcp_set_read_timeout(ch_conn.fd, 50)
         let reader = ClientFrameReader.with_initial(initial)
         reader.max_message = MAX_CHANNEL_MESSAGE
-        rc.slots.push(ChannelSlot { id, conn: ch_conn, reader, event_stream })
+        rc.slots.push(ChannelSlot { id, conn: ch_conn, reader, forward_id, frag_buf: std.bytes.Bytes.new() })
     }
 }
 
@@ -232,13 +214,8 @@ priv fn forward_to_control(
     control_conn: hostd_transport.Conn,
     id: str,
     opcode: u8,
-    data: [u8],
-    event_stream: bool,
-    queued_bytes: u64
+    data: [u8]
 ) -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
-    if event_stream && queued_bytes > DROPPABLE_BACKLOG && is_droppable_stream_frame(data) {
-        return true
-    }
     if opcode == OP_TEXT {
         let text = std.text.from_utf8_slice(data) catch { std.Malformed { .. } => return false }
         return write_text_frame(control_conn, ws_data_json(id, text))
@@ -250,14 +227,30 @@ priv fn forward_to_control(
     true
 }
 
-pub fn RelayChannels.poll_all(mut rc: RelayChannels, control_conn: hostd_transport.Conn)
-    needs { hostd_transport.NetNative, oscrypto.Native } {
+pub fn RelayChannels.poll_all(
+    mut rc: RelayChannels,
+    control_conn: hostd_transport.Conn,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
     let to_close: Vec<str> = []
     for i in 0..rc.slots.len() {
-        let fd = rc.slots[i].conn.fd
-        let is_tls = rc.slots[i].conn.ssl != 0
-        if !is_tls && (hostd_transport.NetNative.tcp_poll2(fd, -1, 0) & 1) == 0 &&
-           rc.slots[i].reader.pos >= rc.slots[i].reader.buf.len() {
+        if rc.slots[i].forward_id is .Some(fid) {
+            let live = forwards.with_mutex { mut f => f.is_live(fid) }
+            if !live {
+                to_close.push(rc.slots[i].id.clone())
+                continue
+            }
+        }
+        let wr = if rc.slots[i].conn.has_pending() || rc.slots[i].reader.pos < rc.slots[i].reader.buf.len() {
+            1
+        } else {
+            rc.slots[i].conn.wait_readable(0)
+        }
+        if wr < 0 {
+            to_close.push(rc.slots[i].id.clone())
+            continue
+        }
+        if wr == 0 {
             continue
         }
         let keep = true
@@ -278,24 +271,24 @@ pub fn RelayChannels.poll_all(mut rc: RelayChannels, control_conn: hostd_transpo
                     } else if frame.opcode == OP_TEXT || frame.opcode == OP_BINARY {
                         if rc.slots[i].frag_opcode.is_some() { keep = false; break }
                         if frame.fin {
-                            if !forward_to_control(control_conn, rc.slots[i].id, frame.opcode, frame.payload, rc.slots[i].event_stream, rc.queued_bytes) {
+                            if !forward_to_control(control_conn, rc.slots[i].id, frame.opcode, frame.payload) {
                                 keep = false
                             }
                         } else {
                             rc.slots[i].frag_opcode = .Some(frame.opcode)
-                            rc.slots[i].frag_buf = frame.payload
+                            rc.slots[i].frag_buf = std.bytes.Bytes.new()
+                            rc.slots[i].frag_buf.push_bytes(frame.payload)
                         }
                     } else if frame.opcode == OP_CONT {
                         let .Some(op) = rc.slots[i].frag_opcode else { keep = false; break }
-                        if rc.slots[i].frag_buf.len() + frame.payload.len() > MAX_CHANNEL_MESSAGE {
+                        if frame.payload.len() > MAX_CHANNEL_MESSAGE || frame.payload.len() > MAX_CHANNEL_MESSAGE - rc.slots[i].frag_buf.len() {
                             keep = false; break
                         }
-                        for b in frame.payload { rc.slots[i].frag_buf.push(b) }
+                        rc.slots[i].frag_buf.push_bytes(frame.payload)
                         if frame.fin {
-                            let whole = rc.slots[i].frag_buf.clone()
-                            rc.slots[i].frag_buf = []
+                            let whole = std.mem.replace(mut rc.slots[i].frag_buf, std.bytes.Bytes.new())
                             rc.slots[i].frag_opcode = .None
-                            if !forward_to_control(control_conn, rc.slots[i].id, op, whole, rc.slots[i].event_stream, rc.queued_bytes) {
+                            if !forward_to_control(control_conn, rc.slots[i].id, op, whole) {
                                 keep = false
                             }
                         }

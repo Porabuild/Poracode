@@ -16,17 +16,7 @@ pub struct CommandReceipt {
 }
 
 pub fn sort_strings(mut items: Vec<str>) {
-    let i: u64 = 1
-    while i < items.len() {
-        let key = items[i].clone()
-        let j = i
-        while j > 0 && items[j - 1] > key {
-            items[j] = items[j - 1].clone()
-            j -= 1
-        }
-        items[j] = key
-        i += 1
-    }
+    items.sort_by { a, b => std.text.cmp(a, b) }
 }
 
 // Canonical JSON with recursively sorted object keys so retries with
@@ -53,10 +43,16 @@ pub fn canonical_json(value: hostdb.J) -> hostdb.J {
     }
 }
 
-pub fn canonical_digest_hex(value: hostdb.J) -> str needs { oscrypto.Native } {
+pub fn canonical_digest_hex(value: hostdb.J) -> Result<str, ReceiptReject> needs { oscrypto.Native } {
     let encoded = canonical_json(value).serde()
-    let digest = oscrypto.sha256(std.bytes.of_str(encoded)) ?? Vec.filled<u8>(32, 0)
-    std.enc.hex_str(digest)
+    let .Some(digest) = oscrypto.sha256(std.bytes.of_str(encoded)) else {
+        return .Err(ReceiptReject {
+            status: 500,
+            code: "crypto_error",
+            message: "Unable to hash command payload.",
+        })
+    }
+    .Ok(std.enc.hex_str(digest))
 }
 
 pub fn validate_command_id(raw: Option<str>) -> Result<Option<str>, ReceiptReject> {
@@ -94,7 +90,7 @@ pub fn claim_command(
     let .Some(cid) = command_id else {
         return .Ok(CommandReceipt { command_id: .None, settled: false })
     }
-    let digest = canonical_digest_hex(payload)
+    let digest = canonical_digest_hex(payload)?
     let params = hostdb.J.object()
     params.set_text("commandId", cid)
     params.set_text("route", route)
@@ -130,12 +126,16 @@ pub fn claim_command(
 
 priv fn settle_command(mut receipt: CommandReceipt, mut db: EmbeddedDb, op: str, response: Option<hostdb.J>) needs { hostdb.Engine } {
     if receipt.settled { return }
-    receipt.settled = true
-    let .Some(cid) = receipt.command_id else { return }
+    let .Some(cid) = receipt.command_id else {
+        receipt.settled = true
+        return
+    }
     let params = hostdb.J.object()
     params.set_text("commandId", cid)
     if response is .Some(resp) { params.set("response", resp.clone()) }
-    let _ = db.exec_op_code(op, move params)
+    if db.exec_op_code(op, move params).is_ok() {
+        receipt.settled = true
+    }
 }
 
 pub fn CommandReceipt.complete(mut receipt: CommandReceipt, mut db: EmbeddedDb, response_json: str) needs { hostdb.Engine } {

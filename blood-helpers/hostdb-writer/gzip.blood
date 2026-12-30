@@ -38,3 +38,26 @@ pub fn Gzip.run(g: Gzip, data: [u8], mut out: [u8], finish: bool) -> Flow needs 
     if made < 0 { fail .Checksum }
     Flow { used: used.to_u64(), made: made.to_u64(), ended: ended != 0 }
 }
+
+pub fn Gzip.compress(data: [u8]) -> Vec<u8> needs { Zlib } fails { Fault } {
+    let gz = Gzip.writer()?
+    defer gz.close()
+    let out = std.bytes.Bytes.with_capacity(data.len() / 2 + 64)
+    let scratch = Vec.filled<u8>(16384, 0)
+    let pos: u64 = 0
+    loop {
+        let avail = if pos < data.len() { data[pos..data.len()] } else { [] }
+        let finish = pos >= data.len()
+        let flow = gz.run(avail, mut scratch.items.slice_mut(0, 16384), finish) catch {
+            _ => fail failed("gzip compression failed")
+        }
+        pos += flow.used
+        if flow.made > 0 { out.push_bytes(scratch.view_of()[0..flow.made]) }
+        if flow.ended { break }
+        if flow.used == 0 && flow.made == 0 {
+            if finish { break }
+            fail failed("gzip encoder made no progress")
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -9,6 +9,31 @@ test "desktop ipc hello verification enforces version, role and constant-time to
     assert !verify_peer_hello(bad_ver, "secret-tok")
     let bad_role = "{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"guest\",\"token\":\"secret-tok\"}"
     assert !verify_peer_hello(bad_role, "secret-tok")
+    let empty_tok = "{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"main\",\"token\":\"\"}"
+    assert !verify_peer_hello(empty_tok, "")
+    }
+}
+
+test "desktop ipc rejects oversized hello and exits promptly on shutdown" {
+    provide { hostd_transport.NetNative, std.sys.Clock.Live } {
+        let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd >= 0
+        let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+        let cfd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+        let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+        hostd_transport.NetNative.tcp_close(lfd)
+        let cli = hostd_transport.Conn { fd: cfd }
+        let srv = hostd_transport.Conn { fd: sfd }
+        defer cli.close()
+        defer srv.close()
+        let hdr = std.bytes.Bytes.new()
+        hdr.push_u32_be((FRAMED_IPC_MAX_HELLO_BYTES + 1).to_u32())
+        hdr.push_byte(FRAME_KIND_JSON)
+        assert cli.write_all(hdr)
+        assert read_json_frame_polled(srv, .None, FRAMED_IPC_MAX_HELLO_BYTES, .None).is_none()
+
+        let stop = std.sync.Shared.new_mutex<bool>(true)
+        assert read_json_frame_polled(srv, .Some(stop), FRAMED_IPC_MAX_FRAME_BYTES, .None).is_none()
     }
 }
 
@@ -19,4 +44,11 @@ test "desktop ipc frame codec round-trips length and JSON kind" {
     assert encoded.len() == 5 + 15
     assert encoded[4] == FRAME_KIND_JSON
     assert std.bytes.load_u32_be(encoded, 0) == 15
+}
+
+test "desktop ipc upload chunk rejects malformed base64 as invalid_attachment" {
+    match decode_upload_chunk_b64("%%%not-base64%%%") {
+        .Err(r) => assert r.status == 400 && r.json.contains("The attachment chunk is invalid."),
+        .Ok(_) => assert false
+    }
 }

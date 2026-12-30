@@ -22,6 +22,131 @@ test "websocket frame encode and masked client decode round-trip" {
         .Error(code) => assert code == CLOSE_PROTOCOL_ERROR,
         _ => assert false
     }
+    // Non-zero RSV bits must fail with 1002.
+    let rsv_bad: Vec<u8> = [193, 128, 1, 2, 3, 4]
+    match decode_frame(rsv_bad) {
+        .Error(code) => assert code == CLOSE_PROTOCOL_ERROR,
+        _ => assert false
+    }
+    // Control frame payload > 125 bytes must fail with 1002.
+    let big_ping: Vec<u8> = [137, 254, 0, 126, 1, 2, 3, 4]
+    for _ in 0..126 { big_ping.push(0) }
+    match decode_frame(big_ping) {
+        .Error(code) => assert code == CLOSE_PROTOCOL_ERROR,
+        _ => assert false
+    }
+    // Fragmented TEXT frame (FIN=0, OP_TEXT) followed by final CONT (FIN=1, OP_CONT).
+    let f1: Vec<u8> = [1, 130, 0, 0, 0, 0, 104, 105]
+    match decode_frame(f1) {
+        .Frame { frame, consumed } => assert consumed == 8 && !frame.fin && frame.opcode == OP_TEXT,
+        _ => assert false
+    }
+    let f2: Vec<u8> = [128, 129, 0, 0, 0, 0, 33]
+    match decode_frame(f2) {
+        .Frame { frame, consumed } => assert consumed == 7 && frame.fin && frame.opcode == OP_CONT,
+        _ => assert false
+    }
+}
+
+priv fn ws_test_pair() -> (hostd_transport.Conn, hostd_transport.Conn) needs { hostd_transport.NetNative } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let cfd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+    let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+    hostd_transport.NetNative.tcp_close(lfd)
+    (hostd_transport.Conn { fd: cfd }, hostd_transport.Conn { fd: sfd })
+}
+
+priv fn ws_test_req() -> hostd_transport.HttpRequest {
+    let h: Map<str, str> = Map.new()
+    h.insert("upgrade", "websocket")
+    h.insert("connection", "Upgrade")
+    h.insert("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+    h.insert("sec-websocket-version", "13")
+    hostd_transport.HttpRequest { method: "GET", target: "/ws", path: "/ws", query: "", version: "HTTP/1.1", headers: h, body: [], keep_alive: false }
+}
+
+priv fn ws_test_run_case(frames: Vec<u8>) -> Vec<u8>
+    needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock, std.tasks.Tasks } {
+    let (client, server) = ws_test_pair()
+    let auth_d = hostd_transport.AuthStoreData { path: "" }
+    auth_d.sessions.push(hostd_transport.AuthSession {
+        id: "s1", token_hash: "h", scopes: ["session:read"], issued_at_ms: 0, expires_at_ms: 9999999999999,
+    })
+    let auth = std.sync.Shared.new_mutex(auth_d)
+    let bus = std.sync.Shared.new_mutex(hostd_transport.EventBusData.new())
+    let relay = std.sync.Shared.new_mutex(CrossHostReadRelay.new())
+    let active = std.sync.Shared.new_mutex<u64>(0)
+    let shutdown = std.sync.Shared.new_mutex<bool>(false)
+    let received: Vec<u8> = []
+    scope {
+        let stask = fork {
+            let b = bus.share(); let a = auth.share(); let r = relay.share()
+            let ac = active.share(); let sh = shutdown.share()
+            defer {
+                std.sync.Shared.release_mutex(move b); std.sync.Shared.release_mutex(move a)
+                std.sync.Shared.release_mutex(move r); std.sync.Shared.release_mutex(move ac)
+                std.sync.Shared.release_mutex(move sh)
+            }
+            serve_ws_connection(server, ws_test_req(), [], "s1", ["session:read"], b, a, r, ac, sh)
+        }
+        let _ = hostd_transport.NetNative.tcp_set_timeout(client.fd, 1000)
+        let buf = std.bytes.Bytes.new()
+        let scratch = Vec.filled<u8>(4096, 0)
+        while hostd_transport.find_header_end(buf).is_none() {
+            let n = client.read(mut scratch.items.slice_mut(0, 4096))
+            if n <= 0 { break }
+            buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+        }
+        assert client.write_all(frames)
+        let _ = client.write_all([136, 128, 0, 0, 0, 0]) // client CLOSE if still open
+        loop {
+            let n = client.read(mut scratch.items.slice_mut(0, 4096))
+            if n <= 0 { break }
+            for i in 0..n.to_u64() { received.push(scratch[i]) }
+        }
+        client.close()
+        std.tasks.Task.join_ok(move stask)
+    }
+    std.sync.Shared.release_mutex(move auth); std.sync.Shared.release_mutex(move bus)
+    std.sync.Shared.release_mutex(move relay); std.sync.Shared.release_mutex(move active)
+    std.sync.Shared.release_mutex(move shutdown)
+    received
+}
+
+priv fn has_bytes(hay: [u8], needle: [u8]) -> bool {
+    if needle.is_empty() { return true }
+    if hay.len() < needle.len() { return false }
+    let i: u64 = 0
+    while i + needle.len() <= hay.len() {
+        let ok = for j in 0..needle.len() {
+            if hay[i + j] != needle[j] { break false }
+        } else { true }
+        if ok { return true }
+        i += 1
+    }
+    false
+}
+
+test "serve_ws_connection enforces fragmented reassembly, interleaved, and unexpected CONT 1002" {
+    provide { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        // Unexpected CONT -> server replies with close 1002 (0x03 0xea).
+        let r_cont = ws_test_run_case([128, 129, 0, 0, 0, 0, 97])
+        assert has_bytes(r_cont, [3, 234])
+        // Interleaved TEXT while TEXT fragment open -> close 1002.
+        let r_int = ws_test_run_case([1, 129, 0, 0, 0, 0, 97, 129, 129, 0, 0, 0, 0, 98])
+        assert has_bytes(r_int, [3, 234])
+        // Valid fragmented TEXT ping + final CONT -> pong emitted.
+        let pmsg = "{\"type\":\"ping\",\"id\":\"fg\"}"
+        let mid: u64 = 10
+        let frag: Vec<u8> = [1, 128 | mid.to_u8(), 0, 0, 0, 0]
+        for i in 0..mid { frag.push(pmsg.byte(i)) }
+        let rem = pmsg.len() - mid
+        frag.push(128); frag.push(128 | rem.to_u8()); frag.push(0); frag.push(0); frag.push(0); frag.push(0)
+        for i in mid..pmsg.len() { frag.push(pmsg.byte(i)) }
+        let r_ok = ws_test_run_case(frag)
+        assert std.text.from_utf8_lossy(r_ok).contains("\"type\":\"pong\"")
+    }
 }
 
 test "cross-host relay validates pages, stages grants, completes reads, cancels, and retires" {
@@ -87,7 +212,12 @@ test "cross-host relay validates pages, stages grants, completes reads, cancels,
     let cancel_frames = relay_sh.with_mutex { mut r => r.take_outbound_frames("c2") }
     assert cancel_frames.len() == 1 && cancel_frames[0].contains("cross-host-read-cancel")
     assert relay_sh.with_mutex { mut r => r.poll_read(req_id2) } is .Some(.Err(_))
-    let ev_ok = bus_sh.with_mutex { mut b => b.entries.len() == 1 && b.entries[0].event_type == "cross-host-thread-grants-retired" }
+    let ev_ok = bus_sh.with_mutex { mut b =>
+        match b.entries.front() {
+            .Some(ev) => b.entries.len() == 1 && ev.event_type == "cross-host-thread-grants-retired",
+            .None => false
+        }
+    }
     assert ev_ok
     db_sh.with_mutex { mut d => d.clean_shutdown() }
     std.sync.Shared.release_mutex(move relay_sh)

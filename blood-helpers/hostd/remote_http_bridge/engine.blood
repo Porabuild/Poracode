@@ -59,14 +59,14 @@ priv fn BridgeEngine.retire(
     let .Ok(req) = (try e.requests.remove(idx)) else { return }
     let rid = req.descriptor.request_id.clone()
     let gen = req.descriptor.generation
-    let fd_to_shut: i64 = -1
     let received: u64 = 0
     let sent: u64 = 0
     signals.with_mutex { mut list => {
         let kept: Vec<SignalEntry> = []
         for s in list {
             if s.request_id == rid && s.generation == gen {
-                fd_to_shut = s.active_fd
+                // Shutdown inside the signals lock so active_fd cannot be closed and reused first.
+                if s.active_fd >= 0 { hostd_transport.NetNative.tcp_shutdown(s.active_fd) }
                 received = s.received_bytes
                 sent = s.sent_bytes
             } else {
@@ -75,7 +75,6 @@ priv fn BridgeEngine.retire(
         }
         list = kept
     } }
-    if fd_to_shut >= 0 { hostd_transport.NetNative.tcp_shutdown(fd_to_shut) }
     if req.accounted_bytes > 0 {
         e.stats.upload_accounted_bytes = e.stats.upload_accounted_bytes.saturating_sub(req.accounted_bytes)
         e.stats.reserved_upload_bytes = e.stats.reserved_upload_bytes.saturating_sub(req.reserved_bytes)
@@ -108,8 +107,9 @@ priv fn BridgeEngine.dispatch_req(
     mut e: BridgeEngine,
     idx: u64,
     signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
-    work_ch: std.sync.Channel<WorkItem>
-) {
+    work_ch: std.sync.Channel<WorkItem>,
+    mut emit: Vec<str>
+) needs { hostd_transport.NetNative } {
     let rid = e.requests[idx].descriptor.request_id.clone()
     let gen = e.requests[idx].descriptor.generation
     let started = signals.with_mutex { mut list => {
@@ -124,15 +124,15 @@ priv fn BridgeEngine.dispatch_req(
     } }
     if !started { return }
     let body_opt: Option<Vec<u8>> = if e.requests[idx].descriptor.has_body {
-        let taken = e.requests[idx].body.clone()
-        e.requests[idx].body = []
-        .Some(taken)
+        .Some(std.mem.replace(mut e.requests[idx].body, []))
     } else { .None }
-    let _ = work_ch.try_send(WorkItem {
+    if work_ch.try_send(WorkItem {
         descriptor: e.requests[idx].descriptor.clone(),
         body: body_opt,
         max_response_body_bytes: e.config.max_response_body_bytes,
-    })
+    }) is .Err(_) {
+        e.abort_by_id(rid, "overloaded", "Remote HTTP bridge worker queue is full.", true, signals, mut emit)
+    }
 }
 
 priv fn signal_phase(signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>, rid: str, gen: u64) -> u8 {
@@ -199,7 +199,7 @@ pub fn BridgeEngine.handle_line(
                 e.stats.peak_upload_accounted_bytes = std.num.max(e.stats.peak_upload_accounted_bytes, e.stats.upload_accounted_bytes)
             }
             if !has_body || body_bytes == 0 {
-                e.dispatch_req(e.requests.len() - 1, signals, work_ch)
+                e.dispatch_req(e.requests.len() - 1, signals, work_ch, mut emit)
             } else {
                 emit.push(fmt_upload_grant(rid, gen, std.num.min(body_bytes, UPLOAD_CREDIT_BYTES)))
             }
@@ -228,7 +228,7 @@ pub fn BridgeEngine.handle_line(
             if grant > 0 { emit.push(fmt_upload_grant(request_id, gen, grant)) }
         },
         .UploadEnd { request_id } => {
-            if e.find_idx(request_id) is .Some(idx) { e.dispatch_req(idx, signals, work_ch) }
+            if e.find_idx(request_id) is .Some(idx) { e.dispatch_req(idx, signals, work_ch, mut emit) }
         },
         .Credit { request_id, bytes } => {
             if e.find_idx(request_id) is .Some(idx) {
@@ -236,7 +236,7 @@ pub fn BridgeEngine.handle_line(
                 signals.with_mutex { mut list => {
                     for i in 0..list.len() {
                         if list[i].request_id == request_id && list[i].generation == gen && (list[i].phase == 1 || list[i].phase == 2) {
-                            list[i].credit += bytes
+                            list[i].credit = std.num.min(list[i].credit.saturating_add(bytes), RESPONSE_CREDIT_BYTES)
                             break
                         }
                     }

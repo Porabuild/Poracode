@@ -581,42 +581,42 @@
       "id": "invariant:hello_exact_wire",
       "description": "poracode-hostd --hello matches Rust JSON keys, protocolVersion=1, remoteProtocolVersion=17, helperVersion=0.2.0, and exact 39 capabilities order",
       "status": "differential_verified",
-      "mappedTest": "hostd_core.hello payload matches wire contract and exact capability count + diff_phase1.py::check_hello",
+      "mappedTest": "blood-helpers/hostd/core/core_tests.blood::hello payload matches wire contract and exact capability count + blood-helpers/hostd/scripts/diff_phase1.py::check_hello",
       "mutationVerified": true
     },
     {
       "id": "invariant:single_owner_lease",
       "description": "Exclusive SQLite owner lease (.host-owner.sqlite locking_mode=EXCLUSIVE + BEGIN EXCLUSIVE) refuses a second concurrent owner with SQLITE_BUSY",
       "status": "differential_verified",
-      "mappedTest": "hostd_db.exclusive owner lease refuses concurrent owner and advances fencing epoch + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/db/db_tests.blood::exclusive owner lease refuses concurrent owner and advances fencing epoch + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
       "id": "invariant:data_fence_release_order",
       "description": "Data fence (.host-data.sqlite) is released before owner lease (.host-owner.sqlite) during shutdown",
       "status": "mutation_verified",
-      "mappedTest": "hostd_db.release_data_fence unlocks data db while owner lease stays held",
+      "mappedTest": "blood-helpers/hostd/db/db_tests.blood::release_data_fence unlocks data db while owner lease stays held",
       "mutationVerified": true
     },
     {
       "id": "invariant:ts_sibling_lease_refusal",
       "description": "Acquiring <ns>.host-v1 fails closed when sibling <ns>.host-owner.sqlite is held by a live TS host",
       "status": "differential_verified",
-      "mappedTest": "diff_phase1.py::exercise_core (tsSiblingRefused)",
+      "mappedTest": "blood-helpers/hostd/db/db_tests.blood::host-v1 owner lease acquires sibling namespace locks and owner record + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
       "id": "invariant:env_descriptor_v17_desktop_id_persistent",
       "description": "GET /.well-known/poracode/environment returns protocolVersion=17 and preserves desktopId across host restarts",
       "status": "differential_verified",
-      "mappedTest": "hostd_http_v3.environment descriptor reports protocol version 17 and desktopId + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
       "id": "invariant:auth_refresh_reuse_revokes_family",
       "description": "Rotating refresh token works within 24h replay grace; reusing an invalidated token revokes the entire session family",
       "status": "differential_verified",
-      "mappedTest": "hostd_transport.auth store handles pairing exchange, refresh rotation, replay grace and reuse revocation + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/transport/transport_tests.blood::auth store handles pairing exchange, refresh rotation, replay grace and reuse revocation + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
@@ -637,7 +637,7 @@
       "id": "invariant:provider_isolation_no_shared_literals",
       "description": "Shared hostd packages contain zero provider-specific branches, literals, or parsers",
       "status": "mutation_verified",
-      "mappedTest": "verify_hostd.py --static-only (check_blood_files)",
+      "mappedTest": "blood-helpers/hostd/scripts/verify_hostd.py::check_blood_files",
       "mutationVerified": true
     },
     {
@@ -651,7 +651,7 @@
       "id": "invariant:zero_unaudited_blood_crypto_tls",
       "description": "No Blood source imports std.crypto, pkg/tls, pkg/bls, pkg/jwt, pkg/kzg, pkg/merkle, or pkg/secp256k1",
       "status": "mutation_verified",
-      "mappedTest": "verify_hostd.py --static-only (check_blood_files)",
+      "mappedTest": "blood-helpers/hostd/scripts/verify_hostd.py::BANNED_CRYPTO_TLS",
       "mutationVerified": true
     },
     {
@@ -674,14 +674,14 @@
       "id": "hello_capability:owner-lease-v1",
       "name": "owner-lease-v1",
       "status": "differential_verified",
-      "mappedTest": "hostd_db.exclusive owner lease refuses concurrent owner and advances fencing epoch + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/db/db_tests.blood::exclusive owner lease refuses concurrent owner and advances fencing epoch + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
       "id": "hello_capability:data-fence-v1",
       "name": "data-fence-v1",
       "status": "mutation_verified",
-      "mappedTest": "hostd_db.release_data_fence unlocks data db while owner lease stays held",
+      "mappedTest": "blood-helpers/hostd/db/db_tests.blood::release_data_fence unlocks data db while owner lease stays held",
       "mutationVerified": true
     },
     {
@@ -723,7 +723,7 @@
       "id": "hello_capability:static-web-v1",
       "name": "static-web-v1",
       "status": "mutation_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/media/media_tests.blood::static web rewrites head, gzips, serves ranges, blocks unfinalized SW and reserved routes",
       "mutationVerified": true,
       "evidence": "static_unfinalized_sw_guard, static_reserved_no_spa_fallback, static_html_head_rewrite killed; diff_phase2b1.py"
     },
@@ -746,14 +746,14 @@
       "id": "hello_capability:remote-ws-replay-v1",
       "name": "remote-ws-replay-v1",
       "status": "differential_verified",
-      "mappedTest": "hostd_transport.event bus separates local and remote feeds and detects epoch mismatch + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/transport/transport_tests.blood::event bus separates local and remote feeds and detects epoch mismatch + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
       "id": "hello_capability:ssh-transport-v1",
       "name": "ssh-transport-v1",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cap_ssh_transport killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_transport_and_env",
       "mutationVerified": true
     },
     {
@@ -926,7 +926,7 @@
       "id": "hello_capability:remote-http-bridge-v1",
       "name": "remote-http-bridge-v1",
       "status": "differential_verified",
-      "mappedTest": "bridge_ready_frame+diff_phase1.py+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/remote_http_bridge/bridge_tests.blood::bridge protocol validation rejects bad frames and enforces bounds + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_bridge",
       "mutationVerified": true
     },
     {
@@ -939,15 +939,15 @@
     {
       "id": "hello_capability:ssh-environment-v1",
       "name": "ssh-environment-v1",
-      "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cap_ssh_environment killed)",
-      "mutationVerified": true
+      "status": "implemented",
+      "mappedTest": null,
+      "mutationVerified": false
     },
     {
       "id": "hello_capability:upgrade-admission-v1",
       "name": "upgrade-admission-v1",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cap_upgrade_admission killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_staging_admit",
       "mutationVerified": true
     }
   ],
@@ -1261,7 +1261,7 @@
       "flag": "--hello",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_core.hello payload matches wire contract and exact capability count + diff_phase1.py::check_hello",
+      "mappedTest": "blood-helpers/hostd/core/core_tests.blood::hello payload matches wire contract and exact capability count + blood-helpers/hostd/scripts/diff_phase1.py::check_hello",
       "mutationVerified": true
     },
     {
@@ -1301,7 +1301,7 @@
       "flag": "--host-control",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (hc_hmac_verify killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_host_control_pair",
       "mutationVerified": true
     },
     {
@@ -1317,7 +1317,7 @@
       "flag": "--host-stop",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (cli_host_stop_gen_uuid killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_host_control_pair",
       "mutationVerified": true
     },
     {
@@ -1557,7 +1557,7 @@
       "flag": "--read-schema-version",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_core.cli parser handles core modes and serve flags + diff_phase1.py::check_cli_smoke",
+      "mappedTest": "blood-helpers/hostd/core/core_tests.blood::cli parser handles core modes and serve flags + blood-helpers/hostd/scripts/diff_phase1.py::check_cli_smoke",
       "mutationVerified": true
     },
     {
@@ -1565,7 +1565,7 @@
       "flag": "--relay-addr",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "relay_url_exclusive,relay_loopback_only_metrics,relay_reject_masked_server+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/relay_client/relay_tests.blood::relay endpoint parsing and loopback-only path detection + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_relay_and_cross_host",
       "mutationVerified": true
     },
     {
@@ -1573,7 +1573,7 @@
       "flag": "--relay-origin-secret",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "relay_origin_secret_coupling,relay_forward_origin_hmac+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/relay_client/relay_tests.blood::relay config resolution enforces exclusivity and secret persistence + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_relay_and_cross_host",
       "mutationVerified": true
     },
     {
@@ -1581,7 +1581,7 @@
       "flag": "--relay-secret",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "relay_url_exclusive,relay_reject_masked_server+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/relay_client/relay_tests.blood::relay config resolution enforces exclusivity and secret persistence + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_relay_and_cross_host",
       "mutationVerified": true
     },
     {
@@ -1589,7 +1589,7 @@
       "flag": "--relay-server-id",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "relay_url_exclusive,relay_forward_origin_hmac+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/relay_client/relay_tests.blood::relay client connects, verifies forwardOrigin HMAC, forwards req, blocks /metrics + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_relay_and_cross_host",
       "mutationVerified": true
     },
     {
@@ -1597,7 +1597,7 @@
       "flag": "--relay-url",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "relay_url_require_tls,relay_url_exclusive+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/relay_client/relay_tests.blood::relay config resolution enforces exclusivity and secret persistence + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_relay_and_cross_host",
       "mutationVerified": true
     },
     {
@@ -1605,7 +1605,7 @@
       "flag": "--remote-http-bridge-v1",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "bridge_ready_frame,bridge_cross_origin_strip,bridge_deflate_header_strip,bridge_upload_budget_limit,bridge_cert_pin_mismatch+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/remote_http_bridge/bridge_tests.blood::bridge protocol validation rejects bad frames and enforces bounds + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_bridge",
       "mutationVerified": true
     },
     {
@@ -1676,16 +1676,16 @@
       "id": "cli:--ssh-environment-v1",
       "flag": "--ssh-environment-v1",
       "source": "native/hostd/src/main.rs",
-      "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.parse_ssh_config_hosts ignores comments wildcards negations and sorts unique + diff_phase2c3.py (env_wildcard_filter killed)",
-      "mutationVerified": true
+      "status": "implemented",
+      "mappedTest": null,
+      "mutationVerified": false
     },
     {
       "id": "cli:--ssh-owner-status",
       "flag": "--ssh-owner-status",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cli_owner_status_fmt killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_host_control_pair",
       "mutationVerified": true
     },
     {
@@ -1693,7 +1693,7 @@
       "flag": "--ssh-pair",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (cli_pair_scope_guard killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_host_control_pair",
       "mutationVerified": true
     },
     {
@@ -1701,7 +1701,7 @@
       "flag": "--ssh-pick-port",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cli_pick_port_zero killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + blood-helpers/hostd/scripts/diff_phase2c3.py::run_pick_port_and_probe",
       "mutationVerified": true
     },
     {
@@ -1709,7 +1709,7 @@
       "flag": "--ssh-probe",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (cli_probe_proto_check killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + blood-helpers/hostd/scripts/diff_phase2c3.py::run_pick_port_and_probe",
       "mutationVerified": true
     },
     {
@@ -1717,7 +1717,7 @@
       "flag": "--ssh-transport",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + diff_phase2c3.py (transport_unknown_op killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::ssh probe exit codes, pick port, owner status IPv6, and transport dispatch + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_transport_and_env",
       "mutationVerified": true
     },
     {
@@ -1725,7 +1725,7 @@
       "flag": "--staging",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (hc_staging_held killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_staging_admit",
       "mutationVerified": true
     },
     {
@@ -1797,7 +1797,7 @@
       "flag": "--upgrade-admit",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (hc_admit_sha_check killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_staging_admit",
       "mutationVerified": true
     },
     {
@@ -1829,7 +1829,7 @@
       "flag": "--upgrade-status",
       "source": "native/hostd/src/main.rs",
       "status": "differential_verified",
-      "mappedTest": "hostd_managed_ssh.host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + diff_phase2c3.py (cli_upgrade_status_op killed)",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/ssh_tests.blood::host control server HMAC proofs, lifecycle, pairing, admission, and shutdown + blood-helpers/hostd/scripts/diff_phase2c3.py::exercise_staging_admit",
       "mutationVerified": true
     },
     {
@@ -1944,7 +1944,7 @@
       "method": "POST",
       "path": "/api/files/attachment-uploads/{uploadId}/chunk",
       "status": "mutation_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/media/media_tests.blood::chunked upload supports out-of-order chunks, duplicates, collision suffix, and cancel",
       "mutationVerified": true,
       "evidence": "upload_offset_alignment killed in media_tests.blood; diff_phase2b1.py"
     },
@@ -1991,7 +1991,7 @@
       "method": "POST",
       "path": "/api/catalog/membership",
       "status": "mutation_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId",
       "mutationVerified": true,
       "evidence": "membership_200_id_cap killed in http_v3_tests.blood; diff_phase2a.py"
     },
@@ -2010,7 +2010,7 @@
       "method": "POST",
       "path": "/api/threads/cross-host-read-relay",
       "status": "differential_verified",
-      "mappedTest": "cross_host_body_limit,cross_host_refusal_gate+diff_phase2c2.py",
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId + blood-helpers/hostd/scripts/diff_phase2c2.py::exercise_relay_and_cross_host",
       "mutationVerified": true
     },
     {
@@ -2018,8 +2018,8 @@
       "routeId": "device-action",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/actions",
-      "status": "differential_verified",
-      "mappedTest": null,
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/device_tests.blood::mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets",
       "mutationVerified": true,
       "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
@@ -2038,8 +2038,8 @@
       "routeId": "device-attach",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices",
-      "status": "differential_verified",
-      "mappedTest": null,
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/device_tests.blood::mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets",
       "mutationVerified": true,
       "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
@@ -2068,8 +2068,8 @@
       "routeId": "device-frame",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/frame",
-      "status": "differential_verified",
-      "mappedTest": null,
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/device_tests.blood::mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets",
       "mutationVerified": true,
       "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
@@ -2078,8 +2078,8 @@
       "routeId": "device-inspect",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/accessibility",
-      "status": "differential_verified",
-      "mappedTest": null,
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/device_tests.blood::mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets",
       "mutationVerified": true,
       "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
@@ -2089,7 +2089,7 @@
       "method": "GET",
       "path": "/api/devices",
       "status": "differential_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase2b2.py::exercise_phase2b2",
       "mutationVerified": true,
       "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
@@ -2158,8 +2158,8 @@
       "routeId": "device-preview-open",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1",
-      "status": "differential_verified",
-      "mappedTest": null,
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/device_tests.blood::mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets",
       "mutationVerified": true,
       "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
@@ -2178,8 +2178,8 @@
       "routeId": "device-preview-websocket-ticket",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket",
-      "status": "differential_verified",
-      "mappedTest": null,
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/device_workspace/device_tests.blood::mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets",
       "mutationVerified": true,
       "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
@@ -2189,7 +2189,7 @@
       "method": "GET",
       "path": "/.well-known/poracode/environment",
       "status": "differential_verified",
-      "mappedTest": "hostd_http_v3.environment descriptor reports protocol version 17 and desktopId + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
@@ -2248,7 +2248,7 @@
       "method": "GET",
       "path": "/api/environments/{environmentId}",
       "status": "differential_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase2c1.py::exercise_phase2c1",
       "mutationVerified": true,
       "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
@@ -2267,7 +2267,7 @@
       "method": "GET",
       "path": "/api/environments",
       "status": "differential_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase2c1.py::exercise_phase2c1",
       "mutationVerified": true,
       "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
@@ -2336,10 +2336,10 @@
       "routeId": "environment-update",
       "method": "POST",
       "path": "/api/environments/{environmentId}",
-      "status": "differential_verified",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": true,
-      "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
+      "mutationVerified": false,
+      "evidence": "Demoted during deep-review: standalone HTTP route returns 503 environment_management_unavailable; CAS mutation logic is unit-tested in env_proxy_tests.blood but route is not yet wired to ManagedSshService."
     },
     {
       "id": "http_v3_route:environment-upgrade",
@@ -2385,7 +2385,7 @@
       "method": "GET",
       "path": "/api/files/media",
       "status": "mutation_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId",
       "mutationVerified": true,
       "evidence": "file_media_version_409 killed in http_v3_tests.blood; diff_phase2b1.py"
     },
@@ -2415,7 +2415,7 @@
       "method": "POST",
       "path": "/api/files/media-ticket",
       "status": "mutation_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId",
       "mutationVerified": true,
       "evidence": "file_media_traversal_403 killed in http_v3_tests.blood; diff_phase2b1.py"
     },
@@ -2424,8 +2424,8 @@
       "routeId": "forward-enter",
       "method": "GET",
       "path": "/forward/{forwardId}/enter",
-      "status": "differential_verified",
-      "mappedTest": null,
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/environment_proxy/env_proxy_tests.blood::env media grants, forward auth HMAC, strict cookie, and forward allowlist",
       "mutationVerified": true,
       "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
@@ -2480,7 +2480,7 @@
       "method": "GET",
       "path": "/api/files/image",
       "status": "mutation_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId",
       "mutationVerified": true,
       "evidence": "image_svg_attachment_disposition killed in http_v3_tests.blood; diff_phase2b1.py"
     },
@@ -2490,7 +2490,7 @@
       "method": "POST",
       "path": "/api/files/image-ticket",
       "status": "mutation_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/media/media_tests.blood::image store handles single-use tickets, previews, PCV1 variants, and listener LAN policy",
       "mutationVerified": true,
       "evidence": "image_ticket_single_use killed in media_tests.blood; diff_phase2b1.py"
     },
@@ -2564,7 +2564,7 @@
       "method": "POST",
       "path": "/api/ports/forward",
       "status": "differential_verified",
-      "mappedTest": null,
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase2c1.py::exercise_phase2c1",
       "mutationVerified": true,
       "evidence": "diff_phase2c1.py + Phase 2C-1 10/10 mutants killed"
     },
@@ -2693,7 +2693,7 @@
       "method": "POST",
       "path": "/api/projects/command",
       "status": "differential_verified",
-      "mappedTest": "hostd_http_v3 + hostd_repositories project validation/command tests + diff_phase2a.py",
+      "mappedTest": "blood-helpers/hostd/repositories/repositories_tests.blood::project validation, CRUD, MCP redaction and remote-projects-changed broadcast + blood-helpers/hostd/scripts/diff_phase2a.py::exercise_phase2a",
       "mutationVerified": true
     },
     {
@@ -2847,7 +2847,7 @@
       "method": "POST",
       "path": "/api/settings",
       "status": "differential_verified",
-      "mappedTest": "hostd_db.embedded hostdb opens migrated state.sqlite and persists settings + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/db/db_tests.blood::embedded hostdb opens migrated state.sqlite and persists settings + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {
@@ -3036,7 +3036,7 @@
       "method": "GET",
       "path": "/api/threads/{threadId}/runtime/gap",
       "status": "differential_verified",
-      "mappedTest": "hostd_http_v3 runtime/gap notices=v1 gate + diff_phase2a.py",
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId + blood-helpers/hostd/scripts/diff_phase2a.py::exercise_phase2a",
       "mutationVerified": true
     },
     {
@@ -3126,7 +3126,7 @@
       "method": "POST",
       "path": "/api/thread-transfers/{transferId}/package",
       "status": "mutation_verified",
-      "mappedTest": "hostd_repositories PCTXFR01 transfer package round-trip and SHA-256 rejection",
+      "mappedTest": "blood-helpers/hostd/repositories/repositories_tests.blood::PCTXFR01 transfer package round-trips and rejects corruption and invalid ids",
       "mutationVerified": true
     },
     {
@@ -3135,7 +3135,7 @@
       "method": "GET",
       "path": "/api/threads/{threadId}/turns",
       "status": "differential_verified",
-      "mappedTest": "hostd_http_v3 turns reads=bounded-v1 gate + diff_phase2a.py",
+      "mappedTest": "blood-helpers/hostd/http_v3/http_v3_tests.blood::environment descriptor reports protocol version 17 and desktopId + blood-helpers/hostd/scripts/diff_phase2a.py::exercise_phase2a",
       "mutationVerified": true
     },
     {
@@ -4718,28 +4718,28 @@
       "id": "ws_event:cross-host-read-cancel",
       "name": "cross-host-read-cancel",
       "status": "mutation_verified",
-      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_cancel_event_name killed)",
+      "mappedTest": "blood-helpers/hostd/ws/ws_tests.blood::cross-host relay validates pages, stages grants, completes reads, cancels, and retires",
       "mutationVerified": true
     },
     {
       "id": "ws_event:cross-host-read-request",
       "name": "cross-host-read-request",
       "status": "mutation_verified",
-      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_begin_read_event_name killed)",
+      "mappedTest": "blood-helpers/hostd/ws/ws_tests.blood::cross-host relay validates pages, stages grants, completes reads, cancels, and retires",
       "mutationVerified": true
     },
     {
       "id": "ws_event:cross-host-read-result",
       "name": "cross-host-read-result",
       "status": "mutation_verified",
-      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_respond_grant_check killed)",
+      "mappedTest": "blood-helpers/hostd/ws/ws_tests.blood::cross-host relay validates pages, stages grants, completes reads, cancels, and retires",
       "mutationVerified": true
     },
     {
       "id": "ws_event:cross-host-thread-grants-retired",
       "name": "cross-host-thread-grants-retired",
       "status": "mutation_verified",
-      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_retire_event_name killed)",
+      "mappedTest": "blood-helpers/hostd/ws/ws_tests.blood::cross-host relay validates pages, stages grants, completes reads, cancels, and retires",
       "mutationVerified": true
     },
     {
@@ -4795,21 +4795,21 @@
       "id": "ws_event:remote-projects-changed",
       "name": "remote-projects-changed",
       "status": "differential_verified",
-      "mappedTest": "hostd_repositories publish_projects_changed + diff_phase2a.py live WS",
+      "mappedTest": "blood-helpers/hostd/repositories/repositories_tests.blood::project validation, CRUD, MCP redaction and remote-projects-changed broadcast + blood-helpers/hostd/scripts/diff_phase2a.py::exercise_phase2a",
       "mutationVerified": true
     },
     {
       "id": "ws_event:remote-threads-changed",
       "name": "remote-threads-changed",
       "status": "mutation_verified",
-      "mappedTest": "hostd_transport.event bus separates local and remote feeds and detects epoch mismatch",
+      "mappedTest": "blood-helpers/hostd/transport/transport_tests.blood::event bus separates local and remote feeds and detects epoch mismatch",
       "mutationVerified": true
     },
     {
       "id": "ws_event:resync-required",
       "name": "resync-required",
       "status": "differential_verified",
-      "mappedTest": "hostd_transport.event bus separates local and remote feeds and detects epoch mismatch + diff_phase1.py::exercise_core",
+      "mappedTest": "blood-helpers/hostd/transport/transport_tests.blood::event bus separates local and remote feeds and detects epoch mismatch + blood-helpers/hostd/scripts/diff_phase1.py::exercise_core",
       "mutationVerified": true
     },
     {

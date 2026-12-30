@@ -24,9 +24,9 @@ pub fn ImageTicketStore.new() -> ImageTicketStore {
 
 pub fn ImageTicketStore.issue(mut s: ImageTicketStore, path: str, session_id: str, now_ms: u64) -> Option<(str, str)>
     needs { oscrypto.Native } {
-    let ticket = hostd_transport.random_token("pc_img_")
+    let ticket = hostd_transport.random_token_opt("pc_img_")?
     let expires_ms = now_ms + IMAGE_TICKET_TTL_MS
-    let digest = hostd_transport.sha256_hex(ticket)
+    let digest = hostd_transport.sha256_hex_opt(ticket)?
     let kept: Vec<ImageTicketEntry> = []
     for e in s.entries {
         if e.expires_ms > now_ms { kept.push(e.clone()) }
@@ -48,7 +48,7 @@ pub fn ImageTicketStore.consume(
     auth_sid_check: Vec<str>,
     now_ms: u64
 ) -> Option<str> needs { oscrypto.Native } {
-    let digest = hostd_transport.sha256_hex(ticket)
+    let digest = hostd_transport.sha256_hex_opt(ticket)?
     let found: Option<ImageTicketEntry> = .None
     let kept: Vec<ImageTicketEntry> = []
     for e in s.entries {
@@ -119,25 +119,8 @@ pub fn LocalImageStore.new() -> LocalImageStore {
     LocalImageStore {}
 }
 
-priv fn strip_dashes_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b != 45 {
-            out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
-        }
-    }
-    std.bytes.Bytes.into_str_lossy(move out)
-}
-
 priv fn valid_hex32(s: str) -> bool {
-    if s.len() != 32 { return false }
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
-        if !ok { return false }
-    }
-    true
+    s.len() == 32 && std.enc.is_lower_hex(s)
 }
 
 priv fn LocalImageStore.expire(mut s: LocalImageStore, now_ms: u64) needs { hostd_core.FsNative } {
@@ -217,7 +200,11 @@ pub fn LocalImageStore.open(mut s: LocalImageStore, raw_path: str, now_ms: u64) 
         return .Err((429, "too_many_open_images", "Too many open images."))
     }
     let (fd, mime, size) = validate_and_open_image(raw_path)?
-    let read_id = strip_dashes_lower(oscrypto.uuid() ?? "00000000000000000000000000000001")
+    let .Some(uid) = oscrypto.uuid() else {
+        let _ = hostd_core.FsNative.close(fd)
+        return .Err((500, "crypto_error", "Failed to generate image read id."))
+    }
+    let read_id = hostd_core.uuid_compact_lower(uid)
     s.handles.push(OpenImageHandle { read_id: read_id.clone(), fd, size, last_activity_ms: now_ms })
     .Ok(OpenedLocalImage { read_id, mime, size })
 }

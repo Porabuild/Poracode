@@ -14,45 +14,7 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_phase1 import http_req, start_hostd, stop_hostd  # noqa: E402
-from diff_phase2a import pair  # noqa: E402
-
-
-def hdr_get(hdrs: dict[str, str], name: str) -> str:
-    low = name.lower()
-    for k, v in hdrs.items():
-        if k.lower() == low:
-            return v
-    return ""
-
-
-def start_hostd_web(binary: Path, root: Path, web_root: Path):
-    env_args = ["--web-root", str(web_root)]
-    proc = sp.Popen(
-        [
-            str(binary),
-            "--serve",
-            "--root",
-            str(root),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "0",
-            "--mint-pairing-token",
-            "--exit-on-stdin-eof",
-            *env_args,
-        ],
-        stdin=sp.PIPE,
-        stdout=sp.PIPE,
-        stderr=sp.PIPE,
-        text=True,
-    )
-    assert proc.stdout is not None
-    line = proc.stdout.readline().strip()
-    assert line, f"hostd exited before ready: {proc.stderr.read() if proc.stderr else ''}"
-    ready = json.loads(line)
-    assert ready.get("type") == "ready", f"unexpected ready line: {ready}"
-    return proc, ready
+from diff_common import hdr_get, http_req, pair, start_hostd, stop_hostd  # noqa: E402
 
 
 def exercise_phase2b1(binary: Path, label: str) -> dict:
@@ -89,7 +51,7 @@ def exercise_phase2b1(binary: Path, label: str) -> dict:
         secret_file = outside / "secret.png"
         secret_file.write_bytes(b"SECRET")
 
-        proc, ready = start_hostd_web(binary, root, web_root)
+        proc, ready = start_hostd(binary, root, ["--web-root", str(web_root)])
         try:
             host, port = ready["host"], ready["port"]
             _, auth = pair(host, port, ready["pairingToken"])

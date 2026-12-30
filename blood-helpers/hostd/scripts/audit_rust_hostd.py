@@ -153,6 +153,7 @@ def discover_desktop_ipc() -> tuple[list[dict], list[dict]]:
     rpc_names: set[str] = set()
     for fn in ("db_rpc.rs", "service_rpc.rs", "mod.rs"):
         txt = (SRC / "desktop_ipc" / fn).read_text(encoding="utf-8", errors="replace")
+        txt = txt.split("\n#[cfg(test)]", 1)[0]
         for m in re.findall(r'"([a-z][a-zA-Z0-9]*(?:[:.\-][a-zA-Z0-9]+)+)"', txt):
             rpc_names.add(m)
     ops_items = [
@@ -299,6 +300,32 @@ def discover_subsystems_stats() -> dict[str, dict]:
     return dict(sorted(stats.items(), key=lambda kv: (-kv[1]["loc"], kv[0])))
 
 
+def preserve_existing(ledger: dict) -> None:
+    if not OUT_LEDGER.is_file():
+        return
+    prev = json.loads(OUT_LEDGER.read_text(encoding="utf-8"))
+    sections = (
+        "invariants",
+        "helloCapabilities",
+        "cliFlags",
+        "httpV3Routes",
+        "httpV3Procedures",
+        "wsEvents",
+        "desktopIpcNativeOps",
+        "desktopIpcRpcIdentifiers",
+        "tests",
+    )
+    for sec in sections:
+        prior = {e["id"]: e for e in prev.get(sec, []) if isinstance(e, dict) and "id" in e}
+        for entry in ledger.get(sec, []):
+            old = prior.get(entry["id"])
+            if not old:
+                continue
+            for field in ("status", "mappedTest", "mutationVerified", "evidence"):
+                if field in old:
+                    entry[field] = old[field]
+
+
 def main() -> None:
     tests, tests_by_sub = discover_rust_tests()
     cli_flags = discover_cli_flags()
@@ -353,6 +380,7 @@ def main() -> None:
         "desktopIpcRpcIdentifiers": ipc_rpcs,
         "tests": tests,
     }
+    preserve_existing(ledger)
     OUT_LEDGER.parent.mkdir(parents=True, exist_ok=True)
     OUT_LEDGER.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(ledger["summary"], indent=2))

@@ -92,12 +92,18 @@ pub fn DeviceToolEnv.capture() -> DeviceToolEnv needs { std.sys.Env } {
     }
 }
 
+pub struct PreviewCancelEntry {
+    pub preview_id: str
+    pub flag: std.sync.Shared<std.sync.Mutex<bool>>
+}
+
 pub struct WorkspaceState {
     pub generation: str = ""
     pub tool_env: DeviceToolEnv = DeviceToolEnv {}
     pub leases: Vec<DeviceLease> = []
     pub previews: Vec<PreviewSession> = []
     pub tickets: Vec<PreviewTicketBinding> = []
+    pub preview_cancels: Vec<PreviewCancelEntry> = []
     pub injected_devices: Vec<hostdb.J> = []
     pub inventory: Option<Vec<hostdb.J>> = .None
     pub android_starting: Vec<StartingAvd> = []
@@ -194,23 +200,7 @@ pub fn public_session(session: hostdb.J) -> hostdb.J {
 }
 
 pub fn is_valid_ir_uuid(s: str) -> bool {
-    if s == "00000000-0000-0000-0000-000000000000" || s == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
-        return true
-    }
-    if s.len() != 36 { return false }
-    for i in 0..36 {
-        let b = s.byte(i)
-        if i == 8 || i == 13 || i == 18 || i == 23 {
-            if b != 45 { return false }
-        } else {
-            let hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
-            if !hex { return false }
-        }
-    }
-    let ver = s.byte(14)
-    if ver < 49 || ver > 56 { return false }
-    let var_b = s.byte(19)
-    var_b == 56 || var_b == 57 || var_b == 97 || var_b == 98 || var_b == 65 || var_b == 66
+    hostd_core.valid_uuid_ir(s)
 }
 
 pub fn strip_fold_for_peer(has_current_proto: bool, device: hostdb.J) -> hostdb.J {

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GEN_DIR = Path(__file__).resolve().parents[1] / "generated"
 SHARED = ROOT / "src/shared"
 IR = ROOT / "protocol/remote/v3/generated/ir.json"
+REMOTE_SETTINGS_KEYS_PATH = ROOT / "native/hostd/src/remote_settings_keys.json"
 TOOL_PRESENTATION_CATALOG = (
     ROOT / "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json"
 )
@@ -159,6 +160,15 @@ def build_contract_schemas_blood() -> str:
     catalog = json.loads(TOOL_PRESENTATION_CATALOG.read_text(encoding="utf-8"))
     encoded_catalog = json.dumps(catalog, separators=(",", ":"), sort_keys=True)
     lines.append(f"pub const CLIENT_TOOL_PRESENTATION_CATALOG: str = {blood_escape(encoded_catalog)}")
+    remote_keys = json.loads(REMOTE_SETTINGS_KEYS_PATH.read_text(encoding="utf-8"))
+    if not isinstance(remote_keys, list) or not all(isinstance(k, str) for k in remote_keys):
+        raise ValueError("Invalid remote_settings_keys.json")
+    lines.append("pub fn is_remote_settings_key(key: str) -> bool {")
+    lines.append("    match key {")
+    lines.append("        " + " | ".join(blood_escape(k) for k in remote_keys) + " => true,")
+    lines.append("        _ => false")
+    lines.append("    }")
+    lines.append("}")
     return "\n".join(lines) + "\n"
 
 

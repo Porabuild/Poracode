@@ -1,0 +1,130 @@
+namespace hostd_core
+
+pub fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+pub fn is_valid_sha256_hex(s: str) -> bool {
+    s.len() == 64 && std.enc.is_lower_hex(s)
+}
+
+pub fn is_uuid_layout(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36 {
+        let b = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else if !std.text.is_ascii_hexdigit(b) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn valid_uuid_rfc9562(s: str) -> bool {
+    if !is_uuid_layout(s) { return false }
+    let ver = s.byte(14)
+    if ver < 49 || ver > 56 { return false }
+    let var_b = s.byte(19)
+    var_b == 56 || var_b == 57 || var_b == 97 || var_b == 98 || var_b == 65 || var_b == 66
+}
+
+pub fn valid_uuid_v4(s: str) -> bool {
+    if !is_uuid_layout(s) { return false }
+    if s.byte(14) != 52 { return false }
+    let var_b = s.byte(19)
+    var_b == 56 || var_b == 57 || var_b == 97 || var_b == 98 || var_b == 65 || var_b == 66
+}
+
+pub fn valid_uuid_ir(s: str) -> bool {
+    if s == "00000000-0000-0000-0000-000000000000" { return true }
+    let low = std.text.ascii_lower_str(s)
+    if low == "ffffffff-ffff-ffff-ffff-ffffffffffff" { return true }
+    valid_uuid_rfc9562(s)
+}
+
+pub fn strict_base64_decode(text: str) -> Option<Vec<u8>> {
+    if text.is_empty() { return .Some([]) }
+    (try std.enc.base64_decode_vec_with(std.bytes.of_str(text), .Standard, .Strict)).ok()
+}
+
+pub fn uuid_compact_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(32)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 45 { continue }
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn utf16_len(s: str) -> u64 {
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 128 { units += 1; i += 1 }
+        else if (b & 224) == 192 { units += 1; i += 2 }
+        else if (b & 240) == 224 { units += 1; i += 3 }
+        else { units += 2; i += 4 }
+    }
+    units
+}
+
+pub fn valid_utf16_bounded(s: str, max_units: u64) -> bool {
+    !s.is_empty() && utf16_len(s) <= max_units
+}
+
+pub fn has_parent_segment(path: str) -> bool {
+    for seg in path.split("/") {
+        for part in seg.split("\\") {
+            if part == ".." { return true }
+        }
+    }
+    false
+}
+
+pub fn is_contained_path(root_real: str, candidate_real: str) -> bool {
+    if candidate_real == root_real { return true }
+    if !candidate_real.starts_with(root_real) { return false }
+    let sep_pos = root_real.len()
+    if sep_pos == 0 { return false }
+    let prev = root_real.byte(sep_pos - 1)
+    if prev == 47 || prev == 92 { return true }
+    let next = candidate_real.byte(sep_pos)
+    next == 47 || next == 92
+}
+
+pub fn parse_hex_u64_bounded(raw: str, max_val: u64) -> Option<u64> {
+    if raw.is_empty() || raw.len() > 16 { return .None }
+    let acc: u64 = 0
+    for i in 0..raw.len() {
+        let nib = std.enc.hex_nibble(raw.byte(i))?.to_u64()
+        if acc > (max_val >> 4) { return .None }
+        let next = (acc << 4) | nib
+        if next > max_val { return .None }
+        acc = next
+    }
+    .Some(acc)
+}
+
+pub fn split_ascii_ws(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let in_t = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        let ws = b == 32 || b == 9 || b == 13 || b == 10
+        if ws {
+            if in_t {
+                out.push(line[start..i].clone())
+                in_t = false
+            }
+        } else if !in_t {
+            start = i
+            in_t = true
+        }
+    }
+    if in_t { out.push(line[start..line.len()].clone()) }
+    out
+}

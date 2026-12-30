@@ -1,24 +1,30 @@
 namespace hostd_desktop_ipc
 
+priv fn decode_upload_chunk_b64(b64: str) -> Result<Vec<u8>, hostd_media.UploadReply> {
+    match hostd_core.strict_base64_decode(b64) {
+        .None => .Err(hostd_media.UploadReply { status: 400, json: "{\"error\":{\"code\":\"invalid_attachment\",\"status\":400,\"message\":\"The attachment chunk is invalid.\"}}" }),
+        .Some(data) => .Ok(data),
+    }
+}
+
 pub fn handle_media_service_op(
     ctx: hostd_http_v3.ServerContext,
     id: str,
     op: str,
-    raw: str
+    params: hostdb.J
 ) -> Option<str> needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Zlib } {
     let is_media = op.starts_with("host.upload.") || op == "host.attachment.saveEmpty"
         || op.starts_with("host.imagePreview.") || op.starts_with("host.imageVariant.")
         || op.starts_with("host.localImage.") || op.starts_with("host.listener.")
         || op == "host.static.route"
     if !is_media { return .None }
-    let parsed = hostdb.parse_json(raw) catch {
-        hostdb.Unreadable { .. } => return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"invalid service payload\"}}")
-    }
-    let params = if parsed.get("params") is .Some(p) { p.to_owned() } else { hostdb.J.object() }
     let now_ms = hostd_core.now_unix_ms()
     if op == "host.attachment.saveEmpty" {
         let tid = params.str_at("threadId") ?? ""
         let name = params.str_at("name") ?? ""
+        if tid.is_empty() || name.is_empty() {
+            return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"threadId and name are required\"}}")
+        }
         return match hostd_media.save_attachment(hostd_media.attachments_root(ctx.root), tid, name, []) {
             .Ok(path) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"path\":${hostd_core.json_escape(path)}}}"),
             .Err(msg) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"attachment_storage_error\",\"message\":${hostd_core.json_escape(msg)}}}"),
@@ -26,21 +32,35 @@ pub fn handle_media_service_op(
     }
     if op.starts_with("host.upload.") {
         let scope = (params.str_at("scopeKey") ?? "").to_owned()
+        if scope.is_empty() {
+            return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"scopeKey is required\"}}")
+        }
         let ttl = params.unsigned_at("idleTtlMs") ?? hostd_media.DEFAULT_IDLE_TTL_MS
         let reply = ctx.uploads.with_mutex { mut u => {
             if op == "host.upload.create" {
                 let tid = (params.str_at("threadId") ?? "").to_owned()
                 let fname = (params.str_at("name") ?? "").to_owned()
-                u.create(hostd_media.UploadCreateReq {
-                    base_dir: ctx.root.clone(), scope, thread_id: tid, name: fname,
-                    size: params.unsigned_at("size") ?? 0,
-                    chunk_opt: params.unsigned_at("chunkBytes"),
-                    parallel_opt: params.unsigned_at("maxParallelChunks"),
-                }, now_ms, ttl)
+                if tid.is_empty() || fname.is_empty() {
+                    hostd_media.UploadReply { status: 400, json: "{\"error\":{\"code\":\"invalid_request\",\"message\":\"threadId and name are required\"}}" }
+                } else {
+                    u.create(hostd_media.UploadCreateReq {
+                        base_dir: ctx.root.clone(), scope, thread_id: tid, name: fname,
+                        size: params.unsigned_at("size") ?? 0,
+                        chunk_opt: params.unsigned_at("chunkBytes"),
+                        parallel_opt: params.unsigned_at("maxParallelChunks"),
+                    }, now_ms, ttl)
+                }
             } else if op == "host.upload.append" {
-                let b64 = params.str_at("dataBase64") ?? ""
-                let data = (try wire.base64_decode(std.bytes.of_str(b64))).ok() ?? []
-                u.append(scope, params.str_at("uploadId") ?? "", params.unsigned_at("offset") ?? 0, data, now_ms, ttl)
+                match params.unsigned_at("offset") {
+                    .None => hostd_media.UploadReply { status: 409, json: "{\"error\":{\"code\":\"attachment_upload_offset_mismatch\",\"message\":\"A non-negative integer offset is required.\"}}" },
+                    .Some(offset) => {
+                        let b64 = params.str_at("dataBase64") ?? ""
+                        match decode_upload_chunk_b64(b64) {
+                            .Err(r) => r,
+                            .Ok(data) => u.append(scope, params.str_at("uploadId") ?? "", offset, data, now_ms, ttl),
+                        }
+                    }
+                }
             } else if op == "host.upload.cancel" {
                 u.cancel(scope, params.str_at("uploadId") ?? "")
             } else if op == "host.upload.dispose" {
@@ -74,7 +94,7 @@ pub fn handle_media_service_op(
         if op == "host.localImage.read" {
             let res = ctx.local_images.with_mutex { mut s => s.read_chunk(params.str_at("readId") ?? "", params.unsigned_at("offset") ?? 0, now_ms) }
             return match res {
-                .Ok(bytes) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"dataBase64\":${hostd_core.json_escape(hostdb.images.encode64(bytes))}}}"),
+                .Ok(bytes) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"dataBase64\":${hostd_core.json_escape(std.enc.base64_str(bytes, .Standard))}}}"),
                 .Err(msg) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"local_image_error\",\"message\":${hostd_core.json_escape(msg)}}}"),
             }
         }

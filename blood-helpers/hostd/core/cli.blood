@@ -22,6 +22,12 @@ priv fn parse_u64_flag(raw: str, name: str) -> u64 fails { CliError } {
     }
 }
 
+priv fn parse_u32_flag(raw: str, name: str) -> u32 fails { CliError } {
+    let n = parse_u64_flag(raw, name)?
+    if n > 4294967295 { fail bad_cli("value out of range for $name: $raw") }
+    n.to_u32()
+}
+
 priv fn parse_u16_flag(raw: str, name: str) -> u16 fails { CliError } {
     let n = parse_u64_flag(raw, name)?
     if n > 65535 { fail bad_cli("port out of range for $name: $raw") }
@@ -34,7 +40,7 @@ priv fn no_value(inline: Option<str>, name: str) fails { CliError } {
 
 pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
     if args.is_empty() { fail bad_cli("missing mode flag (expected --hello or --serve)") }
-    if args.len() == 1 && args[0] == "--hello" { return .Hello }
+    if args.contains("--hello") { return .Hello }
     if args[0] == "--helper-plan-v1" {
         if args.len() != 2 || args[1].is_empty() {
             fail bad_cli("usage: poracode-hostd --hello | --serve --root <dir> | --desktop-ipc --root <dir>")
@@ -43,18 +49,32 @@ pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
     }
     if args.len() == 1 && args[0] == "--tls-probe-stdio" { return .TlsProbeStdio }
     if args[0] == "--read-schema-version" {
-        if args.len() != 3 || args[1] != "--database" || args[2].is_empty() {
-            fail bad_cli("--read-schema-version requires --database <path>")
+        if args.len() == 3 && args[1] == "--database" && !args[2].is_empty() {
+            return .ReadSchemaVersion { database: .Some(args[2].clone()) }
         }
-        return .ReadSchemaVersion { database: .Some(args[2].clone()) }
+        if args.len() == 2 && args[1].starts_with("--database=") && args[1].len() > 11 {
+            return .ReadSchemaVersion { database: .Some(args[1][11..args[1].len()].clone()) }
+        }
+        fail bad_cli("--read-schema-version requires --database <path>")
     }
-    if args.len() == 3 && args[0] == "--ssh-probe" && args[1] == "--port" {
-        return .SshProbe { port: parse_u16_flag(args[2], "--port")? }
+    if args[0] == "--ssh-probe" {
+        if args.len() == 3 && args[1] == "--port" {
+            let p = parse_u16_flag(args[2], "--port")?
+            if p == 0 { fail bad_cli("port out of range for --port: ${args[2]}") }
+            return .SshProbe { port: p }
+        }
+        if args.len() == 2 && args[1].starts_with("--port=") && args[1].len() > 7 {
+            let raw_p = args[1][7..args[1].len()].clone()
+            let p = parse_u16_flag(raw_p, "--port")?
+            if p == 0 { fail bad_cli("port out of range for --port: $raw_p") }
+            return .SshProbe { port: p }
+        }
+        fail bad_cli("usage: poracode-hostd --ssh-probe --port <1..65535>")
     }
     if known_submode(args[0]) {
         return .Submode { flag: args[0].clone(), args: args.slice(1, args.len()) }
     }
-    if args[0] == "--serve" || args.contains("--serve") {
+    if args[0] == "--serve" || args.contains("--serve") || args[0] == "--desktop-ipc" || args.contains("--desktop-ipc") {
         return .Serve(parse_serve_args(args)?)
     }
     fail bad_cli("unknown argument: ${args[0]}")
@@ -105,7 +125,7 @@ pub fn parse_serve_args(args: Vec<str>) -> ServeOptions fails { CliError } {
             "--trusted-proxies" => o.trusted_proxies = .Some(take_value(args, mut i, inline, name)?),
             "--log-level" => o.log_level = .Some(take_value(args, mut i, inline, name)?),
             "--log-max-bytes" => o.log_max_bytes = parse_u64_flag(take_value(args, mut i, inline, name)?, name)?,
-            "--log-max-files" => o.log_max_files = parse_u64_flag(take_value(args, mut i, inline, name)?, name)?.to_u32(),
+            "--log-max-files" => o.log_max_files = parse_u32_flag(take_value(args, mut i, inline, name)?, name)?,
             "--data-fence" => o.data_fence = .Some(take_value(args, mut i, inline, name)?),
             "--owner-generation" => o.owner_generation = .Some(take_value(args, mut i, inline, name)?),
             "--supervisor-executable" => o.supervisor_executable = .Some(take_value(args, mut i, inline, name)?),
@@ -124,5 +144,35 @@ pub fn parse_serve_args(args: Vec<str>) -> ServeOptions fails { CliError } {
         i += 1
     }
     if o.root.is_none() { fail bad_cli("--serve requires --root <dir>") }
+    if o.staging { o.host_control = true }
+    if o.framed_ipc_token.is_some() && !o.framed_ipc {
+        fail bad_cli("--framed-ipc-token requires --framed-ipc")
+    }
+    if o.tls_cert.is_some() != o.tls_key.is_some() {
+        fail bad_cli("--tls-cert and --tls-key must be supplied together")
+    }
+    if o.session_ttl_ms is .Some(ttl) {
+        if ttl == 0 || ttl > 86400000 { fail bad_cli("--session-ttl-ms must be between 1 and 86400000") }
+    }
+    if o.host_mode != "desktop" && o.host_mode != "helper" && o.host_mode != "cli" {
+        fail bad_cli("--host-mode must be 'desktop', 'helper', or 'cli'")
+    }
+    if o.build_entrypoint_sha256 is .Some(sha) {
+        if !is_valid_sha256_hex(sha) {
+            fail bad_cli("--build-entrypoint-sha256 must be 64 lowercase hex characters")
+        }
+    }
+    if o.build_layout_kind is .Some(lk) {
+        if lk != "prefix" && lk != "checkout" {
+            fail bad_cli("--build-layout-kind must be 'prefix' or 'checkout'")
+        }
+    }
+    if o.log_level is .Some(lvl) {
+        let norm = std.text.ascii_lower_str(lvl.trim())
+        if norm != "debug" && norm != "info" && norm != "warn" && norm != "error" {
+            fail bad_cli("--log-level must be debug, info, warn or error")
+        }
+        o.log_level = .Some(norm)
+    }
     o
 }

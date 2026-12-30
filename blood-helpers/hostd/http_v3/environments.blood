@@ -15,7 +15,59 @@ priv fn require_all_scopes(
     }
     for sc in required {
         if !hostd_transport.has_scope(scopes, sc) {
-            return .Err(hostd_transport.error_response(403, "forbidden", "Missing required scope: $sc", req.keep_alive))
+            return .Err(hostd_transport.error_response(403, "missing_scope", "Missing required scope: $sc", req.keep_alive))
+        }
+    }
+    .Ok((sid, scopes))
+}
+
+priv fn parent_auth_err(status: u64, code: str, msg: str, keep_alive: bool) -> hostd_transport.HttpResponse {
+    hostd_transport.json_response_with_headers(
+        status,
+        "{\"error\":{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(msg)}}}",
+        [("x-poracode-environment-auth-authority", "parent")],
+        keep_alive
+    )
+}
+
+priv fn require_environment_parent(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    required: Vec<str>,
+    now_ms: u64
+) -> Result<(str, Vec<str>), hostd_transport.HttpResponse> needs { oscrypto.Native } {
+    let env_vals: Vec<str> = []
+    for (k, v) in req.headers.entries() {
+        if std.text.eq_ignore_ascii_case(k, "x-poracode-environment-authorization") {
+            env_vals.push(v.clone())
+        }
+    }
+    if env_vals.is_empty() {
+        return .Err(parent_auth_err(401, "missing_environment_authorization", "Missing environment authorization.", req.keep_alive))
+    }
+    if env_vals.len() != 1 {
+        return .Err(parent_auth_err(401, "invalid_environment_authorization", "Duplicate environment authorization header.", req.keep_alive))
+    }
+    let raw = env_vals[0].trim()
+    if raw.len() <= 7 || !std.text.eq_ignore_ascii_case(raw[0..7].clone(), "Bearer ") {
+        return .Err(parent_auth_err(401, "invalid_environment_authorization", "Invalid environment authorization scheme.", req.keep_alive))
+    }
+    let parent_tok = raw[7..raw.len()].trim()
+    if parent_tok.is_empty() {
+        return .Err(parent_auth_err(401, "invalid_environment_authorization", "Invalid environment authorization token.", req.keep_alive))
+    }
+    if req.bearer_token() is .Some(child_tok) {
+        if hostd_transport.constant_eq(child_tok, parent_tok) {
+            return .Err(parent_auth_err(401, "invalid_environment_authorization", "Parent token must not be sent in Authorization.", req.keep_alive))
+        }
+    }
+    let found = ctx.auth.with_mutex { mut a => a.verify_access(parent_tok, now_ms) }
+    let .Some((sid, scopes)) = found else {
+        return .Err(parent_auth_err(401, "invalid_environment_authorization", "Invalid environment authorization token.", req.keep_alive))
+    }
+    for sc in required {
+        if !hostd_transport.has_scope(scopes, sc) {
+            return .Err(parent_auth_err(403, "missing_scope", "Missing required scope: $sc", req.keep_alive))
         }
     }
     .Ok((sid, scopes))
@@ -132,9 +184,7 @@ pub fn handle_env_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now
         return hostd_transport.error_response(400, code, msg, req.keep_alive)
     }
     if proxy_check is .Ok(.Some(target)) {
-        if req.header("x-poracode-environment-authorization").is_none() {
-            return hostd_transport.error_response(401, "missing_environment_authorization", "Missing environment authorization.", req.keep_alive)
-        }
+        if require_environment_parent(ctx, req, env_use_scopes(), now_ms) is .Err(r) { return r }
         let (node, native) = match load_merged_stores(ctx.root) { .Ok(v) => v, .Err(r) => return r }
         if find_env_case_insensitive(node, target.environment_id).is_none() &&
            find_env_case_insensitive(native, target.environment_id).is_none() {
@@ -153,6 +203,10 @@ pub fn handle_env_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now
         env_id = rest[0..pos].clone()
         tail = rest[pos..rest.len()].clone()
     }
+    let .Some(decoded_env_id) = hostd_transport.percent_decode_segment(env_id) else {
+        return bad_path_param(req)
+    }
+    env_id = decoded_env_id
     if tail.is_empty() && req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let (node, native) = match load_merged_stores(ctx.root) { .Ok(v) => v, .Err(r) => return r }
@@ -174,7 +228,9 @@ pub fn handle_env_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now
             .Ok(v) => v,
             .Err(r) => return r
         }
-        let (ticket, exp) = ctx.auth.with_mutex { mut a => a.mint_env_ws_ticket(sid, env_id, env_use_scopes(), now_ms) }
+        let .Some((ticket, exp)) = ctx.auth.with_mutex { mut a => a.mint_env_ws_ticket(sid, env_id, env_use_scopes(), now_ms) } else {
+            return hostd_transport.error_response(500, "crypto_error", "Unable to mint environment WebSocket ticket.", req.keep_alive)
+        }
         return hostd_transport.json_response(200, "{\"ticket\":${hostd_core.json_escape(ticket)},\"expiresAt\":${hostd_core.json_escape(exp)}}", req.keep_alive)
     }
     if tail == "/media-ticket" && req.method == "POST" { return handle_env_media_route(ctx, req, env_id, "ticket", now_ms) }
@@ -208,19 +264,15 @@ pub fn handle_env_ws_upgrade(
     if !hostd_ws.is_upgrade_request(req) {
         return hostd_transport.error_response(400, "invalid_websocket_upgrade", "Expected WebSocket upgrade.", false)
     }
-    let pt_count: u64 = 0
-    for part in req.query.split("&") {
-        let k = if (try part.find("=")) is .Ok(ei) { part[0..ei].clone() } else { part.clone() }
-        if k == "parentTicket" { pt_count += 1 }
-    }
-    if pt_count != 1 {
-        return hostd_transport.error_response(401, "invalid_websocket_ticket", "Invalid environment WebSocket ticket.", false)
-    }
-    let .Some(ticket) = req.query_param("parentTicket") else {
-        return hostd_transport.error_response(401, "missing_parent_ticket", "A parent environment WebSocket ticket is required.", false)
-    }
-    if ticket.is_empty() {
-        return hostd_transport.error_response(401, "missing_parent_ticket", "A parent environment WebSocket ticket is required.", false)
+    let ticket = match req.unique_query_param("parentTicket") {
+        .Ok(.Some(t)) => {
+            if t.is_empty() {
+                return hostd_transport.error_response(401, "invalid_websocket_ticket", "Invalid environment WebSocket ticket.", false)
+            }
+            t
+        },
+        .Ok(.None) => return hostd_transport.error_response(401, "invalid_websocket_ticket", "Invalid environment WebSocket ticket.", false),
+        .Err(_) => return hostd_transport.error_response(401, "invalid_websocket_ticket", "Invalid environment WebSocket ticket.", false),
     }
     let consumed = ctx.auth.with_mutex { mut a => a.consume_env_ws_ticket(ticket, target.environment_id, now_ms) }
     let .Some((_, scopes)) = consumed else {
@@ -239,7 +291,7 @@ pub fn handle_env_ws_upgrade(
     hostd_transport.error_response(503, "environment_disconnected", "An authenticated SSH connection is required.", false)
 }
 
-pub fn handle_ports_http(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+pub fn handle_ports_http(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
     needs { oscrypto.Native, hostd_transport.NetNative } {
     let (sid, _) = match require_auth(ctx, req, "ports:forward", now_ms) {
         .Ok(v) => v,
@@ -254,17 +306,20 @@ pub fn handle_ports_http(ctx: ServerContext, req: hostd_transport.HttpRequest, n
         out.set("forwards", move forwards)
         return hostd_transport.json_response(200, out.serde(), req.keep_alive)
     }
-    if require_protocol_version(req) is .Err(r) { return r }
-    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let method = match req.path {
         "/api/ports/forward" => "forwardPort",
         "/api/ports/enter" => "enterPortForward",
         "/api/ports/unforward" => "unforwardPort",
         _ => return hostd_transport.error_response(404, "not_found", "Port route not found.", req.keep_alive),
     }
+    if req.method != "POST" {
+        return hostd_transport.error_response(405, "method_not_allowed", "Method not allowed.", req.keep_alive)
+    }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     if method == "enterPortForward" {
         let id = body.owned_at("id") ?? ""
-        let relay = req.header("x-poracode-relay-request").is_some()
+        let relay = is_relay_hop(ctx, req, is_loopback)
         let enter_opt: Result<str, u64> = ctx.forwards.with_mutex { mut f => {
             if !f.is_live(id) { .Err(404) }
             else if f.forward_origin(relay, id) is .Some(orig) {
@@ -281,9 +336,9 @@ pub fn handle_ports_http(ctx: ServerContext, req: hostd_transport.HttpRequest, n
     hostd_transport.json_response(status, json, req.keep_alive)
 }
 
-pub fn handle_forward_enter(ctx: ServerContext, req: hostd_transport.HttpRequest, forward_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+pub fn handle_forward_enter(ctx: ServerContext, req: hostd_transport.HttpRequest, forward_id: str, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
     needs { oscrypto.Native } {
-    let relay = req.header("x-poracode-relay-request").is_some()
+    let relay = is_relay_hop(ctx, req, is_loopback)
     let has_orig = ctx.forwards.with_mutex { mut f => f.has_origin(relay) }
     if !has_orig {
         return hostd_transport.error_response(503, "forward_browser_unavailable", "Browser forwarding requires a configured forward origin on this host.", req.keep_alive)

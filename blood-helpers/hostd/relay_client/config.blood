@@ -186,10 +186,10 @@ priv fn read_or_create_relay_secret(root: str, injected_opt: Option<str>) -> Res
 
 priv fn valid_canonical_origin_secret(secret: str) -> bool {
     if secret.len() != 43 { return false }
-    let .Some(raw) = (try std.enc.base64_decode_vec(std.bytes.of_str(secret), .UrlNoPad)).ok() else {
-        return false
+    let raw = std.enc.base64_decode_vec_with(std.bytes.of_str(secret), .UrlNoPad, .Strict) catch {
+        std.Malformed { .. } => return false
     }
-    raw.len() == 32 && std.enc.base64_str(raw, .UrlNoPad) == secret
+    raw.len() == 32
 }
 
 priv fn read_existing_origin_secret(path: str) -> Result<Option<str>, str>
@@ -239,13 +239,7 @@ priv fn read_or_create_origin_secret(root: str) -> Result<str, str>
         return .Err("The forward origin secret file could not be created securely.")
     }
     let tmp = "$path.tmp-${std.enc.hex_str(nonce_bytes)}"
-    if std.os.target() is .Windows {
-        let owned = Vec.with_capacity<u8>(content.len())
-        for b in std.bytes.of_str(content) { owned.push(b) }
-        std.sys.Fs.write(tmp, owned) catch {
-            std.sys.IoError { .. } => return .Err("The forward origin secret file could not be created securely.")
-        }
-    } else if hostd_core.SignalNative.write_private(std.bytes.of_str(tmp), std.bytes.of_str(content)) != 1 {
+    if hostd_core.SignalNative.write_private(std.bytes.of_str(tmp), std.bytes.of_str(content)) != 1 {
         return .Err("The forward origin secret file could not be created securely.")
     }
     let linked = hostd_core.FsNative.hardlink(std.bytes.of_str(tmp), std.bytes.of_str(path))
@@ -377,24 +371,4 @@ pub fn valid_request_path(path: str) -> bool {
         if b <= 32 || b >= 127 { return false }
     }
     true
-}
-
-pub fn strip_reserved_cookies(cookie: str) -> Option<str> {
-    let kept: Vec<str> = []
-    for crumb in cookie.split(";") {
-        let t = crumb.trim()
-        if t.is_empty() { continue }
-        let name = if (try t.find("=")) is .Ok(eq) { t[0..eq].trim() } else { t.clone() }
-        if name == "__Host-poracode-forward" || name == "lc_forward" || name == "lc_relay" {
-            continue
-        }
-        kept.push(t)
-    }
-    if kept.is_empty() { return .None }
-    let out = std.bytes.Bytes.new()
-    for i in 0..kept.len() {
-        if i > 0 { out.push_str("; ") }
-        out.push_str(kept[i])
-    }
-    .Some(std.bytes.Bytes.into_str_lossy(move out))
 }

@@ -62,6 +62,12 @@ pub fn sign_control_response(
     compute_control_mac(secret, "response", fields, body)
 }
 
+priv fn verify_b64url_mac(expected: str, presented: str) -> bool needs { oscrypto.Native } {
+    let .Some(exp_bytes) = (try std.enc.base64_decode_vec_with(std.bytes.of_str(expected), .UrlNoPad, .Strict)).ok() else { return false }
+    let .Some(got_bytes) = (try std.enc.base64_decode_vec_with(std.bytes.of_str(presented), .UrlNoPad, .Strict)).ok() else { return false }
+    exp_bytes.len() == 32 && got_bytes.len() == 32 && oscrypto.same(exp_bytes, got_bytes)
+}
+
 pub fn verify_control_request_proof(
     secret: [u8],
     header: str,
@@ -87,9 +93,7 @@ pub fn verify_control_request_proof(
     }
     let fields = "[${hostd_core.json_escape(target.method)},${hostd_core.json_escape(target.path)},${hostd_core.json_escape(target.authority)},$issued_at,${hostd_core.json_escape(nonce)}]"
     let .Some(expected) = compute_control_mac(secret, "request", fields, body) else { return false }
-    let .Some(exp_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(expected), .UrlNoPad)).ok() else { return false }
-    let .Some(got_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(mac_b64), .UrlNoPad)).ok() else { return false }
-    exp_bytes.len() == 32 && got_bytes.len() == 32 && oscrypto.same(exp_bytes, got_bytes)
+    verify_b64url_mac(expected, mac_b64)
 }
 
 pub fn verify_control_response_proof(
@@ -100,9 +104,7 @@ pub fn verify_control_response_proof(
     body: [u8]
 ) -> bool needs { oscrypto.Native } {
     let .Some(expected) = sign_control_response(secret, auth_header, status, body) else { return false }
-    let .Some(exp_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(expected), .UrlNoPad)).ok() else { return false }
-    let .Some(got_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(proof_header), .UrlNoPad)).ok() else { return false }
-    exp_bytes.len() == 32 && got_bytes.len() == 32 && oscrypto.same(exp_bytes, got_bytes)
+    verify_b64url_mac(expected, proof_header)
 }
 
 pub fn encode_pairing_token_component(input: str) -> str {
@@ -199,7 +201,7 @@ pub fn read_host_control_discovery(root: str) -> Result<HostControlDiscovery, st
     let .Some(tok) = doc.owned_at("token") else {
         return .Err("Missing host control token.")
     }
-    let .Some(secret_bytes) = (try std.enc.base64_decode_vec(std.bytes.of_str(tok), .UrlNoPad)).ok() else {
+    let .Some(secret_bytes) = (try std.enc.base64_decode_vec_with(std.bytes.of_str(tok), .UrlNoPad, .Strict)).ok() else {
         return .Err("Invalid host control token encoding.")
     }
     if secret_bytes.len() != 32 {

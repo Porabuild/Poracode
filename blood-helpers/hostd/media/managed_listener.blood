@@ -102,11 +102,21 @@ pub fn ListenerManager.dispatch(mut m: ListenerManager, op: str, params: hostdb.
                 else { return .Err("Invalid local listener owner") }
             }
         }
-        let has_tls = params.get("tls") is .Some(v) && !v.is_null()
+        let has_tls = match params.get("tls") {
+            .None => false,
+            .Some(v) => {
+                if v.is_null() { false }
+                else if !v.is_object() { return .Err("Invalid local listener configuration") }
+                else { true }
+            }
+        }
         let has_web = params.get("webRoot") is .Some(v) && !v.is_null()
         let has_ing = params.get("ingress") is .Some(v) && !v.is_null()
         if local_owner.is_some() && (host != "127.0.0.1" || port_u64 != 0 || has_tls || has_web || has_ing) {
             return .Err("Invalid local listener configuration")
+        }
+        if has_tls {
+            return .Err("Managed TLS listeners are not yet supported on this host.")
         }
         let lan_ack = params.bool_at("plaintextLanAcknowledged") == .Some(true)
         if !has_tls && !lan_ack && !is_loopback_or_tailnet(host) {

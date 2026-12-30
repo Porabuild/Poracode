@@ -39,7 +39,7 @@ priv fn encode(cmd: std.sys.Command, env: Vec<str>) -> std.bytes.Bytes fails { s
 priv fn win_launch(cmd: std.sys.Command, streams: Streams) -> i64 needs { Native } fails { std.sys.IoError } {
     let mode: u8 = match streams { .InheritErrors => 0, .Capture => 1, .Probe => 2 }
     let handle = if cmd.env is .Some(env) {
-        let resolved = resolve_windows_program(cmd, env)
+        let .Some(resolved) = resolve_windows_program(cmd, env) else { fail std.sys.io(.NotFound, "") }
         let launch_cmd = std.sys.command(resolved)
         launch_cmd.cwd = cmd.cwd.clone()
         launch_cmd.args = cmd.args.clone()

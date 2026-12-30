@@ -48,21 +48,8 @@ priv fn strip_ssh_config_comment(line: str) -> str {
     line.clone()
 }
 
-priv fn split_ws_env(line: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let start: u64 = 0
-    let in_t = false
-    for i in 0..line.len() {
-        let b = line.byte(i)
-        let ws = b == 32 || b == 9 || b == 13 || b == 10
-        if ws { if in_t { out.push(line[start..i].clone()); in_t = false } }
-        else if !in_t { start = i; in_t = true }
-    }
-    if in_t { out.push(line[start..line.len()].clone()) }
-    out
-}
-
 pub fn parse_ssh_config_hosts(contents: str) -> hostdb.J {
+    let seen: Set<str> = Set.new()
     let aliases: Vec<str> = []
     for raw_line in contents.split("\n") {
         let stripped = strip_ssh_config_comment(raw_line).trim()
@@ -75,27 +62,18 @@ pub fn parse_ssh_config_hosts(contents: str) -> hostdb.J {
         let kw = stripped[0..si].clone()
         if !std.text.eq_ignore_ascii_case(kw, "host") { continue }
         let rest = stripped[si + 1..stripped.len()].clone()
-        for alias in split_ws_env(rest) {
+        for alias in hostd_core.split_ascii_ws(rest) {
             if alias.is_empty() || alias.starts_with("-") ||
                alias.contains("*") || alias.contains("?") || alias.contains("!") {
                 continue
             }
-            let exists = for a in aliases { if a == alias { break true } } else { false }
-            if !exists { aliases.push(alias.clone()) }
+            if !seen.contains(alias) {
+                seen.insert(alias.clone())
+                aliases.push(alias.clone())
+            }
         }
     }
-    // Sort lexicographically to match Rust BTreeSet ordering.
-    let i: u64 = 1
-    while i < aliases.len() {
-        let cur = aliases[i].clone()
-        let j = i
-        while j > 0 && aliases[j - 1] > cur {
-            aliases[j] = aliases[j - 1].clone()
-            j -= 1
-        }
-        aliases[j] = cur
-        i += 1
-    }
+    aliases.sort_by { a, b => std.text.cmp(a, b) }
     let arr = hostdb.J.array()
     for a in aliases {
         let obj = hostdb.J.object()
@@ -208,9 +186,9 @@ pub fn serve_environment() -> u8
         }
     }
     emit_env_line("{\"v\":$SSH_ENVIRONMENT_PROTOCOL_VERSION,\"kind\":\"ready\"}")
-    let seen_ids: Vec<str> = []
+    let reader = hostd_transport.FdLineReader.new()
     loop {
-        let .Some((line, overflow)) = read_stdin_line_raw(MAX_SSH_REQUEST_BYTES) else { return 0 }
+        let .Some((line, overflow)) = reader.read_line(0, MAX_SSH_REQUEST_BYTES) else { return 0 }
         if overflow { continue }
         let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => continue }
         if text.trim().is_empty() { continue }
@@ -225,12 +203,6 @@ pub fn serve_environment() -> u8
         let kind = req.owned_at("kind") ?? ""
         if kind == "shutdown" { return 0 }
         if kind == "cancel" { continue }
-        let dup = for id in seen_ids { if id == req_id { break true } } else { false }
-        if dup {
-            emit_env_line(env_result_err(gen, req_id, "Duplicate SSH environment requestId."))
-            continue
-        }
-        if seen_ids.len() < 4096 { seen_ids.push(req_id.clone()) }
         if kind == "discover-hosts" {
             match discover_hosts_from_path(cfg.ssh_config_file) {
                 .Ok(arr) => emit_env_line(env_result_ok(gen, req_id, arr.serde())),
@@ -249,8 +221,9 @@ pub fn serve_environment() -> u8
             emit_env_line(env_result_err(gen, req_id, "SSH tunnel connect requires live remote runtime assets."))
         } else if kind == "disconnect" {
             let cid = req.owned_at("connectionId") ?? ""
-            if cid.is_empty() { continue }
-            emit_env_line(env_result_ok(gen, req_id, "{}"))
+            if !cid.is_empty() {
+                emit_env_line(env_result_ok(gen, req_id, "{}"))
+            }
         }
     }
 }

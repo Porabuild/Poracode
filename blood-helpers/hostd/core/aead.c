@@ -4,6 +4,10 @@
 //   - HKDF-SHA256
 //   - ECDH P-256 key agreement
 //   - ECDSA P-256 keygen, DER sign, and DER verify
+// UPSTREAM(blood/static-msvc-crt): Blood passes -fms-runtime-lib=dll for C objects.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -29,18 +33,21 @@ int32_t pc_hd_aes_gcm_seal(
     uint8_t *tag_out, size_t tag_cap
 ) {
     const EVP_CIPHER *cipher = aes_gcm_cipher(key_len);
-    if (!cipher || (iv_len != 12 && iv_len != 16) || ct_cap < pt_len || tag_cap < 16) return -1;
+    if (!cipher || !key || !iv || !tag_out || (iv_len != 12 && iv_len != 16) || ct_cap < pt_len || tag_cap < 16) return -1;
+    if ((aad_len > 0 && !aad) || (pt_len > 0 && (!pt || !ct_out))) return -1;
     if (pt_len > (size_t)INT32_MAX || aad_len > (size_t)INT32_MAX) return -1;
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx) return -1;
     int ok = 0;
-    int out_len = 0, fin_len = 0;
+    int aad_out = 0, out_len = 0, fin_len = 0;
     if (EVP_EncryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
         EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, (int)iv_len, NULL) == 1 &&
         EVP_EncryptInit_ex(ctx, NULL, NULL, key, iv) == 1) {
-        if (aad_len == 0 || EVP_EncryptUpdate(ctx, NULL, &out_len, aad, (int)aad_len) == 1) {
+        if (aad_len == 0 || EVP_EncryptUpdate(ctx, NULL, &aad_out, aad, (int)aad_len) == 1) {
             if (pt_len == 0 || EVP_EncryptUpdate(ctx, ct_out, &out_len, pt, (int)pt_len) == 1) {
-                if (EVP_EncryptFinal_ex(ctx, ct_out + out_len, &fin_len) == 1 &&
+                uint8_t dummy_buf[1];
+                uint8_t *fin_dst = ct_out ? (ct_out + out_len) : dummy_buf;
+                if (EVP_EncryptFinal_ex(ctx, fin_dst, &fin_len) == 1 &&
                     (size_t)(out_len + fin_len) == pt_len &&
                     EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, tag_out) == 1) {
                     ok = 1;
@@ -61,21 +68,24 @@ int32_t pc_hd_aes_gcm_open(
     uint8_t *pt_out, size_t pt_cap
 ) {
     const EVP_CIPHER *cipher = aes_gcm_cipher(key_len);
-    if (!cipher || (iv_len != 12 && iv_len != 16) || tag_len != 16 || pt_cap < ct_len) return -1;
+    if (!cipher || !key || !iv || !tag || (iv_len != 12 && iv_len != 16) || tag_len != 16 || pt_cap < ct_len) return -1;
+    if ((aad_len > 0 && !aad) || (ct_len > 0 && (!ct || !pt_out))) return -1;
     if (ct_len > (size_t)INT32_MAX || aad_len > (size_t)INT32_MAX) return -1;
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx) return -1;
     int ok = 0;
-    int out_len = 0, fin_len = 0;
+    int aad_out = 0, out_len = 0, fin_len = 0;
     if (EVP_DecryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
         EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, (int)iv_len, NULL) == 1 &&
         EVP_DecryptInit_ex(ctx, NULL, NULL, key, iv) == 1) {
-        if (aad_len == 0 || EVP_DecryptUpdate(ctx, NULL, &out_len, aad, (int)aad_len) == 1) {
+        if (aad_len == 0 || EVP_DecryptUpdate(ctx, NULL, &aad_out, aad, (int)aad_len) == 1) {
             if (ct_len == 0 || EVP_DecryptUpdate(ctx, pt_out, &out_len, ct, (int)ct_len) == 1) {
                 uint8_t tag_copy[16];
+                uint8_t dummy_buf[1];
+                uint8_t *fin_dst = pt_out ? (pt_out + out_len) : dummy_buf;
                 memcpy(tag_copy, tag, 16);
                 if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, tag_copy) == 1 &&
-                    EVP_DecryptFinal_ex(ctx, pt_out + out_len, &fin_len) > 0 &&
+                    EVP_DecryptFinal_ex(ctx, fin_dst, &fin_len) > 0 &&
                     (size_t)(out_len + fin_len) == ct_len) {
                     ok = 1;
                 }
@@ -83,6 +93,7 @@ int32_t pc_hd_aes_gcm_open(
         }
     }
     EVP_CIPHER_CTX_free(ctx);
+    if (!ok && pt_out && ct_len > 0) OPENSSL_cleanse(pt_out, ct_len);
     return ok ? (int32_t)(out_len + fin_len) : -1;
 }
 
@@ -160,7 +171,7 @@ int32_t pc_hd_ecdh_p256(
     const uint8_t *peer65, size_t peer_len,
     uint8_t *out, size_t out_cap
 ) {
-    if (out_cap < 32) return -1;
+    if (!out || !priv97 || !peer65 || out_cap < 32) return -1;
     EVP_PKEY *self_key = load_p256_keypair(priv97, priv_len);
     EVP_PKEY *peer_key = load_p256_pub(peer65, peer_len);
     EVP_PKEY_CTX *ctx = (self_key && peer_key) ? EVP_PKEY_CTX_new(self_key, NULL) : NULL;
@@ -175,7 +186,7 @@ int32_t pc_hd_ecdh_p256(
 }
 
 int32_t pc_hd_ecdsa_p256_gen(uint8_t *out, size_t out_cap) {
-    if (out_cap < 97) return -1;
+    if (!out || out_cap < 97) return -1;
     EVP_PKEY *key = EVP_EC_gen("P-256");
     BIGNUM *priv = NULL;
     size_t pub_len = 0;
@@ -194,6 +205,7 @@ int32_t pc_hd_ecdsa_p256_sign(
     const uint8_t *msg, size_t msg_len,
     uint8_t *sig_out, size_t sig_cap
 ) {
+    if (!key97 || !sig_out || (msg_len > 0 && !msg)) return -1;
     EVP_PKEY *key = load_p256_keypair(key97, key_len);
     EVP_MD_CTX *ctx = key ? EVP_MD_CTX_new() : NULL;
     size_t written = sig_cap;
@@ -209,6 +221,7 @@ int32_t pc_hd_ecdsa_p256_verify(
     const uint8_t *msg, size_t msg_len,
     const uint8_t *sig, size_t sig_len
 ) {
+    if (!pub65 || (msg_len > 0 && !msg) || (sig_len > 0 && !sig)) return 0;
     EVP_PKEY *pub = load_p256_pub(pub65, pub_len);
     EVP_MD_CTX *ctx = pub ? EVP_MD_CTX_new() : NULL;
     int ok = ctx && EVP_DigestVerifyInit(ctx, NULL, EVP_sha256(), NULL, pub) == 1 &&

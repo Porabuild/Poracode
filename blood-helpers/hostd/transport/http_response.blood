@@ -19,6 +19,7 @@ pub fn reason_phrase(status: u64) -> str {
         202 => "Accepted",
         204 => "No Content",
         206 => "Partial Content",
+        302 => "Found",
         304 => "Not Modified",
         308 => "Permanent Redirect",
         400 => "Bad Request",
@@ -51,6 +52,21 @@ pub fn json_response(status: u64, json: str, keep_alive: bool) -> HttpResponse {
     }
 }
 
+pub fn json_response_with_headers(
+    status: u64,
+    json: str,
+    extra_headers: Vec<(str, str)>,
+    keep_alive: bool
+) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: "application/json; charset=utf-8",
+        body: std.bytes.of_str(json),
+        extra_headers: extra_headers.clone(),
+        keep_alive,
+    }
+}
+
 pub fn error_response(status: u64, code: str, message: str, keep_alive: bool) -> HttpResponse {
     let body = "{\"error\":{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(message)}}}"
     json_response(status, body, keep_alive)
@@ -59,7 +75,7 @@ pub fn error_response(status: u64, code: str, message: str, keep_alive: bool) ->
 pub fn binary_response(
     status: u64,
     content_type: str,
-    body: Vec<u8>,
+    move body: Vec<u8>,
     cache_control: Option<str>,
     extra_headers: Vec<(str, str)>,
     keep_alive: bool
@@ -67,7 +83,7 @@ pub fn binary_response(
     HttpResponse {
         status,
         content_type: content_type.clone(),
-        body: body.clone(),
+        body,
         extra_headers: extra_headers.clone(),
         keep_alive,
         cache_control: cache_control.clone(),
@@ -75,11 +91,12 @@ pub fn binary_response(
 }
 
 pub fn redirect_response(status: u64, location: str, keep_alive: bool) -> HttpResponse {
+    let safe_loc = if is_valid_header_value(location) { location.clone() } else { "/" }
     HttpResponse {
         status,
         content_type: "text/plain; charset=utf-8",
         body: [],
-        extra_headers: [("location", location.clone())],
+        extra_headers: [("location", safe_loc)],
         keep_alive,
         cache_control: .Some(""),
         omit_content_length: false,
@@ -87,13 +104,14 @@ pub fn redirect_response(status: u64, location: str, keep_alive: bool) -> HttpRe
 }
 
 pub fn write_response(conn: Conn, resp: HttpResponse) -> bool needs { NetNative } {
-    let out = std.bytes.Bytes.with_capacity(256 + resp.body.len())
+    let inline_body = resp.body.len() <= 16384
+    let out = std.bytes.Bytes.with_capacity(256 + (if inline_body { resp.body.len() } else { 0 }))
     out.push_str("HTTP/1.1 ")
     out.push_u64(resp.status)
     out.push_byte(32)
     out.push_str(reason_phrase(resp.status))
     out.push_str("\r\ncontent-type: ")
-    out.push_str(resp.content_type)
+    out.push_str(if is_valid_header_value(resp.content_type) { resp.content_type } else { "application/octet-stream" })
     if !resp.omit_content_length {
         let cl = resp.content_length_override ?? resp.body.len()
         if resp.status != 304 || resp.content_length_override.is_some() {
@@ -110,7 +128,7 @@ pub fn write_response(conn: Conn, resp: HttpResponse) -> bool needs { NetNative 
         match resp.cache_control {
             .None => out.push_str("\r\ncache-control: no-store"),
             .Some(cc) => {
-                if !cc.is_empty() {
+                if !cc.is_empty() && is_valid_header_value(cc) {
                     out.push_str("\r\ncache-control: ")
                     out.push_str(cc)
                 }
@@ -119,15 +137,18 @@ pub fn write_response(conn: Conn, resp: HttpResponse) -> bool needs { NetNative 
     }
     out.push_str("\r\n")
     for (k, v) in resp.extra_headers {
-        if resp.omit_content_length && std.text.eq_ignore_ascii_case(k, "content-length") { continue }
+        if std.text.eq_ignore_ascii_case(k, "content-length") { continue }
+        if !wire.header_token(k) || !is_valid_header_value(v) { continue }
         out.push_str(k)
         out.push_str(": ")
         out.push_str(v)
         out.push_str("\r\n")
     }
     out.push_str(if resp.keep_alive { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
-    if !resp.body.is_empty() {
-        out.push_bytes(resp.body)
+    if inline_body {
+        if !resp.body.is_empty() { out.push_bytes(resp.body) }
+        return conn.write_all(out)
     }
-    conn.write_all(out)
+    if !conn.write_all(out) { return false }
+    conn.write_all(resp.body)
 }

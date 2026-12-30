@@ -6,22 +6,7 @@ pub const ENVIRONMENTS_FORMAT_VERSION: u64 = 1
 priv const MAX_SAFE_INT: u64 = 9007199254740991
 
 pub fn valid_uuid_str(s: str) -> bool {
-    if s == "00000000-0000-0000-0000-000000000000" || s == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
-        return true
-    }
-    if s.len() != 36 { return false }
-    for i in 0..36 {
-        let b = s.byte(i)
-        if i == 8 || i == 13 || i == 18 || i == 23 {
-            if b != 45 { return false }
-        } else if !is_ascii_hex(b) {
-            return false
-        }
-    }
-    let ver = s.byte(14)
-    if ver < 49 || ver > 56 { return false }
-    let vb = s.byte(19)
-    vb == 56 || vb == 57 || vb == 97 || vb == 98 || vb == 65 || vb == 66
+    hostd_core.valid_uuid_ir(s)
 }
 
 pub fn valid_credential_ref(s: str) -> bool {
@@ -46,11 +31,7 @@ pub fn valid_ssh_fingerprint(s: str) -> bool {
 }
 
 priv fn utf16_len(s: str) -> u64 {
-    let units: u64 = 0
-    for ch in s.chars() {
-        units += if ch.to_u64().to_u32() > 65535 { 2 } else { 1 }
-    }
-    units
+    hostd_core.utf16_len(s)
 }
 
 pub fn valid_label(s: str) -> bool {
@@ -74,12 +55,7 @@ pub fn valid_target(s: str) -> bool {
 }
 
 priv fn valid_hex64_lower(s: str) -> bool {
-    if s.len() != 64 { return false }
-    for i in 0..64 {
-        let b = s.byte(i)
-        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
-    }
-    true
+    hostd_core.is_valid_sha256_hex(s)
 }
 
 priv fn valid_trust(trust: hostdb.J) -> bool {

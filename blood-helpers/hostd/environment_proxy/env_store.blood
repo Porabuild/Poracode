@@ -34,8 +34,8 @@ priv fn read_regular_nofollow(path: str) -> Result<Option<str>, str> needs { hos
 
 priv fn validate_node_records(records: Vec<(str, hostdb.J)>) -> Result<(), str> {
     if records.len() > MAX_ENVIRONMENTS { return .Err("Environment store exceeds the record limit.") }
-    let seen_ids: Vec<str> = []
-    let seen_leg: Vec<str> = []
+    let seen_ids: Set<str> = Set.new()
+    let seen_leg: Set<str> = Set.new()
     for (id, rec) in records {
         let .Some(proj) = node_environment_projection(rec) else {
             return .Err("Environment store is invalid or unsupported.")
@@ -44,14 +44,12 @@ priv fn validate_node_records(records: Vec<(str, hostdb.J)>) -> Result<(), str> 
             return .Err("Environment store is invalid or unsupported.")
         }
         let low = std.text.ascii_lower_str(id)
-        if seen_ids.contains(low) { return .Err("Environment store is invalid or unsupported.") }
-        seen_ids.push(low)
+        if !seen_ids.insert(low) { return .Err("Environment store is invalid or unsupported.") }
         if proj.array_at("legacyConnectionIds") is .Some(items) {
             for item in items {
                 let .Some(s) = item.as_str() else { return .Err("Environment store is invalid or unsupported.") }
                 let leg_low = std.text.ascii_lower_str(s.to_owned())
-                if seen_leg.contains(leg_low) { return .Err("Environment store is invalid or unsupported.") }
-                seen_leg.push(leg_low)
+                if !seen_leg.insert(leg_low) { return .Err("Environment store is invalid or unsupported.") }
             }
         }
     }
@@ -83,17 +81,7 @@ pub fn read_node_store(base_dir: str) -> Result<Vec<(str, hostdb.J)>, str> needs
 }
 
 priv fn sort_records_by_id(mut records: Vec<(str, hostdb.J)>) {
-    let i: u64 = 1
-    while i < records.len() {
-        let key = records[i].clone()
-        let j = i
-        while j > 0 && records[j - 1].0 > key.0 {
-            records[j] = records[j - 1].clone()
-            j -= 1
-        }
-        records[j] = key
-        i += 1
-    }
+    records.sort_by { a, b => std.text.cmp(a.0, b.0) }
 }
 
 pub fn write_node_store(base_dir: str, records: Vec<(str, hostdb.J)>) -> Result<(), str>
@@ -143,22 +131,19 @@ pub fn read_native_store(base_dir: str) -> Result<Vec<(str, hostdb.J)>, str> nee
 }
 
 pub fn check_id_collisions(native: Vec<(str, hostdb.J)>, node: Vec<(str, hostdb.J)>) -> Result<(), str> {
-    let seen: Vec<str> = []
+    let seen: Set<str> = Set.new()
     for (id, _) in native {
         let low = std.text.ascii_lower_str(id)
-        if seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
-        seen.push(low)
+        if !seen.insert(low) { return .Err("Environment stores contain conflicting identifiers.") }
     }
     for (id, _) in node {
         let low = std.text.ascii_lower_str(id)
-        if seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
-        seen.push(low)
+        if !seen.insert(low) { return .Err("Environment stores contain conflicting identifiers.") }
     }
     for (_, rec) in native {
         if rec.owned_at("legacyConnectionId") is .Some(lid) {
             let low = std.text.ascii_lower_str(lid)
-            if !valid_uuid_str(lid) || seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
-            seen.push(low)
+            if !valid_uuid_str(lid) || !seen.insert(low) { return .Err("Environment stores contain conflicting identifiers.") }
         }
     }
     for (_, rec) in node {
@@ -167,8 +152,7 @@ pub fn check_id_collisions(native: Vec<(str, hostdb.J)>, node: Vec<(str, hostdb.
                 let .Some(s) = item.as_str() else { return .Err("Environment stores contain conflicting identifiers.") }
                 let lid = s.to_owned()
                 let low = std.text.ascii_lower_str(lid)
-                if !valid_uuid_str(lid) || seen.contains(low) { return .Err("Environment stores contain conflicting identifiers.") }
-                seen.push(low)
+                if !valid_uuid_str(lid) || !seen.insert(low) { return .Err("Environment stores contain conflicting identifiers.") }
             }
         }
     }
@@ -222,8 +206,9 @@ pub fn EnvMediaGrants.issue(
     if g.entries.len() >= MAX_MEDIA_GRANTS || sess_count >= MAX_MEDIA_GRANTS_PER_SESSION { return .None }
     let raw = oscrypto.random(32)?
     let ticket = "pc_media_${std.enc.base64_str(raw, .UrlNoPad)}"
+    let token_hash = hostd_transport.sha256_hex_opt(ticket)?
     g.entries.push(EnvMediaGrant {
-        token_hash: hostd_transport.sha256_hex(ticket),
+        token_hash,
         environment_id: environment_id.clone(),
         session_id: session_id.clone(),
         child_ticket: child_ticket.clone(),
@@ -236,7 +221,7 @@ pub fn EnvMediaGrants.issue(
 pub fn EnvMediaGrants.read(mut g: EnvMediaGrants, ticket: str, now_ms: u64) -> Option<EnvMediaGrant>
     needs { oscrypto.Native } {
     if !valid_media_ticket(ticket) { return .None }
-    let h = hostd_transport.sha256_hex(ticket)
+    let h = hostd_transport.sha256_hex_opt(ticket)?
     for e in g.entries {
         if hostd_transport.constant_eq(e.token_hash, h) {
             return if e.expires_ms > now_ms { .Some(e.clone()) } else { .None }
@@ -257,7 +242,7 @@ pub fn EnvMediaGrants.renew(
     if !valid_media_ticket(ticket) { return .None }
     let exp = std.num.min(now_ms + MEDIA_TICKET_TTL_MS, std.num.min(authority_expiry, child_expiry))
     if exp <= now_ms { return .None }
-    let h = hostd_transport.sha256_hex(ticket)
+    let h = hostd_transport.sha256_hex_opt(ticket)?
     for i in 0..g.entries.len() {
         if hostd_transport.constant_eq(g.entries[i].token_hash, h) &&
            g.entries[i].session_id == session_id &&
@@ -274,7 +259,7 @@ pub fn EnvMediaGrants.renew(
 pub fn EnvMediaGrants.release(mut g: EnvMediaGrants, ticket: str, session_id: str, environment_id: str)
     needs { oscrypto.Native } {
     if !valid_media_ticket(ticket) { return }
-    let h = hostd_transport.sha256_hex(ticket)
+    let .Some(h) = hostd_transport.sha256_hex_opt(ticket) else { return }
     let kept: Vec<EnvMediaGrant> = []
     for e in g.entries {
         let drop_it = hostd_transport.constant_eq(e.token_hash, h) &&

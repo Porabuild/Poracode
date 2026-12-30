@@ -1,4 +1,8 @@
 // Static Brotli decoder adapter for remote_http_bridge (Content-Encoding: br).
+// UPSTREAM(blood/static-msvc-crt): Blood passes -fms-runtime-lib=dll for C objects.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <brotli/decode.h>

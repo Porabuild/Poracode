@@ -10,6 +10,10 @@ pub struct ParsedUrl {
 }
 
 pub fn parse_http_url(raw: str) -> Result<ParsedUrl, str> {
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b == 127 { return .Err("Invalid request URL.") }
+    }
     let .Some(sep) = (try raw.find("://")).ok() else {
         return .Err("Invalid request URL.")
     }
@@ -22,11 +26,13 @@ pub fn parse_http_url(raw: str) -> Result<ParsedUrl, str> {
         rest = rest[0..hi].clone()
     }
     let slash = (try rest.find("/")).ok() ?? rest.len()
-    let authority = rest[0..slash].clone()
+    let qpos = (try rest.find("?")).ok() ?? rest.len()
+    let auth_end = std.num.min(slash, qpos)
+    let authority = rest[0..auth_end].clone()
     if (try authority.find("@")) is .Ok(ai) {
         authority = authority[ai + 1..authority.len()].clone()
     }
-    let tail = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    let tail = if auth_end < rest.len() { rest[auth_end..rest.len()].clone() } else { "/" }
     let path = tail.clone()
     let query: Option<str> = .None
     if (try tail.find("?")) is .Ok(qi) {
@@ -90,10 +96,23 @@ pub fn host_header_value(u: ParsedUrl) -> str {
     if u.has_explicit_port { "${u.host}:${u.port}" } else { u.host.clone() }
 }
 
+priv fn has_uri_scheme(loc: str) -> bool {
+    if loc.is_empty() { return false }
+    let first = loc.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    for i in 1..loc.len() {
+        let b = loc.byte(i)
+        if b == 58 { return true }
+        let ok = hostd_core.is_ascii_alnum(b) || b == 43 || b == 45 || b == 46
+        if !ok { return false }
+    }
+    false
+}
+
 pub fn resolve_redirect_url(base: ParsedUrl, location: str) -> Result<ParsedUrl, str> {
     let loc = location.trim()
     if loc.is_empty() { return .Err("Invalid redirect URL.") }
-    if loc.starts_with("http://") || loc.starts_with("https://") {
+    if has_uri_scheme(loc) {
         return parse_http_url(loc)
     }
     if loc.starts_with("//") {
@@ -102,6 +121,10 @@ pub fn resolve_redirect_url(base: ParsedUrl, location: str) -> Result<ParsedUrl,
     let auth = host_header_value(base)
     if loc.starts_with("/") {
         return parse_http_url("${base.scheme}://$auth$loc")
+    }
+    if loc.starts_with("?") {
+        let p = if base.path.is_empty() { "/" } else { base.path.clone() }
+        return parse_http_url("${base.scheme}://$auth$p$loc")
     }
     let dir = base.path.clone()
     let last_slash: Option<u64> = .None
@@ -113,12 +136,12 @@ pub fn resolve_redirect_url(base: ParsedUrl, location: str) -> Result<ParsedUrl,
 }
 
 pub fn is_response_head_within_bounds(status_text: str, headers: Vec<(str, str)>) -> bool {
-    if utf16_len(status_text) > MAX_RESPONSE_STATUS_TEXT_LENGTH { return false }
+    if hostd_core.utf16_len(status_text) > MAX_RESPONSE_STATUS_TEXT_LENGTH { return false }
     if headers.len() > MAX_RESPONSE_HEADER_COUNT { return false }
     let total: u64 = 0
     for (k, v) in headers {
-        let nl = utf16_len(k)
-        let vl = utf16_len(v)
+        let nl = hostd_core.utf16_len(k)
+        let vl = hostd_core.utf16_len(v)
         if nl > MAX_RESPONSE_HEADER_NAME_LENGTH || vl > MAX_RESPONSE_HEADER_VALUE_LENGTH {
             return false
         }
@@ -129,13 +152,7 @@ pub fn is_response_head_within_bounds(status_text: str, headers: Vec<(str, str)>
 }
 
 pub fn parse_hex_u64(raw: str) -> Option<u64> {
-    if raw.is_empty() || raw.len() > 16 { return .None }
-    let acc: u64 = 0
-    for i in 0..raw.len() {
-        let nib = std.enc.hex_nibble(raw.byte(i))?
-        acc = (acc << 4) | nib.to_u64()
-    }
-    .Some(acc)
+    hostd_core.parse_hex_u64_bounded(raw, u64.MAX)
 }
 
 pub fn strip_cross_origin_headers(headers: Vec<(str, str)>) -> Vec<(str, str)> {

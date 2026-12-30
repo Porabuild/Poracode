@@ -1,0 +1,57 @@
+namespace hostd_transport
+
+pub struct FdLineReader {
+    buf: std.bytes.Bytes
+    scratch: Vec<u8>
+    pos: u64 = 0
+}
+
+pub fn FdLineReader.new() -> FdLineReader {
+    FdLineReader {
+        buf: std.bytes.Bytes.new(),
+        scratch: Vec.filled<u8>(65536, 0),
+        pos: 0,
+    }
+}
+
+pub fn FdLineReader.read_line(mut r: FdLineReader, fd: i64, max_bytes: u64) -> Option<(Vec<u8>, bool)>
+    needs { NetNative } {
+    let line = std.bytes.Bytes.with_capacity(512)
+    let oversized = false
+    loop {
+        if r.pos >= r.buf.len() {
+            r.buf = std.bytes.Bytes.new()
+            r.pos = 0
+            let n = NetNative.fd_read(fd, mut r.scratch.items.slice_mut(0, 65536))
+            if n == 0 {
+                if line.len() == 0 && !oversized { return .None }
+                let out = std.bytes.Bytes.into_vec(move line)
+                if out.len() > 0 && out[out.len() - 1] == 13 {
+                    let _ = out.pop() catch { std.NotFound { .. } => 0u8 }
+                }
+                return .Some((out, oversized))
+            }
+            if n == -2 { continue }
+            if n < 0 { return .None }
+            r.buf.push_bytes(r.scratch.view_of()[0..n.to_u64()])
+        }
+        let nl = std.bytes.find(r.buf, r.pos, r.buf.len(), "\n")
+        let end = if nl < r.buf.len() { nl } else { r.buf.len() }
+        if end > r.pos {
+            let chunk_len = end - r.pos
+            let rem = max_bytes.saturating_sub(line.len())
+            let copy_len = std.num.min(chunk_len, rem)
+            if copy_len > 0 { line.push_bytes(r.buf.view_range(r.pos, r.pos + copy_len)) }
+            if copy_len < chunk_len { oversized = true }
+        }
+        if nl < r.buf.len() {
+            r.pos = nl + 1
+            let out = std.bytes.Bytes.into_vec(move line)
+            if out.len() > 0 && out[out.len() - 1] == 13 {
+                let _ = out.pop() catch { std.NotFound { .. } => 0u8 }
+            }
+            return .Some((out, oversized))
+        }
+        r.pos = r.buf.len()
+    }
+}

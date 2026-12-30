@@ -10,14 +10,12 @@ pub fn replace_private_file(path: str, content: [u8]) needs { std.sys.Fs, oscryp
     }
     let parent = std.path.parent_in(std.path.host_flavor(), path) ?? "."
     std.sys.Fs.make_dir_all(parent)?
-    let rand = oscrypto.random(8) ?? []
-    let nonce = if rand.len() == 8 { std.enc.hex_str(rand) } else { "0000000000000000" }
+    let .Some(rand) = oscrypto.random(8) else {
+        fail std.sys.io(.Invalid, "random nonce generation failed")
+    }
+    let nonce = std.enc.hex_str(rand)
     let tmp = "$path.tmp-$nonce"
-    if std.os.target() is .Windows {
-        let owned = Vec.with_capacity<u8>(content.len())
-        for b in content { owned.push(b) }
-        std.sys.Fs.write(tmp, owned)?
-    } else if SignalNative.write_private(std.bytes.of_str(tmp), content) != 1 {
+    if SignalNative.write_private(std.bytes.of_str(tmp), content) != 1 {
         fail std.sys.io(.Invalid, "failed to write private temp file")
     }
     std.sys.Fs.rename(tmp, path) catch { e => {
@@ -31,16 +29,10 @@ pub fn replace_private_text(path: str, content: str) needs { std.sys.Fs, oscrypt
 }
 
 pub fn read_regular_bounded(path: str, max_bytes: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    let meta = try std.sys.Fs.lstat(path)
-    match meta {
-        .Ok(st) => {
-            if st.kind is .Symlink || st.len > max_bytes { return .None }
-            if !(st.kind is .File) { return .None }
-            let data = (try std.sys.Fs.read_regular_bounded(path, max_bytes)).ok()?
-            .Some(std.bytes.Bytes.into_vec(move data))
-        },
-        .Err(_) => .None
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, max_bytes) catch {
+        std.sys.IoError { .. } => return .None
     }
+    .Some(std.bytes.Bytes.into_vec(move data))
 }
 
 pub fn read_private_text(path: str, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {

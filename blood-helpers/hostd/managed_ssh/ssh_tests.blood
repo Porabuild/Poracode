@@ -78,7 +78,7 @@ test "release validates version and https base url and parses SHA256SUMS" {
 }
 
 test "bundle ustar tar and gzip round-trip and verified upload copy" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Zlib } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Zlib } {
         let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-bundle-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Ok(tar_bytes) = encode_tar_ustar([TarEntry { path: "package.json", data: std.bytes.of_str("{\"name\":\"x\"}"), mode: 420 }]) else { assert false }
@@ -181,6 +181,14 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
             let .Ok(status_text) = run_ssh_owner_status(sibling) else { assert false }
             assert status_text.contains("ok=1\n") && status_text.contains("port=49210\n") && status_text.contains("generation=$gen\n")
 
+            assert run_ssh_pair(root, .Some("viewer")) is .Err(_)
+            let .Ok(upg_before) = run_upgrade_control(root, gen, .None) else { assert false }
+            assert upg_before.contains("\"admission\":\"held\"") && upg_before.contains("\"usesDefaultDatabase\":true")
+            assert run_upgrade_control(root, gen, .Some(("2.0.0", sha_bad))) is .Err(_)
+            let .Ok(admitted) = run_upgrade_control(root, gen, .Some(("2.0.0", sha_good.clone()))) else { assert false }
+            assert admitted.contains("\"admission\":\"open\"")
+            handle.set_ready("http://127.0.0.1:49210")
+
             let .Ok(pair_json) = run_ssh_pair(root, .Some("viewer")) else { assert false }
             assert pair_json.contains("http://127.0.0.1:49210/#token=")
             match run_ssh_pair(root, .Some("admin")) {
@@ -192,12 +200,14 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
                 .Ok(_) => assert false
             }
 
-            let .Ok(upg_before) = run_upgrade_control(root, gen, .None) else { assert false }
-            assert upg_before.contains("\"admission\":\"held\"") && upg_before.contains("\"usesDefaultDatabase\":true")
-            assert run_upgrade_control(root, gen, .Some(("2.0.0", sha_bad))) is .Err(_)
-            let .Ok(admitted) = run_upgrade_control(root, gen, .Some(("2.0.0", sha_good))) else { assert false }
-            assert admitted.contains("\"admission\":\"open\"")
-
+            // Once stopping, set_ready must not resurrect state and admit must refuse with "stopping".
+            handle.state.with_mutex { mut st => { st.state = "stopping" } }
+            handle.set_ready("http://127.0.0.1:49210")
+            assert handle.state.with_mutex { mut st => st.state == "stopping" }
+            match run_upgrade_control(root, gen, .Some(("2.0.0", sha_good))) {
+                .Err(msg) => assert msg.contains("stopping"),
+                .Ok(_) => assert false
+            }
             let .Ok(stopped) = run_host_stop_generation(root, gen) else { assert false }
             assert stopped == "stopped"
             std.tasks.Task.join_ok(move srv)
@@ -210,7 +220,7 @@ test "host control server HMAC proofs, lifecycle, pairing, admission, and shutdo
 }
 
 test "ssh probe exit codes, pick port, owner status IPv6, and transport dispatch" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, std.tasks.PoolTasks } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostdb.Zlib, ProcNative, std.tasks.PoolTasks } {
         let .Ok(picked) = run_ssh_pick_port() else { assert false }
         let p_num = std.num.parse_u64(picked) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
         assert p_num >= 1 && p_num <= 65535
@@ -271,10 +281,52 @@ test "ssh probe exit codes, pick port, owner status IPv6, and transport dispatch
         }
         let bad_exec = hostdb.parse_json("{\"target\":\"-bad\",\"script\":\"echo hi\",\"args\":[]}")?
         assert dispatch_ssh_op("host.ssh.execScript", bad_exec) is .Err(_)
+        let bad_res = hostdb.parse_json("{\"target\":\"-oProxyCommand=x\"}")?
+        assert dispatch_ssh_op("host.ssh.resolveTarget", bad_res) is .Err(_)
+        let bad_probe = hostdb.parse_json("{\"host\":\"-oProxyCommand=x\",\"port\":22}")?
+        assert dispatch_ssh_op("host.ssh.probe", bad_probe) is .Err(_)
+        let bad_kh_ws = hostdb.parse_json("{\"target\":\"host\",\"knownHosts\":{\"strict\":true,\"userKnownHostsFile\":\"/tmp/a b\"}}")?
+        assert ssh_base_args(bad_kh_ws, false) is .Err(_)
+        let bad_kh_nl = hostdb.parse_json("{\"target\":\"host\",\"knownHosts\":{\"strict\":true,\"userKnownHostsFile\":\"/tmp/a\\nb\"}}")?
+        assert ssh_base_args(bad_kh_nl, false) is .Err(_)
+        let bad_kh_q = hostdb.parse_json("{\"target\":\"host\",\"knownHosts\":{\"strict\":true,\"userKnownHostsFile\":\"/tmp/a\\\"b\"}}")?
+        assert ssh_base_args(bad_kh_q, false) is .Err(_)
 
         let caps = hostd_core.capabilities()
         assert caps.contains("ssh-transport-v1")
         assert caps.contains("ssh-environment-v1")
         assert caps.contains("upgrade-admission-v1")
+    }
+}
+
+test "non-staging host control starts in starting state and rejects concurrent duplicate requestId" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-start-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.join(tmp.path(), "profile.host-v1")
+        std.sys.Fs.make_dir_all(root)?
+        let gen = "33333333-3333-4333-8333-333333333333"
+        let cfg = HostControlConfig {
+            base_dir: root.clone(),
+            database_path: std.path.join(root, "state.sqlite"),
+            owner_generation: gen,
+            profile_namespace: tmp.path(),
+            mode: "headless",
+            staging: false,
+            build: HostBuildIdentity { version: "2.0.0", root: root.clone() },
+        }
+        let .Ok(handle) = start_host_control(move cfg) else { assert false }
+        let auth = std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(root))
+        defer {
+            stop_host_control(move handle)
+            std.sync.Shared.release_mutex(move auth)
+        }
+        assert handle.state.with_mutex { mut st => st.state == "starting" }
+        let (not_ready, _) = dispatch_control_op(handle, auth, "44444444-4444-4444-8444-444444444444", "issue-pairing", hostdb.J.object(), 1000)
+        assert not_ready.contains("not-ready")
+        let dup_id = "55555555-5555-4555-8555-555555555555"
+        handle.state.with_mutex { mut st => { st.pending_ids.insert(dup_id.clone()) } }
+        let (dup_reply, _) = dispatch_control_op(handle, auth, dup_id, "issue-pairing", hostdb.J.object(), 1000)
+        assert dup_reply.contains("invalid-request")
     }
 }

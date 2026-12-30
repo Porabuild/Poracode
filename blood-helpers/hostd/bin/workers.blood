@@ -1,0 +1,289 @@
+namespace hostd_bin
+
+priv struct WsHandoff {
+    conn: hostd_transport.Conn
+    req: hostd_transport.HttpRequest
+    leftover: Vec<u8>
+}
+
+priv struct ForwardTcpHandoff {
+    fd: i64
+    forward_id: str
+}
+
+priv fn wait_keepalive_readable(conn: hostd_transport.Conn, shutdown: std.sync.Shared<std.sync.Mutex<bool>>) -> bool
+    needs { hostd_transport.NetNative } {
+    let waited: u64 = 0
+    while waited < 5000 {
+        if (shutdown.with_mutex { mut s => s }) { return false }
+        let wr = if conn.has_pending() { 1 } else { conn.wait_readable(100) }
+        if wr == 1 { return true }
+        if wr < 0 { return false }
+        waited += 100
+    }
+    false
+}
+
+priv fn http_worker(
+    ch: std.sync.Channel<hostd_transport.Conn>,
+    ws_ch: std.sync.Channel<WsHandoff>,
+    move ctx: hostd_http_v3.ServerContext,
+    tls_ctx: i64
+) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    defer hostd_http_v3.ServerContext.release(move ctx)
+    while true {
+        let accepted = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let ssl: i64 = 0
+        if tls_ctx != 0 {
+            ssl = hostd_transport.NetNative.tls_accept(tls_ctx, accepted.fd)
+            if ssl == 0 {
+                hostd_transport.NetNative.tcp_close(accepted.fd)
+                continue
+            }
+        }
+        let conn = hostd_transport.Conn { fd: accepted.fd, ssl }
+        let _ = hostd_transport.NetNative.tcp_set_read_timeout(accepted.fd, 15000)
+        let _ = hostd_transport.NetNative.tcp_set_write_timeout(accepted.fd, 15000)
+        let leftover = std.bytes.Bytes.new()
+        let count: u64 = 0
+        let alive = true
+        while alive && count < hostd_transport.MAX_REQUESTS_PER_CONN {
+            if count > 0 && leftover.is_empty() && !wait_keepalive_readable(conn, ctx.shutdown) {
+                conn.close()
+                alive = false
+                break
+            }
+            if hostd_transport.read_http_request(conn, mut leftover) is .Some(req) {
+                if hostd_ws.is_upgrade_request(req) {
+                    req.keep_alive = false
+                    let tail = std.bytes.Bytes.into_vec(move leftover)
+                    if ws_ch.try_send(WsHandoff { conn, req, leftover: tail }) is .Err(_) {
+                        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(503, "ws_capacity", "WebSocket pool is full.", false))
+                        conn.close()
+                    }
+                    alive = false
+                    break
+                } else {
+                    alive = hostd_http_v3.dispatch_http(ctx, conn, move req, [])
+                    count += 1
+                }
+            } else {
+                conn.close()
+                alive = false
+            }
+        }
+        if alive { conn.close() }
+    }
+}
+
+priv fn ws_worker(
+    ws_ch: std.sync.Channel<WsHandoff>,
+    move ctx: hostd_http_v3.ServerContext
+) needs { hostd_transport.NetNative, hostdb.Engine, hostdb.Zlib, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    defer hostd_http_v3.ServerContext.release(move ctx)
+    while true {
+        let item = ws_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if hostd_http_v3.dispatch_http(ctx, item.conn, move item.req, item.leftover) {
+            item.conn.close()
+        }
+    }
+}
+
+priv fn ipc_worker(
+    ch: std.sync.Channel<hostd_transport.Conn>,
+    ipc_tok: str,
+    move ctx: hostd_http_v3.ServerContext
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
+    defer hostd_http_v3.ServerContext.release(move ctx)
+    while true {
+        let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        hostd_desktop_ipc.serve_desktop_connection(conn, ipc_tok, ctx)
+    }
+}
+
+priv fn forward_tcp_worker(
+    fwd_ch: std.sync.Channel<ForwardTcpHandoff>,
+    move forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    defer {
+        std.sync.Shared.release_mutex(move forwards)
+        std.sync.Shared.release_mutex(move shutdown)
+    }
+    while true {
+        let item = fwd_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        hostd_environment_proxy.serve_forward_tcp_client(item.fd, item.forward_id, forwards, shutdown)
+    }
+}
+
+priv fn forward_accept_loop(
+    fwd_ch: std.sync.Channel<ForwardTcpHandoff>,
+    move forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative } {
+    defer {
+        std.sync.Shared.release_mutex(move forwards)
+        std.sync.Shared.release_mutex(move shutdown)
+    }
+    while !(shutdown.with_mutex { mut s => s }) {
+        let (accepted, has_active): (Vec<(str, i64)>, bool) = forwards.with_mutex { mut f => {
+            let got: Vec<(str, i64)> = []
+            let any_active = false
+            for e in f.forwards {
+                if e.listen_fd >= 0 {
+                    any_active = true
+                    let cfd = hostd_transport.NetNative.tcp_accept(e.listen_fd, 0)
+                    if cfd >= 0 { got.push((e.id.clone(), cfd)) }
+                }
+            }
+            (got, any_active)
+        } }
+        for (fid, cfd) in accepted {
+            if fwd_ch.try_send(ForwardTcpHandoff { fd: cfd, forward_id: fid.clone() }) is .Err(_) {
+                hostd_transport.NetNative.tcp_close(cfd)
+            }
+        }
+        if accepted.is_empty() {
+            let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, if has_active { 20 } else { 100 })
+        }
+    }
+}
+
+priv struct WorkerLoopParams {
+    listen_fd: i64
+    ipc_fd: i64
+    tls_ctx: i64
+    bound_port: u16
+    ipc_token: str
+    desktop_fd3: bool
+    exit_on_stdin_eof: bool
+    local_tls_fp: Option<str>
+    relay_hop: str
+    relay_cfg: Option<hostd_relay_client.RelayClientConfig>
+    relay_link: Option<hostd_relay_client.RelayLink>
+}
+
+priv fn run_worker_scope(
+    params: WorkerLoopParams,
+    ctx: hostd_http_v3.ServerContext,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs {
+    std.sys.Host, std.tasks.Tasks,
+    hostdb.Engine, hostdb.Zlib, oscrypto.Native,
+    hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
+    hostd_transport.NetNative
+} {
+    let http_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
+    let ws_ch: std.sync.Channel<WsHandoff> = std.sync.Channel.new(64)
+    let ipc_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
+    let fwd_ch: std.sync.Channel<ForwardTcpHandoff> = std.sync.Channel.new(64)
+    scope {
+        let sig_task = fork {
+            let sig_stop = shutdown.share()
+            defer std.sync.Shared.release_mutex(move sig_stop)
+            while !(sig_stop.with_mutex { mut s => s }) {
+                if hostd_core.SignalNative.wait(100) == 1 { sig_stop.with_mutex { mut s => { s = true } }; break }
+            }
+        }
+        let eof_enabled = params.exit_on_stdin_eof
+        let eof_task = fork {
+            let eof_stop = shutdown.share()
+            defer std.sync.Shared.release_mutex(move eof_stop)
+            if eof_enabled {
+                while !(eof_stop.with_mutex { mut s => s }) {
+                    let state = hostd_core.SignalNative.stdin_poll_eof(100)
+                    if state == 1 { eof_stop.with_mutex { mut s => { s = true } }; hostd_core.SignalNative.wake(); break }
+                    if state == 2 { break }
+                }
+            }
+        }
+        let tls_ctx = params.tls_ctx
+        let h1 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h2 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h3 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h4 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h5 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h6 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h7 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h8 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h9 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h10 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h11 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let h12 = fork { http_worker(http_ch, ws_ch, move ctx.share(), tls_ctx) }
+        let w0 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w1 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w2 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w3 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w4 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w5 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w6 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w7 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w8 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w9 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w10 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w11 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w12 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w13 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w14 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let w15 = fork { ws_worker(ws_ch, move ctx.share()) }
+        let i1 = fork { ipc_worker(ipc_ch, params.ipc_token, move ctx.share()) }
+        let i2 = fork { ipc_worker(ipc_ch, params.ipc_token, move ctx.share()) }
+        let f1 = fork { forward_tcp_worker(fwd_ch, move ctx.forwards.share(), move shutdown.share()) }
+        let f2 = fork { forward_tcp_worker(fwd_ch, move ctx.forwards.share(), move shutdown.share()) }
+        let f3 = fork { forward_tcp_worker(fwd_ch, move ctx.forwards.share(), move shutdown.share()) }
+        let f4 = fork { forward_tcp_worker(fwd_ch, move ctx.forwards.share(), move shutdown.share()) }
+        let fwd_accept = fork { forward_accept_loop(fwd_ch, move ctx.forwards.share(), move shutdown.share()) }
+        let relay_task = fork {
+            let r_stop = shutdown.share()
+            let r_fwd = ctx.forwards.share()
+            defer std.sync.Shared.release_mutex(move r_stop)
+            defer std.sync.Shared.release_mutex(move r_fwd)
+            if params.relay_cfg is .Some(rcfg) && params.relay_link is .Some(link) {
+                let target = hostd_relay_client.RelayLocalTarget { port: params.bound_port, tls_fingerprint: params.local_tls_fp.clone(), hop: params.relay_hop.clone() }
+                let mlink = hostd_relay_client.RelayLink { conn: link.conn, registration: link.registration.clone(), reader: link.reader.clone() }
+                hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop)
+            }
+        }
+        let ipc_accept = fork {
+            let ipc_stop = shutdown.share()
+            let accept_ctx = ctx.share()
+            defer std.sync.Shared.release_mutex(move ipc_stop)
+            defer hostd_http_v3.ServerContext.release(move accept_ctx)
+            if params.desktop_fd3 {
+                if !(std.os.target() is .Windows) {
+                    hostd_desktop_ipc.serve_desktop_connection(hostd_transport.Conn { fd: 3, is_pipe: true }, params.ipc_token, accept_ctx)
+                    ipc_stop.with_mutex { mut s => { s = true } }
+                    hostd_core.SignalNative.wake()
+                }
+            } else if params.ipc_fd >= 0 {
+                while !(ipc_stop.with_mutex { mut s => s }) {
+                    let cfd = hostd_transport.NetNative.tcp_accept(params.ipc_fd, 100)
+                    if cfd < 0 { continue }
+                    if ipc_ch.try_send(hostd_transport.Conn { fd: cfd }) is .Err(_) { hostd_transport.NetNative.tcp_close(cfd) }
+                }
+            }
+        }
+        while !(shutdown.with_mutex { mut s => s }) {
+            let cfd = hostd_transport.NetNative.tcp_accept(params.listen_fd, 100)
+            if cfd < 0 { continue }
+            if http_ch.try_send(hostd_transport.Conn { fd: cfd }) is .Err(_) { hostd_transport.NetNative.tcp_close(cfd) }
+        }
+        shutdown.with_mutex { mut s => { s = true } }
+        hostd_core.SignalNative.wake()
+        http_ch.close(); ws_ch.close(); ipc_ch.close(); fwd_ch.close()
+        std.tasks.Task.join_ok(move sig_task); std.tasks.Task.join_ok(move eof_task); std.tasks.Task.join_ok(move ipc_accept)
+        std.tasks.Task.join_ok(move fwd_accept)
+        std.tasks.Task.join_ok(move h1); std.tasks.Task.join_ok(move h2); std.tasks.Task.join_ok(move h3)
+        std.tasks.Task.join_ok(move h4); std.tasks.Task.join_ok(move h5); std.tasks.Task.join_ok(move h6)
+        std.tasks.Task.join_ok(move h7); std.tasks.Task.join_ok(move h8); std.tasks.Task.join_ok(move h9)
+        std.tasks.Task.join_ok(move h10); std.tasks.Task.join_ok(move h11); std.tasks.Task.join_ok(move h12)
+        std.tasks.Task.join_ok(move w0); std.tasks.Task.join_ok(move w1); std.tasks.Task.join_ok(move w2); std.tasks.Task.join_ok(move w3)
+        std.tasks.Task.join_ok(move w4); std.tasks.Task.join_ok(move w5); std.tasks.Task.join_ok(move w6); std.tasks.Task.join_ok(move w7)
+        std.tasks.Task.join_ok(move w8); std.tasks.Task.join_ok(move w9); std.tasks.Task.join_ok(move w10); std.tasks.Task.join_ok(move w11)
+        std.tasks.Task.join_ok(move w12); std.tasks.Task.join_ok(move w13); std.tasks.Task.join_ok(move w14); std.tasks.Task.join_ok(move w15)
+        std.tasks.Task.join_ok(move i1); std.tasks.Task.join_ok(move i2)
+        std.tasks.Task.join_ok(move f1); std.tasks.Task.join_ok(move f2); std.tasks.Task.join_ok(move f3); std.tasks.Task.join_ok(move f4)
+        std.tasks.Task.join_ok(move relay_task)
+    }
+    std.sync.Channel.release(move http_ch); std.sync.Channel.release(move ws_ch); std.sync.Channel.release(move ipc_ch); std.sync.Channel.release(move fwd_ch)
+}

@@ -5,11 +5,10 @@ pub const MAX_TICKETS: u64 = 4096
 pub const TICKET_TTL_MS: u64 = 600000
 
 pub fn is_forwardable_port(port: u16) -> bool {
-    match port {
-        5173 | 5174 | 3000 | 3001 | 8081 | 4200 | 8000 | 8080 |
-        4321 | 1420 | 6006 | 5000 | 5001 | 9000 | 8888 => true,
-        _ => false
+    for p in forwardable_port_list() {
+        if p == port { return true }
     }
+    false
 }
 
 priv fn forwardable_port_list() -> Vec<u16> {
@@ -98,7 +97,7 @@ pub fn probe_ports(server_port: u16) -> hostdb.J needs { hostd_transport.NetNati
     let scratch = Vec.filled<u8>(64, 0)
     for port in forwardable_port_list() {
         if port == server_port { continue }
-        let fd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+        let fd = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str("127.0.0.1"), port, 200)
         if fd < 0 { continue }
         let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 200)
         let conn = hostd_transport.Conn { fd }
@@ -152,10 +151,7 @@ pub fn ForwardRegistryState.handle_port_op(
             if s.forwards.len() >= MAX_FORWARDS {
                 return (429, "{\"error\":{\"code\":\"forward_limit_reached\",\"message\":\"Too many open forwards.\"}}")
             }
-            let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), target_port)
-            if lfd < 0 {
-                lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
-            }
+            let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
             if lfd < 0 {
                 return (503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to open port forward.\"}}")
             }
@@ -185,8 +181,11 @@ pub fn ForwardRegistryState.handle_port_op(
             return (503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to issue forward ticket.\"}}")
         }
         let token = std.enc.base64_str(raw_tok, .UrlNoPad)
+        let .Some(token_hash) = hostd_transport.sha256_hex_opt(token) else {
+            return (503, "{\"error\":{\"code\":\"forward_unavailable\",\"message\":\"Unable to hash forward ticket.\"}}")
+        }
         s.tickets.push(ForwardTicket {
-            token_hash: hostd_transport.sha256_hex(token),
+            token_hash,
             forward_id: fwd_id.clone(),
             session_id: session_id.clone(),
             expires_at_ms: now_ms + TICKET_TTL_MS,
@@ -234,6 +233,32 @@ pub fn ForwardRegistryState.handle_port_op(
         return (200, "{\"ok\":true}")
     }
     (400, "{\"error\":{\"code\":\"invalid_request\",\"message\":\"Unsupported port operation.\"}}")
+}
+
+pub fn ForwardRegistryState.consume_connect_ticket(
+    mut s: ForwardRegistryState,
+    forward_id: str,
+    ticket: str,
+    now_ms: u64
+) -> Option<u16> needs { oscrypto.Native } {
+    if !valid_token43(ticket) { return .None }
+    let h = hostd_transport.sha256_hex_opt(ticket)?
+    let matched = false
+    let kept: Vec<ForwardTicket> = []
+    for t in s.tickets {
+        if t.expires_at_ms <= now_ms { continue }
+        if !matched && hostd_transport.constant_eq(t.token_hash, h) && t.forward_id == forward_id {
+            matched = true
+        } else {
+            kept.push(t.clone())
+        }
+    }
+    s.tickets = kept
+    if !matched { return .None }
+    for f in s.forwards {
+        if f.id == forward_id { return .Some(f.target_port) }
+    }
+    .None
 }
 
 pub fn ForwardRegistryState.shutdown(mut s: ForwardRegistryState) needs { hostd_transport.NetNative } {

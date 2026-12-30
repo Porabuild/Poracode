@@ -165,11 +165,12 @@ pub fn handle_preview_ws_upgrade(
     ctx: ServerContext,
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest,
+    leftover: [u8],
     tid: str,
     sid: str,
     channel: str,
     now_ms: u64
-) needs { oscrypto.Native, hostd_transport.NetNative } {
+) needs { oscrypto.Native, hostd_transport.NetNative, std.sys.Clock } {
     if !hostd_ws.is_upgrade_request(req) {
         let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, "bad_request", "Expected WebSocket upgrade.", false))
         return
@@ -193,16 +194,21 @@ pub fn handle_preview_ws_upgrade(
     }
     let check = hostd_device_workspace.PreviewWsCheck { ticket, thread_id: tid.clone(), session_id: sid.clone(), channel: channel.clone(), device }
     let consumed = ctx.devices.with_mutex { mut st =>
-        hostd_device_workspace.consume_preview_ws_ticket(mut st, check, now_ms)
+        match hostd_device_workspace.consume_preview_ws_ticket(mut st, check, now_ms) {
+            .Ok(b) => Result.Ok((b, st.preview_cancel_flag(b.preview_id))),
+            .Err(e) => Result.Err(e),
+        }
     }
-    let binding = match consumed {
-        .Ok(b) => b,
+    let (binding, cancel_flag) = match move consumed {
+        .Ok((b, cf)) => (b, cf),
         .Err((code, msg)) => {
             let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, code, msg, false))
             return
         }
     }
-    let alive = ctx.auth.with_mutex { mut a => a.session_exists(binding.principal, now_ms) }
+    defer std.sync.Shared.release_mutex(move cancel_flag)
+    let req_scopes: Vec<str> = if binding.control { ["session:read", "session:operate"] } else { ["session:read"] }
+    let alive = ctx.auth.with_mutex { mut a => a.verify_session_scopes(binding.principal, req_scopes, now_ms) }
     if !alive {
         let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device access has expired.", false))
         return
@@ -226,7 +232,12 @@ pub fn handle_preview_ws_upgrade(
             client_headers: [],
             upstream_bearer: binding.upstream_token,
             client_ws_key: ws_key,
+            cancel: .Some(cancel_flag.share()),
+            expires_at_ms: .Some(binding.expires_at_ms),
+            auth: .Some(ctx.auth.share()),
+            principal: binding.principal,
+            required_scopes: if binding.control { ["session:read", "session:operate"] } else { ["session:read"] },
         },
-        conn, [], ctx.shutdown
+        conn, leftover, ctx.shutdown
     )
 }

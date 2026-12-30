@@ -1,6 +1,11 @@
 // Cross-platform shutdown signal self-pipe and process ID helper.
+// UPSTREAM(blood/static-msvc-crt): Blood passes -fms-runtime-lib=dll for C objects.
+#ifdef _WIN32
+#undef _DLL
+#endif
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -57,11 +62,6 @@ int32_t pc_hd_os_stdin_poll_eof(int32_t timeout_ms) {
     }
     DWORD wait = timeout_ms < 0 ? 100 : (DWORD)(timeout_ms > 100 ? 100 : timeout_ms);
     if (g_shutdown_event && WaitForSingleObject(g_shutdown_event, wait) == WAIT_OBJECT_0) return 2;
-    return 0;
-}
-
-int32_t pc_hd_os_write_private(const uint8_t *path, size_t path_len, const uint8_t *data, size_t data_len) {
-    (void)path; (void)path_len; (void)data; (void)data_len;
     return 0;
 }
 #else
@@ -151,27 +151,5 @@ int32_t pc_hd_os_stdin_poll_eof(int32_t timeout_ms) {
     }
     if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) return 1;
     return 0;
-}
-
-int32_t pc_hd_os_write_private(const uint8_t *path, size_t path_len, const uint8_t *data, size_t data_len) {
-    char *p = malloc(path_len + 1);
-    if (!p) return -1;
-    memcpy(p, path, path_len);
-    p[path_len] = '\0';
-    int fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    free(p);
-    if (fd < 0) return -1;
-    size_t sent = 0;
-    while (sent < data_len) {
-        ssize_t n = write(fd, data + sent, data_len - sent);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return -1;
-        }
-        sent += (size_t)n;
-    }
-    int rc = close(fd);
-    return rc == 0 ? 1 : -1;
 }
 #endif

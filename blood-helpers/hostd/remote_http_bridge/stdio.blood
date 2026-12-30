@@ -5,61 +5,16 @@ priv fn write_line_stdout(line: str) -> bool needs { std.sys.Stdio } {
 }
 
 priv fn stdin_reader_task(event_ch: std.sync.Channel<EngineMsg>) needs { hostd_transport.NetNative } {
-    let buf = std.bytes.Bytes.new()
-    let scratch = Vec.filled<u8>(65536, 0)
-    let line = std.bytes.Bytes.with_capacity(512)
-    let oversized = false
-    let pos: u64 = 0
+    let reader = hostd_transport.FdLineReader.new()
     loop {
-        if pos >= buf.len() {
-            buf = std.bytes.Bytes.new()
-            pos = 0
-            let n = hostd_transport.NetNative.fd_read(0, mut scratch.items.slice_mut(0, 65536))
-            if n == 0 {
-                if line.len() > 0 || oversized {
-                    let msg = if oversized {
-                        EngineMsg.StdinOversized
-                    } else {
-                        let out = std.bytes.Bytes.into_vec(move line)
-                        line = std.bytes.Bytes.new()
-                        if out.len() > 0 && out[out.len() - 1] == 13 { let _ = out.pop() catch { std.NotFound { .. } => 0u8 } }
-                        EngineMsg.StdinLine(out)
-                    }
-                    let _ = event_ch.send(msg)
-                }
-                let _ = event_ch.send(.StdinEof)
-                return
-            }
-            if n < 0 {
-                if n == -2 { continue }
-                let _ = event_ch.send(.StdinEof)
-                return
-            }
-            buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+        let .Some((line, oversized)) = reader.read_line(0, MAX_STDIN_LINE_BYTES) else {
+            let _ = event_ch.send(.StdinEof)
+            return
         }
-        let nl = std.bytes.find(buf, pos, buf.len(), "\n")
-        let end = if nl < buf.len() { nl } else { buf.len() }
-        if end > pos {
-            let chunk_len = end - pos
-            let rem = MAX_STDIN_LINE_BYTES.saturating_sub(line.len())
-            let copy_len = std.num.min(chunk_len, rem)
-            if copy_len > 0 { line.push_bytes(buf.view_range(pos, pos + copy_len)) }
-            if copy_len < chunk_len { oversized = true }
-        }
-        if nl < buf.len() {
-            pos = nl + 1
-            if oversized {
-                oversized = false
-                line = std.bytes.Bytes.new()
-                let _ = event_ch.send(.StdinOversized)
-            } else {
-                let out = std.bytes.Bytes.into_vec(move line)
-                line = std.bytes.Bytes.with_capacity(512)
-                if out.len() > 0 && out[out.len() - 1] == 13 { let _ = out.pop() catch { std.NotFound { .. } => 0u8 } }
-                if out.len() > 0 { let _ = event_ch.send(.StdinLine(out)) }
-            }
-        } else {
-            pos = buf.len()
+        if oversized {
+            if event_ch.send(.StdinOversized) is .Err(_) { return }
+        } else if !line.is_empty() {
+            if event_ch.send(.StdinLine(line)) is .Err(_) { return }
         }
     }
 }
@@ -79,18 +34,21 @@ priv fn bridge_worker(
             .Ok(()) => .None,
             .Err(be) => .Some(be)
         }
-        let _ = event_ch.send(.TaskFinished { request_id: rid, generation: gen, err: err_opt })
+        if event_ch.send(.TaskFinished { request_id: rid, generation: gen, err: err_opt }) is .Err(_) {
+            return
+        }
     }
 }
 
 pub fn serve_stdio(timeout_ms: u64) -> u8
-    needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+    needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostd_core.SignalNative, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
+    let _ = hostd_core.SignalNative.init()
     let eff_timeout = if timeout_ms > 0 { timeout_ms } else { REQUEST_TIMEOUT_MS }
     let cfg = BridgeConfig { timeout_ms: eff_timeout }
     let engine = BridgeEngine.new(cfg)
     if !write_line_stdout(fmt_ready()) { return 0 }
 
-    let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(MAX_ACTIVE_REQUESTS)
+    let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(512)
     let event_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(1024)
     let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
     let stop_tick = std.sync.Shared.new_mutex<bool>(false)
@@ -110,6 +68,18 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
         let w2 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
         let w3 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
         let w4 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w5 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w6 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w7 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w8 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w9 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w10 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w11 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w12 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w13 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w14 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w15 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
+        let w16 = fork { bridge_worker(work_ch, move signals.share(), event_ch) }
 
         loop {
             let msg = event_ch.recv() catch { std.sync.ChannelClosed { .. } => break }
@@ -145,10 +115,23 @@ pub fn serve_stdio(timeout_ms: u64) -> u8
         }
         stop_tick.with_mutex { mut b => { b = true } }
         work_ch.close()
+        event_ch.close()
         std.tasks.Task.join_ok(move w1)
         std.tasks.Task.join_ok(move w2)
         std.tasks.Task.join_ok(move w3)
         std.tasks.Task.join_ok(move w4)
+        std.tasks.Task.join_ok(move w5)
+        std.tasks.Task.join_ok(move w6)
+        std.tasks.Task.join_ok(move w7)
+        std.tasks.Task.join_ok(move w8)
+        std.tasks.Task.join_ok(move w9)
+        std.tasks.Task.join_ok(move w10)
+        std.tasks.Task.join_ok(move w11)
+        std.tasks.Task.join_ok(move w12)
+        std.tasks.Task.join_ok(move w13)
+        std.tasks.Task.join_ok(move w14)
+        std.tasks.Task.join_ok(move w15)
+        std.tasks.Task.join_ok(move w16)
         std.tasks.Task.join_ok(move tick_task)
         std.tasks.Task.join_ok(move stdin_task)
     }

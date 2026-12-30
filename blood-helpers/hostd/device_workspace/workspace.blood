@@ -9,6 +9,62 @@ priv fn lease_alive_for_preview(leases: Vec<DeviceLease>, p: PreviewSession) -> 
     false
 }
 
+priv fn cancel_removed_previews(mut st: WorkspaceState, removed_ids: Vec<str>) {
+    if removed_ids.is_empty() { return }
+    let old = std.mem.replace(mut st.preview_cancels, [])
+    std.Vec.drain_with(move old) { move entry => {
+        if removed_ids.contains(entry.preview_id) {
+            entry.flag.with_mutex { mut f => { f = true } }
+            std.sync.Shared.release_mutex(move entry.flag)
+        } else {
+            st.preview_cancels.push(move entry)
+        }
+    } }
+}
+
+pub fn WorkspaceState.shutdown(mut st: WorkspaceState) {
+    let old = std.mem.replace(mut st.preview_cancels, [])
+    std.Vec.drain_with(move old) { move entry => {
+        entry.flag.with_mutex { mut f => { f = true } }
+        std.sync.Shared.release_mutex(move entry.flag)
+    } }
+}
+
+pub fn WorkspaceState.close(move st: WorkspaceState) {
+    let WorkspaceState { preview_cancels: old, .. } = move st
+    std.Vec.drain_with(move old) { move entry => {
+        entry.flag.with_mutex { mut f => { f = true } }
+        std.sync.Shared.release_mutex(move entry.flag)
+    } }
+}
+
+pub fn WorkspaceState.preview_cancel_flag(mut st: WorkspaceState, preview_id: str) -> std.sync.Shared<std.sync.Mutex<bool>> {
+    let exists = for p in st.previews {
+        if p.id == preview_id { break true }
+    } else { false }
+    if !exists {
+        return std.sync.Shared.new_mutex<bool>(true)
+    }
+    for entry in st.preview_cancels {
+        if entry.preview_id == preview_id { return entry.flag.share() }
+    }
+    let flag = std.sync.Shared.new_mutex<bool>(false)
+    let ret = flag.share()
+    st.preview_cancels.push(PreviewCancelEntry { preview_id: preview_id.clone(), flag })
+    ret
+}
+
+priv fn prune_orphaned_tickets(mut st: WorkspaceState) {
+    let kept_t: Vec<PreviewTicketBinding> = []
+    for t in st.tickets {
+        let has_prev = for p in st.previews {
+            if p.id == t.preview_id { break true }
+        } else { false }
+        if has_prev { kept_t.push(t.clone()) }
+    }
+    st.tickets = kept_t
+}
+
 pub fn WorkspaceState.ensure_init(mut s: WorkspaceState, now_ms: u64) needs { oscrypto.Native } {
     if s.generation.is_empty() {
         s.generation = oscrypto.uuid() ?? "gen-$now_ms"
@@ -19,12 +75,16 @@ pub fn WorkspaceState.ensure_init(mut s: WorkspaceState, now_ms: u64) needs { os
     }
     s.leases = kept_l
     let kept_p: Vec<PreviewSession> = []
+    let expired_pids: Vec<str> = []
     for p in s.previews {
         if p.expires_at_ms > now_ms && lease_alive_for_preview(s.leases, p) {
             kept_p.push(p.clone())
+        } else {
+            expired_pids.push(p.id.clone())
         }
     }
     s.previews = kept_p
+    cancel_removed_previews(mut s, expired_pids)
     let kept_t: Vec<PreviewTicketBinding> = []
     for t in s.tickets {
         let has_prev = for p in s.previews {
@@ -75,16 +135,11 @@ pub fn WorkspaceState.register_mock_devices(mut s: WorkspaceState, devices: Vec<
     s.injected_devices = devices.clone()
 }
 
-priv fn read_be_u32(bytes: [u8], off: u64) -> u32 {
-    ((bytes[off].to_u32()) << 24) | ((bytes[off + 1].to_u32()) << 16) |
-    ((bytes[off + 2].to_u32()) << 8) | bytes[off + 3].to_u32()
-}
-
 priv fn png_dimensions(bytes: [u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 { return .None }
     if bytes[0] != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71 { return .None }
-    let w = read_be_u32(bytes, 16)
-    let h = read_be_u32(bytes, 20)
+    let w = std.bytes.load_u32_be(bytes, 16)
+    let h = std.bytes.load_u32_be(bytes, 20)
     if w == 0 || h == 0 { return .None }
     .Some((w, h))
 }
@@ -216,10 +271,14 @@ priv fn handle_attach(mut st: WorkspaceState, req: DeviceRouteReq, now_ms: u64) 
     }
     st.leases = kept_l
     let kept_p: Vec<PreviewSession> = []
+    let removed_pids: Vec<str> = []
     for p in st.previews {
         if !prev_ids.contains(p.session_id) { kept_p.push(p.clone()) }
+        else { removed_pids.push(p.id.clone()) }
     }
     st.previews = kept_p
+    cancel_removed_previews(mut st, removed_pids)
+    prune_orphaned_tickets(mut st)
     let id = oscrypto.uuid() ?? "dev-$now_ms"
     let exp = now_ms + DEVICE_LEASE_TTL_MS
     let dev_session = hostdb.J.object()
@@ -234,7 +293,7 @@ priv fn handle_attach(mut st: WorkspaceState, req: DeviceRouteReq, now_ms: u64) 
     let mock_png: Option<Vec<u8>> = .None
     if device.str_at("mockFrameBase64") is .Some(b64) {
         if b64.len() <= MAX_MOCK_FRAME_B64_BYTES {
-            mock_png = hostdb.images.decode64(std.bytes.of_str(b64))
+            mock_png = hostd_core.strict_base64_decode(b64)
         }
     }
     st.leases.push(DeviceLease {
@@ -275,7 +334,7 @@ priv fn handle_session_op(mut st: WorkspaceState, route_id: str, req: DeviceRout
         out.set_text("id", fid)
         out.set("capturedAt", .Int(now_ms.to_i64()))
         out.set_text("mimeType", "image/png")
-        out.set_text("base64", hostdb.images.encode64(bytes))
+        out.set_text("base64", std.enc.base64_str(bytes, .Standard))
         out.set("width", .Int(w.to_i64()))
         out.set("height", .Int(h.to_i64()))
         return json_reply(200, out.serde())
@@ -371,12 +430,17 @@ pub fn handle_device_route(mut st: WorkspaceState, route_id: str, req: DeviceRou
         }
         st.leases = kept_l
         let kept_p: Vec<PreviewSession> = []
+        let removed_pids: Vec<str> = []
         for p in st.previews {
-            if !(p.thread_id == req.thread_id && p.session_id == req.session_id) {
+            if !(p.thread_id == req.thread_id && p.session_id == req.session_id && p.principal == req.caller.principal) {
                 kept_p.push(p.clone())
+            } else {
+                removed_pids.push(p.id.clone())
             }
         }
         st.previews = kept_p
+        cancel_removed_previews(mut st, removed_pids)
+        prune_orphaned_tickets(mut st)
         return json_reply(200, "{\"ok\":true}")
     }
     err_reply(404, "not_found", "Device route not found.")

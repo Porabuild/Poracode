@@ -117,6 +117,7 @@ test "xml sanitization redacts password subtree and validates urls and action ar
 test "mock workspace lease lifecycle, busy lock, frame staleness, and preview tickets" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_transport.NetNative } {
         let st = WorkspaceState.new()
+        defer WorkspaceState.close(move st)
         let dev = make_mock_device("android:Pixel_Test", "android", .Some("http://127.0.0.1:19999"), .Some("ws://127.0.0.1:19999/ws"))
         st.register_mock_devices([dev], 1000)
         let c1 = DeviceCaller { principal: "s1", can_operate: true, has_current_proto: true }
@@ -246,5 +247,58 @@ test "preview loopback guard and ws route parsing and live loopback proxy" {
         assert saw_path.with_mutex { mut v => v }
         std.sync.Shared.release_mutex(move saw_auth)
         std.sync.Shared.release_mutex(move saw_path)
+
+        // Chunk overflow / malformed chunked response rejected as 502.
+        let lfd2 = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd2 >= 0
+        let port2 = hostd_transport.NetNative.tcp_port(lfd2)
+        defer hostd_transport.NetNative.tcp_close(lfd2)
+        scope {
+            let srv2 = fork {
+                let cfd = hostd_transport.NetNative.tcp_accept(lfd2, 3000)
+                if cfd >= 0 {
+                    let conn = hostd_transport.Conn { fd: cfd }
+                    defer conn.close()
+                    let buf = Vec.filled<u8>(1024, 0)
+                    let _ = conn.read(mut buf.items.slice_mut(0, 1024))
+                    let reply = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000000\r\nAAAA"
+                    let _ = conn.write_all(std.bytes.of_str(reply))
+                }
+            }
+            let bad_resp = proxy_preview_http("http://127.0.0.1:$port2", "/x", .None)
+            std.tasks.Task.join_ok(move srv2)
+            assert bad_resp.status == 502
+        }
+    }
+}
+
+test "preview cancel flag flips true on preview close" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_transport.NetNative } {
+        let st = WorkspaceState.new()
+        defer WorkspaceState.close(move st)
+        let dev = make_mock_device("android:Pixel_Test", "android", .Some("http://127.0.0.1:19999"), .Some("ws://127.0.0.1:19999/ws"))
+        st.register_mock_devices([dev], 1000)
+        let c = DeviceCaller { principal: "s1", can_operate: true, has_current_proto: true }
+        let inv = handle_device_route(mut st, "device-inventory", DeviceRouteReq { method: "GET", caller: c.clone() }, 1000)
+        let gen = hostdb.parse_json(std.text.from_utf8_lossy(inv.body))?.text_at("generation")
+        let att = hostdb.J.object()
+        att.set("version", .Int(1)); att.set_text("generation", gen)
+        att.set_text("deviceId", "android:Pixel_Test"); att.set_text("access", "control"); att.set_text("agentAccess", "none")
+        let r1 = handle_device_route(mut st, "device-attach", DeviceRouteReq { method: "POST", thread_id: "t1", body: .Some(att), caller: c.clone() }, 1000)
+        let sid = hostdb.parse_json(std.text.from_utf8_lossy(r1.body))?.text_at("id")
+        let po = hostdb.J.object(); po.set("version", .Int(1)); po.set_text("generation", gen)
+        let pr = handle_preview_route(mut st, "device-preview-open", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid.clone(), body: .Some(po), caller: c.clone() }, 1000)
+        let pid = hostdb.parse_json(std.text.from_utf8_lossy(pr.body))?.text_at("id")
+        let flag = st.preview_cancel_flag(pid)
+        assert !(flag.with_mutex { mut v => v })
+        let pc = hostdb.J.object(); pc.set("version", .Int(1)); pc.set_text("previewId", pid)
+        let _ = handle_preview_route(mut st, "device-preview-close", DeviceRouteReq { method: "POST", thread_id: "t1", session_id: sid, body: .Some(pc), caller: c }, 1001)
+        assert (flag.with_mutex { mut v => v })
+        std.sync.Shared.release_mutex(move flag)
+        let before = st.preview_cancels.len()
+        let missing_flag = st.preview_cancel_flag("missing-id")
+        assert (missing_flag.with_mutex { mut v => v })
+        assert st.preview_cancels.len() == before
+        std.sync.Shared.release_mutex(move missing_flag)
     }
 }

@@ -28,7 +28,16 @@ test "bridge redirects strip cross-origin headers and enforce pin scheme" {
     assert !same_origin(a, b)
     let .Ok(c) = resolve_redirect_url(a, "../d") else { assert false }
     assert same_origin(a, c) && c.path == "/a/../d"
+    let .Ok(q_root) = parse_http_url("http://example.com?a=1") else { assert false }
+    assert q_root.host == "example.com" && q_root.path == "/" && q_root.query == .Some("a=1")
+    let .Ok(q_base) = parse_http_url("http://example.com/dir/page?old=1") else { assert false }
+    let .Ok(q_redir) = resolve_redirect_url(q_base, "?page=2") else { assert false }
+    assert q_redir.path == "/dir/page" && q_redir.query == .Some("page=2")
     assert validate_http_url(a, true) is .Err(_)
+    assert resolve_redirect_url(a, "https://example.test/a HTTP/1.1").is_err()
+    assert resolve_redirect_url(a, "https://example.test/a\nX: 1").is_err()
+    assert resolve_redirect_url(a, "https://example.test/a\r\nX: 1").is_err()
+    assert parse_http_url("http://127.0.0.1/\u{0}bad").is_err()
     let cleaned = strip_cross_origin_headers([("Authorization", "Bearer s"), ("Cookie", "a=1"), ("X-Keep", "ok")])
     assert cleaned.len() == 1
     let (k, v) = cleaned[0]
@@ -62,6 +71,17 @@ test "bridge engine enforces retention budget, duplicates, upload grants, and st
     let cx = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"cancel\",\"generation\":1,\"requestId\":\"$r1\"}"), 1004, signals, work_ch)
     assert cx.len() == 1 && cx[0].contains("\"cancelled\"")
     assert eng.stats.upload_accounted_bytes == 0 && eng.stats.active_requests == 0 && eng.stats.cancelled_requests == 1
+
+    // Full work_ch must immediately emit overloaded + settled(failed), never drop silently.
+    let full_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move full_ch)
+    let _ = full_ch.try_send(WorkItem {
+        descriptor: OpenDescriptor { generation: 1, sender_id: 1, request_id: r1.clone(), url: "http://127.0.0.1:9/", method: "GET", headers: [], has_body: false, body_bytes: 0 },
+        body: .None, max_response_body_bytes: 100,
+    })
+    let r3 = "55555555-5555-4555-8555-555555555555"
+    let qfull = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r3\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}"), 1005, signals, full_ch)
+    assert qfull.len() == 2 && qfull[0].contains("\"overloaded\"") && qfull[1].contains("\"settled\"") && qfull[1].contains("\"failed\"")
     }
 }
 

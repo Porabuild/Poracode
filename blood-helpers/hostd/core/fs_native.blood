@@ -96,14 +96,13 @@ pub fn write_all_at(fd: i64, offset: u64, data: [u8]) -> bool needs { FsNative }
 }
 
 pub fn read_exact_at(fd: i64, offset: u64, length: u64) -> Option<Vec<u8>> needs { FsNative } {
-    let out = Vec.with_capacity<u8>(length)
-    let scratch = Vec.filled<u8>(65536, 0)
+    if length == 0 { return .Some([]) }
+    let out = Vec.filled<u8>(length, 0)
     let done: u64 = 0
     while done < length {
         let want = std.num.min(65536u64, length - done)
-        let n = FsNative.pread(fd, offset + done, mut scratch.items.slice_mut(0, want))
+        let n = FsNative.pread(fd, offset + done, mut out.items.slice_mut(done, done + want))
         if n <= 0 { return .None }
-        for i in 0..n.to_u64() { out.push(scratch[i]) }
         done += n.to_u64()
     }
     .Some(out)

@@ -21,31 +21,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_phase1 import http_req, start_hostd, stop_hostd  # noqa: E402
-from diff_phase2a import pair  # noqa: E402
-from diff_phase2b2 import err_code  # noqa: E402
-
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-
-def make_self_signed_cert(out_dir: Path) -> tuple[Path, Path, str]:
-    cert = out_dir / "cert.pem"
-    key = out_dir / "key.pem"
-    subprocess.run(
-        [
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", str(key), "-out", str(cert), "-days", "1",
-            "-subj", "/CN=127.0.0.1",
-            "-addext", "subjectAltName=IP:127.0.0.1",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    der = subprocess.check_output(
-        ["openssl", "x509", "-in", str(cert), "-outform", "DER"]
-    )
-    fp = hashlib.sha256(der).hexdigest().lower()
-    return cert, key, fp
+from diff_common import WS_GUID, err_code, http_req, make_self_signed_cert, stop_hostd  # noqa: E402
 
 
 class BridgeServers:
@@ -456,7 +432,14 @@ def exercise_relay_and_cross_host(binary: Path, label: str) -> dict:
             assert results["metrics"] == (403, "loopback_only")
             assert results["metricsEncoded"] == (403, "loopback_only")
             assert results.get("wsMuxOk") and results.get("crossHostRelayOk") and results.get("crossHostGuardsOk"), f"{label} mux/xh failed: {results}"
-            results.pop("accessToken", None)
+            bound_acc = results.pop("accessToken", "")
+            assert bound_acc.startswith("lcb1_"), f"{label} expected lcb1_ relay-bound token, got {bound_acc[:12]!r}"
+            # Direct loopback MUST reject relay-bound lcb1_ tokens and forged relay headers.
+            lb_st, _, lb_body = http_req(ready["host"], ready["port"], "GET", "/api/projects", headers={"authorization": f"Bearer {bound_acc}"})
+            assert lb_st == 401 and err_code(lb_body) == "invalid_access_token", f"{label} direct lcb1_: {lb_st} {lb_body}"
+            fg_st, _, fg_body = http_req(ready["host"], ready["port"], "GET", "/healthz", headers={"x-poracode-relay-request": "forged"})
+            assert fg_st == 403, f"{label} forged relay header: {fg_st} {fg_body}"
+            results["directLoopbackRejectsBoundToken"] = True
             del results["pairingToken"]
         finally:
             stop_hostd(proc)

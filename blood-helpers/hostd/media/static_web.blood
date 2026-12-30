@@ -55,6 +55,8 @@ pub fn is_reserved_static_path(path: str) -> bool {
     p == "/ws" || p == "/healthz" || p == "/metrics"
         || p == "/api" || p.starts_with("/api/")
         || p == "/oauth" || p.starts_with("/oauth/")
+        || p == "/v1" || p.starts_with("/v1/")
+        || p == "/forward" || p.starts_with("/forward/")
         || p == "/.well-known" || p.starts_with("/.well-known/")
 }
 
@@ -136,7 +138,7 @@ pub fn static_compressible(rel: str) -> bool {
 }
 
 pub fn worker_is_finalized(bytes: [u8]) -> bool {
-    find_bytes_from(bytes, 0, WORKER_TOKEN).is_none()
+    std.bytes.find(bytes, 0, bytes.len(), WORKER_TOKEN) >= bytes.len()
 }
 
 pub fn available_pairing_paths(root: str) -> Vec<str> needs { std.sys.Fs, hostd_core.FsNative } {
@@ -146,17 +148,6 @@ pub fn available_pairing_paths(root: str) -> Vec<str> needs { std.sys.Fs, hostd_
         if lookup_static_file(root_real, rel).is_some() { out.push(rel.clone()) }
     }
     out
-}
-
-priv fn is_contained_path(root_real: str, candidate_real: str) -> bool {
-    if candidate_real == root_real { return true }
-    if !candidate_real.starts_with(root_real) { return false }
-    let sep_pos = root_real.len()
-    if sep_pos == 0 { return false }
-    let prev = root_real.byte(sep_pos - 1)
-    if prev == 47 || prev == 92 { return true }
-    let next = candidate_real.byte(sep_pos)
-    next == 47 || next == 92
 }
 
 priv fn join_relative(root: str, rel: str) -> str {
@@ -176,7 +167,7 @@ priv fn lookup_static_file(root_real: str, rel: str) -> Option<(Vec<u8>, u64)>
     }
     if !lst.is_file() { return .None }
     let real = hostd_core.canonicalize_path(candidate)?
-    if !is_contained_path(root_real, real) { return .None }
+    if !hostd_core.is_contained_path(root_real, real) { return .None }
     let bytes = hostd_core.read_regular_bounded(real, MAX_STATIC_BYTES)?
     if rel == "service-worker.js" && !worker_is_finalized(bytes) { return .None }
     let sz = bytes.len()
@@ -199,7 +190,7 @@ priv fn parse_safe_u64(raw: str) -> Option<u64> {
 priv fn parse_byte_range(header: Option<str>, size: u64) -> (u8, u64, u64) {
     let .Some(raw) = header else { return (0, 0, 0) }
     let val = raw.trim()
-    if !val.starts_with("bytes=") { return (0, 0, 0) }
+    if val.len() < 6 || !std.text.eq_ignore_ascii_case(val[0..6].clone(), "bytes=") { return (0, 0, 0) }
     let spec = val[6..val.len()].clone()
     if spec.contains(",") { return (0, 0, 0) }
     let dash = spec.find("-") catch { NotFound { .. } => return (0, 0, 0) }
@@ -250,26 +241,6 @@ priv fn accepts_gzip(header: Option<str>) -> bool {
     contains_word(h, "gzip")
 }
 
-priv fn gzip_bytes(data: [u8]) -> Option<Vec<u8>> needs { hostdb.Zlib } {
-    let gz = hostdb.Gzip.writer() catch { hostdb.Fault { .. } => return .None }
-    defer gz.close()
-    let out = std.bytes.Bytes.with_capacity(data.len() / 2 + 64)
-    let scratch = Vec.filled<u8>(65536, 0)
-    let off: u64 = 0
-    loop {
-        let chunk = data[off..data.len()]
-        let finish = off == data.len() || (data.len() - off) <= 65536
-        let flow = gz.run(chunk, mut scratch.items.slice_mut(0, 65536), finish) catch {
-            hostdb.GzipProblem.Header | hostdb.GzipProblem.Data | hostdb.GzipProblem.Checksum => return .None
-        }
-        if flow.made > 0 { out.push_bytes(scratch.view_of()[0..flow.made]) }
-        off += flow.used
-        if flow.ended { break }
-        if flow.used == 0 && flow.made == 0 { return .None }
-    }
-    .Some(std.bytes.Bytes.into_vec(move out))
-}
-
 pub fn StaticWeb.serve(
     web: StaticWeb,
     method: str,
@@ -311,11 +282,32 @@ pub fn StaticWeb.serve(
         .Ok(.Some(s)) => s,
         _ => return .NotFound,
     }
+    let real = ""
     if lst.is_symlink() {
         let .Some(real_sym) = hostd_core.canonicalize_path(candidate) else { return .NotFound }
-        if !is_contained_path(web.root, real_sym) { return .Forbidden }
+        if !hostd_core.is_contained_path(web.root, real_sym) { return .Forbidden }
+        let .Ok(.Some(rs)) = hostd_core.stat_info(real_sym) else { return .NotFound }
+        if !rs.is_file() { return .NotFound }
+        lst = rs
+        real = real_sym
+    } else if !lst.is_file() {
+        return .NotFound
+    } else {
+        let .Some(rc) = hostd_core.canonicalize_path(candidate) else { return .NotFound }
+        if !hostd_core.is_contained_path(web.root, rc) { return .Forbidden }
+        real = rc
     }
-    let .Some((raw, _)) = lookup_static_file(web.root, rel) else { return .NotFound }
+    if lst.size > MAX_STATIC_BYTES { return .NotFound }
+    if method == "HEAD" && rel != "index.html" && rel != "service-worker.js" && range_hdr.is_none() {
+        let headers: Vec<(str, str)> = [("accept-ranges", "bytes"), ("x-content-type-options", "nosniff")]
+        if static_compressible(rel) { headers.push(("vary", "Accept-Encoding")) }
+        return .Found {
+            status: 200, content_type: static_content_type(rel), cache_control: static_cache_control(rel),
+            headers, body: [], content_length: .Some(lst.size),
+        }
+    }
+    let .Some(raw) = hostd_core.read_regular_bounded(real, MAX_STATIC_BYTES) else { return .NotFound }
+    if rel == "service-worker.js" && !worker_is_finalized(raw) { return .NotFound }
     serve_prepared_bytes(rel, method, raw, range_hdr, accept_encoding)
 }
 
@@ -342,11 +334,11 @@ priv fn serve_prepared_bytes(
     let ctype = static_content_type(rel)
     let cc = static_cache_control(rel)
     let comp = static_compressible(rel)
-    let (rk, rs, re) = if method == "GET" { parse_byte_range(range_hdr, rep_size) } else { (0u8, 0u64, 0u64) }
+    let (rk, rs, re) = if method == "GET" || method == "HEAD" { parse_byte_range(range_hdr, rep_size) } else { (0u8, 0u64, 0u64) }
     if rk == 1 {
         return .Found {
             status: 416, content_type: ctype, cache_control: cc,
-            headers: [("content-range", "bytes */$rep_size"), ("content-length", "0")],
+            headers: [("content-range", "bytes */$rep_size")],
             body: [], content_length: .Some(0),
         }
     }
@@ -363,16 +355,13 @@ priv fn serve_prepared_bytes(
         }
     }
     if should_gzip {
-        if gzip_bytes(rep) is .Some(gz) {
+        if (try hostdb.Gzip.compress(rep)).ok() is .Some(gz) {
             headers.push(("content-encoding", "gzip"))
             let gz_len = gz.len()
             return .Found { status: 200, content_type: ctype, cache_control: cc, headers, body: gz, content_length: .Some(gz_len) }
         }
     }
-    let start = if has_range { rs } else { 0 }
-    let end = if has_range { re } else { rep_size - 1 }
-    let out = Vec.with_capacity<u8>(end - start + 1)
-    for i in start..(end + 1) { out.push(rep[i]) }
+    let out = if has_range { rep[rs..(re + 1)].to_vec() } else { rep }
     let cl = out.len()
     .Found { status: if has_range { 206 } else { 200 }, content_type: ctype, cache_control: cc, headers, body: out, content_length: .Some(cl) }
 }

@@ -42,68 +42,31 @@ pub fn authorize_forward_ws(
         .Some(AuthorizedForward {
             target_port: port,
             origin: ctx.origin.clone(),
-            cookie: strip_reserved_cookies(cookie),
+            cookie: hostd_environment_proxy.strip_reserved_forward_cookies(cookie),
         })
     } }
-}
-
-pub fn has_disallowed_ws_negotiation(head: [u8]) -> bool {
-    let text = std.text.from_utf8_lossy(head)
-    let lines = text.split("\r\n")
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { break }
-        if (try line.find(":")) is .Ok(ci) {
-            let name = line[0..ci].trim()
-            if std.text.eq_ignore_ascii_case(name, "sec-websocket-extensions") ||
-               std.text.eq_ignore_ascii_case(name, "sec-websocket-protocol") {
-                return true
-            }
-        }
-    }
-    false
 }
 
 pub fn connect_forward_ws(fwd: AuthorizedForward, path: str) -> Option<(hostd_transport.Conn, Vec<u8>)>
     needs { hostd_transport.NetNative, oscrypto.Native } {
     if !valid_ws_target(path) { return .None }
-    let conn = match hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
-        host: "127.0.0.1",
-        port: fwd.target_port,
-        tls: false,
-        verify_ca: false,
-        timeout_ms: HANDSHAKE_TIMEOUT_MS,
-    }) {
-        .Ok(c) => c,
-        .Err(_) => return .None
-    }
-    let .Some(nonce) = oscrypto.random(16) else { conn.close(); return .None }
-    let key = std.enc.base64_str(nonce, .Standard)
-    let req = std.bytes.Bytes.with_capacity(512)
-    req.push_str("GET $path HTTP/1.1\r\nHost: localhost:${fwd.target_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nOrigin: ${fwd.origin}\r\n")
+    let conn = hostd_environment_proxy.connect_loopback_target(fwd.target_port, HANDSHAKE_TIMEOUT_MS)?
+    let extra: Vec<(str, str)> = [("Origin", fwd.origin.clone())]
     if fwd.cookie is .Some(ck) {
-        req.push_str("Cookie: $ck\r\n")
+        extra.push(("Cookie", ck.clone()))
     }
-    req.push_str("\r\n")
-    if !conn.write_all(req) { conn.close(); return .None }
-    let buf = std.bytes.Bytes.with_capacity(512)
-    let scratch = Vec.filled<u8>(4096, 0)
-    let head_end: u64 = 0
-    loop {
-        if hostd_transport.find_header_end(buf) is .Some(pos) { head_end = pos; break }
-        if buf.len() > MAX_HANDSHAKE_HEAD_BYTES { conn.close(); return .None }
-        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-        if n <= 0 { conn.close(); return .None }
-        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    let hs = match hostd_transport.ws_client_handshake(conn, hostd_transport.WsClientHandshakeOpts {
+        authority: "localhost:${fwd.target_port}",
+        path: path.clone(),
+        extra_headers: extra,
+        disallow_ext_and_proto: true,
+        max_head_bytes: MAX_HANDSHAKE_HEAD_BYTES,
+    }) {
+        .Ok(v) => v,
+        .Err(_) => {
+            conn.close()
+            return .None
+        }
     }
-    let head = buf.view_range(0, head_end)
-    if validate_handshake_head(head, key) is .Err(_) || has_disallowed_ws_negotiation(head) {
-        conn.close()
-        return .None
-    }
-    let rest = std.bytes.Bytes.new()
-    if buf.len() > head_end + 4 {
-        rest.push_bytes(buf.view_range(head_end + 4, buf.len()))
-    }
-    .Some((conn, std.bytes.Bytes.into_vec(move rest)))
+    .Some((conn, hs.leftover))
 }

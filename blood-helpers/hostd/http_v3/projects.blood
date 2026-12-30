@@ -40,7 +40,10 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
     } }
     let projects = match published {
         .Ok(p) => p,
-        .Err(err) => return domain_err_response(err, req.keep_alive)
+        .Err(err) => {
+            ctx.db.with_mutex { mut db => receipt.uncertain(mut db) }
+            return domain_err_response(err, req.keep_alive)
+        }
     }
     let reply = hostdb.J.object()
     if bounded { reply.set("ok", .Bool(true)) } else { reply.set("projects", move projects) }

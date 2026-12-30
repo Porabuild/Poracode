@@ -14,10 +14,15 @@ pub struct ServerContext {
     pub helpers_json: str
     pub desktop_id: str
     pub label: str
+    pub host_root_id: str = ""
+    pub fencing_epoch: u64 = 0
     pub web: Option<hostd_media.StaticWeb> = .None
+    pub relay_hop: Option<str> = .None
+    pub relay_binding: Option<hostd_transport.RelayBinding> = .None
     pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
     pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
     pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    pub oauth_rate: std.sync.Shared<std.sync.Mutex<Vec<(str, u64)>>>
     pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
     pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
@@ -49,10 +54,15 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         helpers_json: ctx.helpers_json.clone(),
         desktop_id: ctx.desktop_id.clone(),
         label: ctx.label.clone(),
+        host_root_id: ctx.host_root_id.clone(),
+        fencing_epoch: ctx.fencing_epoch,
         web: ctx.web.clone(),
+        relay_hop: ctx.relay_hop.clone(),
+        relay_binding: if ctx.relay_binding is .Some(rb) { .Some(rb.clone_binding()) } else { .None },
         requests_total: ctx.requests_total.share(),
         ws_active: ctx.ws_active.share(),
         shutdown: ctx.shutdown.share(),
+        oauth_rate: ctx.oauth_rate.share(),
         auth: ctx.auth.share(),
         bus: ctx.bus.share(),
         db: ctx.db.share(),
@@ -74,6 +84,7 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.requests_total)
     std.sync.Shared.release_mutex(move ctx.ws_active)
     std.sync.Shared.release_mutex(move ctx.shutdown)
+    std.sync.Shared.release_mutex(move ctx.oauth_rate)
     std.sync.Shared.release_mutex(move ctx.auth)
     std.sync.Shared.release_mutex(move ctx.bus)
     std.sync.Shared.release_mutex(move ctx.db)
@@ -83,7 +94,7 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.image_store)
     std.sync.Shared.release_mutex(move ctx.local_images)
     std.sync.Shared.release_mutex(move ctx.listeners)
-    std.sync.Shared.release_mutex(move ctx.devices)
+    std.sync.Shared.release_mutex_with(move ctx.devices) { move d => hostd_device_workspace.WorkspaceState.close(move d) }
     std.sync.Shared.release_mutex(move ctx.forwards)
     std.sync.Shared.release_mutex(move ctx.env_media)
     std.sync.Shared.release_mutex(move ctx.cross_host_relay)
@@ -136,27 +147,146 @@ pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str {
     "{\"ok\":true,\"uptimeMs\":$uptime_ms,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"requestsTotal\":$reqs,\"helpers\":${ctx.helpers_json},\"schemaVersion\":${ctx.schema_version},\"dbSchemaVersion\":${ctx.schema_version},\"activeWebSocketConnections\":$ws,\"websocketConnections\":$ws,\"wsConnections\":$ws,\"process\":{\"uptimeSeconds\":$up_sec,\"rssBytes\":0,\"heapUsedBytes\":0},\"remote\":{\"activeWebSocketClients\":$ws,\"eventBufferEntries\":$retained,\"lastEventSeq\":$last_seq}}"
 }
 
-pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+pub fn is_relay_hop(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> bool
+    needs { oscrypto.Native } {
+    if !is_loopback { return false }
+    let .Some(expected) = ctx.relay_hop else { return false }
+    let .Some(marker) = req.header("x-poracode-relay-request") else { return false }
+    hostd_transport.constant_eq(marker, expected)
+}
+
+pub fn unbind_relay_bearer(
+    ctx: ServerContext,
+    move req: hostd_transport.HttpRequest,
+    is_loopback: bool
+) -> hostd_transport.HttpRequest needs { oscrypto.Native, hostd_core.CryptoNative } {
+    let .Some(binding) = ctx.relay_binding else { return req }
+    if !is_relay_hop(ctx, req, is_loopback) { return req }
+    let is_proxy = hostd_environment_proxy.parse_proxy_target(req.target) is .Ok(.Some(_))
+    let hname = if is_proxy { "x-poracode-environment-authorization" } else { "authorization" }
+    let .Some(raw_hdr) = req.header(hname) else { return req }
+    let trimmed = raw_hdr.trim()
+    if trimmed.len() <= 7 || !std.text.eq_ignore_ascii_case(trimmed[0..7].clone(), "Bearer ") {
+        return req
+    }
+    let tok = trimmed[7..trimmed.len()].trim()
+    let .Some(raw_tok) = binding.unbind(tok) else { return req }
+    let next_headers = req.headers.clone()
+    next_headers.insert(hname, "Bearer $raw_tok")
+    hostd_transport.HttpRequest {
+        method: req.method,
+        target: req.target,
+        path: req.path,
+        query: req.query,
+        version: req.version,
+        headers: next_headers,
+        body: req.body,
+        keep_alive: req.keep_alive,
+    }
+}
+
+priv const OAUTH_RATE_WINDOW_MS: u64 = 300000
+priv const OAUTH_RATE_MAX_ATTEMPTS: u64 = 20
+priv const OAUTH_RATE_MAX_ENTRIES: u64 = 4096
+
+priv fn oauth_rate_key(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str) -> str
+    needs { oscrypto.Native, hostd_core.CryptoNative } {
+    if is_relay_hop(ctx, req, is_loopback) {
+        let fwd = (req.header("x-forwarded-for") ?? "").trim()
+        return if !fwd.is_empty() { fwd } else { "relay:legacy" }
+    }
+    if is_loopback { return "direct:loopback" }
+    if !peer_ip.is_empty() { return peer_ip.clone() }
+    "remote:unknown"
+}
+
+priv fn oauth_rate_allowed(ctx: ServerContext, key: str, now_ms: u64) -> bool {
+    ctx.oauth_rate.with_mutex { mut hits => {
+        let kept: Vec<(str, u64)> = []
+        let bucket_count: u64 = 0
+        for (k, ts) in hits {
+            if now_ms.saturating_sub(ts) < OAUTH_RATE_WINDOW_MS {
+                if k == key { bucket_count += 1 }
+                kept.push((k.clone(), ts))
+            }
+        }
+        if bucket_count >= OAUTH_RATE_MAX_ATTEMPTS {
+            hits = kept
+            return false
+        }
+        if kept.len() >= OAUTH_RATE_MAX_ENTRIES {
+            let trimmed: Vec<(str, u64)> = []
+            for idx in 1..kept.len() { trimmed.push(kept[idx].clone()) }
+            kept = trimmed
+        }
+        kept.push((key.clone(), now_ms))
+        hits = kept
+        true
+    } }
+}
+
+priv fn parse_requested_scopes(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(" ") {
+        let t = part.trim()
+        if !t.is_empty() && !out.contains(t) { out.push(t) }
+    }
+    out
+}
+
+pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.CryptoNative } {
+    let client_key = oauth_rate_key(ctx, req, is_loopback, peer_ip)
+    if !oauth_rate_allowed(ctx, client_key, now_ms) {
+        return hostd_transport.error_response(429, "rate_limited", "Too many token exchange attempts.", req.keep_alive)
+    }
+    let relayed = is_relay_hop(ctx, req, is_loopback)
+    let active_binding: Option<hostd_transport.RelayBinding> = if relayed {
+        if ctx.relay_binding is .Some(rb) { .Some(rb.clone_binding()) } else { .None }
+    } else {
+        .None
+    }
     let body_text = std.text.from_utf8(req.body) catch {
         std.Malformed { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid UTF-8 body", req.keep_alive)
     }
     let grant = ""
     let pairing_tok = ""
     let refresh_tok = ""
+    let req_scopes: Option<Vec<str>> = .None
     let ctype = std.text.ascii_lower_str(req.header("content-type") ?? "")
     if ctype.contains("application/json") || body_text.trim().starts_with("{") {
-        let doc = wire.parse(std.bytes.of_str(body_text)) catch {
-            std.json.Bad { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid JSON body", req.keep_alive)
+        let doc = hostdb.parse_json(body_text) catch {
+            hostdb.Unreadable { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid JSON body", req.keep_alive)
         }
-        grant = wire.string(doc, "grantType")
-        if grant.is_empty() { grant = wire.string(doc, "grant_type") }
-        pairing_tok = wire.string(doc, "credential")
-        if pairing_tok.is_empty() { pairing_tok = wire.string(doc, "pairingToken") }
-        if pairing_tok.is_empty() { pairing_tok = wire.string(doc, "token") }
-        if pairing_tok.is_empty() { pairing_tok = wire.string(doc, "pairing_token") }
-        refresh_tok = wire.string(doc, "refreshToken")
-        if refresh_tok.is_empty() { refresh_tok = wire.string(doc, "refresh_token") }
+        grant = (doc.str_at("grantType") ?? (doc.str_at("grant_type") ?? "")).to_owned()
+        pairing_tok = (doc.str_at("credential") ?? (doc.str_at("pairingToken") ?? (doc.str_at("token") ?? (doc.str_at("pairing_token") ?? "")))).to_owned()
+        refresh_tok = (doc.str_at("refreshToken") ?? (doc.str_at("refresh_token") ?? "")).to_owned()
+        if doc.get("scopes") is .Some(sc_node) {
+            if !sc_node.is_null() {
+                let .Some(arr) = sc_node.as_array() else {
+                    return hostd_transport.error_response(400, "invalid_scope", "scopes must be an array of strings.", req.keep_alive)
+                }
+                if arr.is_empty() {
+                    return hostd_transport.error_response(400, "invalid_scope", "Requested scope list is empty.", req.keep_alive)
+                }
+                let parsed_arr: Vec<str> = []
+                for item in arr {
+                    let .Some(sv) = item.as_str() else {
+                        return hostd_transport.error_response(400, "invalid_scope", "scopes entries must be non-empty strings.", req.keep_alive)
+                    }
+                    let t = sv.trim()
+                    if t.is_empty() {
+                        return hostd_transport.error_response(400, "invalid_scope", "scopes entries must be non-empty strings.", req.keep_alive)
+                    }
+                    if !parsed_arr.contains(t) { parsed_arr.push(t) }
+                }
+                req_scopes = .Some(parsed_arr)
+            }
+        } else if doc.str_at("scope") is .Some(sc_str) {
+            if !sc_str.trim().is_empty() {
+                req_scopes = .Some(parse_requested_scopes(sc_str))
+            }
+        }
     } else {
         for pair in body_text.split("&") {
             let eq = pair.find("=") catch { NotFound { .. } => continue }
@@ -165,27 +295,46 @@ pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, 
             if k == "grant_type" || k == "grantType" { grant = v }
             else if k == "credential" || k == "pairing_token" || k == "pairingToken" { pairing_tok = v }
             else if k == "refresh_token" || k == "refreshToken" { refresh_tok = v }
+            else if k == "scope" && !v.trim().is_empty() { req_scopes = .Some(parse_requested_scopes(v)) }
+        }
+    }
+    if active_binding is .Some(rb) {
+        if rb.unbind(refresh_tok) is .Some(raw) {
+            refresh_tok = raw
         }
     }
     let exchanged: Result<hostd_transport.TokenExchange, hostd_transport.AuthError> = ctx.auth.with_mutex { mut a => {
         if grant == "pairing-token" {
-            try a.exchange_pairing(pairing_tok, now_ms)
+            try a.exchange_pairing_scoped(pairing_tok, req_scopes.clone(), now_ms)
         } else if grant == "refresh_token" || grant == "refresh-token" {
-            try a.rotate_refresh(refresh_tok, now_ms)
+            try a.rotate_refresh_scoped(refresh_tok, req_scopes.clone(), now_ms)
         } else {
             .Err(hostd_transport.AuthError { status: 400, code: "unsupported_grant_type", message: "Unsupported grant type." })
         }
     } }
     match exchanged {
         .Ok(ex) => {
+            let granted = ex.scopes.clone()
+            let access_out = ex.access_token.clone()
+            let refresh_out = ex.refresh_token.clone()
+            if active_binding is .Some(rb) {
+                let .Ok(ba) = rb.bind(access_out) else {
+                    return hostd_transport.error_response(500, "relay_binding_failed", "Failed to bind relay token.", req.keep_alive)
+                }
+                let .Ok(br) = rb.bind(refresh_out) else {
+                    return hostd_transport.error_response(500, "relay_binding_failed", "Failed to bind relay token.", req.keep_alive)
+                }
+                access_out = ba
+                refresh_out = br
+            }
             let scope_arr = std.bytes.Bytes.new()
-            for i in 0..ex.scopes.len() {
+            for i in 0..granted.len() {
                 if i > 0 { scope_arr.push_byte(44) }
-                scope_arr.push_str(hostd_core.json_escape(ex.scopes[i]))
+                scope_arr.push_str(hostd_core.json_escape(granted[i]))
             }
             let scopes_json = std.bytes.Bytes.into_str_lossy(move scope_arr)
             let exp_at = hostd_core.json_escape(hostd_core.now_iso(now_ms + ex.expires_in * 1000))
-            let json = "{\"tokenType\":\"Bearer\",\"accessToken\":${hostd_core.json_escape(ex.access_token)},\"refreshToken\":${hostd_core.json_escape(ex.refresh_token)},\"expiresAt\":$exp_at,\"expiresIn\":${ex.expires_in},\"sessionId\":${hostd_core.json_escape(ex.session_id)},\"scopes\":[$scopes_json]}"
+            let json = "{\"tokenType\":\"Bearer\",\"accessToken\":${hostd_core.json_escape(access_out)},\"refreshToken\":${hostd_core.json_escape(refresh_out)},\"expiresAt\":$exp_at,\"expiresIn\":${ex.expires_in},\"sessionId\":${hostd_core.json_escape(ex.session_id)},\"scopes\":[$scopes_json]}"
             hostd_transport.json_response(200, json, req.keep_alive)
         },
         .Err(err) => hostd_transport.error_response(err.status, err.code, err.message, req.keep_alive)

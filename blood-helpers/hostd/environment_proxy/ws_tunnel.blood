@@ -51,6 +51,27 @@ pub struct WsTunnelReq {
     pub client_headers: Vec<(str, str)>
     pub upstream_bearer: Option<str> = .None
     pub client_ws_key: str
+    pub cancel: Option<std.sync.Shared<std.sync.Mutex<bool>>> = .None
+    pub expires_at_ms: Option<u64> = .None
+    pub auth: Option<std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>> = .None
+    pub principal: str = ""
+    pub required_scopes: Vec<str> = []
+}
+
+pub struct TunnelLiveness {
+    pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    pub cancel: Option<std.sync.Shared<std.sync.Mutex<bool>>> = .None
+    pub expires_at_ms: Option<u64> = .None
+    pub auth: Option<std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>> = .None
+    pub principal: str = ""
+    pub required_scopes: Vec<str> = []
+}
+
+pub fn TunnelLiveness.release(move live: TunnelLiveness) {
+    let TunnelLiveness { shutdown: sh, cancel: ca, auth: au, .. } = move live
+    std.sync.Shared.release_mutex(move sh)
+    match move ca { .Some(cf) => std.sync.Shared.release_mutex(move cf), .None => () }
+    match move au { .Some(af) => std.sync.Shared.release_mutex(move af), .None => () }
 }
 
 priv fn has_crlf(s: str) -> bool {
@@ -66,20 +87,6 @@ priv fn header_values(headers: Vec<(str, str)>, name: str) -> Vec<str> {
     out
 }
 
-priv fn parse_resp_head(raw: [u8]) -> Option<(str, Vec<(str, str)>)> {
-    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
-    let lines = text.split("\r\n")
-    if lines.is_empty() { return .None }
-    let headers: Vec<(str, str)> = []
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if (try line.find(":")) is .Ok(ci) {
-            headers.push((line[0..ci].trim(), line[ci + 1..line.len()].trim()))
-        }
-    }
-    .Some((lines[0].clone(), headers))
-}
-
 priv fn format_host_hdr(host: str, port: u16) -> str {
     let bare = host.clone()
     if bare.starts_with("[") && bare.ends_with("]") { bare = bare[1..bare.len() - 1].clone() }
@@ -90,21 +97,39 @@ priv fn format_host_hdr(host: str, port: u16) -> str {
     if port == 80 { formatted } else { "$formatted:$port" }
 }
 
-priv fn pump_bidirectional(
+priv fn tunnel_should_stop(live: TunnelLiveness) -> bool needs { std.sys.Clock } {
+    if (live.shutdown.with_mutex { mut s => s }) { return true }
+    if live.cancel is .Some(cf) {
+        if (cf.with_mutex { mut c => c }) { return true }
+    }
+    if live.expires_at_ms is .Some(exp) {
+        if hostd_core.now_unix_ms() >= exp { return true }
+    }
+    if live.auth is .Some(a_sh) && !live.principal.is_empty() {
+        let now_ms = hostd_core.now_unix_ms()
+        let ok = a_sh.with_mutex { mut a => a.verify_session_scopes(live.principal, live.required_scopes, now_ms) }
+        if !ok { return true }
+    }
+    false
+}
+
+priv fn pump_bidirectional_with_liveness(
     client: hostd_transport.Conn,
     upstream: hostd_transport.Conn,
-    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { hostd_transport.NetNative } {
+    live: TunnelLiveness
+) needs { hostd_transport.NetNative, std.sys.Clock } {
     let buf = Vec.filled<u8>(16384, 0)
     loop {
-        if (shutdown.with_mutex { mut s => s }) { return }
-        let mask = hostd_transport.NetNative.tcp_poll2(client.fd, upstream.fd, 100)
+        if tunnel_should_stop(live) { return }
+        let mask: i32 = if client.has_pending() { 1 } else if upstream.has_pending() { 2 } else {
+            hostd_transport.NetNative.tcp_poll2(client.fd, upstream.fd, 100)
+        }
         if mask < 0 { return }
         if mask == 0 { continue }
         if (mask & 1) != 0 || (mask & 4) != 0 {
             let n = client.read(mut buf.items.slice_mut(0, 16384))
             if n == 0 {
-                hostd_transport.NetNative.tcp_shutdown(upstream.fd)
+                if upstream.ssl == 0 { hostd_transport.NetNative.tcp_shutdown(upstream.fd) }
                 return
             }
             if n > 0 {
@@ -116,7 +141,7 @@ priv fn pump_bidirectional(
         if (mask & 2) != 0 || (mask & 8) != 0 {
             let n = upstream.read(mut buf.items.slice_mut(0, 16384))
             if n == 0 {
-                hostd_transport.NetNative.tcp_shutdown(client.fd)
+                if client.ssl == 0 { hostd_transport.NetNative.tcp_shutdown(client.fd) }
                 return
             }
             if n > 0 {
@@ -129,11 +154,15 @@ priv fn pump_bidirectional(
 }
 
 pub fn proxy_ws_tunnel(
-    req: WsTunnelReq,
+    move req: WsTunnelReq,
     client: hostd_transport.Conn,
     client_leftover: [u8],
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { hostd_transport.NetNative, oscrypto.Native } {
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    defer {
+        match move req.cancel { .Some(cf) => std.sync.Shared.release_mutex(move cf), .None => () }
+        match move req.auth { .Some(af) => std.sync.Shared.release_mutex(move af), .None => () }
+    }
     if has_crlf(req.path_query) {
         let _ = hostd_transport.write_response(client, hostd_transport.error_response(400, "invalid_websocket_request", "Invalid control characters in WebSocket proxy target.", false))
         return
@@ -148,7 +177,7 @@ pub fn proxy_ws_tunnel(
     if connect_host.starts_with("[") && connect_host.ends_with("]") {
         connect_host = connect_host[1..connect_host.len() - 1].clone()
     }
-    let ufd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str(connect_host), req.upstream_port)
+    let ufd = hostd_transport.NetNative.tcp_connect_timeout(std.bytes.of_str(connect_host), req.upstream_port, 15000)
     if ufd < 0 {
         let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_unreachable", "Failed connecting to upstream WebSocket.", false))
         return
@@ -157,15 +186,9 @@ pub fn proxy_ws_tunnel(
     let upstream = hostd_transport.Conn { fd: ufd }
     defer upstream.close()
 
-    let .Some(nonce) = oscrypto.random(16) else {
-        let _ = hostd_transport.write_response(client, hostd_transport.error_response(500, "ws_handshake_error", "Random error.", false))
-        return
-    }
-    let up_key = hostdb.images.encode64(nonce)
-    let up_req = std.bytes.Bytes.with_capacity(512)
-    up_req.push_str("GET ${req.path_query} HTTP/1.1\r\nHost: ${format_host_hdr(req.upstream_host, req.upstream_port)}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $up_key\r\nSec-WebSocket-Version: 13\r\n")
+    let extra: Vec<(str, str)> = []
     if req.upstream_bearer is .Some(tok) {
-        up_req.push_str("Authorization: Bearer $tok\r\n")
+        extra.push(("Authorization", "Bearer $tok"))
     }
     let offered_protos: Vec<str> = []
     for raw_p in header_values(req.client_headers, "sec-websocket-protocol") {
@@ -174,51 +197,27 @@ pub fn proxy_ws_tunnel(
             let trimmed = part.trim()
             if !trimmed.is_empty() { offered_protos.push(trimmed) }
         }
-        up_req.push_str("Sec-WebSocket-Protocol: $raw_p\r\n")
+        extra.push(("Sec-WebSocket-Protocol", raw_p.clone()))
     }
-    up_req.push_str("\r\n")
-    if !upstream.write_all(up_req) {
-        let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_handshake_failed", "Upstream write failed.", false))
-        return
-    }
-
-    let raw = std.bytes.Bytes.new()
-    let scratch = Vec.filled<u8>(4096, 0)
-    let head_end: u64 = 0
-    loop {
-        if hostd_transport.find_header_end(raw) is .Some(pos) { head_end = pos; break }
-        if raw.len() > MAX_WS_HANDSHAKE_BYTES {
-            let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_handshake_failed", "Upstream handshake too large.", false))
+    let hs = match hostd_transport.ws_client_handshake(upstream, hostd_transport.WsClientHandshakeOpts {
+        authority: format_host_hdr(req.upstream_host, req.upstream_port),
+        path: req.path_query.clone(),
+        extra_headers: extra,
+        max_head_bytes: MAX_WS_HANDSHAKE_BYTES,
+    }) {
+        .Ok(v) => v,
+        .Err(_) => {
+            let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_rejected", "Upstream refused WebSocket upgrade.", false))
             return
         }
-        let n = upstream.read(mut scratch.items.slice_mut(0, 4096))
-        if n <= 0 {
-            let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_handshake_failed", "Upstream closed during handshake.", false))
-            return
-        }
-        raw.push_bytes(scratch.view_of()[0..n.to_u64()])
     }
-    let .Some((status_line, resp_hdrs)) = parse_resp_head(raw.view_range(0, head_end)) else {
-        let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_rejected", "Upstream refused WebSocket upgrade.", false))
-        return
+    let proto_hdr = hs.headers.lookup("sec-websocket-protocol")
+    let has_ext = hs.headers.lookup("sec-websocket-extensions").is_some()
+    let proto_ok = match proto_hdr {
+        .None => true,
+        .Some(p) => !p.contains(",") && offered_protos.contains(p.trim())
     }
-    let status_parts = status_line.split(" ")
-    let status_ok = status_parts.len() >= 2 && status_parts[0] == "HTTP/1.1" && status_parts[1] == "101"
-    let up_ok = for v in header_values(resp_hdrs, "upgrade") {
-        if std.text.eq_ignore_ascii_case(v, "websocket") { break true }
-    } else { false }
-    let conn_ok = false
-    for v in header_values(resp_hdrs, "connection") {
-        for tok in v.split(",") {
-            if std.text.eq_ignore_ascii_case(tok.trim(), "upgrade") { conn_ok = true }
-        }
-    }
-    let accepts = header_values(resp_hdrs, "sec-websocket-accept")
-    let expected_accept = oscrypto.ws_accept(up_key) ?? ""
-    let protos = header_values(resp_hdrs, "sec-websocket-protocol")
-    let exts = header_values(resp_hdrs, "sec-websocket-extensions")
-    let proto_ok = protos.is_empty() || (protos.len() == 1 && offered_protos.contains(protos[0]))
-    if !status_ok || !up_ok || !conn_ok || accepts.len() != 1 || accepts[0] != expected_accept || !proto_ok || !exts.is_empty() {
+    if !proto_ok || has_ext {
         let _ = hostd_transport.write_response(client, hostd_transport.error_response(502, "upstream_ws_rejected", "Upstream refused WebSocket upgrade.", false))
         return
     }
@@ -228,17 +227,28 @@ pub fn proxy_ws_tunnel(
     }
     let cresp = std.bytes.Bytes.with_capacity(256)
     cresp.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $client_accept\r\n")
-    if !protos.is_empty() && !has_crlf(protos[0]) {
-        cresp.push_str("Sec-WebSocket-Protocol: ${protos[0]}\r\n")
+    if proto_hdr is .Some(p) && !has_crlf(p) {
+        cresp.push_str("Sec-WebSocket-Protocol: ${p.trim()}\r\n")
     }
     cresp.push_str("\r\n")
     if !client.write_all(cresp) { return }
-    if raw.len() > head_end + 4 {
-        if !client.write_all(raw.view_range(head_end + 4, raw.len())) { return }
+    if !hs.leftover.is_empty() {
+        if !client.write_all(hs.leftover) { return }
     }
     if !client_leftover.is_empty() {
         if !upstream.write_all(client_leftover) { return }
     }
     let _ = hostd_transport.NetNative.tcp_set_timeout(client.fd, 15000)
-    pump_bidirectional(client, upstream, shutdown)
+    let c_share: Option<std.sync.Shared<std.sync.Mutex<bool>>> = if req.cancel is .Some(cf) { .Some(cf.share()) } else { .None }
+    let a_share: Option<std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>> = if req.auth is .Some(af) { .Some(af.share()) } else { .None }
+    let live = TunnelLiveness {
+        shutdown: shutdown.share(),
+        cancel: c_share,
+        expires_at_ms: req.expires_at_ms,
+        auth: a_share,
+        principal: req.principal.clone(),
+        required_scopes: req.required_scopes.clone(),
+    }
+    pump_bidirectional_with_liveness(client, upstream, live)
+    TunnelLiveness.release(move live)
 }

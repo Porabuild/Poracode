@@ -58,13 +58,7 @@ pub fn is_allowed_attachment_mime(mime: str) -> bool {
 }
 
 pub fn is_attachment_id(id: str) -> bool {
-    if id.len() != 64 { return false }
-    for i in 0..id.len() {
-        let b = id.byte(i)
-        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
-        if !ok { return false }
-    }
-    true
+    hostd_core.is_valid_sha256_hex(id)
 }
 
 pub fn AttachmentRecord.to_json(r: AttachmentRecord) -> str {
@@ -96,13 +90,6 @@ priv fn normalize_filename_val(val: hostdb.J) -> Result<Option<str>, AttachmentE
     .Ok(.Some(trimmed.clone()))
 }
 
-priv fn decode_strict_base64(encoded: str) -> Option<Vec<u8>> {
-    // Reject whitespace or unpadded variants before calling wire.base64_decode.
-    let decoded = hostdb.images.decode64(std.bytes.of_str(encoded))?
-    if hostdb.images.encode64(decoded) != encoded { return .None }
-    .Some(decoded)
-}
-
 pub fn attachments_root(base_dir: str) -> str {
     std.path.join(base_dir, "attachments")
 }
@@ -114,7 +101,7 @@ pub fn attachment_put_json(base_dir: str, body: hostdb.J) -> Result<AttachmentRe
     let mime = mime_v.to_owned()
     let .Some(encoded) = body.str_at("dataBase64") else { return .Err(.InvalidRequest) }
     if encoded.len() > MAX_ENCODED_BYTES { return .Err(.TooLarge) }
-    let .Some(bytes) = decode_strict_base64(encoded) else { return .Err(.InvalidRequest) }
+    let .Some(bytes) = hostd_core.strict_base64_decode(encoded) else { return .Err(.InvalidRequest) }
     let filename: Option<str> = if body.get("filename") is .Some(fv) {
         match normalize_filename_val(fv.to_owned()) {
             .Ok(f) => f,

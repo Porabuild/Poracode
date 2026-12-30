@@ -16,11 +16,14 @@ priv fn find_preview_idx(st: WorkspaceState, preview_id: str, req: DeviceRouteRe
 }
 
 priv fn remove_previews_for_session(mut st: WorkspaceState, session_id: str) {
+    let removed_ids: Vec<str> = []
     let kept: Vec<PreviewSession> = []
     for p in st.previews {
-        if p.session_id != session_id { kept.push(p.clone()) }
+        if p.session_id == session_id { removed_ids.push(p.id.clone()) }
+        else { kept.push(p.clone()) }
     }
     st.previews = kept
+    cancel_removed_previews(mut st, removed_ids)
     let kept_t: Vec<PreviewTicketBinding> = []
     for t in st.tickets {
         if t.session_id != session_id { kept_t.push(t.clone()) }
@@ -34,6 +37,7 @@ priv fn remove_preview_by_id(mut st: WorkspaceState, preview_id: str) {
         if p.id != preview_id { kept.push(p.clone()) }
     }
     st.previews = kept
+    cancel_removed_previews(mut st, [preview_id.clone()])
     let kept_t: Vec<PreviewTicketBinding> = []
     for t in st.tickets {
         if t.preview_id != preview_id { kept_t.push(t.clone()) }
@@ -90,7 +94,9 @@ pub fn prepare_preview_route(
         if http_opt.is_none() && ws_opt.is_none() {
             return .Done(err_reply(501, "device_preview_unavailable", "This device has no live preview."))
         }
-        let preview_id = oscrypto.uuid() ?? "prev-$now_ms"
+        let .Some(preview_id) = oscrypto.uuid() else {
+            return .Done(err_reply(500, "crypto_error", "Failed to allocate preview session id."))
+        }
         let exp = st.leases[lidx].expires_at_ms
         let desc = hostdb.J.object()
         desc.set("version", .Int(DEVICE_PREVIEW_VERSION.to_i64()))
@@ -167,10 +173,15 @@ pub fn prepare_preview_route(
         if st.tickets.len() >= MAX_PENDING_TICKETS || princ_count >= MAX_TICKETS_PER_PRINCIPAL {
             return .Done(err_reply(429, "device_preview_busy", "Too many pending device-preview connections."))
         }
-        let ticket = hostd_transport.random_token(DEVICE_PREVIEW_TICKET_PREFIX)
+        let .Some(ticket) = hostd_transport.random_token_opt(DEVICE_PREVIEW_TICKET_PREFIX) else {
+            return .Done(err_reply(500, "crypto_error", "Failed to generate preview ticket."))
+        }
+        let .Some(token_hash) = hostd_transport.sha256_hex_opt(ticket) else {
+            return .Done(err_reply(500, "crypto_error", "Failed to hash preview ticket."))
+        }
         let exp = std.num.min(now_ms + DEVICE_PREVIEW_TICKET_TTL_MS, st.previews[pidx].expires_at_ms)
         st.tickets.push(PreviewTicketBinding {
-            token_hash: hostd_transport.sha256_hex(ticket),
+            token_hash,
             control: access == "control",
             principal,
             thread_id: req.thread_id.clone(),
@@ -227,7 +238,9 @@ pub fn consume_preview_ws_ticket(
     now_ms: u64
 ) -> Result<PreviewTicketBinding, (str, str)> needs { oscrypto.Native } {
     st.ensure_init(now_ms)
-    let hash = hostd_transport.sha256_hex(check.ticket)
+    let .Some(hash) = hostd_transport.sha256_hex_opt(check.ticket) else {
+        return .Err(("invalid_device_preview_ticket", "Device-preview connection authorization expired."))
+    }
     let found: Option<PreviewTicketBinding> = .None
     let kept: Vec<PreviewTicketBinding> = []
     for tk in st.tickets {

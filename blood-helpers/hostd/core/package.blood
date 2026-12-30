@@ -24,11 +24,10 @@ Package {
             c_sources: ["aead.c", "signals.c", "fs_native.c"]
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/lib"]
-            libs: ["crypto"]
         }
-        macos: Link { libs: ["pthread"] }
-        linux: Link { libs: ["pthread", "dl", "m"] }
-        windows: Link { libs: ["ws2_32", "crypt32", "advapi32", "bcrypt"] }
+        macos: Link { libs: ["crypto", "pthread"] }
+        linux: Link { libs: ["crypto", "pthread", "dl", "m"] }
+        windows: Link { libs: ["libcrypto", "ws2_32", "crypt32", "advapi32", "bcrypt"] }
     }
     test_caps: [.Env, .Fs, .Clock]
 }

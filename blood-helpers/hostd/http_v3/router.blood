@@ -10,52 +10,13 @@ priv fn require_auth(ctx: ServerContext, req: hostd_transport.HttpRequest, scope
         return .Err(hostd_transport.error_response(401, "invalid_access_token", "Invalid access token.", req.keep_alive))
     }
     if !hostd_transport.has_scope(scopes, scope) {
-        return .Err(hostd_transport.error_response(403, "forbidden", "Missing required scope: $scope", req.keep_alive))
+        return .Err(hostd_transport.error_response(403, "missing_scope", "Missing required scope: $scope", req.keep_alive))
     }
     .Ok((sid, scopes))
 }
 
-priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
-    if req.method == "GET" {
-        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-        let res = ctx.db.with_mutex { mut db => { try db.read_settings_json() } }
-        return match res {
-            .Ok((raw, ver)) => hostd_transport.json_response(200, "{\"settings\":$raw,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive),
-            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
-        }
-    }
-    if req.method == "PUT" || req.method == "POST" {
-        if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
-        if req.method == "POST" {
-            if require_protocol_version(req) is .Err(r) { return r }
-        }
-        let body = std.text.from_utf8(req.body) catch {
-            std.Malformed { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid UTF-8 body", req.keep_alive)
-        }
-        let doc = wire.parse(std.bytes.of_str(body)) catch {
-            std.json.Bad { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid JSON body", req.keep_alive)
-        }
-        let expected: Option<i64> = if hostd_core.json_u64(doc, "expectedVersion") is .Some(v) { .Some(v.to_i64()) } else { .None }
-        let next_settings = if doc.get_view("settings").is_some() {
-            let extracted = hostdb.parse_json(body) catch { hostdb.Unreadable { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid settings", req.keep_alive) }
-            if extracted.get("settings") is .Some(s) { s.serde() } else { "{}" }
-        } else {
-            body
-        }
-        let saved = ctx.db.with_mutex { mut db => { try db.save_settings_json(next_settings, expected) } }
-        return match saved {
-            .Ok(.Ok(ver)) => {
-                ctx.bus.with_mutex { mut b => {
-                    let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$next_settings,\"version\":$ver}")
-                } }
-                hostd_transport.json_response(200, "{\"settings\":$next_settings,\"sharedSettings\":$next_settings,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive)
-            },
-            .Ok(.Err(cur)) => hostd_transport.error_response(409, "settings_conflict", "Settings version conflict; current version is $cur.", req.keep_alive),
-            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
-        }
-    }
-    hostd_transport.error_response(405, "method_not_allowed", "Method not allowed.", req.keep_alive)
+priv fn bad_path_param(req: hostd_transport.HttpRequest) -> hostd_transport.HttpResponse {
+    hostd_transport.error_response(400, "invalid_path_parameter", "Invalid path parameter.", req.keep_alive)
 }
 
 priv fn handle_ws_ticket(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
@@ -67,13 +28,15 @@ priv fn handle_ws_ticket(ctx: ServerContext, req: hostd_transport.HttpRequest, n
         .Ok(v) => v,
         .Err(r) => return r
     }
-    let ticket = ctx.auth.with_mutex { mut a => a.mint_ws_ticket(sid, now_ms) }
+    let .Some(ticket) = ctx.auth.with_mutex { mut a => a.mint_ws_ticket(sid, now_ms) } else {
+        return hostd_transport.error_response(500, "crypto_error", "Unable to mint WebSocket ticket.", req.keep_alive)
+    }
     let expires_at = hostd_core.now_iso(now_ms + hostd_transport.WS_TICKET_TTL_MS)
     hostd_transport.json_response(200, "{\"ticket\":${hostd_core.json_escape(ticket)},\"expiresAt\":${hostd_core.json_escape(expires_at)}}", req.keep_alive)
 }
 
 priv fn handle_sessions(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
     if req.path == "/api/v1/auth/sessions" && req.method == "GET" {
         if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
         let json = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
@@ -82,9 +45,12 @@ priv fn handle_sessions(ctx: ServerContext, req: hostd_transport.HttpRequest, no
     let prefix = "/api/v1/auth/sessions/"
     if req.path.starts_with(prefix) && req.method == "DELETE" {
         if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
-        let target_id = req.path[prefix.len()..req.path.len()].clone()
+        let .Some(target_id) = hostd_transport.percent_decode_segment(req.path[prefix.len()..req.path.len()].clone()) else {
+            return bad_path_param(req)
+        }
         let ok = ctx.auth.with_mutex { mut a => a.revoke_session(target_id, now_ms) }
         if ok {
+            ctx.uploads.with_mutex { mut u => { let _ = u.dispose(target_id, .None) } }
             ctx.bus.with_mutex { mut b => {
                 let _ = b.publish("auth-session-revoked", "{\"type\":\"auth-session-revoked\",\"kind\":\"auth-session-revoked\",\"sessionId\":${hostd_core.json_escape(target_id)}}")
             } }
@@ -143,15 +109,23 @@ priv fn handle_hook_event(ctx: ServerContext, req: hostd_transport.HttpRequest, 
 pub fn dispatch_http(
     ctx: ServerContext,
     conn: hostd_transport.Conn,
-    req: hostd_transport.HttpRequest
-) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    move raw_req: hostd_transport.HttpRequest,
+    leftover: [u8]
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Clock, std.sys.Fs, std.sys.Process, hostdb.Zlib } {
     ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
     let now_ms = hostd_core.now_unix_ms()
+    let is_loopback = conn.is_loopback()
+    if check_forward_dispatch(ctx, raw_req, is_loopback, now_ms) is .Some(fresp) {
+        let _ = hostd_transport.write_response(conn, fresp)
+        conn.close()
+        return false
+    }
+    let req = unbind_relay_bearer(ctx, move raw_req, is_loopback)
     if req.path == "/ws" && hostd_ws.is_upgrade_request(req) {
         let ticket = req.query_param("ticket") ?? ""
         let sid_opt = ctx.auth.with_mutex { mut a => a.consume_ws_ticket(ticket, now_ms) }
         let .Some(sid) = sid_opt else {
-            let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_ticket", "Invalid or expired WebSocket ticket.", false))
+            let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_websocket_ticket", "Invalid or expired WebSocket ticket.", false))
             conn.close()
             return false
         }
@@ -167,11 +141,16 @@ pub fn dispatch_http(
             }
             found
         } }
-        hostd_ws.serve_ws_connection(conn, req, sid, scopes, ctx.bus, ctx.auth, ctx.cross_host_relay, ctx.ws_active, ctx.shutdown)
+        hostd_ws.serve_ws_connection(conn, req, leftover, sid, scopes, ctx.bus, ctx.auth, ctx.cross_host_relay, ctx.ws_active, ctx.shutdown)
         return false
     }
     if hostd_device_workspace.parse_preview_ws_route(req.path) is .Some((tid, sid, channel)) {
-        handle_preview_ws_upgrade(ctx, conn, req, tid, sid, channel, now_ms)
+        let (.Some(dtid), .Some(dsid)) = (hostd_transport.percent_decode_segment(tid), hostd_transport.percent_decode_segment(sid)) else {
+            let _ = hostd_transport.write_response(conn, bad_path_param(req))
+            conn.close()
+            return false
+        }
+        handle_preview_ws_upgrade(ctx, conn, req, leftover, dtid, dsid, channel, now_ms)
         conn.close()
         return false
     }
@@ -189,7 +168,12 @@ pub fn dispatch_http(
             return false
         }
     }
-    let resp = route_request(ctx, req, conn.is_loopback(), now_ms)
+    let media_path = normalize_non_proxy_path(req.path, false)
+    if media_path == "/api/files/media" && req.method == "GET" {
+        return dispatch_file_media_get(ctx, conn, req, now_ms)
+    }
+    let peer_ip = conn.peer_ip()
+    let resp = route_request_with_peer(ctx, move req, is_loopback, peer_ip, now_ms)
     let ok = hostd_transport.write_response(conn, resp)
     if !ok || !resp.keep_alive {
         conn.close()
@@ -198,87 +182,147 @@ pub fn dispatch_http(
     true
 }
 
-priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Fs, std.sys.Process, hostd_transport.NetNative } {
-    if req.path == "/healthz" && req.method == "GET" {
+priv fn has_env_auth_header(req: hostd_transport.HttpRequest) -> bool {
+    for (k, _) in req.headers.entries() {
+        if std.text.eq_ignore_ascii_case(k, "x-poracode-environment-authorization")
+            || std.text.ascii_lower_str(k).starts_with("x-poracode-environment-") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn normalize_non_proxy_path(path: str, is_proxy_route: bool) -> str {
+    if !is_proxy_route && path.len() > 1 && path.ends_with("/") && !path.ends_with("//") {
+        path[0..path.len() - 1].clone()
+    } else {
+        path.clone()
+    }
+}
+
+priv fn route_request(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
+    let fallback_ip = if is_loopback { "127.0.0.1" } else { "0.0.0.0" }
+    route_request_with_peer(ctx, move raw_req, is_loopback, fallback_ip, now_ms)
+}
+
+priv fn route_request_with_peer(ctx: ServerContext, move raw_req: hostd_transport.HttpRequest, is_loopback: bool, peer_ip: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, std.sys.Fs, std.sys.Process, hostd_transport.NetNative, hostdb.Zlib } {
+    let is_proxy_route = !(hostd_environment_proxy.parse_proxy_target(raw_req.target) is .Ok(.None))
+    if !is_proxy_route && has_env_auth_header(raw_req) {
+        return hostd_transport.error_response(400, "invalid_environment_header", "Environment proxy headers are only accepted on proxy routes.", raw_req.keep_alive)
+    }
+    let norm_path = normalize_non_proxy_path(raw_req.path, is_proxy_route)
+    let req = if norm_path != raw_req.path {
+        hostd_transport.HttpRequest {
+            method: raw_req.method,
+            target: raw_req.target,
+            path: norm_path,
+            query: raw_req.query,
+            version: raw_req.version,
+            headers: raw_req.headers,
+            body: raw_req.body,
+            keep_alive: raw_req.keep_alive,
+        }
+    } else {
+        raw_req
+    }
+    let path = req.path.clone()
+    if path == "/healthz" && req.method == "GET" {
         return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
     }
-    if req.path == "/metrics" && req.method == "GET" {
-        if !is_loopback {
+    if path == "/metrics" && req.method == "GET" {
+        if !is_loopback || is_relay_hop(ctx, req, is_loopback) {
             return hostd_transport.error_response(403, "metrics_loopback_only", "Metrics are available only to loopback clients.", req.keep_alive)
         }
         return hostd_transport.json_response(200, metrics_json(ctx, now_ms), req.keep_alive)
     }
-    if (req.path == "/.well-known/poracode/environment" || req.path == "/.well-known/lightcode/environment") && req.method == "GET" {
+    if (path == "/.well-known/poracode/environment" || path == "/.well-known/lightcode/environment") && req.method == "GET" {
         return hostd_transport.json_response(200, environment_descriptor_json(ctx), req.keep_alive)
     }
-    if req.path == "/oauth/token" && req.method == "POST" { return handle_oauth_token(ctx, req, now_ms) }
-    if req.path == "/api/auth/websocket-ticket" { return handle_ws_ticket(ctx, req, now_ms) }
-    if req.path == "/api/v1/auth/sessions" || req.path.starts_with("/api/v1/auth/sessions/") {
+    if path == "/oauth/token" && req.method == "POST" { return handle_oauth_token(ctx, req, is_loopback, peer_ip, now_ms) }
+    if path == "/api/auth/websocket-ticket" { return handle_ws_ticket(ctx, req, now_ms) }
+    if path == "/api/v1/auth/sessions" || path.starts_with("/api/v1/auth/sessions/") {
         return handle_sessions(ctx, req, now_ms)
     }
-    if req.path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
-    if req.path == "/v1/agent-event" && req.method == "POST" { return handle_hook_event(ctx, req, is_loopback) }
-    if req.path == "/api/v1/attachments" && req.method == "POST" { return handle_v1_attachment_post(ctx, req, now_ms) }
-    if req.path.starts_with("/api/v1/attachments/") && (req.method == "GET" || req.method == "HEAD") {
-        let aid = req.path[20..req.path.len()].clone()
+    if path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
+    if path == "/v1/agent-event" {
+        if req.method != "POST" {
+            return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)
+        }
+        if is_relay_hop(ctx, req, is_loopback) {
+            return hostd_transport.json_response(403, "{\"error\":\"forbidden\"}", req.keep_alive)
+        }
+        return handle_hook_event(ctx, req, is_loopback)
+    }
+    if path == "/api/v1/attachments" && req.method == "POST" { return handle_v1_attachment_post(ctx, req, now_ms) }
+    if path.starts_with("/api/v1/attachments/") && (req.method == "GET" || req.method == "HEAD") {
+        let .Some(aid) = hostd_transport.percent_decode_segment(path[20..path.len()].clone()) else {
+            return bad_path_param(req)
+        }
         return handle_v1_attachment_get(ctx, req, aid, now_ms)
     }
-    if req.path == "/api/files/attachment" && req.method == "POST" { return handle_attachment_upload(ctx, req, now_ms) }
-    if req.path == "/api/files/attachment-uploads" && req.method == "POST" { return handle_attachment_upload_create(ctx, req, now_ms) }
-    if req.path.starts_with("/api/files/attachment-uploads/") && req.method == "POST" {
-        let rest = req.path[30..req.path.len()].clone()
-        if rest.ends_with("/chunk") { return handle_attachment_upload_chunk(ctx, req, rest[0..rest.len() - 6].clone(), now_ms) }
-        if rest.ends_with("/cancel") { return handle_attachment_upload_cancel(ctx, req, rest[0..rest.len() - 7].clone(), now_ms) }
+    if path == "/api/files/attachment" && req.method == "POST" { return handle_attachment_upload(ctx, req, now_ms) }
+    if path == "/api/files/attachment-uploads" && req.method == "POST" { return handle_attachment_upload_create(ctx, req, now_ms) }
+    if path.starts_with("/api/files/attachment-uploads/") && req.method == "POST" {
+        let rest = path[30..path.len()].clone()
+        if rest.ends_with("/chunk") {
+            let .Some(uid) = hostd_transport.percent_decode_segment(rest[0..rest.len() - 6].clone()) else { return bad_path_param(req) }
+            return handle_attachment_upload_chunk(ctx, req, uid, now_ms)
+        }
+        if rest.ends_with("/cancel") {
+            let .Some(uid) = hostd_transport.percent_decode_segment(rest[0..rest.len() - 7].clone()) else { return bad_path_param(req) }
+            return handle_attachment_upload_cancel(ctx, req, uid, now_ms)
+        }
     }
-    if req.path == "/api/files/media-ticket" && req.method == "POST" { return handle_file_media_ticket(ctx, req, now_ms) }
-    if req.path == "/api/files/media-renew" && req.method == "POST" { return handle_file_media_renew(ctx, req, now_ms) }
-    if req.path == "/api/files/media-release" && req.method == "POST" { return handle_file_media_release(ctx, req, now_ms) }
-    if req.path == "/api/files/media" && req.method == "GET" { return handle_file_media_get(ctx, req, now_ms) }
-    if req.path == "/api/files/image-ticket" && req.method == "POST" { return handle_local_image_ticket(ctx, req, now_ms) }
-    if req.path == "/api/files/image" && req.method == "GET" { return handle_local_image_get(ctx, req, now_ms) }
-    if req.path == "/api/environments" || req.path.starts_with("/api/environments/") {
+    if path == "/api/files/media-ticket" && req.method == "POST" { return handle_file_media_ticket(ctx, req, now_ms) }
+    if path == "/api/files/media-renew" && req.method == "POST" { return handle_file_media_renew(ctx, req, now_ms) }
+    if path == "/api/files/media-release" && req.method == "POST" { return handle_file_media_release(ctx, req, now_ms) }
+    if path == "/api/files/media" && req.method == "GET" { return handle_file_media_get(ctx, req, now_ms) }
+    if path == "/api/files/image-ticket" && req.method == "POST" { return handle_local_image_ticket(ctx, req, now_ms) }
+    if path == "/api/files/image" && req.method == "GET" { return handle_local_image_get(ctx, req, now_ms) }
+    if path == "/api/environments" || path.starts_with("/api/environments/") {
         return handle_env_http(ctx, req, now_ms)
     }
-    if req.path == "/api/ports" || req.path.starts_with("/api/ports/") {
-        return handle_ports_http(ctx, req, now_ms)
+    if path == "/api/ports" || path.starts_with("/api/ports/") {
+        return handle_ports_http(ctx, req, is_loopback, now_ms)
     }
-    if req.path.starts_with("/forward/") && req.path.ends_with("/enter") && req.method == "GET" {
-        let fid = req.path[9..req.path.len() - 6].clone()
-        return handle_forward_enter(ctx, req, fid, now_ms)
+    if path.starts_with("/forward/") && path.ends_with("/enter") && req.method == "GET" {
+        let .Some(fid) = hostd_transport.percent_decode_segment(path[9..path.len() - 6].clone()) else { return bad_path_param(req) }
+        return handle_forward_enter(ctx, req, fid, is_loopback, now_ms)
     }
-    if req.path == "/api/devices" && req.method == "GET" {
+    if path == "/api/devices" && req.method == "GET" {
         return handle_device_http(ctx, req, DeviceRouteTarget { route_id: "device-inventory" }, now_ms)
     }
-    if req.path == "/api/devices/duo" && req.method == "POST" {
+    if path == "/api/devices/duo" && req.method == "POST" {
         return handle_device_http(ctx, req, DeviceRouteTarget { route_id: "device-create-duo" }, now_ms)
     }
-    if req.path == "/api/snapshot" && req.method == "GET" { return handle_snapshot(ctx, req, now_ms) }
-    if req.path == "/api/projects" && req.method == "GET" { return handle_project_list(ctx, req, now_ms) }
-    if req.path == "/api/projects/command" && req.method == "POST" { return handle_project_command(ctx, req, now_ms) }
-    if req.path == "/api/catalog/membership" && req.method == "POST" { return handle_catalog_membership(ctx, req, now_ms) }
-    if req.path.starts_with("/api/projects/") {
-        let rest = req.path[14..req.path.len()].clone()
+    if path == "/api/snapshot" && req.method == "GET" { return handle_snapshot(ctx, req, now_ms) }
+    if path == "/api/projects" && req.method == "GET" { return handle_project_list(ctx, req, now_ms) }
+    if path == "/api/projects/command" && req.method == "POST" { return handle_project_command(ctx, req, now_ms) }
+    if path == "/api/catalog/membership" && req.method == "POST" { return handle_catalog_membership(ctx, req, now_ms) }
+    if path.starts_with("/api/projects/") {
+        let rest = path[14..path.len()].clone()
         if (try rest.find("/")) is .Ok(pos) {
-            let pid = rest[0..pos].clone()
+            let .Some(pid) = hostd_transport.percent_decode_segment(rest[0..pos].clone()) else { return bad_path_param(req) }
             let tail = rest[pos..rest.len()].clone()
             if tail == "/notes" { return handle_project_notes(ctx, req, pid, now_ms) }
             if tail == "/settings" && req.method == "GET" { return handle_project_settings(ctx, req, pid, now_ms) }
         }
     }
-    if req.path == "/api/threads" && req.method == "GET" { return handle_thread_list(ctx, req, now_ms) }
-    if req.path == "/api/threads/cross-host-read-relay" && req.method == "POST" {
+    if path == "/api/threads" && req.method == "GET" { return handle_thread_list(ctx, req, now_ms) }
+    if path == "/api/threads/cross-host-read-relay" && req.method == "POST" {
         return handle_cross_host_relay_register(ctx, req, now_ms)
     }
-    if req.path == "/api/thread-transfers/command" && req.method == "POST" { return handle_transfer_cmd(ctx, req, now_ms) }
-    if req.path.starts_with("/api/thread-transfers/") && req.path.ends_with("/package") && req.method == "POST" {
-        let tid = req.path[22..req.path.len() - 8].clone()
+    if path == "/api/thread-transfers/command" && req.method == "POST" { return handle_transfer_cmd(ctx, req, now_ms) }
+    if path.starts_with("/api/thread-transfers/") && path.ends_with("/package") && req.method == "POST" {
+        let .Some(tid) = hostd_transport.percent_decode_segment(path[22..path.len() - 8].clone()) else { return bad_path_param(req) }
         return handle_transfer_pkg(ctx, req, tid, now_ms)
     }
-    if req.path.starts_with("/api/threads/") {
-        let rest = req.path[13..req.path.len()].clone()
+    if path.starts_with("/api/threads/") {
+        let rest = path[13..path.len()].clone()
         if (try rest.find("/")) is .Ok(pos) {
-            let tid = rest[0..pos].clone()
+            let .Some(tid) = hostd_transport.percent_decode_segment(rest[0..pos].clone()) else { return bad_path_param(req) }
             let tail = rest[pos..rest.len()].clone()
             if tail == "/command" && req.method == "POST" { return handle_thread_command(ctx, req, tid, now_ms) }
             if tail == "/history" && req.method == "GET" { return handle_thread_history(ctx, req, tid, now_ms) }
@@ -287,17 +331,26 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
             if tail == "/history/prompts" && req.method == "GET" { return handle_history_prompts(ctx, req, tid, now_ms) }
             if tail == "/history/changes" && req.method == "GET" { return handle_history_changes(ctx, req, tid, now_ms) }
             if tail.starts_with("/history/items/") && req.method == "GET" {
-                return handle_history_item(ctx, req, tid, tail[15..tail.len()].clone(), now_ms)
+                let .Some(hi) = hostd_transport.percent_decode_segment(tail[15..tail.len()].clone()) else { return bad_path_param(req) }
+                return handle_history_item(ctx, req, tid, hi, now_ms)
             }
             if tail == "/turns" && req.method == "GET" { return handle_thread_turns(ctx, req, tid, now_ms) }
             if tail == "/runtime/gap" && req.method == "GET" { return handle_runtime_gap(ctx, req, tid, now_ms) }
             if tail == "/runtime/gap/acknowledge" && req.method == "POST" { return handle_runtime_gap_ack(ctx, req, tid, now_ms) }
             if tail.starts_with("/items/") && tail.ends_with("/image") && req.method == "GET" {
-                let iid = tail[7..tail.len() - 6].clone()
+                let .Some(iid) = hostd_transport.percent_decode_segment(tail[7..tail.len() - 6].clone()) else { return bad_path_param(req) }
                 return handle_runtime_image_get(ctx, req, tid, iid, now_ms)
             }
             if match_thread_device_route(req, tid, tail) is .Some((rid, sid, dev_param)) {
-                return handle_device_http(ctx, req, DeviceRouteTarget { route_id: rid, thread_id: tid, session_id: sid, device_param: dev_param }, now_ms)
+                let dsid = if sid.is_empty() { "" } else {
+                    let .Some(v) = hostd_transport.percent_decode_segment(sid) else { return bad_path_param(req) }
+                    v
+                }
+                let ddev = if dev_param.is_empty() { "" } else {
+                    let .Some(v) = hostd_transport.percent_decode_segment(dev_param) else { return bad_path_param(req) }
+                    v
+                }
+                return handle_device_http(ctx, req, DeviceRouteTarget { route_id: rid, thread_id: tid, session_id: dsid, device_param: ddev }, now_ms)
             }
         }
     }

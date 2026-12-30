@@ -27,9 +27,21 @@ pub struct ControlReceipt {
 }
 
 pub struct HostControlState {
-    pub state: str = "ready"
+    pub state: str = "starting"
     pub admission: str = "open"
+    pub endpoint: Option<str> = .None
+    pub in_flight: u64 = 0
+    pub pending_ids: Set<str> = Set.new()
     pub receipts: Vec<ControlReceipt> = []
+}
+
+pub fn HostControlHandle.set_ready(h: HostControlHandle, ep: str) {
+    h.state.with_mutex { mut st => {
+        if st.state != "stopping" {
+            st.state = "ready"
+            st.endpoint = .Some(ep.clone())
+        }
+    } }
 }
 
 pub struct HostControlHandle {
@@ -107,7 +119,8 @@ pub fn start_host_control(move cfg: HostControlConfig) -> Result<HostControlHand
         }
     }
     let init_adm = if cfg.staging { "held" } else { "open" }
-    let st = std.sync.Shared.new_mutex(HostControlState { state: "ready", admission: init_adm })
+    let init_ep = cfg.endpoint.clone()
+    let st = std.sync.Shared.new_mutex(HostControlState { state: "starting", admission: init_adm, endpoint: init_ep })
     .Ok(HostControlHandle {
         listen_fd: fd,
         port,
@@ -129,147 +142,6 @@ pub fn stop_host_control(move handle: HostControlHandle)
         }
     }
     HostControlHandle.release(move handle)
-}
-
-priv fn write_ctrl_status(conn: hostd_transport.Conn, status: u16) needs { hostd_transport.NetNative } {
-    let reason = match status {
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        500 => "Internal Server Error",
-        _ => "Service Unavailable",
-    }
-    let _ = conn.write_all(std.bytes.of_str("HTTP/1.1 $status $reason\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
-}
-
-priv fn read_ctrl_http(conn: hostd_transport.Conn) -> Option<(str, str, Vec<(str, str)>, Vec<u8>)>
-    needs { hostd_transport.NetNative } {
-    let buf = std.bytes.Bytes.new()
-    let scratch = Vec.filled<u8>(4096, 0)
-    let head_end: u64 = 0
-    loop {
-        if hostd_transport.find_header_end(buf) is .Some(pos) { head_end = pos + 4; break }
-        if buf.len() >= 8192 { return .None }
-        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-        if n <= 0 { return .None }
-        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
-    }
-    let head = std.text.from_utf8_lossy(buf.view_range(0, head_end))
-    let lines = head.split("\r\n")
-    if lines.is_empty() { return .None }
-    let rparts = lines[0].split(" ")
-    if rparts.len() != 3 || !rparts[2].starts_with("HTTP/1.") { return .None }
-    let method = rparts[0].clone()
-    let path = rparts[1].clone()
-    let headers: Vec<(str, str)> = []
-    let content_len: u64 = 0
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        let ci = line.find(":") catch { NotFound { .. } => return .None }
-        let key = std.text.ascii_lower_str(line[0..ci].trim())
-        let val = line[ci + 1..line.len()].trim()
-        if key == "content-length" {
-            content_len = std.num.parse_u64(val) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
-        }
-        headers.push((key, val))
-    }
-    if content_len > HOST_CONTROL_MAX_REQUEST_BYTES { return .None }
-    let body = Vec.with_capacity<u8>(content_len)
-    for i in head_end..buf.len() {
-        if body.len() < content_len { body.push(buf.byte(i)) }
-    }
-    while body.len() < content_len {
-        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-        if n <= 0 { return .None }
-        for i in 0..n.to_u64() {
-            if body.len() < content_len { body.push(scratch[i]) }
-        }
-    }
-    .Some((method, path, headers, body))
-}
-
-pub fn ctrl_hdr(headers: Vec<(str, str)>, name: str) -> Option<str> {
-    for (k, v) in headers {
-        if k == name { return .Some(v.clone()) }
-    }
-    .None
-}
-
-priv fn build_status_json(cfg: HostControlConfig, st: HostControlState) -> hostdb.J {
-    let build = hostdb.J.object()
-    build.set_text("version", cfg.build.version)
-    if cfg.build.source_revision is .Some(sr) { build.set_text("sourceRevision", sr) } else { build.set("sourceRevision", .Null) }
-    if cfg.build.entrypoint_sha256 is .Some(es) { build.set_text("entrypointSha256", es) } else { build.set("entrypointSha256", .Null) }
-    build.set_text("root", cfg.build.root)
-    build.set_text("layoutKind", cfg.build.layout_kind)
-    let out = hostdb.J.object()
-    out.set_text("profileNamespace", cfg.profile_namespace)
-    out.set_text("dataRoot", cfg.base_dir)
-    out.set_text("mode", cfg.mode)
-    out.set_text("state", st.state)
-    out.set_text("admission", st.admission)
-    if cfg.endpoint is .Some(ep) { out.set_text("endpoint", ep) } else { out.set("endpoint", .Null) }
-    out.set("build", move build)
-    out
-}
-
-priv fn build_describe_json(cfg: HostControlConfig, st: HostControlState) -> hostdb.J {
-    let ops = hostdb.J.array()
-    ops.push(.Str("describe"))
-    ops.push(.Str("issue-pairing"))
-    let caps = hostdb.J.array()
-    for c in hostd_core.capabilities() { caps.push(.Str(c.clone())) }
-    let out = hostdb.J.object()
-    out.set_text("profileNamespace", cfg.profile_namespace)
-    out.set_text("dataRoot", cfg.base_dir)
-    out.set_text("mode", cfg.mode)
-    out.set_text("state", st.state)
-    out.set("operations", move ops)
-    out.set("capabilities", move caps)
-    out.set("remoteProtocolVersion", .Int(hostd_core.REMOTE_PROTOCOL_VERSION.to_i64()))
-    if cfg.endpoint is .Some(ep) { out.set_text("endpoint", ep) } else { out.set("endpoint", .Null) }
-    out
-}
-
-priv fn valid_control_envelope(doc: hostdb.J) -> Option<(str, str, str, hostdb.J)> {
-    if !doc.is_object() { return .None }
-    for k in doc.keys() {
-        let ok = match k {
-            "version" | "requestId" | "ownerGeneration" | "operation" | "payload" => true,
-            _ => false
-        }
-        if !ok { return .None }
-    }
-    if doc.unsigned_at("version") != .Some(HOST_CONTROL_PROTOCOL_VERSION) { return .None }
-    let req_id = doc.owned_at("requestId")?
-    let owner_gen = doc.owned_at("ownerGeneration")?
-    if !valid_uuid_str(req_id) || !valid_uuid_str(owner_gen) { return .None }
-    let op = doc.owned_at("operation")?
-    let payload = doc.copy_at("payload")
-    if !payload.is_object() { return .None }
-    match op {
-        "describe" | "status" | "upgrade-status" | "shutdown" => {
-            if !payload.keys().is_empty() { return .None }
-        },
-        "issue-pairing" => {
-            for pk in payload.keys() {
-                if pk != "preset" { return .None }
-            }
-            if payload.get("preset").is_some() {
-                let p = payload.owned_at("preset")?
-                if p != "operator" && p != "viewer" { return .None }
-            }
-        },
-        "admit" => {
-            if payload.keys().len() != 2 { return .None }
-            let ev = payload.owned_at("expectedVersion")?
-            let es = payload.owned_at("expectedEntrypointSha256")?
-            if ev.is_empty() || ev.len() > 128 || !valid_lower_hex_sha256(es) { return .None }
-        },
-        _ => return .None
-    }
-    .Some((req_id, owner_gen, op, payload))
 }
 
 priv fn prune_receipts(mut st: HostControlState, now_ms: u64) {
@@ -377,6 +249,30 @@ priv fn dispatch_control_op(
         return ("\"ok\":true,\"result\":{\"accepted\":true}", true)
     }
     if cached is .Some(hit) { return (hit, false) }
+    let reserve_status: u8 = handle.state.with_mutex { mut st => {
+        if st.pending_ids.contains(req_id) { 1u8 }
+        else if st.receipts.len() + st.in_flight >= MAX_CONTROL_RECEIPTS { 2u8 }
+        else {
+            st.in_flight += 1
+            st.pending_ids.insert(req_id.clone())
+            0u8
+        }
+    } }
+    if reserve_status == 1 {
+        return ("\"ok\":false,\"error\":{\"code\":\"invalid-request\"}", false)
+    }
+    if reserve_status == 2 {
+        return ("\"ok\":false,\"error\":{\"code\":\"capacity\"}", false)
+    }
+    let released_slot = false
+    defer {
+        if !released_slot {
+            handle.state.with_mutex { mut st => {
+                if st.in_flight > 0 { st.in_flight -= 1 }
+                let _ = st.pending_ids.remove(req_id)
+            } }
+        }
+    }
     let outcome = if op == "admit" {
         if !handle.config.staging {
             "\"ok\":false,\"error\":{\"code\":\"not-staging\"}"
@@ -386,20 +282,34 @@ priv fn dispatch_control_op(
             if handle.config.build.version != ev || handle.config.build.entrypoint_sha256 != .Some(es) {
                 "\"ok\":false,\"error\":{\"code\":\"identity-mismatch\"}"
             } else {
-                let res = handle.state.with_mutex { mut st => {
-                    st.admission = "open"
-                    build_status_json(handle.config, st)
+                handle.state.with_mutex { mut st => {
+                    if st.state == "stopping" {
+                        "\"ok\":false,\"error\":{\"code\":\"stopping\"}"
+                    } else {
+                        st.admission = "open"
+                        let res = build_status_json(handle.config, st)
+                        "\"ok\":true,\"result\":${res.serde()}"
+                    }
                 } }
-                "\"ok\":true,\"result\":${res.serde()}"
             }
         }
     } else if op == "issue-pairing" {
-        let .Some(base_url) = handle.config.endpoint else {
-            return ("\"ok\":false,\"error\":{\"code\":\"unavailable\"}", false)
+        let ep_res: Result<str, str> = handle.state.with_mutex { mut st => {
+            if st.state == "stopping" { .Err("stopping") }
+            else if st.state != "ready" { .Err("not-ready") }
+            else if st.admission != "open" { .Err("unavailable") }
+            else if st.endpoint is .Some(ep) { .Ok(ep.clone()) }
+            else { .Err("unavailable") }
+        } }
+        let base_url = match ep_res {
+            .Ok(ep) => ep,
+            .Err(code) => return ("\"ok\":false,\"error\":{\"code\":\"$code\"}", false)
         }
         let preset = payload.owned_at("preset") ?? "operator"
         let scopes = if preset == "viewer" { hostd_transport.viewer_scopes() } else { hostd_transport.operator_scopes() }
-        let tok = auth.with_mutex { mut a => a.mint_pairing(scopes, .Some("Host control pairing"), now_ms, .None) }
+        let .Some(tok) = auth.with_mutex { mut a => a.mint_pairing(scopes, .Some("Host control pairing"), now_ms, .None) } else {
+            return ("\"ok\":false,\"error\":{\"code\":\"internal\"}", false)
+        }
         let enc = encode_pairing_token_component(tok)
         let trimmed = base_url.clone()
         while trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
@@ -407,7 +317,10 @@ priv fn dispatch_control_op(
     } else {
         "\"ok\":false,\"error\":{\"code\":\"invalid-request\"}"
     }
+    released_slot = true
     handle.state.with_mutex { mut st => {
+        if st.in_flight > 0 { st.in_flight -= 1 }
+        let _ = st.pending_ids.remove(req_id)
         if st.receipts.len() < MAX_CONTROL_RECEIPTS {
             st.receipts.push(ControlReceipt { request_id: req_id.clone(), expires_at_ms: now_ms + CONTROL_RECEIPT_WINDOW_MS, outcome_json: outcome.clone() })
         }
@@ -415,14 +328,46 @@ priv fn dispatch_control_op(
     (outcome, false)
 }
 
+priv fn control_worker(
+    ch: std.sync.Channel<hostd_transport.Conn>,
+    move handle: HostControlHandle,
+    move auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    move shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    defer {
+        std.sync.Shared.release_mutex(move shutdown)
+        std.sync.Shared.release_mutex(move auth)
+        HostControlHandle.release(move handle)
+    }
+    while true {
+        let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        handle_control_conn(conn, handle, auth, shutdown)
+    }
+}
+
 pub fn serve_control_loop(
     handle: HostControlHandle,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
-) needs { oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
-    while !(shutdown.with_mutex { mut s => s }) {
-        let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 100)
-        if cfd < 0 { continue }
-        handle_control_conn(hostd_transport.Conn { fd: cfd }, handle, auth, shutdown)
+) needs { std.tasks.Tasks, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, std.sys.Clock } {
+    let ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(32)
+    scope {
+        let w1 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
+        let w2 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
+        let w3 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
+        let w4 = fork { control_worker(ch, move handle.share(), move auth.share(), move shutdown.share()) }
+        while !(shutdown.with_mutex { mut s => s }) {
+            let cfd = hostd_transport.NetNative.tcp_accept(handle.listen_fd, 100)
+            if cfd < 0 { continue }
+            if ch.try_send(hostd_transport.Conn { fd: cfd }) is .Err(_) {
+                hostd_transport.NetNative.tcp_close(cfd)
+            }
+        }
+        ch.close()
+        std.tasks.Task.join_ok(move w1)
+        std.tasks.Task.join_ok(move w2)
+        std.tasks.Task.join_ok(move w3)
+        std.tasks.Task.join_ok(move w4)
     }
+    std.sync.Channel.release(move ch)
 }

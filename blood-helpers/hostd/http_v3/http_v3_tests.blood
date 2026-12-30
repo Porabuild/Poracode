@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 test "environment descriptor reports protocol version 17 and desktopId" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-v3-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let db_path = std.path.join(tmp.path(), "state.sqlite")
@@ -22,6 +22,7 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         requests_total: std.sync.Shared.new_mutex<u64>(0),
         ws_active: std.sync.Shared.new_mutex<u64>(0),
         shutdown: std.sync.Shared.new_mutex<bool>(false),
+        oauth_rate: std.sync.Shared.new_mutex([]),
         auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp.path())),
         bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
         db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
@@ -52,7 +53,7 @@ test "environment descriptor reports protocol version 17 and desktopId" {
 
     // Mint a bearer token for route checks.
     let tok = ctx.auth.with_mutex { mut a => {
-        let p = a.mint_pairing(hostd_transport.operator_scopes(), .Some("t"), 1000, .None)
+        let .Some(p) = a.mint_pairing(hostd_transport.operator_scopes(), .Some("t"), 1000, .None) else { return Result.Err(hostd_transport.auth_err(500, "mint_failed", "mint failed")) }
         try a.exchange_pairing(p, 1001)
     } }?
     let hdrs: Map<str, str> = Map.new()
@@ -286,5 +287,70 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         version: "HTTP/1.1", headers: xr_hdrs, body: std.bytes.of_str("{\"targetThreadId\":\"t2\",\"sourceHostId\":\"h1\",\"sourceThreadId\":\"t1\",\"grantId\":\"11111111-1111-4111-8111-111111111111\",\"responder\":\"managed\",\"ttlMs\":60000,\"extra\":1}"), keep_alive: true,
     }, true, 1014)
     assert xr_extra.status == 409
+
+    // Settings allowlist filtering, forbidden key rejection, and display-only keys.
+    assert ctx.db.with_mutex { mut db => {
+        try db.save_settings_json("{\"newsLineEnabled\":false,\"agentSettings\":{\"sample\":{\"sdkApiKey\":\"secret-val\",\"model\":\"x\"}},\"privacy\":{\"usage\":false}}", .None)
+    } } is .Ok(.Ok(_))
+    let bad_set = route_request(ctx, hostd_transport.HttpRequest {
+        method: "PUT", target: "/api/settings", path: "/api/settings", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(),
+        body: std.bytes.of_str("{\"settings\":{\"providerConfigs\":{\"a\":1}}}"), keep_alive: true,
+    }, true, 1015)
+    assert bad_set.status == 400
+    assert std.text.from_utf8_lossy(bad_set.body).contains("forbidden_setting_key")
+    let ok_set = route_request(ctx, hostd_transport.HttpRequest {
+        method: "PUT", target: "/api/settings", path: "/api/settings", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(),
+        body: std.bytes.of_str("{\"settings\":{\"theme\":\"dark\",\"newsLineEnabled\":true,\"providerOrder\":[\"sample\"]}}"), keep_alive: true,
+    }, true, 1015)
+    assert ok_set.status == 200
+    let get_set = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/settings", path: "/api/settings", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1016)
+    assert get_set.status == 200
+    let get_set_body = std.text.from_utf8_lossy(get_set.body)
+    assert !get_set_body.contains("\"theme\"")
+    assert !get_set_body.contains("\"privacy\"")
+    assert !get_set_body.contains("\"sdkApiKey\"")
+    assert get_set_body.contains("\"newsLineEnabled\":false")
+    assert get_set_body.contains("\"providerOrder\":[\"sample\"]")
+
+    // Updating agentSettings must preserve withheld nested secrets in SQLite.
+    let upd_agent = route_request(ctx, hostd_transport.HttpRequest {
+        method: "PUT", target: "/api/settings", path: "/api/settings", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(),
+        body: std.bytes.of_str("{\"settings\":{\"agentSettings\":{\"sample\":{\"model\":\"y\"}}}}"), keep_alive: true,
+    }, true, 1016)
+    assert upd_agent.status == 200
+    assert !std.text.from_utf8_lossy(upd_agent.body).contains("sdkApiKey")
+    let raw_after = ctx.db.with_mutex { mut db => { (try db.read_settings_json()).ok() } }
+    assert raw_after is .Some((raw_s, _)) && raw_s.contains("\"sdkApiKey\":\"secret-val\"") && raw_s.contains("\"model\":\"y\"")
+
+    // RFC 3986 path segment decoding preserves '+' and rejects %2F, %00, and %ZZ.
+    assert hostd_transport.percent_decode_segment("a+b") == .Some("a+b")
+    assert hostd_transport.percent_decode_segment("a%2Fb").is_none()
+    assert hostd_transport.percent_decode_segment("a%00b").is_none()
+    assert hostd_transport.percent_decode_segment("a%ZZ").is_none()
+    let bad_seg = route_request(ctx, hostd_transport.HttpRequest {
+        method: "DELETE", target: "/api/v1/auth/sessions/a%2Fb", path: "/api/v1/auth/sessions/a%2Fb", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1017)
+    assert bad_seg.status == 400
+    let plus_seg = route_request(ctx, hostd_transport.HttpRequest {
+        method: "DELETE", target: "/api/v1/auth/sessions/s+1", path: "/api/v1/auth/sessions/s+1", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1017)
+    assert plus_seg.status == 200 && std.text.from_utf8_lossy(plus_seg.body).contains("\"sessionId\":\"s+1\"")
+
+    // Direct loopback must reject lcb1_ relay-bound bearer tokens.
+    let lcb_hdrs: Map<str, str> = Map.new()
+    lcb_hdrs.insert("authorization", "Bearer lcb1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    let lcb_resp = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/projects", path: "/api/projects", query: "",
+        version: "HTTP/1.1", headers: lcb_hdrs, body: [], keep_alive: true,
+    }, true, 1017)
+    assert lcb_resp.status == 401
     }
 }

@@ -42,11 +42,11 @@ pub fn is_desktop_internal_event_type(event_type: str) -> bool {
 pub struct EventBusData {
     pub epoch: str
     pub next_seq: u64 = 1
-    pub entries: Vec<BusEvent> = []
+    pub entries: std.VecDeque<BusEvent> = std.VecDeque.new<BusEvent>()
     pub total_bytes: u64 = 0
     pub remote_epoch: str
     pub remote_next_seq: u64 = 1
-    pub remote_entries: Vec<BusEvent> = []
+    pub remote_entries: std.VecDeque<BusEvent> = std.VecDeque.new<BusEvent>()
     pub remote_total_bytes: u64 = 0
 }
 
@@ -65,15 +65,12 @@ pub fn EventBusData.remote_current_seq(b: EventBusData) -> u64 {
     b.remote_next_seq - 1
 }
 
-priv fn push_bounded(mut entries: Vec<BusEvent>, total_bytes: u64, move ev: BusEvent) -> u64 {
+priv fn push_bounded(mut entries: std.VecDeque<BusEvent>, total_bytes: u64, move ev: BusEvent) -> u64 {
     let total = total_bytes + ev.payload_json.len()
-    entries.push(move ev)
+    entries.push_back(move ev)
     while entries.len() > EVENT_LOG_CAPACITY || total > EVENT_LOG_MAX_BYTES {
-        let drop_len = entries[0].payload_json.len()
-        let next_e: Vec<BusEvent> = []
-        for i in 1..entries.len() { next_e.push(entries[i].clone()) }
-        entries = next_e
-        total = total.saturating_sub(drop_len)
+        let .Some(dropped) = entries.pop_front() else { break }
+        total = total.saturating_sub(dropped.payload_json.len())
     }
     total
 }
@@ -95,23 +92,24 @@ pub fn EventBusData.publish(mut b: EventBusData, event_type: str, payload_json: 
     ev
 }
 
-priv fn plan_replay(entries: Vec<BusEvent>, current: u64, expected_epoch: str, after_seq: u64, epoch: str) -> ReplayPlan {
+priv fn plan_replay(entries: std.VecDeque<BusEvent>, current: u64, expected_epoch: str, after_seq: u64, epoch: str) -> ReplayPlan {
     if epoch != expected_epoch || after_seq > current {
         return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
     }
     if after_seq == current {
         return .Replay([])
     }
-    if entries.is_empty() {
+    let .Some(oldest_ev) = entries.front() else {
         return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
     }
-    let oldest = entries[0].seq
-    if after_seq + 1 < oldest {
+    if after_seq + 1 < oldest_ev.seq {
         return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
     }
     let out: Vec<BusEvent> = []
-    for entry in entries {
-        if entry.seq > after_seq { out.push(entry.clone()) }
+    for i in 0..entries.len() {
+        if entries.get(i) is .Some(entry) {
+            if entry.seq > after_seq { out.push(entry.to_owned()) }
+        }
     }
     .Replay(out)
 }

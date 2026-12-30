@@ -118,7 +118,12 @@ pub fn run_thread_command(
             let ids: Vec<str> = []
             if body.array_at("threadIds") is .Some(arr) {
                 for item in arr {
-                    if item.as_str() is .Some(tid) { ids.push(tid.to_owned()) }
+                    if item.as_str() is .Some(tid) {
+                        if ids.contains(tid) {
+                            return .Err(domain_err(400, "invalid_request", "Bulk thread removal contains duplicate thread ids."))
+                        }
+                        ids.push(tid.to_owned())
+                    }
                 }
             }
             if ids.is_empty() { ids.push(thread_id.clone()) }
@@ -170,16 +175,38 @@ pub fn run_thread_command(
             .Ok(ok_reply)
         },
         "set-worktree" => {
-            let path = body.str_at("worktreePath") ?? ""
+            let path = (body.str_at("worktreePath") ?? "").to_owned()
             if path.is_empty() {
                 return .Err(domain_err(400, "invalid_request", "worktreePath is required."))
             }
             let thread = read_thread_row(mut db, thread_id)?
+            let is_win = std.os.target() is .Windows
+            let cur_wt = (thread.str_at("worktreePath") ?? "").to_owned()
+            let next_branch = body.str_at("worktreeBranch") ?? ""
+            if !cur_wt.is_empty() && worktree_key(cur_wt, is_win) == worktree_key(path, is_win) {
+                let cur_br = thread.str_at("worktreeBranch") ?? ""
+                if next_branch.is_empty() || cur_br == next_branch {
+                    return .Ok(ok_reply)
+                }
+                let ren = hostdb.J.object()
+                ren.set_text("kind", "rename-branch")
+                ren.set("projectId", thread.copy_at("projectId"))
+                ren.set_text("worktreePath", cur_wt)
+                ren.set_text("worktreeBranch", next_branch)
+                if !(edit_thread_row(mut db, thread_id, move ren, now_ms)?) {
+                    return .Err(domain_err(409, "thread_checkout_conflict", "The thread changed before its worktree was saved."))
+                }
+                publish_threads_changed(mut bus, [thread_id.clone()], false)
+                return .Ok(ok_reply)
+            }
+            if !cur_wt.is_empty() {
+                return .Err(domain_err(409, "thread_checkout_conflict", "The thread is already assigned to another worktree."))
+            }
             let change = hostdb.J.object()
             change.set_text("kind", "assign-worktree")
             change.set("projectId", thread.copy_at("projectId"))
             change.set_text("worktreePath", path)
-            if body.str_at("worktreeBranch") is .Some(br) { change.set_text("worktreeBranch", br) }
+            if !next_branch.is_empty() { change.set_text("worktreeBranch", next_branch) }
             if !(edit_thread_row(mut db, thread_id, move change, now_ms)?) {
                 return .Err(domain_err(409, "thread_checkout_conflict", "The thread changed before its worktree was saved."))
             }

@@ -35,10 +35,12 @@ priv fn image_disposition(mime: str) -> (str, str) {
 priv fn finish_image_response(
     req: hostd_transport.HttpRequest,
     mime: str,
-    bytes: Vec<u8>,
+    move bytes: Vec<u8>,
     cache_ctrl: str
 ) -> hostd_transport.HttpResponse needs { oscrypto.Native } {
-    let digest = oscrypto.sha256(bytes) ?? Vec.filled<u8>(32, 0)
+    let .Some(digest) = oscrypto.sha256(bytes) else {
+        return hostd_transport.error_response(500, "internal_error", "Failed to hash image response.", req.keep_alive)
+    }
     let etag = "\"${std.enc.hex_str(digest)}\""
     let headers: Vec<(str, str)> = [("vary", "Authorization, Origin"), ("etag", etag.clone())]
     if if_none_match_matches(req.header("if-none-match"), etag) {
@@ -51,17 +53,7 @@ priv fn finish_image_response(
     headers.push(("content-security-policy", "sandbox"))
     headers.push(("x-content-type-options", "nosniff"))
     headers.push(("content-disposition", "$disp; filename=\"$fname\""))
-    hostd_transport.binary_response(200, mime, bytes, .Some(cache_ctrl.clone()), headers, req.keep_alive)
-}
-
-priv fn valid_utf16_bounded(s: str, max_units: u64) -> bool {
-    if s.is_empty() { return false }
-    let units: u64 = 0
-    for ch in s.chars() {
-        units += if ch.to_u64().to_u32() > 65535 { 2 } else { 1 }
-        if units > max_units { return false }
-    }
-    true
+    hostd_transport.binary_response(200, mime, move bytes, .Some(cache_ctrl.clone()), headers, req.keep_alive)
 }
 
 priv fn live_session_ids(ctx: ServerContext, now_ms: u64) -> Vec<str> {
@@ -101,7 +93,7 @@ pub fn handle_v1_attachment_get(ctx: ServerContext, req: hostd_transport.HttpReq
                 }
             } else {
                 hostd_transport.binary_response(
-                    200, stored.record.mime_type, stored.bytes,
+                    200, stored.record.mime_type, move stored.bytes,
                     .Some("private, max-age=31536000, immutable"),
                     [("x-content-type-options", "nosniff")], req.keep_alive
                 )
@@ -117,7 +109,7 @@ pub fn handle_attachment_upload(ctx: ServerContext, req: hostd_transport.HttpReq
     if require_protocol_version(req) is .Err(r) { return r }
     let thread_id = (req.query_param("threadId") ?? "").trim()
     let name = (req.query_param("name") ?? "").trim()
-    if !valid_utf16_bounded(thread_id, 1024) || !valid_utf16_bounded(name, 255) {
+    if !hostd_core.valid_utf16_bounded(thread_id, 1024) || !hostd_core.valid_utf16_bounded(name, 255) {
         return hostd_transport.error_response(400, "invalid_attachment", "An attachment thread id and file name are required.", req.keep_alive)
     }
     if req.body.is_empty() {
@@ -213,17 +205,21 @@ pub fn handle_file_media_release(ctx: ServerContext, req: hostd_transport.HttpRe
     hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
 }
 
-pub fn handle_file_media_get(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+priv fn authorize_file_media_request(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    now_ms: u64
+) -> Result<hostd_media.AuthorizedMedia, hostd_transport.HttpResponse>
     needs { hostdb.Engine, oscrypto.Native, hostd_core.FsNative } {
     let caller_sid: Option<str> = if req.bearer_token().is_some() {
-        match require_auth(ctx, req, "session:read", now_ms) { .Ok((s, _)) => .Some(s), .Err(r) => return r }
+        match require_auth(ctx, req, "session:read", now_ms) { .Ok((s, _)) => .Some(s), .Err(r) => return .Err(r) }
     } else {
         .None
     }
     let ticket = (req.query_param("ticket") ?? "").trim()
     if ticket.is_empty() {
         let code_st: u64 = if caller_sid.is_none() { 401 } else { 400 }
-        return hostd_transport.error_response(code_st, "invalid_media_ticket", "A media ticket is required.", req.keep_alive)
+        return .Err(hostd_transport.error_response(code_st, "invalid_media_ticket", "A media ticket is required.", req.keep_alive))
     }
     let owner = ctx.file_media.with_mutex { mut fm => fm.peek_owner(ticket, now_ms) }
     let owner_alive = if owner is .Some(osid) {
@@ -233,7 +229,63 @@ pub fn handle_file_media_get(ctx: ServerContext, req: hostd_transport.HttpReques
     }
     ctx.db.with_mutex { mut db =>
         ctx.file_media.with_mutex { mut fm =>
-            fm.serve_media(db, ticket, caller_sid, hostd_media.MediaServeOptions { owner_alive, keep_alive: req.keep_alive }, req.header("range"))
+            fm.authorize_serve(db, ticket, caller_sid, hostd_media.MediaServeOptions { owner_alive, keep_alive: req.keep_alive, now_ms })
+        }
+    }
+}
+
+pub fn handle_file_media_get(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.FsNative } {
+    let entry = match authorize_file_media_request(ctx, req, now_ms) {
+        .Ok(e) => e,
+        .Err(r) => return r
+    }
+    hostd_media.serve_authorized_media(entry, req.keep_alive, req.header("range"))
+}
+
+pub fn dispatch_file_media_get(
+    ctx: ServerContext,
+    conn: hostd_transport.Conn,
+    req: hostd_transport.HttpRequest,
+    now_ms: u64
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.FsNative } {
+    let entry = match authorize_file_media_request(ctx, req, now_ms) {
+        .Ok(e) => e,
+        .Err(r) => {
+            let ok = hostd_transport.write_response(conn, r)
+            if !ok || !r.keep_alive { conn.close(); return false }
+            return true
+        }
+    }
+    match hostd_media.prepare_authorized_media(entry, req.keep_alive, req.header("range"), .Stream) {
+        .Response(r) => {
+            let ok = hostd_transport.write_response(conn, r)
+            if !ok || !r.keep_alive { conn.close(); return false }
+            true
+        },
+        .StreamFd { status, content_type, headers, fd, offset, total, keep_alive } => {
+            defer { let _ = hostd_core.FsNative.close(fd) }
+            let out = std.bytes.Bytes.with_capacity(512)
+            out.push_str("HTTP/1.1 $status ${hostd_transport.reason_phrase(status)}\r\ncontent-type: $content_type\r\ncontent-length: $total\r\ncache-control: no-store\r\n")
+            for (k, v) in headers {
+                if wire.header_token(k) && hostd_transport.is_valid_header_value(v) {
+                    out.push_str("$k: $v\r\n")
+                }
+            }
+            out.push_str(if keep_alive { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
+            if !conn.write_all(out) { conn.close(); return false }
+            let scratch = Vec.filled<u8>(65536, 0)
+            let sent: u64 = 0
+            while sent < total {
+                let want = std.num.min(65536u64, total - sent)
+                let n = hostd_core.FsNative.pread(fd, offset + sent, mut scratch.items.slice_mut(0, want))
+                if n <= 0 { conn.close(); return false }
+                let got = n.to_u64()
+                if !conn.write_all(scratch.view_of()[0..got]) { conn.close(); return false }
+                sent += got
+            }
+            if !keep_alive { conn.close(); return false }
+            true
         }
     }
 }
@@ -253,27 +305,37 @@ pub fn handle_local_image_ticket(ctx: ServerContext, req: hostd_transport.HttpRe
     }
 }
 
+priv fn require_image_access(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    ticket_path: str,
+    now_ms: u64
+) -> Result<(), hostd_transport.HttpResponse> needs { oscrypto.Native } {
+    if req.bearer_token().is_some() {
+        let _ = require_auth(ctx, req, "session:read", now_ms)?
+        return .Ok(())
+    }
+    let ticket = req.query_param("ticket") ?? ""
+    if ticket.is_empty() {
+        return .Err(hostd_transport.error_response(401, "missing_access_token", "Missing access token.", req.keep_alive))
+    }
+    let live = live_session_ids(ctx, now_ms)
+    let consumed = ctx.image_tickets.with_mutex { mut t => t.consume(ticket, ticket_path, live, now_ms) }
+    if consumed.is_none() {
+        return .Err(hostd_transport.error_response(401, "invalid_image_ticket", "Invalid or expired image ticket.", req.keep_alive))
+    }
+    .Ok(())
+}
+
 pub fn handle_local_image_get(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
     needs { oscrypto.Native, hostd_core.FsNative } {
     let image_path = req.query_param("path") ?? ""
-    if req.bearer_token().is_some() {
-        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-    } else {
-        let ticket = req.query_param("ticket") ?? ""
-        if ticket.is_empty() {
-            return hostd_transport.error_response(401, "missing_access_token", "Missing access token.", req.keep_alive)
-        }
-        let live = live_session_ids(ctx, now_ms)
-        let consumed = ctx.image_tickets.with_mutex { mut t => t.consume(ticket, image_path, live, now_ms) }
-        if consumed.is_none() {
-            return hostd_transport.error_response(401, "invalid_image_ticket", "Invalid or expired image ticket.", req.keep_alive)
-        }
-    }
+    if require_image_access(ctx, req, image_path, now_ms) is .Err(r) { return r }
     if image_path.trim().is_empty() {
         return hostd_transport.error_response(400, "invalid_path", "Image path is required.", req.keep_alive)
     }
     match hostd_media.read_local_image_bytes(image_path) {
-        .Ok((mime, bytes)) => finish_image_response(req, mime, bytes, HOST_PATH_IMAGE_CACHE),
+        .Ok((mime, bytes)) => finish_image_response(req, mime, move bytes, HOST_PATH_IMAGE_CACHE),
         .Err((st, code, msg)) => hostd_transport.error_response(st, code, msg, req.keep_alive),
     }
 }
@@ -281,19 +343,7 @@ pub fn handle_local_image_get(ctx: ServerContext, req: hostd_transport.HttpReque
 pub fn handle_runtime_image_get(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, item_id: str, now_ms: u64) -> hostd_transport.HttpResponse
     needs { hostdb.Engine, oscrypto.Native } {
     let raw_path = req.query_param("path") ?? ""
-    if req.bearer_token().is_some() {
-        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-    } else {
-        let ticket = req.query_param("ticket") ?? ""
-        if ticket.is_empty() {
-            return hostd_transport.error_response(401, "missing_access_token", "Missing access token.", req.keep_alive)
-        }
-        let live = live_session_ids(ctx, now_ms)
-        let consumed = ctx.image_tickets.with_mutex { mut t => t.consume(ticket, raw_path, live, now_ms) }
-        if consumed.is_none() {
-            return hostd_transport.error_response(401, "invalid_image_ticket", "Invalid or expired image ticket.", req.keep_alive)
-        }
-    }
+    if require_image_access(ctx, req, raw_path, now_ms) is .Err(r) { return r }
     let parsed_path = hostdb.parse_json(raw_path) catch {
         hostdb.Unreadable { .. } => return hostd_transport.error_response(400, "invalid_path", "Invalid image reference path.", req.keep_alive)
     }
@@ -322,8 +372,8 @@ pub fn handle_runtime_image_get(ctx: ServerContext, req: hostd_transport.HttpReq
     let ref_res = ctx.db.with_mutex { mut db => db.exec_op_code("read_image_reference", move params) }
     if ref_res is .Ok(val) {
         if hostdb.history.decode_reference(val) is .Some((mime, bytes)) {
-            if mime.starts_with("image/") && mime.len() > 6 {
-                return finish_image_response(req, mime, bytes, RUNTIME_IMAGE_CACHE)
+            if hostd_media.valid_image_mime(std.bytes.of_str(mime)) {
+                return finish_image_response(req, mime, move bytes, RUNTIME_IMAGE_CACHE)
             }
         }
     }

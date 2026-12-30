@@ -19,7 +19,7 @@ priv fn has_exact_fields(obj: hostdb.J, required: [str], optional: [str]) -> boo
 priv fn safe_uint(doc: hostdb.J, key: str) -> Option<u64> {
     let raw = doc.get(key)?
     match raw {
-        .Int(n) => if n >= 0 { .Some(n.to_u64()) } else { .None },
+        .Int(n) => if n >= 0 && n.to_u64() <= MAX_SAFE_INT { .Some(n.to_u64()) } else { .None },
         .Big(u) => if u <= MAX_SAFE_INT { .Some(u) } else { .None },
         _ => .None
     }
@@ -77,7 +77,7 @@ pub fn checked_page(
         let kind = item.owned_at("type") ?? ""
         if kind != "${role}_message" { return .Err(CROSS_HOST_UNAVAILABLE) }
         if item.owned_at("text") is .Some(t) {
-            if utf16_len(t) > max_chars + 1 { return .Err(CROSS_HOST_UNAVAILABLE) }
+            if hostd_core.utf16_len(t) > max_chars + 1 { return .Err(CROSS_HOST_UNAVAILABLE) }
         }
     }
     if safe_uint(page, "nextCursor") is .Some(next) {
@@ -117,7 +117,7 @@ pub fn CrossHostReadRelay.stage(
         refs.push(move row)
     }
     if refs.len() == 0 { return .Ok(.None) }
-    let id = oscrypto.uuid() ?? "00000000-0000-4000-8000-000000000001"
+    let .Some(id) = oscrypto.uuid() else { return .Err(CROSS_HOST_UNAVAILABLE) }
     let item_id = body.owned_at("userMessageItemId") ?? id.clone()
     let params = hostdb.J.object()
     params.set_text("action", "grant")

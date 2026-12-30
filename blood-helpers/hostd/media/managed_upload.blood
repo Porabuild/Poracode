@@ -4,6 +4,7 @@ pub const MAX_CHUNK_BYTES: u64 = 4194304
 pub const MAX_UPLOAD_BYTES: u64 = 2147483648
 pub const SINGLE_REQUEST_ATTACHMENT_BYTES: u64 = 20971520
 pub const MAX_ACTIVE_UPLOADS: u64 = 16
+pub const MAX_TOTAL_ACTIVE_UPLOADS: u64 = 128
 pub const MAX_PARALLEL_CHUNKS: u64 = 4
 pub const DEFAULT_IDLE_TTL_MS: u64 = 900000
 
@@ -38,13 +39,18 @@ pub fn UploadManager.new() -> UploadManager {
 }
 
 priv fn upload_err(status: u64, code: str, message: str, expired: Vec<str>) -> UploadReply {
-    let base = "{\"error\":{\"code\":${hostd_core.json_escape(code)},\"status\":$status,\"message\":${hostd_core.json_escape(message)}}}"
-    if expired.is_empty() { return UploadReply { status, json: base } }
-    let inner = hostdb.parse_json(base) catch { hostdb.Unreadable { .. } => return UploadReply { status, json: base } }
-    let arr = hostdb.J.array()
-    for id in expired { arr.push(.Str(id.clone())) }
-    inner.set("expiredUploadIds", move arr)
-    UploadReply { status, json: inner.serde() }
+    let inner = hostdb.J.object()
+    inner.set_text("code", code)
+    inner.set("status", .Int(status.to_i64()))
+    inner.set_text("message", message)
+    let root = hostdb.J.object()
+    root.set("error", move inner)
+    if !expired.is_empty() {
+        let arr = hostdb.J.array()
+        for id in expired { arr.push(.Str(id.clone())) }
+        root.set("expiredUploadIds", move arr)
+    }
+    UploadReply { status, json: root.serde() }
 }
 
 priv fn with_expired_json(mut obj: hostdb.J, expired: Vec<str>) -> str {
@@ -57,7 +63,7 @@ priv fn with_expired_json(mut obj: hostdb.J, expired: Vec<str>) -> str {
 pub fn save_attachment(attachments: str, thread_id: str, name: str, bytes: [u8]) -> Result<str, str>
     needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
     let (root_real, thread_real) = ensure_thread_dir(attachments, thread_id)?
-    let uid = oscrypto.uuid() ?? "fallback-uuid"
+    let .Some(uid) = oscrypto.uuid() else { return .Err("Unable to generate upload id") }
     let part = std.path.join(thread_real, ".upload-$uid.part")
     let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(part), hostd_core.OPEN_READ | hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
     if fd < 0 { return .Err("Unable to create upload part") }
@@ -77,10 +83,10 @@ priv fn UploadManager.sweep_scope(mut m: UploadManager, scope: str, now_ms: u64,
     let kept: Vec<UploadSession> = []
     let expired: Vec<str> = []
     for s in m.sessions {
-        if s.scope_key == scope && now_ms.saturating_sub(s.last_activity_ms) > ttl_ms {
+        if now_ms.saturating_sub(s.last_activity_ms) > ttl_ms {
             let _ = hostd_core.FsNative.close(s.fd)
             remove_contained_file(s.attachments_root, s.thread_dir, s.part_path)
-            expired.push(s.upload_id.clone())
+            if s.scope_key == scope { expired.push(s.upload_id.clone()) }
         } else {
             kept.push(s.clone())
         }
@@ -130,7 +136,7 @@ pub fn UploadManager.create(
         if s.scope_key == scope { active += 1 }
         active_parts.push(s.part_path.clone())
     }
-    if active >= MAX_ACTIVE_UPLOADS {
+    if active >= MAX_ACTIVE_UPLOADS || m.sessions.len() >= MAX_TOTAL_ACTIVE_UPLOADS {
         return upload_err(429, "attachment_upload_limit", "Too many attachment uploads are in progress.", expired)
     }
     let (root_real, thread_real) = match ensure_thread_dir(attachments_root(base_dir), thread_id) {
@@ -138,7 +144,9 @@ pub fn UploadManager.create(
         .Err(_) => return upload_err(500, "attachment_storage_error", "Unable to stage the attachment upload.", expired)
     }
     remove_stale_parts(thread_real, active_parts, now_ms, ttl_ms)
-    let uid = oscrypto.uuid() ?? "fallback-uuid"
+    let .Some(uid) = oscrypto.uuid() else {
+        return upload_err(500, "attachment_storage_error", "Unable to generate upload id.", expired)
+    }
     let part_path = std.path.join(thread_real, ".upload-$uid.part")
     let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(part_path), hostd_core.OPEN_READ | hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
     if fd < 0 {
@@ -225,14 +233,17 @@ pub fn UploadManager.append(
     }
     let final_name = m.sessions[idx].name.clone()
     let final_received = m.sessions[idx].received
-    let _ = hostd_core.FsNative.ftruncate(fd, sz)
-    let _ = hostd_core.FsNative.fsync(fd)
+    let finalized_ok = hostd_core.FsNative.ftruncate(fd, sz) == 1 && hostd_core.FsNative.fsync(fd) == 1
     let _ = hostd_core.FsNative.close(fd)
     let kept: Vec<UploadSession> = []
     for i in 0..m.sessions.len() {
         if i != idx { kept.push(m.sessions[i].clone()) }
     }
     m.sessions = kept
+    if !finalized_ok {
+        remove_contained_file(root_cp, dir_cp, path_cp)
+        return upload_err(500, "attachment_storage_error", "Unable to finalize the attachment upload.", expired)
+    }
     match claim_name(ClaimTarget { root_real: root_cp.clone(), thread_real: dir_cp.clone(), part_path: path_cp.clone(), input: final_name }) {
         .Ok(final_path) => {
             let obj = hostdb.J.object()
@@ -282,4 +293,12 @@ pub fn UploadManager.dispose(mut m: UploadManager, scope: str, ids_opt: Option<V
     }
     m.sessions = kept
     UploadReply { status: 200, json: "{\"disposed\":true}" }
+}
+
+pub fn UploadManager.dispose_all(mut m: UploadManager) needs { std.sys.Fs, hostd_core.FsNative } {
+    for s in m.sessions {
+        let _ = hostd_core.FsNative.close(s.fd)
+        remove_contained_file(s.attachments_root, s.thread_dir, s.part_path)
+    }
+    m.sessions = []
 }

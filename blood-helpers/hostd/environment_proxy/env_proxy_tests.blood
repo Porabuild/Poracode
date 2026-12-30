@@ -148,15 +148,21 @@ test "env media grants, forward auth HMAC, strict cookie, and forward allowlist"
                     let fwt = enter_path[enter_path.len() - 43..enter_path.len()].clone()
                     let ex_opt = auth.begin_exchange_for_origin(fid, fwt, full_origin, 1001)
                     assert ex_opt is .Some(_)
-                    assert auth.begin_exchange_for_origin(fid, fwt, full_origin, 1002) is .None
+                    // fwt remains reusable within its TTL.
+                    assert auth.begin_exchange_for_origin(fid, fwt, full_origin, 1002) is .Some(_)
                     if ex_opt is .Some(ex_url) {
+                        assert ex_url.contains("/.poracode-forward/exchange?fx=")
                         let code = ex_url[ex_url.len() - 43..ex_url.len()].clone()
+                        // Wrong origin must not consume fx; valid origin consumes it once.
+                        assert auth.complete_exchange(fid, code, "https://other.example.com", 1002).is_none()
                         let sid_opt = auth.complete_exchange(fid, code, full_origin, 1003)
                         assert sid_opt is .Some(_)
+                        assert auth.complete_exchange(fid, code, full_origin, 1004).is_none()
                         if sid_opt is .Some(sid) {
                             assert strict_forward_cookie("$FORWARD_COOKIE_NAME=$sid") is .Some(_)
                             assert strict_forward_cookie("$FORWARD_COOKIE_NAME=$sid; $FORWARD_COOKIE_NAME=$sid") is .None
                             assert auth.authenticate_cookie(fid, "$FORWARD_COOKIE_NAME=$sid", full_origin, 1004)
+                            assert auth.authenticate_cookie(fid, "$FORWARD_COOKIE_NAME=$sid", full_origin, 1004 + SESSION_TTL_MS - 1)
                             auth.revoke(fid)
                             assert !auth.authenticate_cookie(fid, "$FORWARD_COOKIE_NAME=$sid", full_origin, 1005)
                         }
@@ -180,7 +186,7 @@ test "env media grants, forward auth HMAC, strict cookie, and forward allowlist"
 }
 
 test "live loopback proxy_ws_tunnel relays bidirectional frames" {
-    provide { std.tasks.PoolTasks, hostd_transport.NetNative, oscrypto.Native } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, hostd_transport.NetNative, oscrypto.Native } {
         let up_lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
         let cli_lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
         assert up_lfd >= 0 && cli_lfd >= 0
@@ -269,5 +275,74 @@ test "live loopback proxy_ws_tunnel relays bidirectional frames" {
         assert echo_ok.with_mutex { mut v => v }
         std.sync.Shared.release_mutex(move shutdown)
         std.sync.Shared.release_mutex(move echo_ok)
+    }
+}
+
+test "forward cookie helpers trim case-insensitively and connect ticket is single-use" {
+    provide { oscrypto.Native, hostd_transport.NetNative } {
+        assert is_reserved_forward_cookie_name(" __HOST-PORACODE-FORWARD ")
+        assert is_reserved_forward_cookie_name("LC_RELAY")
+        assert strip_reserved_forward_cookies("a=1; __Host-poracode-forward=sec; LC_FORWARD=x; b=2") == .Some("a=1; b=2")
+        assert strip_reserved_forward_cookies("lc_relay=only").is_none()
+        let reg = ForwardRegistryState.new(5174)
+        let body = hostdb.J.object(); body.set("targetPort", .Int(5173))
+        let (st, raw) = reg.handle_port_op("forwardPort", body, "s1", 1000)
+        assert st == 200
+        let doc = hostdb.parse_json(raw)?
+        let fid = doc.copy_at("forward").text_at("id")
+        let tk = doc.text_at("connectTicket")
+        assert reg.consume_connect_ticket("wrong-id", tk, 1001).is_none()
+        assert reg.consume_connect_ticket(fid, tk, 1002) == .Some(5173u16)
+        assert reg.consume_connect_ticket(fid, tk, 1003).is_none()
+        reg.shutdown()
+    }
+}
+
+test "connect ticket line rejects >512 CR bytes and enforces monotonic deadline" {
+    provide { hostd_transport.NetNative, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        assert lfd >= 0
+        let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+        scope {
+            let srv = fork {
+                let sfd = hostd_transport.NetNative.tcp_accept(lfd, 2000)
+                hostd_transport.NetNative.tcp_close(lfd)
+                if sfd >= 0 {
+                    let sc = hostd_transport.Conn { fd: sfd }
+                    let crs = Vec.filled<u8>(MAX_CONNECT_TICKET_LINE_BYTES + 4, 13)
+                    let _ = sc.write_all(crs)
+                    let _ = sc.write_all([10u8])
+                    sc.close()
+                }
+            }
+            let cfd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port)
+            let cli = hostd_transport.Conn { fd: cfd }
+            assert read_connect_ticket_line(cli, 500).is_none()
+            cli.close()
+            std.tasks.Task.join_ok(move srv)
+        }
+        let lfd2 = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+        let port2 = hostd_transport.NetNative.tcp_port(lfd2).to_u16()
+        scope {
+            let srv2 = fork {
+                let sfd = hostd_transport.NetNative.tcp_accept(lfd2, 2000)
+                hostd_transport.NetNative.tcp_close(lfd2)
+                if sfd >= 0 {
+                    let sc = hostd_transport.Conn { fd: sfd }
+                    for _ in 0..4 {
+                        if !sc.write_all([97u8]) { break }
+                        let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 60)
+                    }
+                    sc.close()
+                }
+            }
+            let cfd2 = hostd_transport.NetNative.tcp_connect(std.bytes.of_str("127.0.0.1"), port2)
+            let cli2 = hostd_transport.Conn { fd: cfd2 }
+            let t0 = hostd_core.now_unix_ms()
+            assert read_connect_ticket_line(cli2, 120).is_none()
+            assert hostd_core.now_unix_ms() - t0 < 1000
+            cli2.close()
+            std.tasks.Task.join_ok(move srv2)
+        }
     }
 }

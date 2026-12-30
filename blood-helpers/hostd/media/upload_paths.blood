@@ -78,27 +78,11 @@ pub fn sanitized_name(input: str) -> (str, str, str) {
 }
 
 pub fn is_uuid_like(s: str) -> bool {
-    if s.len() != 36 { return false }
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if i == 8 || i == 13 || i == 18 || i == 23 {
-            if b != 45 { return false }
-        } else {
-            let hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
-            if !hex { return false }
-        }
-    }
-    true
+    hostd_core.is_uuid_layout(s)
 }
 
 pub fn valid_utf16_len(s: str, max_units: u64) -> bool {
-    if s.is_empty() { return false }
-    let units: u64 = 0
-    for ch in s.chars() {
-        units += if ch.to_u64().to_u32() > 65535 { 2 } else { 1 }
-        if units > max_units { return false }
-    }
-    true
+    hostd_core.valid_utf16_bounded(s, max_units)
 }
 
 pub fn ensure_thread_dir(attachments: str, thread_id: str) -> Result<(str, str), str>
@@ -120,7 +104,7 @@ pub fn ensure_thread_dir(attachments: str, thread_id: str) -> Result<(str, str),
         _ => return .Err("Attachment directory unavailable")
     }
     let .Some(dir_real) = hostd_core.canonicalize_path(thread_dir) else { return .Err("Attachment directory unavailable") }
-    if dir_meta.is_symlink() || !dir_meta.is_dir() || !is_contained_path(root_real, dir_real) {
+    if dir_meta.is_symlink() || !dir_meta.is_dir() || !hostd_core.is_contained_path(root_real, dir_real) {
         return .Err("Attachment directory escapes storage root")
     }
     .Ok((root_real, dir_real))
@@ -135,8 +119,8 @@ pub fn validate_contained_file(root: str, thread_dir: str, path: str) -> bool
     let file_meta = match hostd_core.lstat_info(path) { .Ok(.Some(s)) => s, _ => return false }
     let .Some(file_real) = hostd_core.canonicalize_path(path) else { return false }
     !dir_meta.is_symlink() && dir_meta.is_dir() && dir_real == thread_dir
-        && is_contained_path(root_real, dir_real) && !file_meta.is_symlink()
-        && file_meta.is_file() && is_contained_path(dir_real, file_real)
+        && hostd_core.is_contained_path(root_real, dir_real) && !file_meta.is_symlink()
+        && file_meta.is_file() && hostd_core.is_contained_path(dir_real, file_real)
 }
 
 pub fn remove_contained_file(root: str, thread_dir: str, path: str)

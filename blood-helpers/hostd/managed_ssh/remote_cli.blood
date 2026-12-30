@@ -35,132 +35,18 @@ priv fn format_protocol_version(doc: hostdb.J) -> str {
     }
 }
 
-priv fn try_decode_chunked(raw: [u8], max_bytes: u64) -> Result<Option<Vec<u8>>, ()> {
-    let out: Vec<u8> = []
-    let pos: u64 = 0
-    loop {
-        let end_opt: Option<u64> = .None
-        if raw.len() >= pos + 2 {
-            for i in pos..(raw.len() - 1) {
-                if raw[i] == 13 && raw[i + 1] == 10 { end_opt = .Some(i); break }
-            }
-        }
-        let .Some(rel_end) = end_opt else { return .Ok(.None) }
-        let line_text = std.text.from_utf8_slice(raw[pos..rel_end]) catch {
-            std.Malformed { .. } => return .Err(())
-        }
-        let size_hex = line_text.trim()
-        if (try size_hex.find(";")) is .Ok(sc) { size_hex = size_hex[0..sc].trim() }
-        if size_hex.is_empty() { return .Err(()) }
-        let chunk_len: u64 = 0
-        for i in 0..size_hex.len() {
-            let .Some(nib) = std.enc.hex_nibble(size_hex.byte(i)) else { return .Err(()) }
-            chunk_len = (chunk_len << 4) | nib.to_u64()
-            if chunk_len > max_bytes { return .Err(()) }
-        }
-        pos = rel_end + 2
-        if chunk_len == 0 {
-            if raw.len() >= pos + 2 && raw[pos] == 13 && raw[pos + 1] == 10 { return .Ok(.Some(out)) }
-            if raw.len() >= pos + 4 {
-                for i in pos..(raw.len() - 3) {
-                    if raw[i] == 13 && raw[i + 1] == 10 && raw[i + 2] == 13 && raw[i + 3] == 10 {
-                        return .Ok(.Some(out))
-                    }
-                }
-            }
-            return .Ok(.None)
-        }
-        if out.len() + chunk_len > max_bytes { return .Err(()) }
-        if raw.len() < pos + chunk_len + 2 { return .Ok(.None) }
-        for i in pos..(pos + chunk_len) { out.push(raw[i]) }
-        if raw[pos + chunk_len] != 13 || raw[pos + chunk_len + 1] != 10 { return .Err(()) }
-        pos = pos + chunk_len + 2
-    }
-}
-
 priv fn read_http_response_bounded(
     conn: hostd_transport.Conn,
     max_body: u64
 ) -> Result<(u16, Vec<(str, str)>, Vec<u8>), bool> needs { hostd_transport.NetNative } {
     // Err(true) = unreachable, Err(false) = malformed.
-    let buf = std.bytes.Bytes.new()
-    let scratch = Vec.filled<u8>(4096, 0)
-    let head_end: u64 = 0
-    loop {
-        if hostd_transport.find_header_end(buf) is .Some(pos) { head_end = pos + 4; break }
-        if buf.len() >= MAX_HTTP_HEAD_BYTES { return .Err(false) }
-        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-        if n == 0 { return .Err(buf.is_empty()) }
-        if n < 0 { return .Err(true) }
-        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    match hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts {
+        max_head_bytes: MAX_HTTP_HEAD_BYTES,
+        max_body_bytes: max_body,
+    }) {
+        .Ok(r) => .Ok((r.status.to_u16(), r.headers, r.body)),
+        .Err(err) => .Err(err.kind is .ReadFailed),
     }
-    let head = std.text.from_utf8_lossy(buf.view_range(0, head_end))
-    let lines = head.split("\r\n")
-    if lines.is_empty() { return .Err(false) }
-    let sline = lines[0]
-    let parts: Vec<str> = []
-    let start: u64 = 0
-    let in_t = false
-    for i in 0..sline.len() {
-        let ws = sline.byte(i) == 32 || sline.byte(i) == 9
-        if ws { if in_t { parts.push(sline[start..i].clone()); in_t = false } }
-        else if !in_t { start = i; in_t = true }
-    }
-    if in_t { parts.push(sline[start..sline.len()].clone()) }
-    if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") { return .Err(false) }
-    let status_u64 = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return .Err(false) }
-    if status_u64 > 999 { return .Err(false) }
-    let headers: Vec<(str, str)> = []
-    let content_len: Option<u64> = .None
-    let chunked = false
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        let ci = line.find(":") catch { NotFound { .. } => return .Err(false) }
-        let key = std.text.ascii_lower_str(line[0..ci].trim())
-        let val = line[ci + 1..line.len()].trim()
-        if key == "content-length" {
-            let cl = std.num.parse_u64(val) catch { std.Malformed { .. } | std.Overflow { .. } => return .Err(false) }
-            if cl > max_body { return .Err(false) }
-            content_len = .Some(cl)
-        } else if key == "transfer-encoding" && std.text.ascii_lower_str(val).contains("chunked") {
-            chunked = true
-        }
-        headers.push((key, val))
-    }
-    let body: Vec<u8> = []
-    for i in head_end..buf.len() { body.push(buf.byte(i)) }
-    if body.len() > max_body { return .Err(false) }
-    if content_len is .Some(want) {
-        while body.len() < want {
-            let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-            if n <= 0 { return .Err(true) }
-            for i in 0..n.to_u64() { body.push(scratch[i]) }
-        }
-        if body.len() > want { body = body.slice(0, want) }
-    } else if chunked {
-        loop {
-            match try_decode_chunked(body, max_body) {
-                .Ok(.Some(dec)) => { body = dec; break },
-                .Ok(.None) => {},
-                .Err(()) => return .Err(false),
-            }
-            if body.len() >= max_body + 8192 { return .Err(false) }
-            let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-            if n == 0 { return .Err(false) }
-            if n < 0 { return .Err(true) }
-            for i in 0..n.to_u64() { body.push(scratch[i]) }
-        }
-    } else {
-        loop {
-            let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-            if n == 0 { break }
-            if n < 0 { return .Err(true) }
-            if body.len() + n.to_u64() > max_body { return .Err(false) }
-            for i in 0..n.to_u64() { body.push(scratch[i]) }
-        }
-    }
-    .Ok((status_u64.to_u16(), headers, body))
 }
 
 pub fn run_ssh_probe(port: u16) -> (i32, Option<str>) needs { hostd_transport.NetNative } {

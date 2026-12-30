@@ -4,165 +4,30 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
-import http.client
 import json
 import os
-import signal
 import socket
 import sqlite3
-import ssl
 import struct
 import subprocess as sp
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-
-
-def read_line_with_timeout(stream, timeout: float = 20.0) -> str:
-    box: list[str] = []
-
-    def reader() -> None:
-        box.append(stream.readline())
-
-    t = threading.Thread(target=reader, daemon=True)
-    t.start()
-    t.join(timeout)
-    if not box:
-        raise TimeoutError("Timed out waiting for stdout line")
-    return box[0]
-
-
-def http_req(
-    host: str,
-    port: int,
-    method: str,
-    path: str,
-    *,
-    headers: dict[str, str] | None = None,
-    body: bytes | None = None,
-    tls: bool = False,
-) -> tuple[int, dict[str, str], bytes]:
-    if tls:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        conn = http.client.HTTPSConnection(host, port, timeout=10, context=ctx)
-    else:
-        conn = http.client.HTTPConnection(host, port, timeout=10)
-    try:
-        conn.request(method, path, body=body, headers=headers or {})
-        resp = conn.getresponse()
-        data = resp.read()
-        hdrs = {k.lower(): v for k, v in resp.getheaders()}
-        return resp.status, hdrs, data
-    finally:
-        conn.close()
-
-
-def recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise EOFError("socket closed")
-        buf.extend(chunk)
-    return bytes(buf)
-
-
-def ipc_send(sock: socket.socket, obj: dict) -> None:
-    payload = json.dumps(obj).encode("utf-8")
-    sock.sendall(struct.pack(">IB", len(payload), 1) + payload)
-
-
-def ipc_recv(sock: socket.socket) -> dict:
-    hdr = recv_exact(sock, 5)
-    length, kind = struct.unpack(">IB", hdr)
-    assert kind == 1, f"unexpected frame kind {kind}"
-    return json.loads(recv_exact(sock, length).decode("utf-8"))
-
-
-class WsClient:
-    """Minimal RFC 6455 masked client for differential tests."""
-
-    def __init__(self, host: str, port: int, path: str, *, tls: bool = False) -> None:
-        raw = socket.create_connection((host, port), timeout=10)
-        if tls:
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            self.sock = ctx.wrap_socket(raw, server_hostname=host)
-        else:
-            self.sock = raw
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        expected = base64.b64encode(
-            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
-        ).decode("ascii")
-        req = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}:{port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\n"
-            "Sec-WebSocket-Version: 13\r\n\r\n"
-        )
-        self.sock.sendall(req.encode("ascii"))
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise EOFError("WS upgrade closed")
-            head += chunk
-        status_line, _, rest = head.partition(b"\r\n\r\n")
-        assert b"101 " in status_line, f"WS upgrade failed: {status_line!r}"
-        assert expected.encode("ascii") in status_line, "bad Sec-WebSocket-Accept"
-        self.buf = bytearray(rest)
-
-    def _read_exact(self, n: int) -> bytes:
-        while len(self.buf) < n:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise EOFError("WS stream closed")
-            self.buf.extend(chunk)
-        out = bytes(self.buf[:n])
-        del self.buf[:n]
-        return out
-
-    def recv_frame(self, timeout: float = 5.0) -> tuple[int, bytes]:
-        self.sock.settimeout(timeout)
-        b0, b1 = self._read_exact(2)
-        op = b0 & 0x0F
-        length = b1 & 0x7F
-        if length == 126:
-            length = struct.unpack(">H", self._read_exact(2))[0]
-        elif length == 127:
-            length = struct.unpack(">Q", self._read_exact(8))[0]
-        payload = self._read_exact(length)
-        return op, payload
-
-    def send_text(self, obj: dict) -> None:
-        payload = json.dumps(obj).encode("utf-8")
-        mask = os.urandom(4)
-        hdr = bytearray([0x81])
-        n = len(payload)
-        if n < 126:
-            hdr.append(0x80 | n)
-        elif n <= 65535:
-            hdr.append(0x80 | 126)
-            hdr.extend(struct.pack(">H", n))
-        else:
-            hdr.append(0x80 | 127)
-            hdr.extend(struct.pack(">Q", n))
-        hdr.extend(mask)
-        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(hdr) + masked)
-
-    def close(self) -> None:
-        self.sock.close()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from diff_common import (  # noqa: E402,F401
+    ROOT,
+    WsClient,
+    http_req,
+    ipc_recv,
+    ipc_send,
+    make_self_signed_cert,
+    read_line_with_timeout,
+    recv_exact,
+    start_hostd,
+    stop_hostd,
+)
 
 
 def check_cli_smoke(rust_bin: Path, blood_bin: Path) -> None:
@@ -210,61 +75,40 @@ def check_macos_linkage(blood_bin: Path) -> None:
     print("PASS: otool -L reports zero Homebrew/.dylib dependencies")
 
 
-def make_self_signed_cert(directory: Path) -> tuple[Path, Path, str]:
-    cert = directory / "cert.pem"
-    key = directory / "key.pem"
-    sp.run(
-        [
-            "openssl", "req", "-x509", "-newkey", "ec",
-            "-pkeyopt", "ec_paramgen_curve:prime256v1",
-            "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
-            "-keyout", str(key), "-out", str(cert),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    der = sp.check_output(["openssl", "x509", "-in", str(cert), "-outform", "DER"])
-    fp = hashlib.sha256(der).hexdigest()
-    return cert, key, fp
+def check_framed_ipc(binary: Path, label: str) -> None:
+    with tempfile.TemporaryDirectory(prefix=f"poracode-fipc-{label}-") as tmp:
+        root = Path(tmp) / "profile.host-v1"
+        proc, ready = start_hostd(binary, root, ["--framed-ipc"])
+        try:
+            assert "framedIpc" in ready and "desktopIpc" not in ready, (
+                f"{label}: expected framedIpc only in ready: {ready}"
+            )
+            ipc = ready["framedIpc"]
+            assert ipc["transport"] == "tcp" and ipc["host"] == "127.0.0.1", (
+                f"{label}: unexpected framedIpc endpoint: {ipc}"
+            )
+            assert ipc.get("tokenGenerated") is True and ipc.get("token"), (
+                f"{label}: expected generated framedIpc token: {ipc}"
+            )
+            with socket.create_connection((ipc["host"], ipc["port"]), timeout=5) as s:
+                h = ipc_recv(s)
+                assert h == {"kind": "hello", "protocolVersion": 1, "role": "host"}, (
+                    f"{label}: unexpected host hello: {h}"
+                )
+                ipc_send(s, {"kind": "hello", "protocolVersion": 1, "role": "supervisor", "token": ipc["token"]})
+                ipc_send(s, {"id": "1", "operation": "ping", "payload": {}})
+                pr = ipc_recv(s)
+                assert pr["id"] == "1" and pr["ok"] is True, f"{label}: ping failed: {pr}"
+                res = pr["result"]
+                assert res["pong"] is True
+                assert res["hostRootId"] == ready["custody"]["hostRootId"]
+                assert res["fencingEpoch"] == ready["custody"]["fencingEpoch"]
+        finally:
+            stop_hostd(proc, use_sigterm=True)
+    print(f"PASS: --framed-ipc handshake + ping ({label})")
 
 
-def start_hostd(binary: Path, root: Path, extra: list[str] | None = None) -> tuple[sp.Popen, dict]:
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"}
-    }
-    env["PORACODE_BASE_DIR"] = str(root)
-    env["PORACODE_TELEMETRY_ENABLED"] = "0"
-    env["DO_NOT_TRACK"] = "1"
-    argv = [
-        str(binary), "--serve", "--root", str(root),
-        "--host", "127.0.0.1", "--port", "0",
-        "--exit-on-stdin-eof", "--mint-pairing-token",
-        *(extra or []),
-    ]
-    proc = sp.Popen(argv, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True, env=env)
-    try:
-        line = read_line_with_timeout(proc.stdout, 30.0)
-        if not line:
-            raise RuntimeError(f"{binary.name} failed to start: {proc.stderr.read()}")
-        return proc, json.loads(line)
-    except Exception:
-        proc.kill()
-        proc.wait(timeout=5)
-        raise
-
-
-def stop_hostd(proc: sp.Popen, *, use_sigterm: bool = False) -> None:
-    if use_sigterm and sys.platform != "win32":
-        proc.send_signal(signal.SIGTERM)
-    elif proc.stdin:
-        proc.stdin.close()
-    rc = proc.wait(timeout=20)
-    assert rc == 0, f"hostd exited {rc}: {proc.stderr.read() if proc.stderr else ''}"
-
-
-def exercise_core(binary: Path, label: str, *, is_blood: bool = False) -> dict:
+def exercise_core(binary: Path, label: str) -> dict:
     with tempfile.TemporaryDirectory(prefix=f"poracode-diff-{label}-") as tmp:
         base = Path(tmp)
         root = base / "profile.host-v1"
@@ -272,6 +116,9 @@ def exercise_core(binary: Path, label: str, *, is_blood: bool = False) -> dict:
         proc, ready = start_hostd(binary, root, ["--hook-ingress", "--hook-secret", hook_secret])
         try:
             assert ready["type"] == "ready"
+            assert "desktopIpc" not in ready and "framedIpc" not in ready, (
+                f"{label}: plain --serve must omit desktopIpc and framedIpc: {ready}"
+            )
             host, port = ready["host"], ready["port"]
             pairing = ready["pairingToken"]
 
@@ -465,18 +312,6 @@ def exercise_core(binary: Path, label: str, *, is_blood: bool = False) -> dict:
                 assert st == 401
             finally:
                 ws.close()
-
-            if is_blood and "desktopIpc" in ready:
-                ipc = ready["desktopIpc"]
-                with socket.create_connection((ipc["host"], ipc["port"]), timeout=5) as s:
-                    h = ipc_recv(s)
-                    assert h["kind"] == "hello" and h["role"] == "host"
-                    ipc_send(s, {"kind": "hello", "protocolVersion": 1, "role": "main", "token": ipc["token"]})
-                    ipc_send(s, {"id": "1", "kind": "initialize"})
-                    ir = ipc_recv(s)
-                    assert ir["ok"] is True and ir["protocolVersion"] == 19
-                    ipc_send(s, {"id": "2", "kind": "service", "op": "ping"})
-                    assert ipc_recv(s)["ok"] is True
         finally:
             stop_hostd(proc, use_sigterm=True)
 
@@ -536,6 +371,13 @@ def exercise_core(binary: Path, label: str, *, is_blood: bool = False) -> dict:
             ws_tls = WsClient(ready2["host"], ready2["port"], f"/ws?ticket={json.loads(data)['ticket']}", tls=True)
             try:
                 _ = ws_tls.recv_frame()  # ready
+                big_id = "big-" + ("a" * 10000)
+                ws_tls.send_text({"type": "ping", "id": big_id, "sentAt": 55})
+                op_big, payload_big = ws_tls.recv_frame(timeout=5.0)
+                pong_big = json.loads(payload_big)
+                assert op_big == 1 and pong_big.get("type") == "pong" and pong_big.get("id") == big_id, (
+                    f"{label} TLS >8KB WS ping failed: op={op_big} {pong_big!r}"
+                )
                 st, _, data = http_req(
                     ready2["host"], ready2["port"], "DELETE",
                     f"/api/v1/auth/sessions/{t_tls['sessionId']}",
@@ -583,8 +425,10 @@ def main() -> int:
     check_hello(args.rust, args.blood)
     check_cli_smoke(args.rust, args.blood)
     check_macos_linkage(args.blood)
+    check_framed_ipc(args.rust, "rust")
+    check_framed_ipc(args.blood, "blood")
     rust_res = exercise_core(args.rust, "rust")
-    blood_res = exercise_core(args.blood, "blood", is_blood=True)
+    blood_res = exercise_core(args.blood, "blood")
     assert rust_res == blood_res, f"differential mismatch:\nRust:  {rust_res}\nBlood: {blood_res}"
     print(f"PASS: Phase 1 full differential suite ({json.dumps(blood_res)})")
     return 0

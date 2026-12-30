@@ -11,18 +11,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_phase1 import WsClient, http_req, start_hostd, stop_hostd  # noqa: E402
-
-
-def pair(host: str, port: int, pairing_token: str) -> tuple[str, dict[str, str]]:
-    st, _, data = http_req(
-        host, port, "POST", "/oauth/token",
-        headers={"content-type": "application/json"},
-        body=json.dumps({"grantType": "pairing-token", "credential": pairing_token}).encode(),
-    )
-    assert st == 200, f"pairing failed: {st} {data}"
-    tok = json.loads(data)["accessToken"]
-    return tok, {"authorization": f"Bearer {tok}"}
+from diff_common import WsClient, http_req, pair, start_hostd, stop_hostd  # noqa: E402
 
 
 def open_ws(host: str, port: int, auth_hdr: dict[str, str]) -> tuple[WsClient, dict]:

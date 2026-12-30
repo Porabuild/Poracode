@@ -53,7 +53,7 @@ test "project validation, CRUD, MCP redaction and remote-projects-changed broadc
 }
 
 test "project icon discovery finds assets and skips excluded dirs" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, hostd_core.FsNative } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-icons-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "public"))?
@@ -81,7 +81,7 @@ test "git repo probe and worktree list run safely without shell" {
 }
 
 test "PCTXFR01 transfer package round-trips and rejects corruption and invalid ids" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
     assert is_valid_transfer_id("xfer-12345678")
     assert !is_valid_transfer_id("../bad")
     assert !is_valid_transfer_id("short")
@@ -96,5 +96,26 @@ test "PCTXFR01 transfer package round-trips and rejects corruption and invalid i
     let corrupt = pkg.clone()
     corrupt[corrupt.len() - 1] = corrupt[corrupt.len() - 1] ^ 1
     assert decode_transfer_package(move corrupt).is_err()
+    // Reject bad part names and duplicate upload overwrite.
+    let bad_parts: Vec<TransferPartInput> = [TransferPartInput { name: "../escape", data: std.bytes.of_str("x") }]
+    assert encode_transfer_package(hostdb.J.object(), bad_parts).is_err()
+    let tmp = std.r#test.TempDir.with_prefix("hostd-xfer-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    assert handle_transfer_upload(tmp.path(), "xfer-12345678", std.bytes.of_str("first")).is_ok()
+    match handle_transfer_upload(tmp.path(), "xfer-12345678", std.bytes.of_str("second")) {
+        .Err(e) => assert e.status == 409,
+        .Ok(_) => assert false
+    }
+    // Control char in raw project name rejected before trim; MCP redaction restored or rejected.
+    assert validate_project_name("\nAlpha").is_err()
+    let prev = hostdb.parse_json("{\"id\":\"p1\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"K\":\"sec\"}}}]}")?
+    let p_ok = hostdb.parse_json("{\"icon\":\"lucide:git-branch\",\"mcpServers\":[{\"id\":\"s1\",\"name\":\"custom\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"K\":\"\u{ab}redacted\u{bb}\"}}}]}")?
+    let patched = apply_project_patch(prev, p_ok)?
+    assert patched.serde().contains("\"sec\"")
+    let p_bad = hostdb.parse_json("{\"mcpServers\":[{\"id\":\"s2\",\"name\":\"other\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"K\":\"\u{ab}redacted\u{bb}\"}}}]}")?
+    match apply_project_patch(prev, p_bad) {
+        .Err(e) => assert e.code == "mcp_redaction_without_existing_secret",
+        .Ok(_) => assert false
+    }
     }
 }

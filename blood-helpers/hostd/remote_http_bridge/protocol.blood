@@ -77,19 +77,6 @@ pub enum InboundFrame {
     StatsQuery { generation: u64, query_id: u64 }
 }
 
-pub fn utf16_len(s: str) -> u64 {
-    let units: u64 = 0
-    let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if b < 128 { units += 1; i += 1 }
-        else if (b & 224) == 192 { units += 1; i += 2 }
-        else if (b & 240) == 224 { units += 1; i += 3 }
-        else { units += 2; i += 4 }
-    }
-    units
-}
-
 pub fn bounded_message(message: str) -> str {
     let t = message.trim()
     if t.is_empty() { return "Remote request failed." }
@@ -120,33 +107,12 @@ priv fn as_generation(doc: hostdb.J, key: str) -> Option<u64> {
     if g >= 1 { .Some(g) } else { .None }
 }
 
-priv fn is_ascii_hex(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
-}
-
 pub fn is_valid_request_id(value: str) -> bool {
-    if value.len() != 36 { return false }
-    for i in 0..36 {
-        let b = value.byte(i)
-        if i == 8 || i == 13 || i == 18 || i == 23 {
-            if b != 45 { return false }
-        } else if !is_ascii_hex(b) {
-            return false
-        }
-    }
-    let ver = value.byte(14)
-    if ver < 49 || ver > 56 { return false }
-    let var_b = value.byte(19)
-    var_b == 56 || var_b == 57 || var_b == 97 || var_b == 98 || var_b == 65 || var_b == 66
+    hostd_core.valid_uuid_rfc9562(value)
 }
 
 pub fn is_valid_fingerprint(fp: str) -> bool {
-    if fp.len() != 64 { return false }
-    for i in 0..64 {
-        let b = fp.byte(i)
-        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
-    }
-    true
+    hostd_core.is_valid_sha256_hex(fp)
 }
 
 priv fn is_allowed_open_key(k: str) -> bool {
@@ -158,11 +124,15 @@ priv fn is_allowed_open_key(k: str) -> bool {
 }
 
 priv fn strict_base64_decode(s: str) -> Option<Vec<u8>> {
-    if s.is_empty() { return .Some([]) }
-    if (s.len() & 3) != 0 { return .None }
-    let dec = (try std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)).ok()?
-    if std.enc.base64_str(dec, .Standard) != s { return .None }
-    .Some(dec)
+    hostd_core.strict_base64_decode(s)
+}
+
+priv fn has_bad_url_char(url: str) -> bool {
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= 32 || b == 127 { return true }
+    }
+    false
 }
 
 pub fn parse_inbound_line(line: [u8]) -> Option<InboundFrame> {
@@ -181,7 +151,7 @@ pub fn parse_inbound_line(line: [u8]) -> Option<InboundFrame> {
         let request_id = doc.owned_at("requestId")?
         if !is_valid_request_id(request_id) { return .None }
         let url = doc.owned_at("url")?
-        if utf16_len(url) > MAX_URL_LENGTH { return .None }
+        if hostd_core.utf16_len(url) > MAX_URL_LENGTH || has_bad_url_char(url) { return .None }
         let method = doc.owned_at("method")?
         if method != "GET" && method != "POST" && method != "HEAD" && method != "DELETE" { return .None }
         let hdr_obj = doc.get("headers")?
@@ -192,8 +162,9 @@ pub fn parse_inbound_line(line: [u8]) -> Option<InboundFrame> {
         let headers: Vec<(str, str)> = []
         for hk in hdr_keys {
             let hv = hdr_obj.owned_at(hk)?
-            let nl = utf16_len(hk)
-            let vl = utf16_len(hv)
+            if !wire.header_token(hk) || !hostd_transport.is_valid_header_value(hv) { return .None }
+            let nl = hostd_core.utf16_len(hk)
+            let vl = hostd_core.utf16_len(hv)
             if nl > MAX_HEADER_NAME_LENGTH || vl > MAX_HEADER_VALUE_LENGTH { return .None }
             total_hdr += nl + vl
             if total_hdr > MAX_HEADER_TOTAL_BYTES { return .None }

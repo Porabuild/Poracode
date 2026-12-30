@@ -1,7 +1,7 @@
 namespace hostd_db
 
 test "exclusive owner lease refuses concurrent owner and advances fencing epoch" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-owner-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let root = std.path.join(tmp.path(), "owner")
@@ -25,7 +25,7 @@ test "exclusive owner lease refuses concurrent owner and advances fencing epoch"
 }
 
 test "release_data_fence unlocks data db while owner lease stays held" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-fence-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let root = std.path.join(tmp.path(), "owner")
@@ -67,6 +67,67 @@ test "embedded hostdb opens migrated state.sqlite and persists settings" {
     let (raw, ver) = db.read_settings_json()?
     assert ver == 1
     assert raw.contains("\"dark\"")
+    db.write_settings_json_atomic("{\"theme\":\"light\"}", 5)?
+    let (raw2, ver2) = db.read_settings_json()?
+    assert ver2 == 5
+    assert raw2.contains("\"light\"")
+    db.clean_shutdown()
+    }
+}
+
+test "host-v1 owner lease acquires sibling namespace locks and owner record" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v1-own-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = std.path.join(tmp.path(), "profile.host-v1")
+    let sib_owner = std.path.join(tmp.path(), "profile.host-owner.sqlite")
+    let sib_writer = std.path.join(tmp.path(), "profile.host-data.sqlite")
+    let sib_json = std.path.join(tmp.path(), "profile.host-owner.json")
+    let lease = OwnerLease.acquire(root, "profile", 1735689600000, 4321)?
+    assert std.sys.Fs.exists(sib_owner)?
+    assert std.sys.Fs.exists(sib_writer)?
+    assert std.sys.Fs.exists(sib_json)?
+    let meta_txt = std.sys.Fs.read_text(sib_json)?
+    assert meta_txt.contains("\"managedHostProtocol\": 1")
+    assert meta_txt.contains("\"phase\": \"ready\"")
+    assert (try OwnerLease.acquire(root, "profile", 1735689601000, 4322)).is_err()
+    lease.release()
+    assert !(std.sys.Fs.exists(sib_json)?)
+    }
+}
+
+test "read_runtime_gap_and_notice reads exact gaps, notices, and fails closed on invalid episode" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-gap-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db_path = std.path.join(tmp.path(), "state.sqlite")
+    let db = EmbeddedDb.open(db_path)?
+    let (g0, n0) = db.read_runtime_gap_and_notice("t1")?
+    assert g0.is_none() && n0.is_none()
+    db.conn.batch("INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p1','P','posix','/p','2026-01-01'); INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at) VALUES('t1','p1','T1','generic','{}','inactive','none',0,'2026-01-01','2026-01-01'),('t2','p1','T2','generic','{}','inactive','none',1,'2026-01-01','2026-01-01');")?
+    db.conn.batch("INSERT INTO thread_runtime_gaps (thread_id, reason, refused_events, refused_bytes, epoch, created_at, episode_id) VALUES ('t1', 'age', 3, 128, 1, 1000, '6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70');")?
+    let (g1, n1) = db.read_runtime_gap_and_notice("t1")?
+    assert n1.is_none()
+    let .Some(gap) = g1 else { assert false; return }
+    assert gap.str_at("token") == .Some("gap2:e6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70")
+    assert gap.str_at("source") == .Some("exact")
+    assert gap.str_at("reason") == .Some("age")
+    assert gap.int_at("refusedEvents") == .Some(3)
+    let .Some(inp) = db.read_runtime_gap_ack_inputs("t1", 2000)? else { assert false; return }
+    assert inp.current_epoch == 1
+    let ack = hostdb.J.object()
+    ack.set_text("threadId", "t1"); ack.set_text("episodeId", inp.episode_id)
+    ack.set("currentEpoch", .Int(inp.current_epoch)); ack.set_text("reason", inp.reason)
+    ack.set("refusedEvents", .Int(inp.refused_events)); ack.set("refusedBytes", .Int(inp.refused_bytes))
+    ack.set("extraEvents", .Int(0)); ack.set("extraBytes", .Int(0)); ack.set("now", .Int(2000))
+    let _ = db.exec_op("acknowledge_runtime_gap", move ack)?
+    let (g2, n2) = db.read_runtime_gap_and_notice("t1")?
+    assert g2.is_none()
+    let .Some(notice) = n2 else { assert false; return }
+    assert notice.str_at("kind") == .Some("history-incomplete")
+    assert notice.int_at("acknowledgedCount") == .Some(1)
+    db.conn.batch("INSERT INTO thread_runtime_gaps (thread_id, reason, refused_events, refused_bytes, epoch, created_at, episode_id) VALUES ('t2', 'age', 1, 1, 1, 1000, 'not-a-uuid');")?
+    assert (try db.read_runtime_gap_and_notice("t2")).is_err()
     db.clean_shutdown()
     }
 }

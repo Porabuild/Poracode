@@ -67,22 +67,17 @@ priv struct IconCandidate {
 }
 
 priv fn sort_candidates(mut items: Vec<IconCandidate>) {
-    let i: u64 = 1
-    while i < items.len() {
-        let key = items[i].clone()
-        let j = i
-        while j > 0 && (items[j - 1].rank > key.rank || (items[j - 1].rank == key.rank && items[j - 1].rel > key.rel)) {
-            items[j] = items[j - 1].clone()
-            j -= 1
-        }
-        items[j] = key
-        i += 1
+    items.sort_by { a, b =>
+        if a.rank < b.rank { .Less }
+        else if a.rank > b.rank { .Greater }
+        else { std.text.cmp(a.rel, b.rel) }
     }
 }
 
 // Discover candidate project icon paths (relative, forward-slash) strictly inside root.
-pub fn discover_project_icons(root: str) -> Vec<str> needs { std.sys.Fs } {
-    let root_stat = try std.sys.Fs.lstat(root)
+pub fn discover_project_icons(root: str) -> Vec<str> needs { std.sys.Fs, hostd_core.FsNative } {
+    let .Some(root_real) = hostd_core.canonicalize_path(root) else { return [] }
+    let root_stat = try std.sys.Fs.lstat(root_real)
     let .Ok(rst) = root_stat else { return [] }
     if rst.kind is .Symlink || !(rst.kind is .Dir) { return [] }
     let fixed = [
@@ -92,8 +87,10 @@ pub fn discover_project_icons(root: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<IconCandidate> = []
     let seen: Vec<str> = []
     for rel in fixed {
-        let full = std.path.join(root, rel)
-        let st = try std.sys.Fs.lstat(full)
+        let full = std.path.join(root_real, rel)
+        let .Some(full_real) = hostd_core.canonicalize_path(full) else { continue }
+        if !hostd_core.is_contained_path(root_real, full_real) { continue }
+        let st = try std.sys.Fs.lstat(full_real)
         if st is .Ok(meta) {
             if !(meta.kind is .Symlink) && meta.kind is .File && meta.len > 0 {
                 let limit = if rel.ends_with(".svg") { ICON_MAX_SVG_BYTES } else { ICON_MAX_RASTER_BYTES }
@@ -114,7 +111,8 @@ pub fn discover_project_icons(root: str) -> Vec<str> needs { std.sys.Fs } {
         let depth = queue_depth[q_idx]
         q_idx += 1
         dirs_seen += 1
-        let abs_dir = if rel_dir.is_empty() { std.path.join(root, ".") } else { std.path.join(root, rel_dir) }
+        let abs_sub = if rel_dir.is_empty() { "" } else { std.path.join(root_real, rel_dir) }
+        let abs_dir = if rel_dir.is_empty() { root_real } else { abs_sub }
         let listing = try std.sys.Fs.list(abs_dir)
         let .Ok(entries) = listing else { continue }
         let lower_dir = std.text.ascii_lower_str(rel_dir)

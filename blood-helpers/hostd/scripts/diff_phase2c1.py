@@ -9,9 +9,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from diff_phase1 import http_req, start_hostd, stop_hostd  # noqa: E402
-from diff_phase2a import pair  # noqa: E402
-from diff_phase2b2 import err_code, raw_ws_upgrade_status  # noqa: E402
+from diff_common import err_code, hdr_get, http_req, pair, raw_ws_upgrade_status, start_hostd, stop_hostd  # noqa: E402
 
 
 def exercise_phase2c1(binary: Path, label: str) -> dict:
@@ -69,11 +67,18 @@ def exercise_phase2c1(binary: Path, label: str) -> dict:
             )
             assert st == 503 and err_code(data) == "environment_management_unavailable", f"{label} create: {st} {data}"
 
-            # 4. environment-get missing
+            # 4. environment-get missing + seeded 200 redaction
             st, _, data = http_req(
                 host, port, "GET", "/api/environments/00000000-0000-0000-0000-000000000000", headers=auth,
             )
             assert st == 404 and err_code(data) == "environment_not_found", f"{label} get miss: {st} {data}"
+            st, _, data = http_req(
+                host, port, "GET", f"/api/environments/{env_id}", headers=auth,
+            )
+            assert st == 200, f"{label} get seeded: {st} {data}"
+            raw_get = data.decode("utf-8")
+            assert "credentialRef" not in raw_get and "secret-cred-slot" not in raw_get
+            assert json.loads(data)["environment"]["credential"] == "configured"
 
             # 5. environment-websocket-ticket
             st, _, data = http_req(
@@ -93,8 +98,11 @@ def exercise_phase2c1(binary: Path, label: str) -> dict:
             # 7. proxy traversal + missing auth + WS upgrade ticket gate
             st, _, data = http_req(host, port, "GET", "/api/environments/env-1/proxy/%2e%2e/etc/passwd", headers=auth)
             assert st == 400 and err_code(data) == "invalid_environment_proxy_path", f"{label} trav: {st} {data}"
-            st, _, data = http_req(host, port, "GET", "/api/environments/env-1/proxy/healthz", headers=auth)
+            st, hdrs, data = http_req(host, port, "GET", "/api/environments/env-1/proxy/healthz", headers=auth)
             assert st == 401 and err_code(data) == "missing_environment_authorization", f"{label} no env auth: {st} {data}"
+            assert hdr_get(hdrs, "x-poracode-environment-auth-authority").lower() == "parent", (
+                f"{label} missing parent authority header: {hdrs}"
+            )
             st, code = raw_ws_upgrade_status(host, port, "/api/environments/env-1/proxy/ws")
             assert st == 401 and code == "invalid_websocket_ticket", f"{label} env ws missing: {st} {code}"
             st, code = raw_ws_upgrade_status(host, port, "/api/environments/env-1/proxy/ws?parentTicket=bad")

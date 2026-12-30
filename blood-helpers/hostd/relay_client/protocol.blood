@@ -1,11 +1,7 @@
 namespace hostd_relay_client
 
 pub fn strict_base64_decode(text: str) -> Option<Vec<u8>> {
-    if text.is_empty() { return .Some([]) }
-    if (text.len() & 3) != 0 { return .None }
-    let decoded = (try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)).ok()?
-    if std.enc.base64_str(decoded, .Standard) != text { return .None }
-    .Some(decoded)
+    hostd_core.strict_base64_decode(text)
 }
 
 pub fn register_frame_json(cfg: RelayClientConfig) -> str {

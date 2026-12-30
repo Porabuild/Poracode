@@ -6,23 +6,24 @@ pub fn AuthStoreData.mint_env_ws_ticket(
     environment_id: str,
     scopes: Vec<str>,
     now_ms: u64
-) -> (str, str) needs { oscrypto.Native } {
+) -> Option<(str, str)> needs { oscrypto.Native } {
     let kept: Vec<EnvWsTicket> = []
     for t in s.env_ws_tickets {
         if now_ms < t.expires_at_ms { kept.push(t.clone()) }
     }
     s.env_ws_tickets = kept
-    let raw = oscrypto.random(32) ?? Vec.filled<u8>(32, 0)
+    let raw = oscrypto.random(32)?
     let ticket = "lc_envws_${std.enc.hex_str(raw)}"
+    let th = sha256_hex_opt(ticket)?
     let exp_ms = now_ms + WS_TICKET_TTL_MS
     s.env_ws_tickets.push(EnvWsTicket {
-        token_hash: sha256_hex(ticket),
+        token_hash: th,
         session_id: session_id.clone(),
         environment_id: environment_id.clone(),
         scopes: scopes.clone(),
         expires_at_ms: exp_ms,
     })
-    (ticket, hostd_core.now_iso(exp_ms))
+    .Some((ticket, hostd_core.now_iso(exp_ms)))
 }
 
 pub fn AuthStoreData.consume_env_ws_ticket(
@@ -31,7 +32,7 @@ pub fn AuthStoreData.consume_env_ws_ticket(
     environment_id: str,
     now_ms: u64
 ) -> Option<(str, Vec<str>)> needs { oscrypto.Native } {
-    let presented_hash = sha256_hex(raw_ticket)
+    let presented_hash = sha256_hex_opt(raw_ticket)?
     let matched: Option<EnvWsTicket> = .None
     let kept: Vec<EnvWsTicket> = []
     for t in s.env_ws_tickets {

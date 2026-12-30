@@ -41,22 +41,6 @@ priv fn find_byte_from(b: [u8], start: u64, target: u8) -> Option<u64> {
     .None
 }
 
-priv fn find_bytes_from(b: [u8], start: u64, needle: str) -> Option<u64> {
-    if needle.len() == 0 || start + needle.len() > b.len() { return .None }
-    let i = start
-    let limit = b.len() - needle.len()
-    while i <= limit {
-        let ok = for j in 0..needle.len() {
-            if b[i + j] != needle.byte(j) { break false }
-        } else {
-            true
-        }
-        if ok { return .Some(i) }
-        i += 1
-    }
-    .None
-}
-
 priv fn slice_ascii_lower(b: [u8], start: u64, end: u64) -> Option<str> {
     let raw = std.text.from_utf8_slice(b[start..end]) catch { std.Malformed { .. } => return .None }
     .Some(std.text.ascii_lower_str(raw))
@@ -208,7 +192,8 @@ pub fn rewrite_html_head(bytes: [u8]) -> Option<HtmlRewrite> {
     while cursor < b.len() {
         let .Some(start) = find_byte_from(b, cursor, 60) else { break }
         if start + 4 <= b.len() && b[start + 1] == 33 && b[start + 2] == 45 && b[start + 3] == 45 {
-            cursor = if find_bytes_from(b, start + 4, "-->") is .Some(p) { p + 3 } else { b.len() }
+            let found_end = std.bytes.find(b, start + 4, b.len(), "-->")
+            cursor = if found_end < b.len() { found_end + 3 } else { b.len() }
             continue
         }
         let .Some((end, name, closing)) = parse_tag(b, start) else {

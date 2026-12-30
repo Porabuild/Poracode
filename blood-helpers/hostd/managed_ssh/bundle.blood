@@ -71,67 +71,94 @@ pub fn encode_tar_ustar(entries: Vec<TarEntry>) -> Result<Vec<u8>, str> {
 }
 
 pub fn gzip_bytes(raw: [u8]) -> Result<Vec<u8>, str> needs { hostdb.Zlib } {
-    let gz = hostdb.Gzip.writer() catch { hostdb.Fault { message, .. } => return .Err(message) }
-    defer gz.close()
-    let out: Vec<u8> = []
-    let scratch = Vec.filled<u8>(16384, 0)
-    let pos: u64 = 0
-    loop {
-        let avail = if pos < raw.len() { raw[pos..raw.len()] } else { [] }
-        let finish = pos >= raw.len()
-        let flow = gz.run(avail, mut scratch.items.slice_mut(0, 16384), finish) catch {
-            _ => return .Err("Failed to gzip SSH runtime bundle.")
-        }
-        pos += flow.used
-        for i in 0..flow.made { out.push(scratch[i]) }
-        if flow.ended { break }
-        if flow.used == 0 && flow.made == 0 {
-            if finish { break }
-            return .Err("Gzip encoder made no progress.")
-        }
+    let out = hostdb.Gzip.compress(raw) catch {
+        hostdb.Fault { message, .. } => return .Err(message)
     }
     .Ok(out)
 }
 
 pub fn sha256_hex_file(path: str, max_bytes: u64) -> Result<(str, u64), str>
-    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native } {
-    let .Ok(.Some(st)) = hostd_core.lstat_info(path) else {
+    needs { hostd_core.FsNative, oscrypto.Native } {
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err("Runtime archive is not accessible.") }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(st) = hostd_core.fstat_info(fd) else {
         return .Err("Runtime archive is not accessible.")
     }
     if st.kind != hostd_core.FS_KIND_FILE || st.size > max_bytes {
         return .Err("Runtime archive is not a regular file within its size limit.")
     }
-    let .Some(data) = hostd_core.read_regular_bounded(path, max_bytes) else {
-        return .Err("Failed to read runtime archive.")
+    let .Some(digest) = oscrypto.sha256_file(fd) else {
+        return .Err("Failed to hash runtime archive.")
     }
-    let digest = oscrypto.sha256(data) ?? return .Err("SHA-256 unavailable.")
-    .Ok((std.enc.hex_str(digest), data.len()))
+    .Ok((std.enc.hex_str(digest), st.size))
 }
 
 pub fn verified_upload_copy(path: str, expected_sha256: str, dest_dir: str) -> Result<str, str>
-    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, hostd_core.SignalNative } {
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests } {
     if !valid_lower_hex_sha256(expected_sha256) {
         return .Err("Invalid SSH runtime archive digest.")
     }
-    let .Ok(.Some(st)) = hostd_core.lstat_info(path) else {
+    let src_fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if src_fd < 0 { return .Err("SSH runtime archive is not accessible.") }
+    defer { let _ = hostd_core.FsNative.close(src_fd) }
+    let .Some(st) = hostd_core.fstat_info(src_fd) else {
         return .Err("SSH runtime archive is not accessible.")
     }
     if st.kind != hostd_core.FS_KIND_FILE || st.size > MAX_UPLOAD_ARCHIVE_BYTES {
         return .Err("SSH runtime archive is not a regular file within its size limit.")
     }
-    let .Some(data) = hostd_core.read_regular_bounded(path, MAX_UPLOAD_ARCHIVE_BYTES) else {
-        return .Err("Failed to read SSH runtime archive.")
+    let .Some(nonce) = oscrypto.uuid() else {
+        return .Err("Random generator unavailable.")
     }
-    let digest = oscrypto.sha256(data) ?? return .Err("SHA-256 unavailable.")
-    if std.enc.hex_str(digest) != expected_sha256 {
+    let staged = std.path.join(dest_dir, "verified-$nonce.tar.gz")
+    let dst_fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(staged), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
+    if dst_fd < 0 { return .Err("Failed to stage verified upload copy.") }
+    let hasher: i64 = 0
+    let hasher_open = false
+    let ok = false
+    defer {
+        if hasher_open {
+            let empty = Vec.filled<u8>(0, 0)
+            let _ = oscrypto.Digests.end(hasher, mut empty.items.slice_mut(0, 0))
+        }
+        let _ = hostd_core.FsNative.close(dst_fd)
+        if !ok {
+            let _ = try { std.sys.Fs.remove(staged)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    if hostd_core.FsNative.chmod_private(std.bytes.of_str(staged), 0) != 1 {
+        return .Err("Failed to secure verified upload copy.")
+    }
+    hasher = oscrypto.Digests.open()
+    if hasher == 0 { return .Err("SHA-256 unavailable.") }
+    hasher_open = true
+    let scratch = Vec.filled<u8>(65536, 0)
+    let offset: u64 = 0
+    while offset < st.size {
+        let want = std.num.min(65536u64, st.size - offset)
+        let n = hostd_core.FsNative.pread(src_fd, offset, mut scratch.items.slice_mut(0, want))
+        if n <= 0 { return .Err("Failed to read SSH runtime archive.") }
+        let chunk = scratch.view_of()[0..n.to_u64()]
+        if oscrypto.Digests.add(hasher, chunk) != 1 { return .Err("SHA-256 unavailable.") }
+        if !hostd_core.write_all_at(dst_fd, offset, chunk) {
+            return .Err("Failed to stage verified upload copy.")
+        }
+        offset += n.to_u64()
+    }
+    let sum = Vec.filled<u8>(32, 0)
+    hasher_open = false
+    if oscrypto.Digests.end(hasher, mut sum.items.slice_mut(0, 32)) != 1 {
+        return .Err("SHA-256 unavailable.")
+    }
+    if std.enc.hex_str(sum) != expected_sha256 {
         return .Err("SSH runtime archive checksum mismatch.")
     }
-    let nonce = oscrypto.uuid() ?? "upload"
-    let staged = std.path.join(dest_dir, "verified-$nonce.tar.gz")
-    hostd_core.replace_private_file(staged, data) catch {
-        std.sys.IoError { .. } => return .Err("Failed to stage verified upload copy.")
+    if hostd_core.FsNative.fsync(dst_fd) != 1 {
+        return .Err("Failed to sync verified upload copy.")
     }
-    .Ok(staged)
+    ok = true
+    .Ok(staged.clone())
 }
 
 pub fn read_archive(params: hostdb.J) -> Result<hostdb.J, str>

@@ -1,17 +1,18 @@
 namespace hostd_relay_client
 
-pub const OP_CONT: u8 = 0
-pub const OP_TEXT: u8 = 1
-pub const OP_BINARY: u8 = 2
-pub const OP_CLOSE: u8 = 8
-pub const OP_PING: u8 = 9
-pub const OP_PONG: u8 = 10
+pub const OP_CONT: u8 = hostd_transport.WS_OP_CONT
+pub const OP_TEXT: u8 = hostd_transport.WS_OP_TEXT
+pub const OP_BINARY: u8 = hostd_transport.WS_OP_BINARY
+pub const OP_CLOSE: u8 = hostd_transport.WS_OP_CLOSE
+pub const OP_PING: u8 = hostd_transport.WS_OP_PING
+pub const OP_PONG: u8 = hostd_transport.WS_OP_PONG
 
-pub const CLOSE_NORMAL: u16 = 1000
-pub const CLOSE_PROTOCOL_ERROR: u16 = 1002
-pub const CLOSE_INVALID_PAYLOAD: u16 = 1007
-pub const CLOSE_POLICY_VIOLATION: u16 = 1008
-pub const CLOSE_MESSAGE_TOO_BIG: u16 = 1009
+pub const CLOSE_NORMAL: u16 = hostd_transport.WS_CLOSE_NORMAL
+pub const CLOSE_PROTOCOL_ERROR: u16 = hostd_transport.WS_CLOSE_PROTOCOL_ERROR
+pub const CLOSE_INVALID_PAYLOAD: u16 = hostd_transport.WS_CLOSE_INVALID_PAYLOAD
+pub const CLOSE_POLICY_VIOLATION: u16 = hostd_transport.WS_CLOSE_POLICY_VIOLATION
+pub const CLOSE_MESSAGE_TOO_BIG: u16 = hostd_transport.WS_CLOSE_MESSAGE_TOO_BIG
+priv const FRAME_READ_DEADLINE_MS: u64 = 30000
 
 pub struct RawFrame {
     pub fin: bool
@@ -27,48 +28,21 @@ pub enum FrameReadOutcome {
 }
 
 pub fn build_close_payload(code: u16, reason: str) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(2 + reason.len())
-    out.push_u16_be(code)
-    let cap = std.num.min(reason.len(), 123u64)
-    let bound = reason.floor_char_boundary(cap)
-    out.push_str(reason[0..bound].clone())
-    std.bytes.Bytes.into_vec(move out)
+    hostd_transport.ws_build_close_payload(code, reason)
 }
 
 pub fn parse_close_payload(payload: [u8]) -> (Option<u16>, str) {
-    if payload.len() < 2 { return (.None, "") }
-    let code = std.bytes.load_u16_be(payload, 0)
-    let reason = std.text.from_utf8_lossy(payload[2..payload.len()])
-    (.Some(code), reason)
+    hostd_transport.ws_parse_close_payload(payload)
 }
 
 pub fn encode_masked_frame(opcode: u8, payload: [u8], mask: [u8]) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(payload.len() + 14)
-    out.push_byte(128 | opcode)
-    let n = payload.len()
-    if n < 126 {
-        out.push_byte(128 | n.to_u8())
-    } else if n <= 65535 {
-        out.push_byte(254)
-        out.push_u16_be(n.to_u16())
-    } else {
-        out.push_byte(255)
-        out.push_u64_be(n)
-    }
-    for i in 0..4 {
-        out.push_byte(mask[i])
-    }
-    for i in 0..n {
-        out.push_byte(payload[i] ^ mask[i & 3])
-    }
-    std.bytes.Bytes.into_vec(move out)
+    hostd_transport.ws_encode_frame(opcode, payload, .Some(mask))
 }
 
 pub fn write_masked_frame(conn: hostd_transport.Conn, opcode: u8, payload: [u8]) -> bool
     needs { hostd_transport.NetNative, oscrypto.Native } {
     let .Some(mask) = oscrypto.random(4) else { return false }
-    let frame = encode_masked_frame(opcode, payload, mask)
-    conn.write_all(frame)
+    conn.write_all(encode_masked_frame(opcode, payload, mask))
 }
 
 pub fn write_text_frame(conn: hostd_transport.Conn, text: str) -> bool
@@ -86,171 +60,96 @@ pub fn write_pong_frame(conn: hostd_transport.Conn, payload: [u8]) -> bool
     write_masked_frame(conn, OP_PONG, payload)
 }
 
-priv fn header_has_token(headers: Map<str, str>, name: str, token: str) -> bool {
-    let .Some(val) = headers.lookup(name) else { return false }
-    for part in val.split(",") {
-        if std.text.eq_ignore_ascii_case(part.trim(), token) { return true }
-    }
-    false
-}
-
 pub fn validate_handshake_head(head: [u8], key: str) -> Result<(), str> needs { oscrypto.Native } {
-    let text = std.text.from_utf8_lossy(head)
-    let lines = text.split("\r\n")
-    if lines.is_empty() || !lines[0].starts_with("HTTP/1.1 101") {
-        return .Err("unexpected upgrade response")
-    }
-    let headers: Map<str, str> = Map.new()
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { break }
-        let .Some(ci) = (try line.find(":")).ok() else {
-            return .Err("malformed upgrade header")
-        }
-        let k = std.text.ascii_lower_str(line[0..ci].trim())
-        let v = line[ci + 1..line.len()].trim()
-        headers.insert(k, v)
-    }
-    if !header_has_token(headers, "upgrade", "websocket") ||
-       !header_has_token(headers, "connection", "upgrade") {
-        return .Err("upgrade headers missing")
-    }
-    let .Some(expected) = oscrypto.ws_accept(key) else {
-        return .Err("failed computing Sec-WebSocket-Accept")
-    }
-    if (headers.lookup("sec-websocket-accept") ?? "") != expected {
-        return .Err("invalid Sec-WebSocket-Accept")
-    }
-    .Ok(())
+    hostd_transport.validate_ws_upgrade_response(head, key, false)
 }
 
 pub fn perform_ws_handshake(conn: hostd_transport.Conn, authority: str, path: str) -> Result<Vec<u8>, str>
     needs { hostd_transport.NetNative, oscrypto.Native } {
-    let .Some(nonce) = oscrypto.random(16) else { return .Err("random failed") }
-    let key = std.enc.base64_str(nonce, .Standard)
-    let req = "GET $path HTTP/1.1\r\nHost: $authority\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    if !conn.write_all(std.bytes.of_str(req)) {
-        return .Err("failed sending upgrade request")
-    }
-    let buf = std.bytes.Bytes.with_capacity(512)
-    let scratch = Vec.filled<u8>(4096, 0)
-    let head_end: u64 = 0
-    loop {
-        if hostd_transport.find_header_end(buf) is .Some(pos) {
-            head_end = pos
-            break
-        }
-        if buf.len() > MAX_HANDSHAKE_HEAD_BYTES {
-            return .Err("upgrade response head too large")
-        }
-        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
-        if n == 0 { return .Err("relay closed during the upgrade") }
-        if n == -2 { return .Err("timed out reading the upgrade response") }
-        if n < 0 { return .Err("failed reading upgrade response") }
-        buf.push_bytes(scratch.view_of()[0..n.to_u64()])
-    }
-    validate_handshake_head(buf.view_range(0, head_end), key)?
-    let rest = std.bytes.Bytes.new()
-    if buf.len() > head_end + 4 {
-        rest.push_bytes(buf.view_range(head_end + 4, buf.len()))
-    }
-    .Ok(std.bytes.Bytes.into_vec(move rest))
+    let hs = hostd_transport.ws_client_handshake(conn, hostd_transport.WsClientHandshakeOpts {
+        authority: authority.clone(),
+        path: path.clone(),
+        max_head_bytes: MAX_HANDSHAKE_HEAD_BYTES,
+    })?
+    .Ok(hs.leftover)
 }
 
 pub struct ClientFrameReader {
     pub buf: std.bytes.Bytes
     pub pos: u64 = 0
     pub max_message: u64 = MAX_MESSAGE_BYTES
+    pub scratch: Vec<u8>
+    pub partial_deadline_ms: Option<u64> = .None
 }
 
 pub fn ClientFrameReader.with_initial(initial: Vec<u8>) -> ClientFrameReader {
     let b = std.bytes.Bytes.new()
     if !initial.is_empty() { b.push_bytes(initial) }
-    ClientFrameReader { buf: b }
+    ClientFrameReader { buf: b, scratch: Vec.filled<u8>(8192, 0) }
 }
 
-priv fn ClientFrameReader.read_exact(
-    mut r: ClientFrameReader,
-    conn: hostd_transport.Conn,
-    need: u64,
-    timeout_on_first: bool
-) -> i32 needs { hostd_transport.NetNative } {
-    // Returns 1=ok, 0=closed, -2=timeout.
-    let scratch = Vec.filled<u8>(8192, 0)
-    while r.buf.len() - r.pos < need {
-        if r.pos > 0 && r.pos >= r.buf.len() {
-            r.buf = std.bytes.Bytes.new()
-            r.pos = 0
-        } else if r.pos >= 65536 {
-            let tail = std.bytes.Bytes.new()
-            tail.push_bytes(r.buf.view_range(r.pos, r.buf.len()))
-            r.buf = tail
-            r.pos = 0
-        }
-        let n = conn.read(mut scratch.items.slice_mut(0, 8192))
-        if n == 0 { return 0 }
-        if n == -2 {
-            if timeout_on_first && r.buf.len() == r.pos { return -2 }
-            return 0
-        }
-        if n < 0 { return 0 }
-        r.buf.push_bytes(scratch.view_of()[0..n.to_u64()])
-    }
-    1
-}
-
-priv fn ClientFrameReader.take_bytes(mut r: ClientFrameReader, count: u64) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(count)
-    if count > 0 {
-        for b in r.buf.view_range(r.pos, r.pos + count) { out.push(b) }
-        r.pos += count
-    }
-    if r.pos >= r.buf.len() {
-        r.buf = std.bytes.Bytes.new()
+priv fn ClientFrameReader.compact(mut r: ClientFrameReader) {
+    if r.pos > 0 && r.pos >= r.buf.len() {
+        r.buf.clear()
+        r.pos = 0
+    } else if r.pos >= 65536 {
+        r.buf.consume(r.pos)
         r.pos = 0
     }
-    out
+}
+
+priv fn ClientFrameReader.read_more(mut r: ClientFrameReader, conn: hostd_transport.Conn) -> i32
+    needs { hostd_transport.NetNative, std.sys.Clock } {
+    r.compact()
+    let n = conn.read(mut r.scratch.items.slice_mut(0, 8192))
+    if n > 0 {
+        r.buf.push_bytes(r.scratch.view_of()[0..n.to_u64()])
+        return 1
+    }
+    if n == -2 {
+        if r.buf.len() == r.pos {
+            r.partial_deadline_ms = .None
+            return -2
+        }
+        let now = hostd_core.now_unix_ms()
+        let deadline = match r.partial_deadline_ms {
+            .Some(d) => d,
+            .None => {
+                let d = now + FRAME_READ_DEADLINE_MS
+                r.partial_deadline_ms = .Some(d)
+                d
+            }
+        }
+        if now >= deadline {
+            r.partial_deadline_ms = .None
+            return 0
+        }
+        return -2
+    }
+    r.partial_deadline_ms = .None
+    0
 }
 
 pub fn ClientFrameReader.read_frame(mut r: ClientFrameReader, conn: hostd_transport.Conn) -> FrameReadOutcome
-    needs { hostd_transport.NetNative } {
-    let head_rc = r.read_exact(conn, 2, true)
-    if head_rc == -2 { return .Timeout }
-    if head_rc != 1 { return .Closed }
-    let b0 = r.buf.byte(r.pos)
-    let b1 = r.buf.byte(r.pos + 1)
-    r.pos += 2
-    let fin = (b0 & 128) != 0
-    let opcode = b0 & 15
-    if (b0 & 112) != 0 || ((opcode > 2 && opcode < 8) || opcode > 10) {
-        return .ProtocolError(CLOSE_PROTOCOL_ERROR)
+    needs { hostd_transport.NetNative, std.sys.Clock } {
+    loop {
+        if r.pos < r.buf.len() {
+            match hostd_transport.ws_decode_frame(r.buf.view_range(r.pos, r.buf.len()), false, r.max_message) {
+                .More => (),
+                .Error(code) => {
+                    r.partial_deadline_ms = .None
+                    return .ProtocolError(code)
+                },
+                .Frame { fin, opcode, payload, consumed } => {
+                    r.pos += consumed
+                    r.compact()
+                    r.partial_deadline_ms = .None
+                    return .Frame(RawFrame { fin, opcode, payload })
+                }
+            }
+        }
+        let rc = r.read_more(conn)
+        if rc == -2 { return .Timeout }
+        if rc != 1 { return .Closed }
     }
-    // RFC 6455: server frames must NOT be masked.
-    if (b1 & 128) != 0 {
-        return .ProtocolError(CLOSE_PROTOCOL_ERROR)
-    }
-    let length = (b1 & 127).to_u64()
-    if length == 126 {
-        if r.read_exact(conn, 2, false) != 1 { return .Closed }
-        length = std.bytes.load_u16_be(r.buf.view_range(r.pos, r.pos + 2), 0).to_u64()
-        r.pos += 2
-    } else if length == 127 {
-        if r.read_exact(conn, 8, false) != 1 { return .Closed }
-        length = std.bytes.load_u64_be(r.buf.view_range(r.pos, r.pos + 8), 0)
-        r.pos += 8
-    }
-    if opcode >= OP_CLOSE && (!fin || length > 125) {
-        return .ProtocolError(CLOSE_PROTOCOL_ERROR)
-    }
-    if opcode == OP_CLOSE && length == 1 {
-        return .ProtocolError(CLOSE_PROTOCOL_ERROR)
-    }
-    if length > r.max_message {
-        return .ProtocolError(CLOSE_MESSAGE_TOO_BIG)
-    }
-    if length > 0 {
-        if r.read_exact(conn, length, false) != 1 { return .Closed }
-    }
-    let payload = r.take_bytes(length)
-    .Frame(RawFrame { fin, opcode, payload })
 }
