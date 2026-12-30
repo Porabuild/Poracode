@@ -28,7 +28,7 @@ test "event rows say what changed on desktop and phone" {
     let sizes: Vec<(f32, f32)> = [(1280.0, 900.0), (390.0, 844.0)]
     for (w, height) in sizes {
         let model = provide { std.sys.Host } { nvt_model(if w < 768.0 { .Browser } else { .Desktop })? }
-        let h = hero.scene.Harness.open<Model, Msg>(move model, w, height, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, w, height, true)
         h.redraw()
         assert h.speak("$NVT_ROWS/#0/note/marker/text").contains("Switched from left to right")
         // A change that names one side only leaves no row behind.

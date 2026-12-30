@@ -18,7 +18,7 @@ pub enum FeedbackAction {
 
 pub struct FeedbackDialogUi {
     pub app_version: str = "0.0.0"
-    pub details_area: hero.TextAreaState = hero.TextAreaState.new("")
+    pub details_area: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub pick_files_requested: bool = false
     pub external_url: str = ""
 }
@@ -58,7 +58,7 @@ pub fn Model.feedback_config_reply(mut s: Model, request_id: u64, status: u64, b
 pub fn Model.feedback_reply(mut s: Model, request_id: u64, status: u64, body: str) -> bool {
     let ok = state.feedback_delivery_reply(mut s.feedback, request_id, status, body, s.connection.clock())
     if ok && !s.feedback.url.is_empty() {
-        s.feedback_ui.details_area = hero.TextAreaState.new("")
+        s.feedback_ui.details_area = poraui.TextAreaState.new("")
     }
     ok
 }
@@ -86,14 +86,14 @@ pub fn Model.feedback_action(mut s: Model, action: FeedbackAction) {
             let version = if s.feedback_ui.app_version.is_empty() { "0.0.0" } else { s.feedback_ui.app_version.clone() }
             state.feedback_delivery_open(mut s.feedback, version, s.platform, s.connection.clock())
             if s.feedback_ui.details_area.value() != s.feedback.details {
-                s.feedback_ui.details_area = hero.TextAreaState.new(s.feedback.details.clone())
+                s.feedback_ui.details_area = poraui.TextAreaState.new(s.feedback.details.clone())
             }
         }
         .Close => {
             if state.feedback_delivery_close(mut s.feedback) {
                 s.feedback_ui.pick_files_requested = false
                 if s.feedback.details.is_empty() {
-                    s.feedback_ui.details_area = hero.TextAreaState.new("")
+                    s.feedback_ui.details_area = poraui.TextAreaState.new("")
                 }
             }
         }

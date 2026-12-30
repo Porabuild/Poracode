@@ -53,7 +53,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             // Keep the host on one baseline. Long labels yield space to
             // the mode switch, including translated names on narrow cards.
             v.text_box("server",s.connection.label,.Fill,.Fixed(16.0),v.style(ui.Style {
-                font:ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true},color:.Some(hero.ink(t.foreground))
+                font:ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true},color:.Some(poraui.ink(t.foreground))
             }))
         } else {v.spacer("space",.Fill,.Hug)}
         if small {
@@ -63,9 +63,9 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             let paint=s.appearance_ui.css.view().paint
             let metrics=s.appearance_ui.css.view().metrics
             let ground=control_ground(mut v,t.background)
-            let pill=hero.theme.Theme {
-                default:css_over(ground,hero.core.rgba32(paint.composer_mode_bg)),
-                foreground:hero.core.rgba32(paint.composer_mode_fg),..t
+            let pill=poraui.theme.Theme {
+                default:css_over(ground,poraui.core.rgba32(paint.composer_mode_bg)),
+                foreground:poraui.core.rgba32(paint.composer_mode_fg),..t
             }
             action(mut v,"surface",title,name,pill,ActionStyle {
                 icon:.Some(if chat {.MessageSquare} else {.Terminal}),center:true,
@@ -75,7 +75,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
         }
         for side in 0..2u64 {
             if side == 1 {
-                v.rect("mode-sep", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) }) })
+                v.rect("mode-sep", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
             }
             let gui = side == 0
             let key = if gui { "chat" } else { "cli" }
@@ -83,8 +83,8 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             let supported=s.connection.draft_surface(s.composer.current.selection,gui).is_some()
             let tab_theme=if gui != chat {
                 let ground=control_ground(mut v,t.background)
-                let subtle=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
-                hero.theme.Theme {muted:subtle,..t}
+                let subtle=grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
+                poraui.theme.Theme {muted:subtle,..t}
             } else {t}
             action(mut v,key,s.catalog.text("Thread mode"),name,tab_theme,ActionStyle {
                 icon: .Some(if gui { .MessageSquare } else { .Terminal })
@@ -129,8 +129,8 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
         panel.shadow_blur=6.0
         panel.shadow_alpha=0.14
     }
-    let fill=if panel.bg is .Some(bg) {hero.core.RgbaColor {r:bg.r,g:bg.g,b:bg.b,a:bg.a}} else {app_composer_color(s)}
-    let field=hero.theme.Theme {field:fill,fill,fill_hover:fill,surface:fill,
+    let fill=if panel.bg is .Some(bg) {poraui.core.RgbaColor {r:bg.r,g:bg.g,b:bg.b,a:bg.a}} else {app_composer_color(s)}
+    let field=poraui.theme.Theme {field:fill,fill,fill_hover:fill,surface:fill,
         field_foreground:t.foreground,field_border_width:0.0,field_radius:panel.radius,..t}
     let edge=panel.border_w
     let horizontal=if expanded {m.composer_draft_pad} else {m.composer_reply_pad}
@@ -147,7 +147,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
         if draft { project_choice(s, mut v, small) }
         attachment_rows(s,mut v,width,t)
         if s.composer.current.invalid || s.composer.current.blocked {
-            hero.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
+            poraui.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
         }
         v.col("card", ui.Box { style: v.style(panel),
             pad:ui.Insets {left:edge,right:edge,top:edge,bottom:edge+after}
@@ -164,7 +164,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
             let hint=prompt_hint(s,draft,small)
             let name:view str=if draft && !small && s.surface==.Browser {s.catalog.text("Send a message...")} else {hint}
             v.col_at("entry",generation,ui.Box {h:.Fixed(height)}) {mut v=>
-                composer_edit(s,mut v,expanded,hint,name,doc,height,field,hero.Input {disabled:sending,secondary:true},generation)
+                composer_edit(s,mut v,expanded,hint,name,doc,height,field,poraui.Input {disabled:sending,secondary:true},generation)
                 if !sending {mention_keys(s,mut v);command_keys(s,mut v);recall_keys(s,mut v)}
                 if !sending && !small {v.on_key(.Enter,ui.Mods {},.Submit)}
             }
@@ -185,11 +185,11 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                 if s.voice.enabled {mic_control(s,mut v,t)}
                 if !s.voice.active() && s.composer.current.files.empty() && s.working() && doc.value().trim_view().is_empty() {
                     app_button(s,mut v, "stop", s.catalog.text("Stop"), t,
-                        hero.Button { variant: .Tertiary, icon_only: true, icon: .Some(.Square), radius: .Lg }, .Interrupt,.Composer)
+                        poraui.Button { variant: .Tertiary, icon_only: true, icon: .Some(.Square), radius: .Lg }, .Interrupt,.Composer)
                 } else {
                     let allowed = s.can_submit()
                     app_button(s,mut v, "send", s.catalog.text(if draft { "Launch thread" } else { "Send message" }), t,
-                        hero.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: pending, radius: if small { .Full } else { .Lg }, size:.Sm, icon_only: true }, .Submit,.Composer)
+                        poraui.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: pending, radius: if small { .Full } else { .Lg }, size:.Sm, icon_only: true }, .Submit,.Composer)
                 }
             }
         }

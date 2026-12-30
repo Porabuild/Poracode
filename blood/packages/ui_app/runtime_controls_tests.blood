@@ -14,7 +14,7 @@ test "the retained model keeps the provider mark, effort menu and permissions wi
         model.composer.switch("thread:$id")
         model.composer.current.selection=model.connection.workspace.threads[0].selection()
         model.composer.expanded=true
-        let h=hero.scene.Harness.open<Model,Msg>(move model,size,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,size,844.0,true)
         h.redraw()
         let bar="surface/workspace/body/stage/compose/card/tools"
         assert h.speak("$bar/model/action").contains("Select model")

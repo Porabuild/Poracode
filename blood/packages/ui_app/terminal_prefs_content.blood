@@ -16,7 +16,7 @@ priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool
             if !phone {
                 scoped_setting_row(s,mut v,"position",s.catalog.text("Terminal position"),s.catalog.text("Where the terminal panel appears."),phone,
                 settings_stack(s, width, 180.0, phone)) { mut v =>
-                    settings_select(s,mut v,"select",s.catalog.text("Terminal position"),s.terminal_ui.position,hero.Picker {
+                    settings_select(s,mut v,"select",s.catalog.text("Terminal position"),s.terminal_ui.position,poraui.Picker {
                         width:180.0,rows:2,disabled:busy
                     }) { move event => .TerminalPrefs(.Picker {kind:"position",event:move event}) }
                 }
@@ -26,7 +26,7 @@ priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool
                 scoped_setting_row(s,mut v,"auto-show",s.catalog.text("Auto-show terminal panel"),s.catalog.text("Open the terminal panel when running commands or creating worktrees."),phone,
                 settings_stack(s, width, 40.0, phone)) { mut v =>
                     app_switch(s, mut v,"toggle",s.catalog.text("Auto-show terminal panel"),s.terminal_prefs.values.auto_show,t,
-                        hero.Choice {compact:true,disabled:busy},
+                        poraui.Choice {compact:true,disabled:busy},
                         .TerminalPrefs(.SetAutoShow {value:!s.terminal_prefs.values.auto_show}))
                 }
                 content_divider(s,mut v,"auto-show-divider")
@@ -34,14 +34,14 @@ priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool
             scoped_setting_row(s,mut v,"collapse",s.catalog.text("Collapse terminal composer"),s.catalog.text("Start collapsed in terminal threads and route browser picks directly to the terminal."),phone,
                 settings_stack(s, width, 40.0, phone)) { mut v =>
                 app_switch(s, mut v,"toggle",s.catalog.text("Collapse terminal composer"),s.terminal_prefs.values.collapse_composer,t,
-                    hero.Choice {compact:true,disabled:busy},
+                    poraui.Choice {compact:true,disabled:busy},
                     .TerminalPrefs(.SetCollapse {value:!s.terminal_prefs.values.collapse_composer}))
             }
             content_divider(s,mut v,"collapse-divider")
             scoped_setting_row(s,mut v,"cli-target",s.catalog.text("Browser pick target (CLI threads)"),s.catalog.text("Destination for browser picks when the CLI composer is expanded."),phone,
                 settings_stack(s, width, 180.0, phone)) { mut v =>
                 settings_select(s,mut v,"select",s.catalog.text("Browser pick target for CLI threads"),s.terminal_ui.cli,
-                    hero.Picker {width:180.0,rows:3,disabled:busy}) { move event =>
+                    poraui.Picker {width:180.0,rows:3,disabled:busy}) { move event =>
                     .TerminalPrefs(.Picker {kind:"cli",event:move event})
                 }
             }
@@ -52,7 +52,7 @@ priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool
             scoped_setting_row(s,mut v,"agent-size",s.catalog.text("Agent terminal font size"),s.catalog.text("Base font size for agent terminals."),phone,
                 settings_stack(s, width, 180.0, phone)) { mut v =>
                 settings_select(s,mut v,"select",s.catalog.text("Agent terminal font size"),s.terminal_ui.agent_size,
-                    hero.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
+                    poraui.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
                     .TerminalPrefs(.Picker {kind:"agent_size",event:move event})
                 }
             }
@@ -60,7 +60,7 @@ priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool
             scoped_setting_row(s,mut v,"panel-size",s.catalog.text("Terminal panel font size"),s.catalog.text("Base font size for the terminal panel."),phone,
                 settings_stack(s, width, 180.0, phone)) { mut v =>
                 settings_select(s,mut v,"select",s.catalog.text("Terminal panel font size"),s.terminal_ui.panel_size,
-                    hero.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
+                    poraui.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
                     .TerminalPrefs(.Picker {kind:"panel_size",event:move event})
                 }
             }
@@ -68,7 +68,7 @@ priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool
             scoped_setting_row(s,mut v,"scroll-speed",s.catalog.text("Terminal scroll speed"),s.catalog.text("Scrollback wheel speed multiplier."),phone,
                 settings_stack(s, width, 180.0, phone)) { mut v =>
                 settings_select(s,mut v,"select",s.catalog.text("Terminal scroll speed"),s.terminal_ui.scroll,
-                    hero.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
+                    poraui.Picker {width:180.0,rows:6,disabled:busy}) { move event =>
                     .TerminalPrefs(.Picker {kind:"scroll",event:move event})
                 }
             }
@@ -83,7 +83,7 @@ pub fn terminal_prefs_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     v.col("terminal",ui.Box {gap:0.0}) { mut v =>
         if !phone {
             v.row("header",ui.Box {align:.Center,pad:ui.Insets {bottom:24.0}}) { mut v =>
-                hero.text(mut v,"title",s.catalog.text("Terminal"),t,hero.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+                poraui.text(mut v,"title",s.catalog.text("Terminal"),t,poraui.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD,width:.Fill})
             }
         }
         if windows {

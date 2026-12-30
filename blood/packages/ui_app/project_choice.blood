@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn project_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,i:u64,small:bool) {
+priv fn project_item(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,i:u64,small:bool) {
     let menu=s.composer.projects
     if i>=menu.rows.len() {return}
     let p=menu.rows[i]
@@ -8,23 +8,23 @@ priv fn project_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,i:u64,small:b
     let paired=s.surface!=.Desktop || s.remote_session
     let label:view str=if !paired {p.name} else if small {p.phone} else {p.wide}
     let row=menu_row_style(s,small)
-    let fill=if small && selected {hero.ink(t.default)} else {ui.Color.clear()}
+    let fill=if small && selected {poraui.ink(t.default)} else {ui.Color.clear()}
     v.stack("pick",ui.Box {h:.Fixed(row.height)}) {mut v=>
-        let hit=v.style(ui.Style {bg:.Some(fill),hover_bg:.Some(hero.ink(t.default)),radius:8.0,
+        let hit=v.style(ui.Style {bg:.Some(fill),hover_bg:.Some(poraui.ink(t.default)),radius:8.0,
             color:.Some(ui.Color.clear()),pad:ui.Insets.zero()})
         v.button_box("action",label,.Fill,.Fill,hit,.ProjectChoice {index:i,revision:menu.revision})
         if !small {v.describe(ui.SELECTABLE | if selected {ui.SELECTED} else {0u8},s.catalog.text("Switch project"))}
         v.row("content",ui.Box {h:.Fill,align:.Center,gap:row.gap,pad:ui.Insets.xy(row.inset,0.0)}) {mut v=>
             v.decorative()
             draw_icon(mut v,"icon",if p.id=="__lightcode_home__" {.House} else {.Folder},row.glyph,t.muted,"")
-            hero.text(mut v,"title",p.name,t,hero.Text {size:row.size,face:row.face,width:.Fill})
+            poraui.text(mut v,"title",p.name,t,poraui.Text {size:row.size,face:row.face,width:.Fill})
             if paired && !p.owner.is_empty() {
                 let info:view str=if small {p.owner} else {p.wide[p.name.len()+1..p.wide.len()]}
                 let max=if small {v.width()*0.38} else {94.0f32}
                 let width=std.f32.min(max,advance(s,mut v,info,ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM}))
                 v.text_box("host",info,.Fixed(width),.Fixed(15.0),v.style(ui.Style {
                     font:ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM,explicit_face:true},
-                    color:.Some(hero.ink(t.muted)),text_trim:.Cap
+                    color:.Some(poraui.ink(t.muted)),text_trim:.Cap
                 }))
             }
             if selected && small {draw_icon(mut v,"check",.Check,16.0,t.accent,"")}

@@ -1,18 +1,18 @@
 namespace ui_app
 
-priv fn mobile_page_shell(s: Model, mut v: ui.View<Msg>, title: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
+priv fn mobile_page_shell(s: Model, mut v: ui.View<Msg>, title: str, t: poraui.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
     v.col("mobile-page", ui.Box {
-        h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+        h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }),
     }) { mut v =>
         v.row("header", ui.Box {
             h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 },
-            style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+            style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }),
         }) { mut v =>
             action(mut v, "back", s.catalog.text("Return to app"), "", t, ActionStyle {
                 icon: .Some(.ChevronLeft), width: 44.0, height: 44.0, inset: 0.0, center: true,
                 label: false, glyph: 20.0,
             }, .Mobile(.Back))
-            hero.text(mut v, "title", title, t, hero.Text {
+            poraui.text(mut v, "title", title, t, poraui.Text {
                 size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, align: .Left,
             })
         }
@@ -20,7 +20,7 @@ priv fn mobile_page_shell(s: Model, mut v: ui.View<Msg>, title: str, t: hero.the
     }
 }
 
-priv fn mobile_connection_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, width: f32) {
+priv fn mobile_connection_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, key: str, width: f32) {
     let label: view str = if s.connection.label.is_empty() { s.catalog.text("Connections") } else { s.connection.label }
     let glass = utility_glass(t)
     v.stack(key, ui.Box { h: .Fixed(44.0), w: .Fixed(width) }) { mut v =>
@@ -30,7 +30,7 @@ priv fn mobile_connection_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Th
             h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0),
         }) { mut v =>
             draw_icon(mut v, "host", .Server, 14.0, t.foreground, "")
-            hero.text(mut v, "label", label, t, hero.Text {
+            poraui.text(mut v, "label", label, t, poraui.Text {
                 size: 12.0, face: ui.FACE_MEDIUM, width: .Fill, line_height: 20.0,
             })
             draw_icon(mut v, "end", .ChevronUp, 12.0, t.muted, "")
@@ -38,7 +38,7 @@ priv fn mobile_connection_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Th
     }
 }
 
-priv fn mobile_projects_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn mobile_projects_page(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     mobile_page_shell(s, mut v, s.catalog.text("Projects"), t) { mut v =>
         v.scroll("projects", ui.Box {
             h: .Fill, gap: 6.0, pad: ui.Insets { left: 11.2, right: 11.2, top: 6.0, bottom: 12.0 },
@@ -56,7 +56,7 @@ priv fn mobile_projects_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
                 }
             }
             if count == 0 {
-                hero.text(mut v, "empty", s.catalog.text("No projects yet."), t, hero.Text {
+                poraui.text(mut v, "empty", s.catalog.text("No projects yet."), t, poraui.Text {
                     size: 13.0, muted: true, width: .Fill, align: .Center,
                 })
             }
@@ -69,19 +69,19 @@ priv fn mobile_projects_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
     }
 }
 
-priv fn mobile_browser_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn mobile_browser_page(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     v.col("mobile-page", ui.Box {
-        h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+        h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }),
     }) { mut v =>
         v.row("header", ui.Box {
             h: .Fixed(48.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 3.2, right: 11.2 },
-            style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+            style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }),
         }) { mut v =>
             action(mut v, "back", s.catalog.text("Return to app"), "", t, ActionStyle {
                 icon: .Some(.ChevronLeft), width: 44.0, height: 44.0, inset: 0.0, center: true,
                 label: false, glyph: 20.0,
             }, .Mobile(.Back))
-            hero.text(mut v, "title", s.catalog.text("Browser"), t, hero.Text {
+            poraui.text(mut v, "title", s.catalog.text("Browser"), t, poraui.Text {
                 size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, align: .Left,
             })
             v.row("actions", ui.Box { h: .Fixed(44.0) }) { mut v =>
@@ -93,7 +93,7 @@ priv fn mobile_browser_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
     }
 }
 
-priv fn mobile_notes_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn mobile_notes_page(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let current = if s.selected_project.is_empty() { "" } else { s.selected_project.clone() }
     let target = state.mobile_notes_target(
         s.connection.workspace.projects,
@@ -104,7 +104,7 @@ priv fn mobile_notes_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     mobile_page_shell(s, mut v, s.catalog.text("Notes"), t) { mut v =>
         if !target.available {
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                hero.text(mut v, "message", s.catalog.text("No remote environments connected yet."), t, hero.Text {
+                poraui.text(mut v, "message", s.catalog.text("No remote environments connected yet."), t, poraui.Text {
                     size: 13.0, muted: true, width: .Fill, align: .Center,
                 })
             }
@@ -113,10 +113,10 @@ priv fn mobile_notes_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 h: .Fill, gap: 8.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0, bottom: 12.0 },
             }) { mut v =>
                 v.describe(0u8, target.project_id.clone())
-                hero.text(mut v, "project", target.project_name, t, hero.Text {
+                poraui.text(mut v, "project", target.project_name, t, poraui.Text {
                     size: 15.0, face: ui.FACE_SEMIBOLD, width: .Fill,
                 })
-                hero.text(mut v, "description", s.catalog.text("Project notes"), t, hero.Text {
+                poraui.text(mut v, "description", s.catalog.text("Project notes"), t, poraui.Text {
                     size: 12.0, muted: true, width: .Fill, line_height: 18.0,
                 })
             }
@@ -140,7 +140,7 @@ priv fn mobile_notes_picker_menu(s: Model, mut v: ui.View<Msg>) {
     let projects = state.mobile_notes_project_list(s.connection.workspace.projects)
     let height = std.f32.min(v.height() * 0.55, 420.0)
     modal(s, mut v, "project-picker", s.catalog.text("Project"), t,
-        hero.Panel { header_icon: .Some(.Folder), height }, .Mobile(.NotesPicker { open: false })) { mut v =>
+        poraui.Panel { header_icon: .Some(.Folder), height }, .Mobile(.NotesPicker { open: false })) { mut v =>
         v.scroll("projects", ui.Box { h: .Fixed(std.f32.max(80.0, height - 92.0)), gap: 2.0 }) { mut v =>
             for i in 0..projects.len() {
                 let project = projects[i]
@@ -155,7 +155,7 @@ priv fn mobile_notes_picker_menu(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn mobile_terminal_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn mobile_terminal_page(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     mobile_page_shell(s, mut v, s.catalog.text("Terminal"), t) { mut v =>
         let shown = false
         for pane in s.connection.terminals {
@@ -180,7 +180,7 @@ priv fn mobile_project_name(s: Model, id: str) -> str {
     s.catalog.text("Project Settings").to_owned()
 }
 
-priv fn mobile_project_settings_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn mobile_project_settings_page(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let title = s.catalog.text("Project Settings")
     mobile_page_shell(s, mut v, title, t) { mut v =>
         v.col("project-settings", ui.Box {
@@ -188,14 +188,14 @@ priv fn mobile_project_settings_page(s: Model, mut v: ui.View<Msg>, t: hero.them
         }) { mut v =>
             v.describe(0u8, s.mobile_pages.project_settings_id.clone())
             let project_name = mobile_project_name(s, s.mobile_pages.project_settings_id)
-            hero.text(mut v, "project", project_name, t, hero.Text {
+            poraui.text(mut v, "project", project_name, t, poraui.Text {
                 size: 15.0, face: ui.FACE_SEMIBOLD, width: .Fill,
             })
         }
     }
 }
 
-priv fn mobile_subagent_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn mobile_subagent_page(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     mobile_page_shell(s, mut v, s.catalog.text("Subagent"), t) { mut v =>
         v.col("subagent", ui.Box {
             h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0),

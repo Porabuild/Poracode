@@ -2,17 +2,17 @@
 /// picker, and Stacked pull requests) and activity feed filter/order controls.
 namespace ui_app
 
-pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.Details, t: hero.theme.Theme) {
+pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.Details, t: poraui.theme.Theme) {
     let p = s.pullreq.view()
     let summary = s.pr_activity.summary(p, s.catalog.locale)
     let surface = content_fill(s)
     // Changes card
     v.col("changes-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
-        hero.text(mut v, "heading", s.catalog.text("Changes"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
+        poraui.text(mut v, "heading", s.catalog.text("Changes"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
         v.row("counts", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            hero.text(mut v, "adds", "+${details.additions}", t, hero.Text { size: 11.5, color: .Some(t.success) })
-            hero.text(mut v, "dels", "−${details.deletions}", t, hero.Text { size: 11.5, color: .Some(t.danger) })
-            hero.text(mut v, "comments", summary.comment_count_label, t, hero.Text { size: 11.0, muted: true })
+            poraui.text(mut v, "adds", "+${details.additions}", t, poraui.Text { size: 11.5, color: .Some(t.success) })
+            poraui.text(mut v, "dels", "−${details.deletions}", t, poraui.Text { size: 11.5, color: .Some(t.danger) })
+            poraui.text(mut v, "comments", summary.comment_count_label, t, poraui.Text { size: 11.0, muted: true })
         }
         action(mut v, "files", summary.files_label, summary.files_label, t, ActionStyle {
             height: 24.0, size: 11.5, muted: false
@@ -23,7 +23,7 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
         let rows = s.pr_activity.reviewer_rows(p)
         v.col("reviewers-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
             v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                hero.text(mut v, "heading", s.catalog.text("Reviewers"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                poraui.text(mut v, "heading", s.catalog.text("Reviewers"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                 if s.pr_activity.reviewer_can_edit(p) {
                     action(mut v, "request", s.catalog.text("Request a reviewer"), "", t, ActionStyle {
                         icon: .Some(.Plus), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true
@@ -32,14 +32,14 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                 }
             }
             if rows.is_empty() {
-                hero.text(mut v, "empty", s.catalog.text("No reviewers requested"), t, hero.Text { size: 11.5, muted: true })
+                poraui.text(mut v, "empty", s.catalog.text("No reviewers requested"), t, poraui.Text { size: 11.5, muted: true })
             }
             for i in 0..rows.len() {
                 let row = rows[i]
                 v.row_at("row", i, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    hero.text(mut v, "login", row.login, t, hero.Text { size: 11.5, width: .Fill })
+                    poraui.text(mut v, "login", row.login, t, poraui.Text { size: 11.5, width: .Fill })
                     if !row.state.is_empty() {
-                        hero.text(mut v, "state", row.state, t, hero.Text { size: 10.5, muted: true })
+                        poraui.text(mut v, "state", row.state, t, poraui.Text { size: 10.5, muted: true })
                     }
                     if row.requested.is_some() && s.pr_activity.reviewer_can_edit(p) {
                         action(mut v, "remove", s.catalog.text("Remove"), "", t, ActionStyle {
@@ -53,9 +53,9 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                 let offered = s.pr_activity.reviewer_offered(p)
                 v.col("picker", ui.Box { gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
                     app_input(s, mut v, "query", s.catalog.text("Reviewer candidates"), s.pr_activity.reviewer_query.clone(), t,
-                        hero.Input { size: .Sm }) { move value => .PrFlow(.Activity { action: .ReviewerQuery { value } }) }
+                        poraui.Input { size: .Sm }) { move value => .PrFlow(.Activity { action: .ReviewerQuery { value } }) }
                     if offered.is_empty() {
-                        hero.text(mut v, "none", s.catalog.text("No matching reviewers."), t, hero.Text { size: 11.0, muted: true })
+                        poraui.text(mut v, "none", s.catalog.text("No matching reviewers."), t, poraui.Text { size: 11.0, muted: true })
                     }
                     for i in 0..offered.len() {
                         let cand = offered[i]
@@ -64,10 +64,10 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                         }, .PrFlow(.Activity { action: .SelectReviewer { index: i } }))
                     }
                     let trunc = s.pr_activity.reviewer_truncated_text()
-                    if !trunc.is_empty() { hero.text(mut v, "truncated", trunc, t, hero.Text { size: 10.5, muted: true }) }
+                    if !trunc.is_empty() { poraui.text(mut v, "truncated", trunc, t, poraui.Text { size: 10.5, muted: true }) }
                     v.row("picker-actions", ui.Box { gap: 4.0, justify: .End }) { mut v =>
                         app_button(s, mut v, "close", s.catalog.text("Cancel"), t,
-                            hero.Button { size: .Sm, variant: .Ghost }, .PrFlow(.Activity { action: .CloseReviewerPicker }))
+                            poraui.Button { size: .Sm, variant: .Ghost }, .PrFlow(.Activity { action: .CloseReviewerPicker }))
                     }
                 }
             }
@@ -78,7 +78,7 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
         let current = s.pr_activity.label_current(p)
         v.col("labels-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
             v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                hero.text(mut v, "heading", s.catalog.text("Labels"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                poraui.text(mut v, "heading", s.catalog.text("Labels"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                 if s.pr_activity.label_can_edit(p) {
                     action(mut v, "edit", s.catalog.text("Edit labels"), "", t, ActionStyle {
                         icon: .Some(.Pencil), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true
@@ -97,7 +97,7 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                 let options = s.pr_activity.label_options(p)
                 v.col("picker", ui.Box { gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
                     app_input(s, mut v, "filter", s.catalog.text("Filter labels"), s.pr_activity.label_filter.clone(), t,
-                        hero.Input { size: .Sm }) { move value => .PrFlow(.Activity { action: .LabelFilter { value } }) }
+                        poraui.Input { size: .Sm }) { move value => .PrFlow(.Activity { action: .LabelFilter { value } }) }
                     for i in 0..options.len() {
                         let opt = options[i]
                         let on = s.pr_activity.label_selected(opt.name)
@@ -107,9 +107,9 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                     }
                     v.row("picker-actions", ui.Box { gap: 4.0, justify: .End }) { mut v =>
                         app_button(s, mut v, "discard", s.catalog.text("Cancel"), t,
-                            hero.Button { size: .Sm, variant: .Ghost }, .PrFlow(.Activity { action: .DiscardLabelDraft }))
+                            poraui.Button { size: .Sm, variant: .Ghost }, .PrFlow(.Activity { action: .DiscardLabelDraft }))
                         app_button(s, mut v, "apply", s.catalog.text("Save"), t,
-                            hero.Button { size: .Sm, variant: .Primary }, .PrFlow(.Activity { action: .CloseLabelPicker }))
+                            poraui.Button { size: .Sm, variant: .Primary }, .PrFlow(.Activity { action: .CloseLabelPicker }))
                     }
                 }
             }
@@ -118,7 +118,7 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
     // Stack card
     if summary.stack is .Some(stack) {
         v.col("stack-card", ui.Box { gap: 4.0, pad: ui.Insets.all(12.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
-            hero.text(mut v, "heading", s.catalog.text("Stacked pull requests"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
+            poraui.text(mut v, "heading", s.catalog.text("Stacked pull requests"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
             for i in 0..stack.layers.len() {
                 let layer = stack.layers[i]
                 let label = "#${layer.number} ${layer.title}"
@@ -132,7 +132,7 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
     }
 }
 
-pub fn pr_activity_feed_controls(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn pr_activity_feed_controls(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let filter_label = s.catalog.text(pr_activity_filter_label(s.pr_activity.activity_filter))
     let order_label = s.catalog.text(if s.pr_activity.activity_order == "oldest" { "Oldest first" } else { "Newest first" })
     let open = s.pr_flow.view().activity_ui.activity_filter_menu

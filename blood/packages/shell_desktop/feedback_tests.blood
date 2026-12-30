@@ -132,7 +132,7 @@ test "feedback desktop effect dispatch drives config, prepare, upload and comple
         tracked = model.feedback.files.len()
         let picked_handle = model.feedback.files[0].handle
         model.feedback_action(.Title { value: "Shortcut save issue" })
-        model.feedback_action(.Details { change: ui.FieldChange { operation: .Type, text: "Saving a shortcut failed in the test fixture details.", selection: ui.FieldSelection { anchor: 0, caret: 0 } } })
+        model.feedback_action(.Details { change: ui.FieldChange { operation: .Type, text: "Saving a shortcut failed in the test fixture details.", selection: ui.doc.Selection { anchor: 0, caret: 0 } } })
         model.feedback_action(.Send)
 
         let prep_id = 0u64

@@ -276,13 +276,13 @@ priv fn menu_list(s: Model, mut v: ui.View<Msg>, entries: Vec<MenuEntry>, phone:
             let entry = entries[i]
             if entry.separator {
                 v.col_ix(i, ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-                    v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) }) })
+                    v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
                 }
                 continue
             }
             if entry.heading {
                 v.col_ix(i, ui.Box { h: .Fixed(row_h), pad: ui.Insets.xy(base.inset, 0.0), justify: .Center }) { mut v =>
-                    hero.text(mut v, "heading", entry.label, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                    poraui.text(mut v, "heading", entry.label, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
                 }
                 continue
             }
@@ -292,7 +292,7 @@ priv fn menu_list(s: Model, mut v: ui.View<Msg>, entries: Vec<MenuEntry>, phone:
             let more = !entry.items.is_empty()
             let open = more && !branch && s.context_menu.branch == entry.id
             let send = if more { Msg.ContextMenu(.Branch { id: entry.id.clone() }) } else { Msg.ContextMenu(.Choose { id: entry.id.clone() }) }
-            action_with_leading(mut v, entry.id, entry.label, entry.label, hero.theme.Theme { foreground: ink, ..t }, ActionStyle {
+            action_with_leading(mut v, entry.id, entry.label, entry.label, poraui.theme.Theme { foreground: ink, ..t }, ActionStyle {
                 disabled: entry.disabled, active: open, expanded: open
                 toggle: entry.chosen
                 trailing: if more { .Some(.ChevronRight) } else if entry.chosen == .Some(true) { .Some(.Check) } else { .None }, ..base
@@ -320,16 +320,16 @@ pub fn context_menu(s: Model, mut v: ui.View<Msg>) {
         height = std.f32.min(height, most)
         let title = s.menu_title()
         compact_layer(s, mut v, if nested { "context-branch" } else { "context-menu" }, title, t,
-            hero.Panel { height, padding: 0.0, gap: 0.0 }, true, move close) { mut v => menu_list(s, mut v, entries, true, nested) }
+            poraui.Panel { height, padding: 0.0, gap: 0.0 }, true, move close) { mut v => menu_list(s, mut v, entries, true, nested) }
         return
     }
-    app_popover(s, mut v, "context-menu", t, hero.Popover {
+    app_popover(s, mut v, "context-menu", t, poraui.Popover {
         anchor: menu.anchor, placement: .BottomStart, width: MENU_WIDTH, offset: 2.0, padding: m.menu_inset
         height: std.f32.min(menu_height(menu.entries, row.height, 0.0) + 2.0 * m.menu_inset, std.f32.min(most, if menu.target is .Filter { 420.0 } else { most }))
     }, move close) { mut v => menu_list(s, mut v, menu.entries, false, false) }
     if menu.branch.is_empty() { return }
     let entries = s.menu_level(true)
-    app_popover(s, mut v, "context-branch", t, hero.Popover {
+    app_popover(s, mut v, "context-branch", t, poraui.Popover {
         anchor: menu.branch_rect, placement: .RightTop, width: MENU_WIDTH, offset: 2.0, padding: m.menu_inset
         height: menu_height(entries, row.height, 0.0) + 2.0 * m.menu_inset, dismiss_outside: false
     }, .ContextMenu(.Move { step: .Leave })) { mut v => menu_list(s, mut v, entries, false, true) }

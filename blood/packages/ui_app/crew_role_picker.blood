@@ -57,7 +57,7 @@ priv fn crp_picker_modal(s: Model, mut v: ui.View<Msg>) {
     let kind = st.picker.clone()
     let title = crp_picker_title(s, editor)
     let small = compact(s.surface, v.width())
-    modal(s, mut v, "crew-page-picker", title, t, hero.Panel { width: 420.0, padding: 16.0, gap: 10.0 }, .CrewPage(.EditorPickerClose)) { mut v =>
+    modal(s, mut v, "crew-page-picker", title, t, poraui.Panel { width: 420.0, padding: 16.0, gap: 10.0 }, .CrewPage(.EditorPickerClose)) { mut v =>
         if kind == "parallel" {
             v.scroll("options", ui.Box { max_h: 320.0, gap: 4.0 }) { mut v =>
                 let role_id = st.picker_role_id.clone()
@@ -138,7 +138,7 @@ priv fn crp_picker_modal(s: Model, mut v: ui.View<Msg>) {
                 v.col_at("provider", p, ui.Box { gap: 2.0 }) { mut v =>
                     v.row("head", ui.Box { h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                         agent_mark(s, mut v, "icon", provider.kind.clone(), 14.0, t.muted)
-                        hero.text(mut v, "label", provider.label.clone(), t, hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD, muted: true, line_height: 16.0 })
+                        poraui.text(mut v, "label", provider.label.clone(), t, poraui.Text { size: 11.0, face: ui.FACE_SEMIBOLD, muted: true, line_height: 16.0 })
                     }
                     for m in 0..models.len() {
                         let model = models[m]
@@ -186,7 +186,7 @@ priv fn crp_role_template_modal(s: Model, mut v: ui.View<Msg>) {
     let role_id = s.crew_page.state.template_role_id.clone()
     let templates = state.crew_policy_ready_role_templates(s.catalog)
     modal(s, mut v, "crew-page-role-templates", s.catalog.text("Use a predefined role"), t,
-        hero.Panel { width: 320.0, padding: 10.0, gap: 4.0 }, .CrewPage(.EditorRoleTemplateClose)) { mut v =>
+        poraui.Panel { width: 320.0, padding: 10.0, gap: 4.0 }, .CrewPage(.EditorRoleTemplateClose)) { mut v =>
         v.scroll("options", ui.Box { max_h: 360.0, gap: 2.0 }) { mut v =>
             let shown = 0u64
             for i in 0..templates.len() {

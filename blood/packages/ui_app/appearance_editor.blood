@@ -50,13 +50,13 @@ priv fn contrast_table(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor) {
     let dark_rows=protocol.text_contrast(std.json.Cursor.new(editor.dark.json()),true)
     v.row("header-row",ui.Box {gap:8.0,pad:ui.Insets.xy(2.0,2.0)}) { mut v =>
         v.text_box("surface",s.catalog.text("Surface"),.Fill,.Fixed(18.0),v.style(ui.Style {
-            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true},color:.Some(hero.ink(t.muted))
+            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true},color:.Some(poraui.ink(t.muted))
         }))
         v.text_box("light",s.catalog.text("Light"),.Fixed(66.0),.Fixed(18.0),v.style(ui.Style {
-            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true,align:.Right},color:.Some(hero.ink(t.muted))
+            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true,align:.Right},color:.Some(poraui.ink(t.muted))
         }))
         v.text_box("dark",s.catalog.text("Dark"),.Fixed(66.0),.Fixed(18.0),v.style(ui.Style {
-            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true,align:.Right},color:.Some(hero.ink(t.muted))
+            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true,align:.Right},color:.Some(poraui.ink(t.muted))
         }))
     }
     let row_index=0u64
@@ -68,14 +68,14 @@ priv fn contrast_table(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor) {
         let lr=ratio_of(light,key)
         let dr=ratio_of(dark_rows,key)
         v.row_ix(row_index,ui.Box {gap:8.0,pad:ui.Insets.xy(2.0,3.0),align:.Center}) { mut v =>
-            hero.text(mut v,"label",s.catalog.text(label),t,hero.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+            poraui.text(mut v,"label",s.catalog.text(label),t,poraui.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
             contrast_cell(s,mut v,"light",lr)
             contrast_cell(s,mut v,"dark",dr)
         }
         row_index+=1
     }
-    hero.text(mut v,"note1",s.catalog.text("— means an automatic fill or an invalid color."),t,hero.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
-    hero.text(mut v,"note2",s.catalog.text("Ratios for opaque theme surfaces. Aim for at least 4.5:1 for text."),t,hero.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+    poraui.text(mut v,"note1",s.catalog.text("— means an automatic fill or an invalid color."),t,poraui.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+    poraui.text(mut v,"note2",s.catalog.text("Ratios for opaque theme surfaces. Aim for at least 4.5:1 for text."),t,poraui.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
 }
 
 priv fn contrast_cell(s:Model,mut v:ui.View<Msg>,key:str,value:Option<f64>) {
@@ -87,7 +87,7 @@ priv fn contrast_cell(s:Model,mut v:ui.View<Msg>,key:str,value:Option<f64>) {
         if present {
             draw_icon(mut v,"mark",if good {.Check} else {.TriangleAlert},12.0,tint,"")
         }
-        hero.text(mut v,"value",ratio_text(value),t,hero.Text {size:12.0,color:.Some(tint),align:.Right})
+        poraui.text(mut v,"value",ratio_text(value),t,poraui.Text {size:12.0,color:.Some(tint),align:.Right})
         if present {
             v.describe(ui.READ_ONLY,if good {"Good contrast"} else {"Low contrast"})
         }
@@ -101,23 +101,23 @@ priv fn color_field_block(s:Model,mut v:ui.View<Msg>,index:u64,key:str,raw:str,c
     let valid=protocol.hex_color(raw)
     let invalid=if required {!valid} else {!raw.is_empty() && !valid}
     v.col_ix(index,ui.Box {gap:4.0,w:.Fixed(cell_w)}) { mut v =>
-        hero.label(mut v,"label",label,required,t)
+        poraui.label(mut v,"label",label,required,t)
         v.row("row",ui.Box {gap:4.0,align:.Center}) { mut v =>
-            app_input(s,mut v,"input",label,raw,t,hero.Input {invalid}) { move value => .Appearance(.EditorColor {key:key.clone(),value:move value}) }
+            app_input(s,mut v,"input",label,raw,t,poraui.Input {invalid}) { move value => .Appearance(.EditorColor {key:key.clone(),value:move value}) }
             v.stack("choose",ui.Box {w:.Fixed(34.0),h:.Fixed(34.0)}) { mut v =>
                 let choose_label=s.catalog.text("Choose color for {label}").to_owned().replace("{label}",label)
                 let open=s.appearance_ui.color_key==key
                 let style=ui.Style {
-                    bg:.Some(hero.ink(t.default)),hover_bg:.Some(hero.ink(t.hover(.Default))),pressed_bg:.Some(hero.ink(t.pressed(.Default)))
+                    bg:.Some(poraui.ink(t.default)),hover_bg:.Some(poraui.ink(t.hover(.Default))),pressed_bg:.Some(poraui.ink(t.pressed(.Default)))
                     radius:6.0,color:.Some(ui.Color.clear()),pad:ui.Insets.zero()
-                    border:.Some(hero.ink(if open {t.accent} else {t.border})),border_w:1.0
+                    border:.Some(poraui.ink(if open {t.accent} else {t.border})),border_w:1.0
                 }
                 v.button_box("action",choose_label,.Fill,.Fill,v.style(style),.Appearance(.ColorOpen {key:key.clone()}))
                 v.describe(if open {ui.EXPANDED} else {0u8},"")
                 v.row("mark",ui.Box {h:.Fill,align:.Center,justify:.Center}) { mut v =>
                     v.decorative()
                     if valid {
-                        let dot=ui.Style {bg:.Some(hero.ink(rgb_color(protocol.rgb(raw)))),radius:8.0}
+                        let dot=ui.Style {bg:.Some(poraui.ink(rgb_color(protocol.rgb(raw)))),radius:8.0}
                         v.rect("dot",ui.Box {w:.Fixed(16.0),h:.Fixed(16.0),style:v.style(dot)})
                     } else {draw_icon(mut v,"icon",.Pipette,16.0,t.muted,"")}
                 }
@@ -138,19 +138,19 @@ priv fn color_panel(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
     let area_w=std.f32.max(120.0,panel_w-28.0)
     let area_h=std.f32.min(140.0,std.f32.max(96.0,v.height()*0.18))
     v.col("color-panel",ui.Box {pad:ui.Insets.all(12.0),gap:10.0,style:v.style(ui.Style {
-        bg:.Some(hero.ink(t.surface_secondary)),radius:8.0,border:.Some(hero.ink(t.border)),border_w:1.0
+        bg:.Some(poraui.ink(t.surface_secondary)),radius:8.0,border:.Some(poraui.ink(t.border)),border_w:1.0
     })}) { mut v =>
         v.key(.Escape,ui.Mods {},.Appearance(.ColorClose))
         v.row("head",ui.Box {align:.Center,gap:8.0}) { mut v =>
-            hero.text(mut v,"title",label,t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
-            hero.close_button(mut v,"close",s.catalog.text("Close"),t,.Appearance(.ColorClose))
+            poraui.text(mut v,"title",label,t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+            poraui.close_button(mut v,"close",s.catalog.text("Close"),t,.Appearance(.ColorClose))
         }
-        hero.color_area(mut v,"area",color_state.value,t,hero.ColorArea {width:area_w,height:area_h,disabled}, { value => .Appearance(.ColorSet {key:key.clone(),value:value}) })
-        hero.color_slider(mut v,"hue",s.catalog.text("Hue"),color_state.value,t,hero.ColorSlider {width:area_w,show_label:false,disabled}, { value => .Appearance(.ColorSet {key:key.clone(),value:value}) })
-        hero.color_field(mut v,"hex",s.catalog.text("Hex color"),color_state,t,hero.Input {width:.Fill,disabled},
+        poraui.color_area(mut v,"area",color_state.value,t,poraui.ColorArea {width:area_w,height:area_h,disabled}, { value => .Appearance(.ColorSet {key:key.clone(),value:value}) })
+        poraui.color_slider(mut v,"hue",s.catalog.text("Hue"),color_state.value,t,poraui.ColorSlider {width:area_w,show_label:false,disabled}, { value => .Appearance(.ColorSet {key:key.clone(),value:value}) })
+        poraui.color_field(mut v,"hex",s.catalog.text("Hex color"),color_state,t,poraui.Input {width:.Fill,disabled},
             { move event => .Appearance(.ColorHex {key:key.clone(),event:move event}) })
         if !required {
-            app_button(s,mut v,"automatic",s.catalog.text("Automatic"),t,hero.Button {
+            app_button(s,mut v,"automatic",s.catalog.text("Automatic"),t,poraui.Button {
                 variant:.Ghost,size:.Sm,disabled:disabled || raw.is_empty()
             },.Appearance(.EditorColor {key:key.clone(),value:""}))
         }
@@ -163,8 +163,8 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
     let valid=editor.valid()
     let hidden_invalid=editor.other_invalid()
     v.scroll("form",ui.Box {max_h:body_h,gap:12.0}) { mut v =>
-        hero.field(mut v,"name",s.catalog.text("Theme name"),true,t) { mut v =>
-            app_input(s,mut v,"input",s.catalog.text("Theme name"),editor.name,t,hero.Input {
+        poraui.field(mut v,"name",s.catalog.text("Theme name"),true,t) { mut v =>
+            app_input(s,mut v,"input",s.catalog.text("Theme name"),editor.name,t,poraui.Input {
                 invalid:protocol.trim_js(editor.name).is_empty()
             }) { move value => .Appearance(.EditorName {value:move value}) }
         }
@@ -176,17 +176,17 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
                 let file=protocol.ThemeFile {id:editor.id.clone(),name:protocol.trim_js(editor.name),light:editor.light.clone(),dark:editor.dark.clone()}
                 v.row("swatches",ui.Box {gap:10.0,align:.End}) { mut v =>
                     v.col("light",ui.Box {gap:2.0,align:.Center}) { mut v =>
-                        hero.text(mut v,"label",s.catalog.text("Light"),t,hero.Text {size:11.0,muted:true})
+                        poraui.text(mut v,"label",s.catalog.text("Light"),t,poraui.Text {size:11.0,muted:true})
                         theme_swatch(s,mut v,"swatch",file.clone(),false,54.0,28.0)
                     }
                     v.col("dark",ui.Box {gap:2.0,align:.Center}) { mut v =>
-                        hero.text(mut v,"label",s.catalog.text("Dark"),t,hero.Text {size:11.0,muted:true})
+                        poraui.text(mut v,"label",s.catalog.text("Dark"),t,poraui.Text {size:11.0,muted:true})
                         theme_swatch(s,mut v,"swatch",file.clone(),true,54.0,28.0)
                     }
                 }
             }
         }
-        hero.description(mut v,"hint",s.catalog.text("Use #rgb or #rrggbb colors. Leave optional colors blank to derive them automatically."),t)
+        poraui.description(mut v,"hint",s.catalog.text("Use #rgb or #rrggbb colors. Leave optional colors blank to derive them automatically."),t)
         let cols:u64=if width>=560.0 {3} else {2}
         let gap=10.0f32
         let cell_w=std.f32.max(90.0,(width-gap*(cols-1).to_f32())/cols.to_f32())
@@ -200,26 +200,26 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
                 field_index+=1
             }
         }
-        app_switch(s, mut v,"sidebar-fill",s.catalog.text("Use sidebar background for the docked sidebar"),palette.fill??false,t,hero.Choice {disabled:busy},
+        app_switch(s, mut v,"sidebar-fill",s.catalog.text("Use sidebar background for the docked sidebar"),palette.fill??false,t,poraui.Choice {disabled:busy},
             .Appearance(.EditorFill {value:!(palette.fill??false)}))
         color_panel(s,mut v,editor,width,busy)
         v.col("contrast",ui.Box {gap:8.0,pad:ui.Insets.all(10.0),style:v.style(ui.Style {
-            bg:.Some(hero.ink(t.surface)),radius:8.0,border:.Some(hero.ink(t.border)),border_w:1.0
+            bg:.Some(poraui.ink(t.surface)),radius:8.0,border:.Some(poraui.ink(t.border)),border_w:1.0
         })}) { mut v =>
             let has_low=low_contrast(editor)
             v.stack("header",ui.Box {h:.Fixed(28.0)}) { mut v =>
                 let style=ui.Style {
-                    bg:.Some(ui.Color.clear()),hover_bg:.Some(hero.ink(t.default)),radius:6.0,color:.Some(ui.Color.clear())
+                    bg:.Some(ui.Color.clear()),hover_bg:.Some(poraui.ink(t.default)),radius:6.0,color:.Some(ui.Color.clear())
                     pad:ui.Insets.zero()
                 }
                 let title=s.catalog.text("Text contrast").to_owned()
                 v.button_box("trigger",title,.Fill,.Fill,v.style(style),.Appearance(.ContrastToggle))
                 v.describe(if s.appearance.contrast_open {ui.EXPANDED} else {0u8},if s.appearance.contrast_open {"Expanded"} else {"Collapsed"})
                 v.row("line",ui.Box {h:.Fill,align:.Center,gap:6.0}) { mut v =>
-                    hero.text(mut v,"text",title,t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+                    poraui.text(mut v,"text",title,t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
                     if has_low {
                         draw_icon(mut v,"warn",.TriangleAlert,12.0,t.warning,"")
-                        hero.text(mut v,"warning",s.catalog.text("Low contrast"),t,hero.Text {size:12.0,color:.Some(t.warning)})
+                        poraui.text(mut v,"warning",s.catalog.text("Low contrast"),t,poraui.Text {size:12.0,color:.Some(t.warning)})
                     }
                     draw_icon(mut v,"chevron",if s.appearance.contrast_open {.ChevronUp} else {.ChevronDown},14.0,t.muted,"")
                 }
@@ -233,21 +233,21 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
                 let name=if editor.mode=="light" {s.catalog.text("Dark")} else {s.catalog.text("Light")}
                 s.catalog.text("Check the {invalidPaletteName} palette for invalid colors.").to_owned().replace("{invalidPaletteName}",name)
             } else {s.catalog.text("Enter a theme name and valid hex colors in both palettes.").to_owned()}
-            hero.field_error(mut v,"invalid-error",message,t)
+            poraui.field_error(mut v,"invalid-error",message,t)
         }
         if s.appearance.export_failed {
             let caption="${s.catalog.text("Export theme")} · ${s.catalog.text("Failed")}"
-            hero.field_error(mut v,"export-error",caption,t)
+            poraui.field_error(mut v,"export-error",caption,t)
         }
         if editor.save_error {
-            hero.field_error(mut v,"save-error",s.catalog.text("The custom theme limit has been reached. Delete a theme before adding another."),t)
+            poraui.field_error(mut v,"save-error",s.catalog.text("The custom theme limit has been reached. Delete a theme before adding another."),t)
         }
     }
     v.row("footer",ui.Box {gap:8.0,align:.Center}) { mut v =>
         v.spacer("space",.Fill,.Hug)
-        app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.EditorClose))
-        app_button(s,mut v,"export",s.catalog.text("Export theme"),t,hero.Button {variant:.Secondary,size:.Sm,disabled:!valid},.Appearance(.EditorExport))
-        app_button(s,mut v,"save",s.catalog.text("Save and apply"),t,hero.Button {size:.Sm,disabled:!valid || busy},.Appearance(.EditorSave))
+        app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost,size:.Sm},.Appearance(.EditorClose))
+        app_button(s,mut v,"export",s.catalog.text("Export theme"),t,poraui.Button {variant:.Secondary,size:.Sm,disabled:!valid},.Appearance(.EditorExport))
+        app_button(s,mut v,"save",s.catalog.text("Save and apply"),t,poraui.Button {size:.Sm,disabled:!valid || busy},.Appearance(.EditorSave))
     }
 }
 
@@ -259,15 +259,15 @@ priv fn theme_swatch(s:Model,mut v:ui.View<Msg>,key:str,file:protocol.ThemeFile,
     let fg=rgb_ink(tokens.foreground)
     let accent=rgb_ink(tokens.accent)
     v.row(key,ui.Box {w:.Fixed(w),h:.Fixed(h),style:v.style(ui.Style {
-        bg:.Some(hero.ink(bg)),radius:5.0,border:.Some(hero.ink(rgb_ink(tokens.border))),border_w:1.0,clip_children:true
+        bg:.Some(poraui.ink(bg)),radius:5.0,border:.Some(poraui.ink(rgb_ink(tokens.border))),border_w:1.0,clip_children:true
     })}) { mut v =>
         v.decorative()
         v.col("side",ui.Box {w:.Fixed(w*0.33),h:.Fill,
-            style:v.style(ui.Style {bg:.Some(hero.ink(panel))})}) { mut _v => () }
+            style:v.style(ui.Style {bg:.Some(poraui.ink(panel))})}) { mut _v => () }
         v.col("main",ui.Box {w:.Fill,h:.Fill,pad:ui.Insets.all(4.0),gap:3.0}) { mut v =>
             v.decorative()
-            v.rect("a",ui.Box {w:.Fill,h:.Fixed(3.0),style:v.style(ui.Style {bg:.Some(hero.ink(fg)),radius:2.0})})
-            v.rect("b",ui.Box {w:.Fixed(w*0.22),h:.Fixed(4.0),style:v.style(ui.Style {bg:.Some(hero.ink(accent)),radius:2.0})})
+            v.rect("a",ui.Box {w:.Fill,h:.Fixed(3.0),style:v.style(ui.Style {bg:.Some(poraui.ink(fg)),radius:2.0})})
+            v.rect("b",ui.Box {w:.Fixed(w*0.22),h:.Fixed(4.0),style:v.style(ui.Style {bg:.Some(poraui.ink(accent)),radius:2.0})})
         }
     }
 }
@@ -282,12 +282,12 @@ pub fn appearance_modals(s:Model,mut v:ui.View<Msg>) {
     if s.appearance.editor is .Some(editor) {
         let small=compact(s.surface,v.width())
         let title=if small {s.catalog.text("Custom theme").to_owned()} else {""}
-        let panel=if small {hero.Panel {width:640.0,padding:24.0,gap:12.0}} else {hero.Panel {width:640.0,padding:24.0,gap:12.0,close_button:false}}
+        let panel=if small {poraui.Panel {width:640.0,padding:24.0,gap:12.0}} else {poraui.Panel {width:640.0,padding:24.0,gap:12.0,close_button:false}}
         modal(s,mut v,"theme-editor",title,s.theme,panel,Msg.Appearance(.EditorClose)) { mut v =>
             if !small {
                 v.row("modal-head",ui.Box {align:.Center,gap:8.0}) { mut v =>
-                    hero.text(mut v,"title",s.catalog.text("Custom theme"),s.theme,hero.Text {size:16.0,face:ui.FACE_MEDIUM,width:.Fill})
-                    hero.close_button(mut v,"close",s.catalog.text("Close"),s.theme,.Appearance(.EditorClose))
+                    poraui.text(mut v,"title",s.catalog.text("Custom theme"),s.theme,poraui.Text {size:16.0,face:ui.FACE_MEDIUM,width:.Fill})
+                    poraui.close_button(mut v,"close",s.catalog.text("Close"),s.theme,.Appearance(.EditorClose))
                 }
             }
             let body_h=std.f32.max(120.0,v.height()-(if small {210.0} else {232.0}))
@@ -297,28 +297,28 @@ pub fn appearance_modals(s:Model,mut v:ui.View<Msg>) {
     }
     if !s.appearance.delete_id.is_empty() {
         let title=s.catalog.text("Delete theme").to_owned()
-        modal(s,mut v,"theme-delete",title,s.theme,hero.Panel {width:420.0,padding:24.0,gap:14.0,close_button:false,dismiss_outside:false},Msg.Appearance(.DeleteClose)) { mut v =>
-            hero.text(mut v,"body",s.catalog.text("Delete this custom theme? If it is active, Poracode will use the default theme."),s.theme,
-                hero.Text {size:14.0,muted:true,width:.Fill,line_height:22.0})
+        modal(s,mut v,"theme-delete",title,s.theme,poraui.Panel {width:420.0,padding:24.0,gap:14.0,close_button:false,dismiss_outside:false},Msg.Appearance(.DeleteClose)) { mut v =>
+            poraui.text(mut v,"body",s.catalog.text("Delete this custom theme? If it is active, Poracode will use the default theme."),s.theme,
+                poraui.Text {size:14.0,muted:true,width:.Fill,line_height:22.0})
             v.row("actions",ui.Box {justify:.End,gap:8.0}) { mut v =>
-                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.DeleteClose))
-                app_button(s,mut v,"confirm",s.catalog.text("Delete"),s.theme,hero.Button {variant:.Danger,size:.Sm},.Appearance(.DeleteConfirm))
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,poraui.Button {variant:.Ghost,size:.Sm},.Appearance(.DeleteClose))
+                app_button(s,mut v,"confirm",s.catalog.text("Delete"),s.theme,poraui.Button {variant:.Danger,size:.Sm},.Appearance(.DeleteConfirm))
             }
         }
     }
     if !s.appearance.font_kind.is_empty() {
         let is_ui=s.appearance.font_kind=="ui"
         let title=if is_ui {s.catalog.text("Interface & chat font").to_owned()} else {s.catalog.text("Code font").to_owned()}
-        modal(s,mut v,"font-dialog",title,s.theme,hero.Panel {width:420.0,padding:24.0,gap:14.0,close_button:false},Msg.Appearance(.FontClose)) { mut v =>
-            hero.field(mut v,"family",title,false,s.theme) { mut v =>
-                app_input(s,mut v,"input",title,s.appearance.font_draft,s.theme,hero.Input {invalid:s.appearance.font_error}) { move value => .Appearance(.FontEdit {value:move value}) }
+        modal(s,mut v,"font-dialog",title,s.theme,poraui.Panel {width:420.0,padding:24.0,gap:14.0,close_button:false},Msg.Appearance(.FontClose)) { mut v =>
+            poraui.field(mut v,"family",title,false,s.theme) { mut v =>
+                app_input(s,mut v,"input",title,s.appearance.font_draft,s.theme,poraui.Input {invalid:s.appearance.font_error}) { move value => .Appearance(.FontEdit {value:move value}) }
             }
             if s.appearance.font_error {
-                hero.field_error(mut v,"invalid",s.catalog.text("Enter a font family of up to 256 characters without control characters."),s.theme)
+                poraui.field_error(mut v,"invalid",s.catalog.text("Enter a font family of up to 256 characters without control characters."),s.theme)
             }
             v.row("actions",ui.Box {justify:.End,gap:8.0}) { mut v =>
-                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.FontClose))
-                app_button(s,mut v,"save",s.catalog.text("Save"),s.theme,hero.Button {size:.Sm},.Appearance(.FontSave))
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,poraui.Button {variant:.Ghost,size:.Sm},.Appearance(.FontClose))
+                app_button(s,mut v,"save",s.catalog.text("Save"),s.theme,poraui.Button {size:.Sm},.Appearance(.FontSave))
             }
         }
     }

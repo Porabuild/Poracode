@@ -15,12 +15,12 @@ pub enum SpeechSetupAction {
     ConfirmRemove
     Prepare
     CancelPreparation
-    SelectModel { event: hero.PickerEvent }
+    SelectModel { event: poraui.PickerEvent }
     OpenDocs
 }
 
 pub struct SpeechSetupUi {
-    pub picker: hero.PickerState = empty_picker()
+    pub picker: poraui.PickerState = empty_picker()
     pub picker_revision: u64 = 0
     pub picker_model: str = ""
     pub opened_from_mic: bool = false
@@ -102,9 +102,9 @@ pub fn Model.speech_setup_sync_picker(mut s: Model) {
     if s.speech_setup_ui.picker_revision == s.speech_setup.revision &&
         s.speech_setup_ui.picker_model == s.audio.hexModel { return }
     let view = speech_setup_view_state(s)
-    let items: Vec<hero.Item> = []
+    let items: Vec<poraui.Item> = []
     for opt in view.model_options {
-        items.push(hero.Item {
+        items.push(poraui.Item {
             key: opt.id.clone()
             label: opt.label.clone()
             detail: opt.detail.clone()

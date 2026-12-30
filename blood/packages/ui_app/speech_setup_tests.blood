@@ -61,11 +61,11 @@ priv const SS_CATALOG_UNVERIFIED: str = r#"{"kind":"catalog","models":[{"id":"pa
 priv const SS_CATALOG_READY: str = r#"{"kind":"catalog","models":[{"id":"parakeet_v3","name":"Parakeet v3","installed":true,"verified":true,"downloadBytes":740000000,"languages":["en","es"],"supportsLanguageDetection":true}]}"#
 
 @budget(max_heap_allocs: 0)
-priv fn speech_setup_redraw_zero(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+priv fn speech_setup_redraw_zero(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
 
 test "speech setup opens from microphone control, tracks install and model download progress, cancel, failure and retry" {
     let m = provide { std.sys.Host } { speech_setup_test_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let _ = h.settle(110)
     h.model.track_controls(h.scene)
@@ -161,7 +161,7 @@ test "speech setup works on desktop PWA and compact mobile layouts from micropho
     for (surface, width) in [(Surface.Browser, 1024.0f32), (.Browser, 390.0f32)] {
         let m = provide { std.sys.Host } { speech_setup_test_model(surface)? }
         m.open_options("audio", true)
-        let h = hero.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
         h.redraw()
         let _ = speech_setup_expect_call(mut h.model, "setup", SS_MISSING)?
         h.redraw()
@@ -182,7 +182,7 @@ test "speech setup works on desktop PWA and compact mobile layouts from micropho
 test "speech setup opens from compact microphone control when hex setup fails" {
     let m = provide { std.sys.Host } { speech_setup_test_model(.Browser)? }
     m.composer.expanded = false
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
     h.redraw()
     let _ = h.settle(400)
     h.model.track_controls(h.scene)
@@ -201,7 +201,7 @@ test "speech setup opens from compact microphone control when hex setup fails" {
 
 test "speech setup does no work or allocation per frame when closed" {
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     h.redraw()
     let before = std.perf.heap_allocs()

@@ -64,7 +64,7 @@ fn GlyphTable.advance(t:GlyphTable,cp:u32,font:ui.Font) -> f32 {
         let i=face.to_u64()*95+(cp-32).to_u64()
         return t.widths[i]*13.0*sc+font.letter_spacing
     }
-    hero.core.inter_glyph_advance(cp,face)*sc+font.letter_spacing
+    poraui.core.inter_glyph_advance(cp,face)*sc+font.letter_spacing
 }
 
 // Keep the engine's line-height rounding and baseline even for empty lines.

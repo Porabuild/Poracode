@@ -8,7 +8,7 @@ pub fn archive_prefs_dialogs(s: Model, mut v: ui.View<Msg>) {
     if s.archive_ui.picker_open && view.show_picker {
         let phone = compact(s.surface, v.width())
         modal(s, mut v, "archive-machine", s.catalog.text("Machine"), t,
-            hero.Panel { width: 380.0 }, .ArchivePrefs(.CloseMachine)) { mut v =>
+            poraui.Panel { width: 380.0 }, .ArchivePrefs(.CloseMachine)) { mut v =>
             v.col("body", ui.Box { gap: 4.0 }) { mut v =>
                 v.col("options", ui.Box { gap: 4.0 }) { mut v =>
                     for i in 0..view.options.len() {
@@ -34,22 +34,22 @@ pub fn archive_prefs_dialogs(s: Model, mut v: ui.View<Msg>) {
         let primary = s.catalog.text("Permanently delete the selected archive entries from {0}.")
             .to_owned().replace("{0}", s.archive_ui.confirm_label)
         modal(s, mut v, "archive-confirm", title, t,
-            hero.Panel { width: 340.0, header_icon: .Some(.Trash2), padding: 20.0, gap: 12.0 },
+            poraui.Panel { width: 340.0, header_icon: .Some(.Trash2), padding: 20.0, gap: 12.0 },
             .ArchivePrefs(.CancelConfirm)) { mut v =>
             v.col("body", ui.Box { gap: 6.0 }) { mut v =>
-                hero.text(mut v, "message", primary, t, hero.Text {
+                poraui.text(mut v, "message", primary, t, poraui.Text {
                     size: 13.0, line_height: 20.0, muted: true, width: .Fill
                 })
                 if s.archive_ui.confirm_has_worktrees {
-                    hero.text(mut v, "worktrees",
+                    poraui.text(mut v, "worktrees",
                         s.catalog.text("Associated worktrees with no remaining threads will also be removed."),
-                        t, hero.Text { size: 13.0, line_height: 20.0, muted: true, width: .Fill })
+                        t, poraui.Text { size: 13.0, line_height: 20.0, muted: true, width: .Fill })
                 }
                 v.row("actions", ui.Box { justify: .End, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
                     app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
-                        hero.Button { variant: .Ghost, size: .Sm }, .ArchivePrefs(.CancelConfirm))
+                        poraui.Button { variant: .Ghost, size: .Sm }, .ArchivePrefs(.CancelConfirm))
                     app_button(s,mut v, "delete", s.catalog.text("Delete"), t,
-                        hero.Button { variant: .Danger, size: .Sm }, .ArchivePrefs(.ConfirmDelete))
+                        poraui.Button { variant: .Danger, size: .Sm }, .ArchivePrefs(.ConfirmDelete))
                 }
             }
         }

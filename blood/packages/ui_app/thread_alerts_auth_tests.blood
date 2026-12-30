@@ -21,7 +21,7 @@ priv fn auth_ui_fixture(surface: Surface, auth_state: Option<str>, provider_extr
         let raw = auth_ui_provider_json(value, provider_extra)
         model.connection.providers.push(state.agent(std.json.Cursor.new(raw))?)
     }
-    model.composer.current.doc = hero.TextAreaState.new("retry message")
+    model.composer.current.doc = poraui.TextAreaState.new("retry message")
     model.reconcile()
     move model
 }
@@ -35,7 +35,7 @@ test "runtime auth dock offers sign-in across detection states and gates compose
             kind: "error", message: "Failed to authenticate", thread: id,
         })?
         model.reconcile()
-        let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
         h.redraw()
         let expected_required = !(auth is .Some(value) && value == "authenticated")
         assert h.model.alerts.auth.auth_required == expected_required
@@ -63,7 +63,7 @@ test "warning notice with auth wording or reason never offers sign-in or blocks 
             },
         })?
         model.reconcile()
-        let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
         h.redraw()
         assert !h.model.alerts.auth.has_runtime_auth_error && !h.model.alerts.auth.auth_required
         assert h.find(AUTH_DOCK).is_none()
@@ -80,7 +80,7 @@ test "structured auth reason offers sign-in while pre-upgrade plain error render
         kind: "error", message: AUTH_EXPIRED_MSG, reason: "auth_required", thread: id,
     })?
     structured.reconcile()
-    let hs = hero.scene.Harness.open<Model, Msg>(move structured, 1280.0, 800.0, true)
+    let hs = poraui.scene.Harness.open<Model, Msg>(move structured, 1280.0, 800.0, true)
     hs.redraw()
     assert hs.model.alerts.auth.has_runtime_auth_error && hs.model.alerts.auth.auth_required
     assert !hs.model.can_submit()
@@ -92,7 +92,7 @@ test "structured auth reason offers sign-in while pre-upgrade plain error render
         kind: "error", message: AUTH_EXPIRED_MSG, thread: lid,
     })?
     legacy.reconcile()
-    let hl = hero.scene.Harness.open<Model, Msg>(move legacy, 1280.0, 800.0, true)
+    let hl = poraui.scene.Harness.open<Model, Msg>(move legacy, 1280.0, 800.0, true)
     hl.redraw()
     assert !hl.model.alerts.auth.has_runtime_auth_error && !hl.model.alerts.auth.auth_required
     assert hl.model.can_submit()
@@ -112,7 +112,7 @@ test "agent oauth login authenticates, chains refresh, dismisses auth error and 
         payload: r#"{"message":"Request failed"}"#,
     })?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     assert !h.model.can_submit()
     assert h.speak("$AUTH_DOCK/header/summary").contains("Agent A: Complete Agent OAuth sign-in before this thread can run.")
@@ -138,7 +138,7 @@ priv const LOGIN_PANEL: str = "surface/login-terminal/place/panel"
 
 /// Answer the shell start as the host does, with its prompt already in the
 /// first snapshot, and return the command the client then types.
-priv fn auth_ui_open_shell(mut h: hero.scene.Harness<Model, Msg>, prompt: str) -> (str, str)
+priv fn auth_ui_open_shell(mut h: poraui.scene.Harness<Model, Msg>, prompt: str) -> (str, str)
     fails { protocol.Rejection, std.json.Bad } {
     let .Some(start) = auth_ui_take(mut h, "terminal-start") else { assert false; return ("", "") }
     let body = std.json.Cursor.new(start.body)
@@ -163,7 +163,7 @@ priv fn auth_ui_open_shell(mut h: hero.scene.Harness<Model, Msg>, prompt: str) -
     (move id, "")
 }
 
-priv fn auth_ui_output(mut h: hero.scene.Harness<Model, Msg>, id: str, data: str) fails { protocol.Rejection, std.json.Bad } {
+priv fn auth_ui_output(mut h: poraui.scene.Harness<Model, Msg>, id: str, data: str) fails { protocol.Rejection, std.json.Bad } {
     let .Some(at) = h.model.connection.terminals.find_index { feed => feed.id == id } else { assert false; return }
     let from = h.model.connection.terminals[at].tape.cursor
     let key = h.model.connection.terminals[at].watch_id.clone()
@@ -174,13 +174,13 @@ priv fn auth_ui_output(mut h: hero.scene.Harness<Model, Msg>, id: str, data: str
 }
 
 /// The completion marker the typed command prints, with one exit code.
-priv fn auth_ui_marker(h: hero.scene.Harness<Model, Msg>, code: str) -> str {
+priv fn auth_ui_marker(h: poraui.scene.Harness<Model, Msg>, code: str) -> str {
     let flow = h.model.login_terminal.session.flows[h.model.login_terminal.session.flows.len() - 1]
     "${state.login_session_completion_marker(flow.completion_token)}$code\x07"
 }
 
 /// Requests travel one at a time, so unrelated reads are answered on the way.
-priv fn auth_ui_take(mut h: hero.scene.Harness<Model, Msg>, operation: str) -> Option<protocol.Request> {
+priv fn auth_ui_take(mut h: poraui.scene.Harness<Model, Msg>, operation: str) -> Option<protocol.Request> {
     while h.model.connection.take() is .Some(sent) {
         if sent.operation == operation { return .Some(sent) }
         if sent.operation != "send" { let _ = h.model.connection.accept(sent, 200, "{}", "") }
@@ -188,7 +188,7 @@ priv fn auth_ui_take(mut h: hero.scene.Harness<Model, Msg>, operation: str) -> O
     .None
 }
 
-priv fn auth_ui_call(mut h: hero.scene.Harness<Model, Msg>, name: str) -> Option<protocol.Request> fails { std.json.Bad, protocol.Rejection } {
+priv fn auth_ui_call(mut h: poraui.scene.Harness<Model, Msg>, name: str) -> Option<protocol.Request> fails { std.json.Bad, protocol.Rejection } {
     while auth_ui_take(mut h, "procedure-call") is .Some(sent) {
         if protocol.call_name(sent.body)? == name { return .Some(sent) }
         let _ = h.model.connection.accept(sent, 200, "{}", "")
@@ -208,7 +208,7 @@ test "Login opens a sign-in terminal that types the command, reports failure, re
         payload: r#"{"message":"Failed to authenticate"}"#,
     })?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     assert !h.model.can_submit() && h.find(LOGIN_PANEL).is_none()
     assert h.click("$AUTH_DOCK/header/buttons/login/action")
@@ -273,7 +273,7 @@ test "a sign-in terminal that cannot start says so and unlocks Login" {
     let model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("missing"), r#","loginCommand":"agent-a login""#)? }
     model.connection.scopes = protocol.ALL_SCOPES
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("$AUTH_DOCK/header/buttons/login/action")
     let .Some(start) = auth_ui_take(mut h, "terminal-start") else { assert false; return }
@@ -292,7 +292,7 @@ test "refresh dismisses runtime auth failure only when this presentation authent
         payload: r#"{"message":"Failed to authenticate"}"#,
     })?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("$AUTH_DOCK/header/buttons/refresh/action")
     let .Some(req1) = auth_ui_call(mut h, "refreshAgentStatuses")? else { assert false; return }
@@ -314,7 +314,7 @@ test "refresh dismisses runtime auth failure only when this presentation authent
 
 test "settings fallback opens settings and browser client hides desktop login buttons" {
     let settings_model = provide { std.sys.Host } { auth_ui_fixture(.Desktop, .Some("missing"), "")? }
-    let hs = hero.scene.Harness.open<Model, Msg>(move settings_model, 1280.0, 800.0, true)
+    let hs = poraui.scene.Harness.open<Model, Msg>(move settings_model, 1280.0, 800.0, true)
     hs.redraw()
     assert hs.speak("$AUTH_DOCK/header/summary").contains("Agent A: Add credentials before this thread can run.")
     assert hs.find("$AUTH_DOCK/header/buttons/login/action").is_none()
@@ -324,7 +324,7 @@ test "settings fallback opens settings and browser client hides desktop login bu
     assert hs.model.page == .Settings
 
     let browser_model = provide { std.sys.Host } { auth_ui_fixture(.Browser, .Some("missing"), r#","loginCommand":"agent-a login""#)? }
-    let hb = hero.scene.Harness.open<Model, Msg>(move browser_model, 1280.0, 800.0, true)
+    let hb = poraui.scene.Harness.open<Model, Msg>(move browser_model, 1280.0, 800.0, true)
     hb.redraw()
     assert hb.speak("$AUTH_DOCK/header/summary").contains("Agent A: Sign in on the paired desktop, then refresh this status.")
     assert hb.find("$AUTH_DOCK/header/buttons/login/action").is_none()
@@ -339,7 +339,7 @@ test "compact mode discloses auth chip and allows input after dismissing recover
         payload: r#"{"message":"Failed to authenticate"}"#,
     })?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     let auth_chip = "surface/workspace/body/stage/chips/auth/target"
     let error_chip = "surface/workspace/body/stage/chips/problems/target"
     h.redraw()

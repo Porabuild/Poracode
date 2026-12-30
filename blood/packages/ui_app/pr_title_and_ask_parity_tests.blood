@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn pr_b10_open_detail(mut h: hero.scene.Harness<Model, Msg>, small: bool) {
+priv fn pr_b10_open_detail(mut h: poraui.scene.Harness<Model, Msg>, small: bool) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([
         ui_pr_summary(42, "Improve the overlay", "feature/test", "2026-07-13T11:00:00.000Z", ""),
@@ -32,7 +32,7 @@ priv fn pr_b10_open_detail(mut h: hero.scene.Harness<Model, Msg>, small: bool) {
 
 test "PrTitleBlock: shows the title, number, author and branches" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
     assert h.speak("$tb/title-row/title").contains("Improve the overlay")
@@ -44,7 +44,7 @@ test "PrTitleBlock: shows the title, number, author and branches" {
     assert h.speak("$tb/meta/size/removed").contains("2")
 }
 
-priv fn pr_b10_set_caps(mut h: hero.scene.Harness<Model, Msg>, edit: bool, update_branch: bool, rebase_branch: bool) {
+priv fn pr_b10_set_caps(mut h: poraui.scene.Harness<Model, Msg>, edit: bool, update_branch: bool, rebase_branch: bool) {
     let pr = h.model.pullreq.view_of_mut()
     if pr[0].detail_source is .Some(src) {
         let next = src.clone()
@@ -69,7 +69,7 @@ priv fn pr_b10_set_caps(mut h: hero.scene.Harness<Model, Msg>, edit: bool, updat
 
 test "PrTitleBlock: edits only the title and leaves the description to the host live copy" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
     assert h.click("$tb/title-row/edit-title/action")
@@ -97,7 +97,7 @@ test "PrTitleBlock: edits only the title and leaves the description to the host 
 
 test "PrTitleBlock: does not offer editing without the capability or while read-only" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     let tb = "surface/pullreq/desktop/detail/detail-pane/content/title-block"
     assert h.find("$tb/title-row/edit-title/action").is_some()
@@ -116,7 +116,7 @@ test "PrTitleBlock: does not offer editing without the capability or while read-
 
 test "PrTitleBlock: warns when the branch is behind and updates it where the host allows" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -138,7 +138,7 @@ test "PrTitleBlock: warns when the branch is behind and updates it where the hos
 
 test "PrTitleBlock: offers no update button when the host cannot update branches" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -157,7 +157,7 @@ test "PrTitleBlock: offers no update button when the host cannot update branches
 
 test "PrTitleBlock: hides the behind-base warning while the pull request is in a merge queue" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -179,7 +179,7 @@ test "PrTitleBlock: hides the behind-base warning while the pull request is in a
 
 test "PrTitleBlock.compact: keeps title out of content and edits in bottom sheet opened from menu" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     pr_b10_open_detail(mut h, true)
     let tb = "surface/pullreq/compact/content/title-block"
     assert h.find("$tb/title-row").is_none()
@@ -211,7 +211,7 @@ test "PrTitleBlock.compact: keeps title out of content and edits in bottom sheet
 
 test "PrTitleBlock.compact: offers Update branch as compact text action" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     pr_b10_open_detail(mut h, true)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -232,7 +232,7 @@ test "PrTitleBlock.compact: offers Update branch as compact text action" {
 
 test "PrTitleBlock.compact: folds the read-only note into a quiet line under authorship" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     pr_b10_open_detail(mut h, true)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -248,7 +248,7 @@ test "PrTitleBlock.compact: folds the read-only note into a quiet line under aut
 
 test "PrAskFloatingButton: is hidden while the chat is open" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     h.model.pr_ask.session.available = true
     h.model.pr_ask.session.open = false
@@ -261,7 +261,7 @@ test "PrAskFloatingButton: is hidden while the chat is open" {
 
 test "PrAskFloatingButton: is hidden when no agent can start a chat" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b10_open_detail(mut h, false)
     h.model.pr_ask.session.available = false
     h.model.pr_ask.session.open = false
@@ -273,7 +273,7 @@ test "PrAskFloatingButton: is hidden when no agent can start a chat" {
 
 test "PrAskPageHeaderActions: offers Open as thread in the page header once the thread exists" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     pr_b10_open_detail(mut h, true)
     h.model.pr_ask.session.available = true
     h.model.pr_ask.session.open = true
@@ -288,7 +288,7 @@ test "PrAskPageHeaderActions: offers Open as thread in the page header once the 
 
 test "PrAskPageHeaderActions: is disabled before the first message created a thread" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     pr_b10_open_detail(mut h, true)
     h.model.pr_ask.session.available = true
     h.model.pr_ask.session.open = true
@@ -302,7 +302,7 @@ test "PrAskPageHeaderActions: is disabled before the first message created a thr
 
 test "PrAskPageHeaderActions: is disabled while the first message is starting" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     pr_b10_open_detail(mut h, true)
     h.model.pr_ask.session.available = true
     h.model.pr_ask.session.open = true

@@ -2,8 +2,8 @@ namespace ui_app
 
 /// Shared with the composer and utility presets. Render the original
 /// signal strokes using the active theme's foreground and disabled tone.
-priv fn effort_icon(mut v:ui.View<Msg>,key:str,level:state.EffortIndicator,side:f32,tint:hero.core.RgbaColor) {
-    let dim=grouped_ink(hero.core.with_alpha(tint,0.2),control_ground(mut v,hero.core.with_alpha(tint,0.0)))
+priv fn effort_icon(mut v:ui.View<Msg>,key:str,level:state.EffortIndicator,side:f32,tint:poraui.core.RgbaColor) {
+    let dim=grouped_ink(poraui.core.with_alpha(tint,0.2),control_ground(mut v,poraui.core.with_alpha(tint,0.0)))
     v.canvas_static(key,ui.Size {w:side,h:side}) {mut ctx=>
         let scale=side/24.0
         for i in 0..level.bars {
@@ -24,7 +24,7 @@ priv fn effort_icon(mut v:ui.View<Msg>,key:str,level:state.EffortIndicator,side:
             }
             let color=if i<level.lit {tint} else {dim}
             ctx.line(ui.canvas.Pt.new(x*scale,20.0*scale),ui.canvas.Pt.new(x*scale,top*scale),
-                ui.canvas.StrokeStyle {width:2.5*scale,ink:hero.ink(color),caps:ui.CAP_ROUND})
+                ui.canvas.StrokeStyle {width:2.5*scale,ink:poraui.ink(color),caps:ui.CAP_ROUND})
         }
     }
 }

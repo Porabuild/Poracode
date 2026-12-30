@@ -212,7 +212,7 @@ pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui
         }
         .ColorOpen { key }=>{
             let raw=editor_color_value(s.appearance,key)
-            let state=hero.ColorPickerState {value:parse_picker_color(raw),draft:.None,invalid:false}
+            let state=poraui.ColorPickerState {value:parse_picker_color(raw),draft:.None,invalid:false}
             s.appearance_ui.color_key=key.clone()
             s.appearance_ui.color_state=.Some(move state)
         }
@@ -241,7 +241,7 @@ pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui
                 if !state.invalid {
                     let next=std.text.ascii_lower_str(state.value.to_hex())
                     s.appearance_update_editor(key,next)
-                    let updated=hero.ColorPickerState {value:state.value,draft:.None,invalid:false}
+                    let updated=poraui.ColorPickerState {value:state.value,draft:.None,invalid:false}
                     s.appearance_ui.color_state=.Some(updated)
                 } else {s.appearance_ui.color_state=.Some(state)}
                 return
@@ -250,11 +250,11 @@ pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui
                 let trimmed=protocol.trim_js(raw)
                 if protocol.hex_color(trimmed) {
                     let parsed=parse_picker_color(trimmed)
-                    let updated=hero.ColorPickerState {value:parsed,draft:.Some(trimmed.clone()),invalid:false}
+                    let updated=poraui.ColorPickerState {value:parsed,draft:.Some(trimmed.clone()),invalid:false}
                     s.appearance_ui.color_state=.Some(updated)
                     s.appearance_update_editor(key,trimmed)
                 } else {
-                    let updated=hero.ColorPickerState {value:state.value,draft:.Some(trimmed.clone()),invalid:true}
+                    let updated=poraui.ColorPickerState {value:state.value,draft:.Some(trimmed.clone()),invalid:true}
                     s.appearance_ui.color_state=.Some(updated)
                 }
             } else {s.appearance_ui.color_state=.Some(state)}

@@ -23,18 +23,18 @@ pub fn editor_prompt_open(s:Model) -> bool {
         s.explorer.ui.list_open || !s.explorer.ui.menu_path.is_empty()
 }
 
-priv fn file_save_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn file_save_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let ed=s.explorer.session
     let small=compact(s.surface,v.width())
     let writable=ed.ready() && ed.current(s.connection) && s.connection.can_call("writeProjectFile")
     let enabled=writable && ed.tabs.active is .Some(path) && ed.tabs.buffer(path) is .Some(b) && b.dirty && b.save_id==0
-    let save_theme=if enabled {t} else {hero.theme.Theme {disabled_opacity:0.4,..t}}
+    let save_theme=if enabled {t} else {poraui.theme.Theme {disabled_opacity:0.4,..t}}
     action(mut v,"save",s.catalog.text("Save"),"",save_theme,ActionStyle {
         icon:.Some(.Save),width:44.0,height:if small {44.0} else {32.0},glyph:if small {16.0} else {14.0},center:true,label:false,disabled:!enabled
     },.Files(.Save))
 }
 
-priv fn file_preview_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,size:f32) {
+priv fn file_preview_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,size:f32) {
     let ed=s.explorer.session
     if !ed.ready() || !protocol.file_tabs_is_markdown(s.explorer.open_path) {return}
     let preview=ed.preview()
@@ -47,7 +47,7 @@ priv fn editor_page_title(s:Model,show_file:bool) -> view str from {s} {
     s.catalog.text("Editor")
 }
 
-priv fn editor_top(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,tree:bool) {
+priv fn editor_top(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,tree:bool) {
     let ed=s.explorer.session
     let .Some(root)=ed.tabs.root else {return}
     v.row("top",ui.Box {h:.Fixed(if small {48.0} else {32.0}),gap:8.0,align:.Center,pad:ui.Insets {
@@ -75,27 +75,27 @@ priv fn editor_top(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,tree
         } else {76.0}
         v.text_box("title",std.text.upper(title),.Fixed(left),.Fixed(18.0),v.style(ui.Style {
             font:ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD,explicit_face:true},
-            color:.Some(hero.ink(t.muted)),clip_children:true
+            color:.Some(poraui.ink(t.muted)),clip_children:true
         }))
         v.text_box("project",root.root_label,.Fill,.Fixed(18.0),v.style(ui.Style {
-            font:ui.Font {size_pt:13.0,face:ui.FACE_MONO,explicit_face:true},color:.Some(hero.ink(t.muted)),clip_children:true
+            font:ui.Font {size_pt:13.0,face:ui.FACE_MONO,explicit_face:true},color:.Some(poraui.ink(t.muted)),clip_children:true
         }))
     }
 }
 
-priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,small:bool) {
+priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,small:bool) {
     let ed=s.explorer.session
     v.col("tree",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {left:8.0,right:9.0,top:if small {8.0} else {0.0},bottom:8.0},gap:4.0}) {mut v=>
         if ed.tabs.show_project_tree() {
             v.row("filters",ui.Box {align:.Center,gap:4.0}) {mut v=>
                 let query=ed.tree_query()
-                let search_theme=hero.theme.Theme {
-                    field:hero.core.with_alpha(t.foreground,0.04)
+                let search_theme=poraui.theme.Theme {
+                    field:poraui.core.with_alpha(t.foreground,0.04)
                     field_radius:if small {22.0} else {14.0}
                     ..t
                 }
                 app_input(s,mut v,"search",s.catalog.text("Search files"),query,search_theme,
-                    hero.Input {icon:.Some(.Search),clearable:true,size:if small {.Lg} else {.Sm}}) {move value=>
+                    poraui.Input {icon:.Some(.Search),clearable:true,size:if small {.Lg} else {.Sm}}) {move value=>
                     .Files(.Editor(.Query {text:move value}))
                 }
                 compact_action(mut v,"collapse",s.catalog.text("Collapse all folders"),.Minimize2,t,if small {40.0} else {22.0},
@@ -104,7 +104,7 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,s
             v.scroll("rows",ui.Box {h:.Fill}) {mut v=>
                 let searching=!ed.tree_query().trim_view().is_empty()
                 if ed.rows.is_empty() && searching {
-                    hero.text(mut v,"none",s.catalog.text("No results"),t,hero.Text {size:12.0,muted:true,width:.Fill,align:.Center})
+                    poraui.text(mut v,"none",s.catalog.text("No results"),t,poraui.Text {size:12.0,muted:true,width:.Fill,align:.Center})
                 }
                 for i in 0..ed.rows.len() {
                     let row=ed.rows[i]
@@ -112,7 +112,7 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,s
                         left:std.f32.min(row.depth.to_f32()*14.0,width*0.55)
                     }}) {mut v=>
                         if row.kind!=.Entry {
-                            hero.text(mut v,"wait",s.catalog.text("Loading…"),t,hero.Text {size:12.0,muted:true})
+                            poraui.text(mut v,"wait",s.catalog.text("Loading…"),t,poraui.Text {size:12.0,muted:true})
                             return
                         }
                         let active=ed.tabs.active is .Some(path) && path==row.path
@@ -137,7 +137,7 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,s
     }
 }
 
-priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,folded:bool) {
+priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,folded:bool) {
     let ed=s.explorer.session
     let inline=ed.tabs.overlay==.Modal
     let current=ed.tabs.revision
@@ -164,12 +164,12 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
             let item_width=std.f32.min(available,std.f32.min(192.0,ideal))
             let p=s.appearance_ui.css.view().paint
             let dark=t.is_dark()
-            let tab_bg=hero.core.rgba32(if dark {p.content_surface_fill} else {p.surface})
-            let tab_edge=if dark {css_over(tab_bg,hero.core.rgba32(p.hairline_soft))}
-                else {css_over(tab_bg,hero.core.with_alpha(t.foreground,0.10))}
-            let colors=hero.theme.Theme {fill:t.background,segment:tab_bg,field_radius:6.0,radius:6.0,..t}
+            let tab_bg=poraui.core.rgba32(if dark {p.content_surface_fill} else {p.surface})
+            let tab_edge=if dark {css_over(tab_bg,poraui.core.rgba32(p.hairline_soft))}
+                else {css_over(tab_bg,poraui.core.with_alpha(t.foreground,0.10))}
+            let colors=poraui.theme.Theme {fill:t.background,segment:tab_bg,field_radius:6.0,radius:6.0,..t}
             v.stack("strip",ui.Box {h:.Fixed(36.0),w:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
-                hero.tabs(mut v,"tabs",tabs[start..limit],active-start,colors,hero.Tabs {size:.Sm,item_width}) {target=>
+                poraui.tabs(mut v,"tabs",tabs[start..limit],active-start,colors,poraui.Tabs {size:.Sm,item_width}) {target=>
                     .Files(.Editor(.Select {index:start+target.index,revision:current}))
                 }
                 if active>=start && active<limit {
@@ -177,8 +177,8 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
                     if v.decl.find(tab_id) is .Some(index) {
                         let i=index.to_u64()
                         let st=v.decl.styles[v.decl.style[i].to_u64()]
-                        st.bg=.Some(hero.ink(tab_bg))
-                        st.border=.Some(hero.ink(tab_edge))
+                        st.bg=.Some(poraui.ink(tab_bg))
+                        st.border=.Some(poraui.ink(tab_edge))
                         st.border_w=1.0
                         st.radius=6.0
                         if !dark {st.shadow_alpha=0.06;st.shadow_blur=2.0;st.shadow_dy=1.0}
@@ -219,24 +219,24 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
     }
 }
 
-priv fn editor_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,height:f32,small:bool,folded:bool) {
+priv fn editor_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,height:f32,small:bool,folded:bool) {
     let e=s.explorer
     let ed=e.session
     if !small {editor_controls(s,mut v,t,width,folded)}
-    if !ed.error.is_empty() {hero.field_error(mut v,"failed",s.catalog.text(ed.error),t)}
+    if !ed.error.is_empty() {poraui.field_error(mut v,"failed",s.catalog.text(ed.error),t)}
     let .Some(path)=ed.tabs.active else {
         v.col("select",ui.Box {h:.Fill,w:.Fill,align:.Center,justify:.Center}) {mut v=>
-            hero.text(mut v,"empty",s.catalog.text("Select a file to start editing."),t,hero.Text {size:14.0,muted:true,align:.Center,width:.Fill})
+            poraui.text(mut v,"empty",s.catalog.text("Select a file to start editing."),t,poraui.Text {size:14.0,muted:true,align:.Center,width:.Fill})
         }
         return
     }
     let .Some(buffer)=ed.tabs.buffer(path) else {return}
     if buffer.awaiting_owner {
-        app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary},.Files(.Editor(.Retry)))
+        app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {variant:.Tertiary},.Files(.Editor(.Retry)))
         return
     }
     if buffer.loading {
-        hero.text(mut v,"loading",s.catalog.text("Loading editor…"),t,hero.Text {size:14.0,muted:true,align:.Center,width:.Fill})
+        poraui.text(mut v,"loading",s.catalog.text("Loading editor…"),t,poraui.Text {size:14.0,muted:true,align:.Center,width:.Fill})
         return
     }
     if buffer.status!="ready" {
@@ -245,7 +245,7 @@ priv fn editor_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,h
             "too_large"=>"This file is too large for the built-in editor."
             _=>"This file uses an unsupported encoding."
         }
-        hero.text(mut v,"unavailable",s.catalog.text(label),t,hero.Text {size:14.0,muted:true,align:.Center,width:.Fill})
+        poraui.text(mut v,"unavailable",s.catalog.text(label),t,poraui.Text {size:14.0,muted:true,align:.Center,width:.Fill})
         return
     }
     let preview=protocol.file_tabs_is_markdown(path)
@@ -267,20 +267,20 @@ priv fn editor_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,h
 
 /// The historical modal mode lives *inside* the main panel. It gets no
 /// overlay and no independent copy of the sidebar or the right panel.
-pub fn editor_inline(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
+pub fn editor_inline(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     let h=v.height()
     if !editor_prompt_open(s) && s.git.dialog==.Closed && s.explorer.dialog==.Closed {
         v.key(.Escape,ui.Mods {},.Files(.Close))
     }
     v.col("source",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {
-        bg:.Some(hero.ink(t.background)),clip_children:true
+        bg:.Some(poraui.ink(t.background)),clip_children:true
     })}) {mut v=>
         editor_content(s,mut v,t,width,h,false,false)
     }
 }
 
 /// Only explicit fullscreen and compact navigation occupy a separate page.
-priv fn editor_page(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,w:f32,h:f32,small:bool) {
+priv fn editor_page(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,w:f32,h:f32,small:bool) {
     let ed=s.explorer.session
     let solo=if small {ed.showing_tree} else {w<660.0 && (ed.showing_tree || s.explorer.ui.tree_toggled)}
     let can_browse=ed.tabs.show_project_tree()
@@ -289,7 +289,7 @@ priv fn editor_page(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,w:f32,h:f32,sm
     let tree_width=if only_tree {w} else if split {350.0f32} else {0.0f32}
     let content=std.f32.max(1.0,w-tree_width)
     let header=if small {48.0f32} else {32.0f32}
-    let bg=ui.Style {bg:.Some(hero.ink(t.background)),clip_children:true}
+    let bg=ui.Style {bg:.Some(poraui.ink(t.background)),clip_children:true}
     v.col("workspace-page",ui.Box {w:.Fill,h:.Fixed(h),style:v.style(bg)}) {mut v=>
         editor_top(s,mut v,t,small,only_tree)
         v.row("columns",ui.Box {h:.Fill}) {mut v=>

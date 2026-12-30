@@ -5,18 +5,18 @@ namespace ui_app
 // lines 7-22, 34-46, and 82-166 so `thread_info.blood` can reuse these helpers
 // once the integrator wires them in.
 
-priv fn dock_card_style(s: Model, t: hero.theme.Theme) -> ui.Style {
+priv fn dock_card_style(s: Model, t: poraui.theme.Theme) -> ui.Style {
     ui.Style {
-        bg: .Some(hero.ink(t.surface)), radius: s.appearance_ui.css.view().metrics.card_radius
-        border: .Some(hero.ink(surface_edge(s, t.surface, t.foreground, true))), border_w: 1.0
+        bg: .Some(poraui.ink(t.surface)), radius: s.appearance_ui.css.view().metrics.card_radius
+        border: .Some(poraui.ink(surface_edge(s, t.surface, t.foreground, true))), border_w: 1.0
         clip_children: true
     }
 }
 
-priv fn dock_composer_strip_style(s: Model, t: hero.theme.Theme) -> ui.Style {
+priv fn dock_composer_strip_style(s: Model, t: poraui.theme.Theme) -> ui.Style {
     ui.Style {
         bg: .Some(ui.Color.clear())
-        border: .Some(hero.ink(surface_edge(s, t.background, t.foreground, true)))
+        border: .Some(poraui.ink(surface_edge(s, t.background, t.foreground, true)))
         border_w: 1.0
     }
 }
@@ -29,7 +29,7 @@ priv fn dock_plain_button() -> ui.Style {
     }
 }
 
-priv fn dock_tone_color(t: hero.theme.Theme, tone: str) -> hero.core.RgbaColor {
+priv fn dock_tone_color(t: poraui.theme.Theme, tone: str) -> poraui.core.RgbaColor {
     if tone == "danger" { return t.danger }
     if tone == "warning" { return t.warning }
     if tone == "success" { return t.success }
@@ -37,8 +37,8 @@ priv fn dock_tone_color(t: hero.theme.Theme, tone: str) -> hero.core.RgbaColor {
     t.foreground
 }
 
-priv fn dock_tone_ink(t: hero.theme.Theme, tone: str) -> ui.Color {
-    hero.ink(dock_tone_color(t, tone))
+priv fn dock_tone_ink(t: poraui.theme.Theme, tone: str) -> ui.Color {
+    poraui.ink(dock_tone_color(t, tone))
 }
 
 priv fn dock_ring_arc(
@@ -48,20 +48,20 @@ priv fn dock_ring_arc(
     stroke: f32,
     fraction: f32,
     tone: str,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     has_value: bool,
     exists: bool,
 ) {
-    let track = if exists { hero.core.with_alpha(t.foreground, 0.18) }
-        else if tone == "danger" { hero.core.with_alpha(t.danger, 0.38) }
-        else { hero.core.with_alpha(t.foreground, 0.18) }
-    ctx.arc(center, radius, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: stroke, ink: hero.ink(track) })
+    let track = if exists { poraui.core.with_alpha(t.foreground, 0.18) }
+        else if tone == "danger" { poraui.core.with_alpha(t.danger, 0.38) }
+        else { poraui.core.with_alpha(t.foreground, 0.18) }
+    ctx.arc(center, radius, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: stroke, ink: poraui.ink(track) })
     if !has_value { return }
     let clamped = std.f32.clamp(fraction, 0.0, 1.0)
     if clamped <= 0.0 { return }
     let start = -std.f32.TAU * 0.25
     ctx.arc(center, radius, start, start + clamped * std.f32.TAU,
-        ui.canvas.StrokeStyle { width: stroke, ink: hero.ink(dock_tone_color(t, tone)), caps: ui.CAP_ROUND })
+        ui.canvas.StrokeStyle { width: stroke, ink: poraui.ink(dock_tone_color(t, tone)), caps: ui.CAP_ROUND })
 }
 
 priv fn dock_progress_ring(
@@ -71,7 +71,7 @@ priv fn dock_progress_ring(
     size: f32,
     radius: f32,
     stroke: f32,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     tone: str,
 ) {
     let center = ui.canvas.Pt.new(size * 0.5, size * 0.5)
@@ -80,20 +80,20 @@ priv fn dock_progress_ring(
     }
 }
 
-priv fn dock_divider(s: Model, mut v: ui.View<Msg>, key: str, t: hero.theme.Theme) {
+priv fn dock_divider(s: Model, mut v: ui.View<Msg>, key: str, t: poraui.theme.Theme) {
     v.rect(key, ui.Box {
         w: .Fill, h: .Fixed(1.0)
-        style: v.style(ui.Style { bg: .Some(hero.ink(surface_edge(s, t.surface, t.foreground, true))) })
+        style: v.style(ui.Style { bg: .Some(poraui.ink(surface_edge(s, t.surface, t.foreground, true))) })
     })
 }
 
-priv fn dock_count_badge(mut v: ui.View<Msg>, key: str, count_text: view str, t: hero.theme.Theme) {
+priv fn dock_count_badge(mut v: ui.View<Msg>, key: str, count_text: view str, t: poraui.theme.Theme) {
     let pill = ui.Style {
-        bg: .Some(hero.ink(t.default)), radius: 9.0
+        bg: .Some(poraui.ink(t.default)), radius: 9.0
         pad: ui.Insets.xy(6.0, 0.0)
     }
     v.row(key, ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, justify: .Center, style: v.style(pill) }) { mut v =>
-        hero.text(mut v, "value", count_text, t, hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM, muted: true, width: .Hug })
+        poraui.text(mut v, "value", count_text, t, poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM, muted: true, width: .Hug })
     }
 }
 
@@ -102,7 +102,7 @@ priv fn dock_icon_button(
     key: str,
     label: str,
     mark: Lucide,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     danger: bool,
     disabled: bool,
     compact_btn: bool,
@@ -111,10 +111,10 @@ priv fn dock_icon_button(
 ) {
     let side: f32 = if compact_btn { 20.0 } else { 24.0 }
     let glyph_side: f32 = if compact_btn { 12.0 } else { 14.0 }
-    let hover_bg = if danger { hero.core.with_alpha(t.danger, 0.10) } else { t.default }
+    let hover_bg = if danger { poraui.core.with_alpha(t.danger, 0.10) } else { t.default }
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), radius: side * 0.5
-        pad: ui.Insets.zero(), hover_bg: .Some(hero.ink(hover_bg))
+        pad: ui.Insets.zero(), hover_bg: .Some(poraui.ink(hover_bg))
         opacity: if disabled { t.disabled_opacity } else { 1.0 }
     }
     let tint = if danger { t.danger } else { t.muted }
@@ -135,7 +135,7 @@ priv fn dock_collapse_button(
     key: str,
     collapsed: bool,
     label: str,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     move message: Msg,
 ) {
     dock_icon_button(
@@ -145,7 +145,7 @@ priv fn dock_collapse_button(
     )
 }
 
-priv fn dock_placement_toggle(s: Model, mut v: ui.View<Msg>, to_right: bool, t: hero.theme.Theme) {
+priv fn dock_placement_toggle(s: Model, mut v: ui.View<Msg>, to_right: bool, t: poraui.theme.Theme) {
     let label = s.catalog.text(if to_right { "Show docks in the right panel" } else { "Show docks above the composer" }).to_owned()
     dock_icon_button(
         mut v, "placement", label, .Builtin(.ArrowLeftRight), t,
@@ -174,7 +174,7 @@ struct DockCardHeaderSpec {
 priv fn dock_header(
     s: Model,
     mut v: ui.View<Msg>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     spec: DockCardHeaderSpec,
     draw_icon_slot: (mut ui.View<Msg>) -> (),
     draw_summary: (mut ui.View<Msg>) -> (),
@@ -195,7 +195,7 @@ priv fn dock_header(
                 v.describe(flags, spec.description.clone())
             }
             if spec.hover_usage {
-                hero.hover_target(mut v, s.thread_docks.usage_hover_active) { event =>
+                poraui.hover_target(mut v, s.thread_docks.usage_hover_active) { event =>
                     match event {
                         .Enter(rect) => .Docks(.UsageHover { enter: true, rect: rect })
                         .Leave => .Docks(.UsageHover { enter: false })
@@ -233,7 +233,7 @@ priv fn dock_header(
                         }
                     }
                 }
-                hero.text(mut v, "title", spec.title.clone(), t, hero.Text {
+                poraui.text(mut v, "title", spec.title.clone(), t, poraui.Text {
                     size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Hug
                 })
                 v.spacer("space", .Fill, .Hug)

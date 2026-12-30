@@ -1,16 +1,16 @@
 namespace ui_app
 
-priv fn pending_row_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, index: u64) {
+priv fn pending_row_editor(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, index: u64) {
     let thread = s.connection.timeline.thread.clone()
     let notice = state.followup_queue_controller_edit_notice(s.pending_ui.queue, thread)
     let can_save = state.followup_queue_controller_can_save(s.pending_ui.queue, thread)
     let pending = s.pending_ui.queue.pending
     v.col("editor", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 })
+        gap: 6.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 8.0 })
     }) { mut v =>
         if notice is .Some(value) {
-            hero.text(mut v, "notice", state.followup_queue_edit_notice_message(value), t,
-                hero.Text { size: 12.0, muted: true, width: .Fill })
+            poraui.text(mut v, "notice", state.followup_queue_edit_notice_message(value), t,
+                poraui.Text { size: 12.0, muted: true, width: .Fill })
             v.describe_live_polite()
         }
         let rows = state.followup_queue_controller_edit_rows(s.pending_ui.queue)
@@ -23,21 +23,21 @@ priv fn pending_row_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, i
                 if row.kind == .Attachment {
                     v.row("file", ui.Box { h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
                         draw_icon(mut v, "icon", .Paperclip, 12.0, t.muted, "")
-                        hero.text(mut v, "name", row.content, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                        poraui.text(mut v, "name", row.content, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
                     }
                 } else if row.kind == .Token {
-                    hero.text(mut v, "token", row.content, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                    poraui.text(mut v, "token", row.content, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
                 } else {
                     let doc = if slot < s.pending_ui.text_docs.len() {
                         s.pending_ui.text_docs[slot].clone()
-                    } else { hero.TextAreaState.new(row.content.clone()) }
-                    let field = hero.theme.Theme {
+                    } else { poraui.TextAreaState.new(row.content.clone()) }
+                    let field = poraui.theme.Theme {
                         field: t.surface, fill: t.surface, fill_hover: t.surface, surface: t.surface,
                         field_foreground: t.foreground, field_border_width: 0.0, field_radius: 7.0, ..t
                     }
                     v.col("field", ui.Box { h: .Fixed(64.0) }) { mut v =>
-                        hero.text_area(mut v, "edit", s.catalog.text("Edit queued follow-up"), doc,
-                            64.0, field, hero.Input { size: .Sm, disabled: pending }) { move change =>
+                        poraui.text_area(mut v, "edit", s.catalog.text("Edit queued follow-up"), doc,
+                            64.0, field, poraui.Input { size: .Sm, disabled: pending }) { move change =>
                             .PendingQueue { action: .Edit { slot, change: move change } }
                         }
                         let owner = v.scope_id().child("edit")
@@ -50,14 +50,14 @@ priv fn pending_row_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, i
         }
         v.row("footer", ui.Box { gap: 6.0, align: .Center, justify: .End }) { mut v =>
             app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
-                hero.Button { size: .Sm, variant: .Ghost, disabled: pending }, .PendingQueue { action: .CancelEdit })
+                poraui.Button { size: .Sm, variant: .Ghost, disabled: pending }, .PendingQueue { action: .CancelEdit })
             app_button(s,mut v, "save", s.catalog.text("Save"), t,
-                hero.Button { size: .Sm, variant: .Secondary, disabled: !can_save, pending }, .PendingQueue { action: .Save })
+                poraui.Button { size: .Sm, variant: .Secondary, disabled: !can_save, pending }, .PendingQueue { action: .Save })
         }
     }
 }
 
-priv fn pending_steer_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, thread: str) {
+priv fn pending_steer_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, thread: str) {
     let pending = state.pending_steer_controller_effective(s.pending_ui.steer, s.connection, thread)
     if !state.pending_steer_dock_visible(s.pending_ui.dock, thread, pending) { return }
     let .Some(item) = pending else { return }
@@ -65,22 +65,22 @@ priv fn pending_steer_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
     v.col("steer", ui.Box {}) { mut v =>
         v.row("header", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             draw_icon(mut v, "icon", .Send, 14.0, t.muted, "")
-            hero.text(mut v, "title", s.catalog.text("Pending steer"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
-            hero.text(mut v, "waiting", s.catalog.text("waiting for agent to stop"), t,
-                hero.Text { size: 11.0, muted: true, width: .Fill })
+            poraui.text(mut v, "title", s.catalog.text("Pending steer"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
+            poraui.text(mut v, "waiting", s.catalog.text("waiting for agent to stop"), t,
+                poraui.Text { size: 11.0, muted: true, width: .Fill })
             app_button(s,mut v, "cancel", s.catalog.text("Cancel pending steer"), t,
-                hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true },
+                poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true },
                 .PendingQueue { action: .CancelSteer })
         }
         v.row("row", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             v.text_box("preview", preview, .Fill, .Fixed(18.0), v.style(ui.Style {
-                font: ui.Font { size_pt: 12.0 }, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                font: ui.Font { size_pt: 12.0 }, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
             }))
         }
     }
 }
 
-priv fn pending_queue_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, thread: str) {
+priv fn pending_queue_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, thread: str) {
     let items = state.followup_queue_controller_visible_items(s.pending_ui.queue, thread)
     if items.is_empty() { return }
     let paused = if state.followup_queue_controller_visible(s.pending_ui.queue, thread) is .Some(queue) { queue.paused } else { false }
@@ -93,12 +93,12 @@ priv fn pending_queue_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
     v.col("queue", ui.Box {}) { mut v =>
         v.row("header", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             draw_icon(mut v, "icon", .ListOrdered, 14.0, t.muted, "")
-            hero.text(mut v, "title", s.catalog.text("Queued follow-ups"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            poraui.text(mut v, "title", s.catalog.text("Queued follow-ups"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
             let count = if paused { s.catalog.text("Paused").to_owned() } else { "${count_items}" }
-            hero.text(mut v, "count", count, t, hero.Text { size: 11.0, muted: true })
+            poraui.text(mut v, "count", count, t, poraui.Text { size: 11.0, muted: true })
             if resume_visible {
                 app_button(s,mut v, "resume", s.catalog.text("Resume queued follow-ups"), t,
-                    hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Play), icon_only: true, disabled: resume_disabled },
+                    poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.Play), icon_only: true, disabled: resume_disabled },
                     .PendingQueue { action: .ResumeQueued })
             }
         }
@@ -114,7 +114,7 @@ priv fn pending_queue_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
                         pending_row_editor(s, mut v, t, i)
                     } else {
                         app_button(s,mut v, "reorder", s.catalog.text("Reorder queued follow-up"), t,
-                            hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.GripVertical), icon_only: true, disabled: reorder_disabled },
+                            poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.GripVertical), icon_only: true, disabled: reorder_disabled },
                             .PendingQueue { action: .Move { id: item.id.clone(), up: false } })
                         let owner = v.scope_id().child("reorder").child("action")
                         let at = v.decl.keys.len()
@@ -125,16 +125,16 @@ priv fn pending_queue_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
                         if at2 < v.decl.keys.len() { v.decl.keys[at2].owner = owner; v.decl.keys[at2].scope = owner }
                         let preview = protocol.followup_queue_preview(item.prompt)
                         v.text_box("preview", preview, .Fill, .Fixed(18.0), v.style(ui.Style {
-                            font: ui.Font { size_pt: 12.0 }, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                            font: ui.Font { size_pt: 12.0 }, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
                         }))
                         app_button(s,mut v, "steer", s.catalog.text("Steer"), t,
-                            hero.Button { size: .Sm, variant: .Ghost, disabled: row_disabled },
+                            poraui.Button { size: .Sm, variant: .Ghost, disabled: row_disabled },
                             .PendingQueue { action: .Steer { id: item.id.clone() } })
                         app_button(s,mut v, "edit", s.catalog.text("Edit queued follow-up"), t,
-                            hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Pencil), icon_only: true, disabled: row_disabled },
+                            poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.Pencil), icon_only: true, disabled: row_disabled },
                             .PendingQueue { action: .EditStart { id: item.id.clone() } })
                         app_button(s,mut v, "remove", s.catalog.text("Remove queued follow-up"), t,
-                            hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Trash2), icon_only: true, disabled: row_disabled },
+                            poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.Trash2), icon_only: true, disabled: row_disabled },
                             .PendingQueue { action: .Remove { id: item.id.clone() } })
                     }
                 }
@@ -164,15 +164,15 @@ pub fn pending_queue_view(s: Model, mut v: ui.View<Msg>, width: f32) {
         if !error.is_empty() {
             v.row("error", ui.Box { h: .Fixed(32.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 draw_icon(mut v, "warning", .TriangleAlert, 13.0, t.danger, "")
-                hero.text(mut v, "message", s.catalog.text(error), t,
-                    hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+                poraui.text(mut v, "message", s.catalog.text(error), t,
+                    poraui.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
                 v.describe_live_polite()
                 if retry_available {
                     app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
-                        hero.Button { size: .Sm, variant: .Tertiary }, .PendingQueue { action: .Retry })
+                        poraui.Button { size: .Sm, variant: .Tertiary }, .PendingQueue { action: .Retry })
                 }
                 app_button(s,mut v, "dismiss", s.catalog.text("Dismiss error"), t,
-                    hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true },
+                    poraui.Button { size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true },
                     .PendingQueue { action: .DismissError })
             }
         }

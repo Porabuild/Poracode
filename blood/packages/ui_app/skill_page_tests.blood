@@ -75,7 +75,7 @@ priv fn ui_reply_scan(mut model:Model, scan:str) -> bool fails { std.json.Bad, p
 test "skill-page-ui-desktop: real settings navigation renders scope, search, sections and modal details" {
     let model = provide { std.sys.Host } { ready_model(.Desktop)? }
     model.open_options("general", false)
-    let h = hero.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
     h.model.connection.scopes = protocol.ALL_SCOPES
     h.redraw()
     // Navigate through the real settings sidebar to Skills.
@@ -128,7 +128,7 @@ test "skill-page-ui-desktop: real settings navigation renders scope, search, sec
     assert h.find("$page/body/section/#2/rows/row/#1/info/line/imported").is_none()
     // Search narrows rows to the localized plugin copy and description.
     let search = "$page/body/search/query/search-input/edit"
-    h.input(.Focus(hero.scene.id(search)))
+    h.input(.Focus(poraui.scene.id(search)))
     h.input(.Commit { text: "in-app Browser MCP" })
     h.redraw()
     assert h.find("$page/body/section/#0/rows/row/#0/info/line/name/action").is_some()
@@ -181,7 +181,7 @@ test "skill-page-ui-desktop: real settings navigation renders scope, search, sec
     h.redraw()
     h.redraw()
     assert h.find("$modal/footer/save/action").is_some() && h.find("$modal/content/editor/draft").is_some()
-    h.input(.Focus(hero.scene.id("$modal/content/editor/draft")))
+    h.input(.Focus(poraui.scene.id("$modal/content/editor/draft")))
     h.input(.Key {key:.Char(97),mods:ui.Mods {cmd:true}})
     h.input(.Commit {text:"First line"})
     h.redraw()
@@ -209,7 +209,7 @@ test "skill-page-ui-toggle-delete: optimistic switch serialization, rollback, co
     ], true)
     let opened = ui_open_skills(mut model, true, scan)?
     assert opened
-    let h = hero.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
     h.redraw()
     let page = "surface/settings/detail/page/skills"
     let row = "$page/body/section/#0/rows/row/#0"
@@ -280,7 +280,7 @@ test "skill-page-ui-import-marketplace: modals send exact payloads and report fa
     ], true)
     let opened = ui_open_skills(mut model, true, scan)?
     assert opened
-    let h = hero.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
     h.redraw()
     let page = "surface/settings/detail/page/skills"
     // Import modal: expand the provider group, select, submit, close and reload.
@@ -334,7 +334,7 @@ test "skill-page-ui-import-marketplace: modals send exact payloads and report fa
     assert h.find("$market/list/skills/skill/#0/info/line/name").is_some()
     assert h.speak("$market/list/skills/skill/#0/install/action").contains("Install")
     let search = "$market/filters/query/search-input/edit"
-    h.input(.Focus(hero.scene.id(search)))
+    h.input(.Focus(poraui.scene.id(search)))
     h.input(.Commit { text: "find" })
     h.redraw()
     assert h.find("$market/list/skills/skill/#0/info/line/name").is_some()
@@ -377,7 +377,7 @@ priv fn model_payload(body:str) -> str fails { std.json.Bad } {
 test "skill-page-ui-layout: compact real drill-in returns to Desktop Settings, retires reads and fits viewport" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
     model.open_options("general", false)
-    let h = hero.scene.Harness.open<Model,Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let prefix = "surface/settings/sidebar"
     let host = "$prefix/device/option/#6/open/action"
@@ -413,7 +413,7 @@ test "skill-page-ui-layout: compact real drill-in returns to Desktop Settings, r
     for width in [390.0f32, 768.0f32, 1280.0f32] {
         let model = provide { std.sys.Host } { ready_model(.Desktop)? }
         model.open_options("skills", true)
-        let hd = hero.scene.Harness.open<Model,Msg>(move model, width, 844.0, true)
+        let hd = poraui.scene.Harness.open<Model,Msg>(move model, width, 844.0, true)
         hd.redraw()
         let .Some(pane) = hd.find("surface/settings/sidebar") else { assert false; return }
         assert pane.w >= 44.0
@@ -431,7 +431,7 @@ test "skill-page-ui-suggestions: local desktop edit/approve flow uses typed outg
     ], true)
     let opened = ui_open_skills(mut model, true, scan)?
     assert opened
-    let h = hero.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
     let raw = r#"[{"id":"suggestion-1","projectId":null,"name":"review-diff","description":"Review a diff before committing","body":"Review body","scope":"global","availability":"poracode","why":"Repeated across 3 notes.","status":"suggested"}]"#
     h.model.skill_page.memory_result(true, raw)
     h.redraw()
@@ -441,7 +441,7 @@ test "skill-page-ui-suggestions: local desktop edit/approve flow uses typed outg
     h.redraw()
     let name = "$page/body/suggestions/list/row/#0/name/edit"
     assert h.find(name).is_some()
-    h.input(.Focus(hero.scene.id(name)))
+    h.input(.Focus(poraui.scene.id(name)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "Not A Skill" })
     h.redraw()
@@ -450,7 +450,7 @@ test "skill-page-ui-suggestions: local desktop edit/approve flow uses typed outg
     let _ = h.click("$page/body/suggestions/list/row/#0/actions/approve/action")
     h.redraw()
     assert h.model.skill_page.suggestion_pending.is_empty()
-    h.input(.Focus(hero.scene.id(name)))
+    h.input(.Focus(poraui.scene.id(name)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "review-carefully" })
     h.redraw()
@@ -474,7 +474,7 @@ test "skill-page-ui-idle: update_skill_page does no work when no receipt is read
     ], true)
     let opened = ui_open_skills(mut model, true, scan)?
     assert opened
-    let h = hero.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model, 1280.0, 844.0, true)
     h.redraw()
     let before = std.perf.heap_allocs()
     h.model.update_skill_page()
@@ -499,7 +499,7 @@ test "skills toolbar keeps each action separately reachable and clips long paths
         })
         assert ui_open_skills(mut model,true,ui_scan([skill],true))?
         model.directory.detail=true
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         h.redraw()
         let _=h.settle(90)
         let page="surface/settings/detail/page/skills/body"
@@ -527,7 +527,7 @@ test "enabled invalid skills can be disabled but cannot be re-enabled until repa
     assert ui_open_skills(mut model,true,ui_scan([ui_skill(UiSkill {
         name:"review",path:path.clone(),valid:false,invalid_reason:"missing-description"
     })],true))?
-    let h = hero.scene.Harness.open<Model,Msg>(move model,1280.0,844.0,true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model,1280.0,844.0,true)
     h.redraw()
     let toggle = "surface/settings/detail/page/skills/body/section/#0/rows/row/#0/toggle/action"
     assert h.speak(toggle).contains("Disable review") && h.click(toggle)

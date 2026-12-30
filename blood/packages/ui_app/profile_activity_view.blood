@@ -1,15 +1,15 @@
 namespace ui_app
 
-priv fn pv_metric_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, tokens_available: bool, active_index: u64) {
+priv fn pv_metric_tab(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, tokens_available: bool, active_index: u64) {
     let labels = s.catalog
-    let items:Vec<hero.Item> = [
-        hero.Item { key:"prompts", label:labels.text("Prompts").to_owned() },
-        hero.Item { key:"tokens", label:labels.text("Tokens").to_owned(), disabled:!tokens_available }
+    let items:Vec<poraui.Item> = [
+        poraui.Item { key:"prompts", label:labels.text("Prompts").to_owned() },
+        poraui.Item { key:"tokens", label:labels.text("Tokens").to_owned(), disabled:!tokens_available }
     ]
     profile_tabs(s,mut v,"metric",items.view_of(),active_index,t,.Activity)
 }
 
-priv fn pv_activity(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+priv fn pv_activity(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
     tokens:Option<protocol.ProfileTokenStats>, width:f32, narrow:bool) {
     let core_pending = core.is_none() && s.profile.data.core_loading
     let tokens_pending = tokens.is_none() && s.profile.data.tokens_loading
@@ -27,7 +27,7 @@ priv fn pv_activity(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Opt
         core_pending, tokens_pending, width, narrow)
 }
 
-priv fn pv_activity_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+priv fn pv_activity_card(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
     tokens:Option<protocol.ProfileTokenStats>, metric:str, tokens_available:bool, tokens_pending:bool,
     core_pending:bool, width:f32, narrow:bool) {
     let labels = s.catalog
@@ -64,19 +64,19 @@ priv fn pv_activity_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, cor
     }
 }
 
-priv fn pv_activity_primary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+priv fn pv_activity_primary(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
     tokens:Option<protocol.ProfileTokenStats>, primary_is_tokens:bool, primary_label:str, secondary_label:str,
     core_pending:bool, tokens_pending:bool, tokens_ready:bool, width:f32) {
     let labels = s.catalog
-    hero.text(mut v, "label", primary_label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+    poraui.text(mut v, "label", primary_label, t, poraui.Text { size:12.0, muted:true, width:.Fill })
     if primary_is_tokens {
         let pending = tokens is .None && tokens_pending
         if pending {
-            hero.skeleton(mut v, "value", t, 116.0, 34.0)
-            hero.skeleton(mut v, "sub", t, 180.0, 12.0)
+            poraui.skeleton(mut v, "value", t, 116.0, 34.0)
+            poraui.skeleton(mut v, "sub", t, 180.0, 12.0)
         } else if tokens_ready && tokens is .Some(tk) {
-            hero.text(mut v, "value", state.profile_compact(tk.lifetime_tokens.to_f64()), t,
-                hero.Text {size:if v.width()>=1278.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if v.width()>=1278.0 {45.0} else {36.0},width:.Fill})
+            poraui.text(mut v, "value", state.profile_compact(tk.lifetime_tokens.to_f64()), t,
+                poraui.Text {size:if v.width()>=1278.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if v.width()>=1278.0 {45.0} else {36.0},width:.Fill})
             let peak_ok = !tk.incomplete_peak && !tk.peak_day.is_empty()
             let sub = if peak_ok {
                 "${labels.text("Peak day")}: ${state.profile_compact(tk.peak_day_tokens.to_f64())} · ${state.profile_day_label(tk.peak_day)}"
@@ -84,42 +84,42 @@ priv fn pv_activity_primary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
                 "${labels.text("Total threads")}: ${state.profile_number(c.totals.total_threads)}"
             } else { "" }
             if sub.is_empty() {
-                if core_pending && tokens_pending { hero.skeleton(mut v, "sub", t, 180.0, 12.0) }
-            } else { hero.text(mut v, "sub", sub, t, hero.Text { size:11.0, muted:true, width:.Fill }) }
+                if core_pending && tokens_pending { poraui.skeleton(mut v, "sub", t, 180.0, 12.0) }
+            } else { poraui.text(mut v, "sub", sub, t, poraui.Text { size:11.0, muted:true, width:.Fill }) }
         } else {
-            hero.text(mut v, "value", "-", t, hero.Text { size:30.0, face:ui.FACE_SEMIBOLD })
+            poraui.text(mut v, "value", "-", t, poraui.Text { size:30.0, face:ui.FACE_SEMIBOLD })
             if core is .Some(c) {
                 let sub = "${labels.text("Total threads")}: ${state.profile_number(c.totals.total_threads)}"
-                hero.text(mut v, "sub", sub, t, hero.Text { size:11.0, muted:true, width:.Fill })
+                poraui.text(mut v, "sub", sub, t, poraui.Text { size:11.0, muted:true, width:.Fill })
             }
         }
         v.col("secondary", ui.Box { gap:4.0, pad:ui.Insets {top:if width>240.0 {24.0} else {20.0}} }) { mut v =>
-            hero.text(mut v, "label", secondary_label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+            poraui.text(mut v, "label", secondary_label, t, poraui.Text { size:12.0, muted:true, width:.Fill })
             if core_pending && core.is_none() {
-                hero.skeleton(mut v, "value", t, 72.0, 16.0)
+                poraui.skeleton(mut v, "value", t, 72.0, 16.0)
             } else if core is .Some(c) {
-                hero.text(mut v, "value", state.profile_number(c.totals.total_prompts), t,
-                    hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
-            } else { hero.text(mut v, "value", "-", t, hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill}) }
+                poraui.text(mut v, "value", state.profile_number(c.totals.total_prompts), t,
+                    poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+            } else { poraui.text(mut v, "value", "-", t, poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill}) }
         }
     } else {
         if core_pending || core.is_none() {
-            hero.skeleton(mut v, "value", t, 116.0, 34.0)
-            if core_pending && tokens_pending { hero.skeleton(mut v, "sub", t, 180.0, 12.0) }
+            poraui.skeleton(mut v, "value", t, 116.0, 34.0)
+            if core_pending && tokens_pending { poraui.skeleton(mut v, "sub", t, 180.0, 12.0) }
         } else if core is .Some(c) {
-            hero.text(mut v, "value", state.profile_number(c.totals.total_prompts), t,
-                hero.Text {size:if v.width()>=1278.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if v.width()>=1278.0 {45.0} else {36.0},width:.Fill})
+            poraui.text(mut v, "value", state.profile_number(c.totals.total_prompts), t,
+                poraui.Text {size:if v.width()>=1278.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if v.width()>=1278.0 {45.0} else {36.0},width:.Fill})
             let sub = "${labels.text("Total threads")}: ${state.profile_number(c.totals.total_threads)}"
-            hero.text(mut v, "sub", sub, t, hero.Text { size:11.0, muted:true, width:.Fill })
+            poraui.text(mut v, "sub", sub, t, poraui.Text { size:11.0, muted:true, width:.Fill })
         }
         v.col("secondary", ui.Box { gap:4.0, pad:ui.Insets {top:if width>240.0 {24.0} else {20.0}} }) { mut v =>
-            hero.text(mut v, "label", secondary_label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+            poraui.text(mut v, "label", secondary_label, t, poraui.Text { size:12.0, muted:true, width:.Fill })
             if tokens_pending && tokens.is_none() {
-                hero.skeleton(mut v, "value", t, 72.0, 16.0)
+                poraui.skeleton(mut v, "value", t, 72.0, 16.0)
             } else if tokens_ready && tokens is .Some(tk) {
-                hero.text(mut v, "value", state.profile_compact(tk.lifetime_tokens.to_f64()), t,
-                    hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
-            } else { hero.text(mut v, "value", "-", t, hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill}) }
+                poraui.text(mut v, "value", state.profile_compact(tk.lifetime_tokens.to_f64()), t,
+                    poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+            } else { poraui.text(mut v, "value", "-", t, poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill}) }
         }
     }
 }

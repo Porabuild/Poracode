@@ -1,11 +1,11 @@
 namespace ui_app
 
-priv fn up_about_info_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, side: f32) {
+priv fn up_about_info_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, side: f32) {
     let label = s.catalog.text("About usage")
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
-        hover_bg: .Some(hero.ink(t.default_hover ?? t.default))
-        pressed_bg: .Some(hero.ink(t.surface_secondary))
+        hover_bg: .Some(poraui.ink(t.default_hover ?? t.default))
+        pressed_bg: .Some(poraui.ink(t.surface_secondary))
     }
     v.stack("info", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
         v.button_box("action", label, .Fill, .Fill, v.style(style), .UsagePrefs(.AboutToggle))
@@ -52,7 +52,7 @@ pub fn usage_prefs_header(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
                     disabled: refresh_disabled
                 }, .UsagePrefs(.RefreshAll))
             }
-            hero.text(mut v, "description", description, t, hero.Text {
+            poraui.text(mut v, "description", description, t, poraui.Text {
                 size: 11.0, line_height: 15.4, muted: true, width: .Fill
             })
             v.spacer("description-gap", .Hug, .Fixed(13.0))
@@ -60,7 +60,7 @@ pub fn usage_prefs_header(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
             v.row("title-row", ui.Box {
                 w: .Fill, align: .Center, gap: 16.0, pad: ui.Insets { bottom: 6.0 }
             }) { mut v =>
-                hero.text(mut v, "title", title, t, hero.Text {
+                poraui.text(mut v, "title", title, t, poraui.Text {
                     size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
                 })
                 v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
@@ -74,7 +74,7 @@ pub fn usage_prefs_header(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
                     }, .UsagePrefs(.RefreshAll))
                 }
             }
-            hero.text(mut v, "description", description, t, hero.Text {
+            poraui.text(mut v, "description", description, t, poraui.Text {
                 size: 12.0, line_height: 16.0, muted: true, width: .Fill
             })
             v.spacer("description-gap", .Hug, .Fixed(21.0))
@@ -114,13 +114,13 @@ pub fn usage_prefs_modals(s: Model, mut v: ui.View<Msg>) {
     }
     if s.usage_prefs_ui.about_open {
         let width = std.f32.min(256.0, std.f32.max(160.0, v.width() - 32.0))
-        app_hover_card(s,mut v, "usage-about", popover_theme(s,t), hero.Popover {
+        app_hover_card(s,mut v, "usage-about", popover_theme(s,t), poraui.Popover {
             anchor: s.usage_prefs_ui.about_anchor, width, height: 112.0, padding: 12.0
             placement: .BottomEnd, offset: 6.0, dismiss_outside: false
         }, .UsagePrefs(.AboutClose)) { mut v =>
-            hero.text(mut v, "text",
+            poraui.text(mut v, "text",
                 s.catalog.text("Sign in and configure usage tracking on this host. Credentials stay on the host that collects usage."),
-                t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         }
     }
     if !phone { return }

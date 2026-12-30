@@ -145,7 +145,7 @@ pub fn Model.quick_tick(mut s:Model,now:u64) {
             let item=s.composer.current
             if clear && sent.owner==item.key && sent.revision==item.doc.revision() && sent.file_revision==item.files.revision {
                 s.media.forget(mut s.composer.current.files)
-                s.composer.current.doc=hero.TextAreaState.new("")
+                s.composer.current.doc=poraui.TextAreaState.new("")
                 s.composer.generation+=1
             }
             s.composer.current.invalid=!clear

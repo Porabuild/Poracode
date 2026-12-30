@@ -41,26 +41,26 @@ priv fn ws_ui_model(surface: Surface, projects: Vec<state.Project>, workspaces: 
     move m
 }
 
-priv fn ws_ui_open(move m: Model, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> {
+priv fn ws_ui_open(move m: Model, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg> {
     if m.page != .Settings || m.directory.active != "workspaces" { m.open_options("workspaces", true) }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, width, height, true)
     h.redraw()
     let _ = h.settle(60)
     h.redraw()
     move h
 }
 
-priv fn ws_ui_track(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn ws_ui_track(mut h: poraui.scene.Harness<Model, Msg>) {
     h.model.track_controls(h.scene)
 }
 
-priv fn ws_ui_redraw(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn ws_ui_redraw(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(60)
     h.redraw()
 }
 
-priv fn ws_ui_finish_save(mut h: hero.scene.Harness<Model, Msg>, ok: bool) fails { std.json.Bad } {
+priv fn ws_ui_finish_save(mut h: poraui.scene.Harness<Model, Msg>, ok: bool) fails { std.json.Bad } {
     assert h.model.prefs.pending && h.model.prefs.key == "workspaces"
     let change = h.model.prefs.take()
     assert !change.is_empty()
@@ -83,7 +83,7 @@ priv fn ws_ui_projects_json(rows: Vec<state.Project>) -> str {
     move value
 }
 
-priv fn ws_ui_accept_projects(mut h: hero.scene.Harness<Model, Msg>, rows: Vec<state.Project>) {
+priv fn ws_ui_accept_projects(mut h: poraui.scene.Harness<Model, Msg>, rows: Vec<state.Project>) {
     let .Some(request) = h.model.connection.take() else { assert false; return }
     let response = ws_ui_projects_json(rows)
     assert h.model.connection.accept(request, 200, response, "")
@@ -93,7 +93,7 @@ priv fn ws_ui_accept_projects(mut h: hero.scene.Harness<Model, Msg>, rows: Vec<s
 
 test "workspaces switcher: stays hidden when there is only one workspace" {
     let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_ONE)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert h.find("surface/workspace/sidebar/workspace/visible-caption").is_none()
     let m2 = provide { std.sys.Host } {
@@ -101,14 +101,14 @@ test "workspaces switcher: stays hidden when there is only one workspace" {
         model.sidebar = false
         move model
     }
-    let h2 = hero.scene.Harness.open<Model, Msg>(move m2, 1280.0, 800.0, true)
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move m2, 1280.0, 800.0, true)
     h2.redraw()
     assert h2.find("surface/workspace/sidebar/workspace/action").is_none()
 }
 
 test "workspaces switcher: switches directly to the other workspace when there are exactly two" {
     let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let trigger = "surface/workspace/sidebar/workspace/visible-caption"
     assert h.find(trigger).is_some()
@@ -128,7 +128,7 @@ test "workspaces switcher: switches directly to the other workspace when there a
 
 test "workspaces switcher: opens a workspace-only picker when there are more than two" {
     let m = provide { std.sys.Host } { ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_THREE)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let trigger = "surface/workspace/sidebar/workspace/visible-caption"
     ws_ui_track(mut h)
@@ -152,7 +152,7 @@ test "workspaces switcher: icon only switches directly to the other workspace wh
         let model = ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)?
         move model
     }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/bottom/collapse/action")
     ws_ui_redraw(mut h)
@@ -172,7 +172,7 @@ test "workspaces switcher: icon only opens the workspace picker when there are m
         let model = ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_THREE)?
         move model
     }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/bottom/collapse/action")
     ws_ui_redraw(mut h)
@@ -200,7 +200,7 @@ test "workspaces settings: adds a workspace from the name dialog and switches to
     assert h.speak("$modal/title/text").contains("New workspace")
     let edit = "$modal/body/field/name/edit"
     assert h.find(edit).is_some()
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit { text: "  Client  " })
     ws_ui_redraw(mut h)
     assert h.model.workspaces_ui.name_draft == "  Client  "
@@ -229,7 +229,7 @@ test "workspaces settings: refuses a blank workspace name and resets cancelled d
     let submit = "$modal/body/actions/submit/action"
     assert (h.flags(submit) ?? 0u8) & ui.DISABLED != 0
     let edit = "$modal/body/field/name/edit"
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit { text: "   " })
     ws_ui_redraw(mut h)
     assert (h.flags(submit) ?? 0u8) & ui.DISABLED != 0
@@ -241,7 +241,7 @@ test "workspaces settings: refuses a blank workspace name and resets cancelled d
     assert h.click("$root/list/#0/actions/rename/action")
     ws_ui_redraw(mut h)
     assert h.find(modal).is_some() && h.model.workspaces_ui.name_draft == "Work"
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit { text: "Temporary" })
     assert h.click("$modal/body/actions/cancel/action")
     ws_ui_redraw(mut h)
@@ -260,7 +260,7 @@ test "workspaces settings: renames a workspace with trimmed input" {
     let modal = "surface/workspace-name/place/panel"
     assert h.speak("$modal/title/text").contains("Rename workspace")
     let edit = "$modal/body/field/name/edit"
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "  Client  " })
     ws_ui_redraw(mut h)
@@ -483,7 +483,7 @@ test "workspaces settings: rejected preference write keeps the list and offers r
     ws_ui_redraw(mut h)
     let modal = "surface/workspace-name/place/panel"
     let edit = "$modal/body/field/name/edit"
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit { text: "Client" })
     ws_ui_redraw(mut h)
     assert h.click("$modal/body/actions/submit/action")
@@ -541,7 +541,7 @@ test "workspaces settings: live rename and add update the switcher label and pic
     ws_ui_redraw(mut h)
     let modal = "surface/workspace-name/place/panel"
     let edit = "$modal/body/field/name/edit"
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "Studio" })
     assert h.click("$modal/body/actions/submit/action")
@@ -605,7 +605,7 @@ test "workspaces settings: delete dialog keeps focus states and moving across na
 
 test "only a short expanded sidebar forces the icon footer without changing the saved choice" {
     let m=provide {std.sys.Host} {ws_ui_model(.Desktop, ws_ui_projects()?, WS_UI_TWO)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,499.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,499.0,true)
     h.redraw()
     let sidebar="surface/workspace/sidebar"
     assert h.find("$sidebar/footer/workspace/action").is_some()

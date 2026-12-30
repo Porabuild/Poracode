@@ -32,7 +32,7 @@ test "RepoWorkspaceUi renders multi-repository list, locks in-use rows, counts b
         rw[0].panel = .RemovalConfirm
         rw[0].loss.rows.push(state.RepositoryWork { id: "root", name: "app", uncommitted: 2, unpushed: 1, kept: false })
     }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let base = "surface/workspace/git/review/repo-workspace"
     assert h.find("$base/summary/totals").is_some()

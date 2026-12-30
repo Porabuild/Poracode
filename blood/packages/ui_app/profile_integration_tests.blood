@@ -6,7 +6,7 @@ test "profile enters through the shared sidebar and releases reads without closi
     m.git.visible=true
     m.terminal_open=true
     m.open_options("general",false)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     assert h.click("surface/settings/sidebar/sections/#0/open/action")
     h.redraw()
@@ -31,7 +31,7 @@ test "profile enters through the shared sidebar and releases reads without closi
 test "only a local desktop can copy a complete activity card with a two-second acknowledgement" {
     let m=provide {std.sys.Host} {profile_ready(.Desktop)?}
     m.open_options("profile",true)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     let core=provide {std.sys.Host} {profile_fixture_field("profileCoreStats")? ?? ""}
     let data=protocol.profile_core_stats(core)
     let .Some(stats)=data else {assert false;return}
@@ -98,7 +98,7 @@ test "profile usage projects both plugin bar widths and host-declared model name
     m.profile.data.tokens=.Some(move tokens)
     m.profile.data.tokens_loading=false
     m.profile.data.core_loading=false
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,3000.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,3000.0,true)
     h.redraw()
     let base="surface/settings/detail/page/profile/body/content"
     for section in ["skills","mcps"] {
@@ -129,7 +129,7 @@ test "profile highlight pages show six distinct cards, move in both directions a
         m.profile.data.cards.push(state.ProfileInsightCard {id:"fact-$i",text:"Summary $i"})
     }
     m.update_profile()
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,2200.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,2200.0,true)
     h.redraw()
     let base="surface/settings/detail/page/profile/body/content/insights"
     let page="$base/highlights/cards"
@@ -171,7 +171,7 @@ test "profile highlight pages show six distinct cards, move in both directions a
 test "switching dashboard tabs keeps the toolbar fixed and reverses the panel entrance" {
     let m=provide {std.sys.Host} {profile_ready(.Desktop)?}
     m.open_options("profile",true)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     let base="surface/settings/detail/page/profile"
     let .Some(header)=h.find("$base/toolbar") else {assert false;return}
@@ -181,13 +181,13 @@ test "switching dashboard tabs keeps the toolbar fixed and reverses the panel en
     h.redraw()
     let .Some(costs)=h.find("$base/body/content") else {assert false;return}
     assert costs.x>panel.x && costs.w==panel.w && h.find("$base/toolbar")==.Some(header)
-    assert h.scene.focused()==hero.scene.id("$tabs/#1/tab")
+    assert h.scene.focused()==poraui.scene.id("$tabs/#1/tab")
     let _=h.settle(90)
     h.key(.Left)
     h.redraw()
     let .Some(activity)=h.find("$base/body/content") else {assert false;return}
     assert activity.x<panel.x && activity.w==panel.w && h.find("$base/toolbar")==.Some(header)
-    assert h.model.profile.tab==0 && h.scene.focused()==hero.scene.id("$tabs/#0/tab")
+    assert h.model.profile.tab==0 && h.scene.focused()==poraui.scene.id("$tabs/#0/tab")
     let _=h.settle(90)
     assert h.find("$base/body/content")==.Some(panel)
     h.scene.prefer(.Reduced)

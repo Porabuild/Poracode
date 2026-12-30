@@ -225,7 +225,7 @@ pub fn draw_aux_transcript(s: Model, mut v: ui.View<Msg>, tr: AuxTranscript, fee
                     block(s, mut v, feed + i, item, inner, context)
                 }
                 if (item.kind == "assistant_message" || item.kind == "user_message") && (s.surface == .Desktop || s.hover_capable) {
-                    hero.hover_target(mut v, s.hovered_answer == id) { event => match event {
+                    poraui.hover_target(mut v, s.hovered_answer == id) { event => match event {
                         .Enter { .. } => .AnswerHover { target: id, enter: true }
                         .Leave => .AnswerHover { target: id, enter: false }
                     }}
@@ -233,8 +233,8 @@ pub fn draw_aux_transcript(s: Model, mut v: ui.View<Msg>, tr: AuxTranscript, fee
             }
             if !tr.error.is_empty() {
                 v.col("error-box", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 12.0) }) { mut v =>
-                    hero.field_error(mut v, "error", s.catalog.text(tr.error), t)
-                    app_button(s, mut v, "retry", s.catalog.text("Retry"), t, hero.Button { size: .Sm, variant: .Secondary }, retry_msg.clone())
+                    poraui.field_error(mut v, "error", s.catalog.text(tr.error), t)
+                    app_button(s, mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { size: .Sm, variant: .Secondary }, retry_msg.clone())
                 }
             }
         }

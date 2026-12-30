@@ -60,7 +60,7 @@ fn Model.login_terminal_track(mut s: Model, scene: ui.Scene<Msg>) {
     if changed { let _ = (try s.connection.terminal_resize(id, cols, rows)).is_ok() }
 }
 
-priv fn login_header(s: Model, mut v: ui.View<Msg>, active: state.LoginSessionActive, t: hero.theme.Theme) {
+priv fn login_header(s: Model, mut v: ui.View<Msg>, active: state.LoginSessionActive, t: poraui.theme.Theme) {
     let m = s.appearance_ui.css.view().metrics
     let noun = s.catalog.text(if active.purpose == "install" { "install" } else if active.purpose == "update" { "update" } else { "login" })
     let title = "${active.label} $noun"
@@ -78,11 +78,11 @@ priv fn login_header(s: Model, mut v: ui.View<Msg>, active: state.LoginSessionAc
     let close = s.catalog.text("Close {purposeNoun} terminal").to_owned().replace("{purposeNoun}", noun)
     v.row("header", ui.Box { align: .Center, gap: m.unit * 2.0, pad: ui.Insets.xy(m.unit * 4.0, m.unit * 2.0) }) { mut v =>
         v.col("text", ui.Box { w: .Fill }) { mut v =>
-            hero.text(mut v, "title", title, t, hero.Text {
+            poraui.text(mut v, "title", title, t, poraui.Text {
                 size: m.text_sm.size, line_height: m.text_sm.line_height, face: ui.FACE_MEDIUM, width: .Fill
                 color: .Some(if failed { t.danger } else { t.foreground })
             })
-            hero.text(mut v, "detail", detail, t, hero.Text {
+            poraui.text(mut v, "detail", detail, t, poraui.Text {
                 size: m.text_xs.size, line_height: m.text_xs.line_height, color: .Some(t.muted), width: .Fill
             })
         }
@@ -102,7 +102,7 @@ pub fn login_terminal_view(s: Model, mut v: ui.View<Msg>) {
     let clear = ui.Color.clear()
     let scrim = ui.Style {
         overlay: true, blocks_input: true, fade_enter: true, fade_exit: true, transition: .Curve(motion.GLIDE.enter)
-        bg: .Some(hero.ink(hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.view().paint.black), 0.4)))
+        bg: .Some(poraui.ink(poraui.core.with_alpha(poraui.core.rgba32(s.appearance_ui.css.view().paint.black), 0.4)))
     }
     v.stack_at("login-terminal", 0, ui.Box { h: .Fill, style: v.style(scrim) }) { mut v =>
         v.button_box("backdrop", s.catalog.text("Dismiss"), .Fill, .Fill, v.style(ui.Style {
@@ -117,13 +117,13 @@ pub fn login_terminal_view(s: Model, mut v: ui.View<Msg>) {
         v.col("place", ui.Box { h: .Fill, align: .End, pad: ui.Insets.all(inset) }) { mut v =>
             v.col("panel", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style {
                 overlay: true, blocks_input: true, clip_children: true, radius: t.capped(t.radius * 3.0)
-                bg: .Some(hero.ink(t.background)), border: .Some(hero.ink(t.border)), border_w: 1.0
+                bg: .Some(poraui.ink(t.background)), border: .Some(poraui.ink(t.border)), border_w: 1.0
             }) }) { mut v =>
                 v.describe_dialog()
                 surface_elevation(s, mut v, s.appearance_ui.css.view().effects.modal)
                 login_header(s, mut v, active, t)
                 v.col("body", ui.Box { h: .Fill, pad: ui.Insets.all(m.unit * 2.0), style: v.style(ui.Style {
-                    bg: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.content_background)))
+                    bg: .Some(poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.content_background)))
                 }) }) { mut v =>
                     if terminal_hub_tape_index(s, active.shell_id).is_some() {
                         terminal_surface_grid(s, mut v, active.shell_id, true, false)
@@ -146,10 +146,10 @@ pub fn login_terminal_view(s: Model, mut v: ui.View<Msg>) {
 pub fn login_toasts(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     if !s.login_terminal.notice.is_empty() {
-        let notice = hero.Toast { key: "terminal-${s.login_terminal.notice_serial}", title: s.catalog.text(s.login_terminal.notice).to_owned(), color: .Danger }
-        hero.toast_region(mut v, "login-notice", [notice], t) { _key => Msg.Login(.DismissNotice) }
+        let notice = poraui.Toast { key: "terminal-${s.login_terminal.notice_serial}", title: s.catalog.text(s.login_terminal.notice).to_owned(), color: .Danger }
+        poraui.toast_region(mut v, "login-notice", [notice], t) { _key => Msg.Login(.DismissNotice) }
     } else if !s.alerts.auth_feedback.is_empty() {
-        let notice = hero.Toast { key: "auth", title: s.alerts.auth_feedback.clone(), color: if s.alerts.auth_feedback_danger { .Danger } else { .Success } }
-        hero.toast_region(mut v, "login-result", [notice], t) { _key => Msg.Login(.Dismiss) }
+        let notice = poraui.Toast { key: "auth", title: s.alerts.auth_feedback.clone(), color: if s.alerts.auth_feedback_danger { .Danger } else { .Success } }
+        poraui.toast_region(mut v, "login-result", [notice], t) { _key => Msg.Login(.Dismiss) }
     }
 }

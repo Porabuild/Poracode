@@ -4,7 +4,7 @@ priv fn quick_test_model() -> Model needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let m=prepared_composer_model(.Desktop,true)?
     m.media.available=true
-    m.composer.current.doc=hero.TextAreaState.new("Do not replace this draft")
+    m.composer.current.doc=poraui.TextAreaState.new("Do not replace this draft")
     m.page=.Settings
     move m
 }
@@ -19,7 +19,7 @@ test "quick compose reuses the active host while its draft stays separate from t
     pad.exchange(mut s)
     assert s.quick_drawing && s.page==.Draft && s.selected_project==project
     assert s.composer.current.key=="quick:$project" && s.composer.current.doc.value()==""
-    let h=hero.scene.Harness.open<Model,Msg>(move s,560.0,470.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,560.0,470.0,true)
     h.redraw()
     let root="surface/workspace/body/stage/compose"
     let prompt="$root/card/entry/#1/prompt"
@@ -32,7 +32,7 @@ test "quick compose reuses the active host while its draft stays separate from t
     assert h.find("surface/workspace/sidebar").is_none()
     assert h.find("surface/workspace/body/stage/branch/diff/action").is_none()
     assert h.find(prompt).is_some()
-    h.input(.Focus(hero.scene.id(prompt)))
+    h.input(.Focus(poraui.scene.id(prompt)))
     h.input(.Commit {text:"Panel 日本語"})
     h.redraw()
     assert h.model.composer.current.doc.value()=="Panel 日本語"
@@ -66,7 +66,7 @@ test "quick compose never exposes a global panel to either web layout" {
         s.quick_action(.Toggle)
         other.show(mut s,1)
         assert !s.quick_requested && !s.quick.visible && !s.quick_drawing
-        let h=hero.scene.Harness.open<Model,Msg>(move s,w,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move s,w,844.0,true)
         h.redraw()
         h.input(.Key {key:.Hotkey {id:QUICK_TOGGLE},mods:ui.Mods {}})
         h.redraw()
@@ -81,7 +81,7 @@ test "quick panel no project, detecting, unavailable and offline states do not l
     pad.exchange(mut s)
     s.connection.picker.clear()
     s.connection.native_loaded=false
-    let h=hero.scene.Harness.open<Model,Msg>(move s,560.0,470.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,560.0,470.0,true)
     h.redraw()
     let status="surface/workspace/body/stage/status"
     assert h.speak("$status/message").contains("Detecting agents")
@@ -107,7 +107,7 @@ test "the primary window toggles Quick Composer through the configured shortcut 
     model.page=.Draft
     model.keys=ShortcutMap.defaults("darwin")
     model.quick_hotkeys=2
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     h.input(.Key {key:.Hotkey {id:QUICK_TOGGLE+1},mods:ui.Mods {}})
     h.redraw()
@@ -126,7 +126,7 @@ test "Control is the primary native shortcut on Windows and Linux including when
         let s=provide {std.sys.Host} {quick_test_model()?}
         s.page=.Draft
         s.keys=ShortcutMap.defaults(platform)
-        let h=hero.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
         h.redraw()
         let windows=platform=="win32"
         let logical=ui.Mods {ctrl:true,opt:windows,shift:!windows}
@@ -150,7 +150,7 @@ test "noninteractive frame space drags the utility window and never consumes a c
     let pad=QuickBuffer {}
     pad.show(mut m,1)
     pad.exchange(mut m)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,560.0,470.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,560.0,470.0,true)
     h.redraw()
     let .Some(grip)=h.find("surface/workspace/body/grip") else {assert false;return}
     assert grip.w==496.0 && grip.h>100.0 && grip.h<220.0 && grip.y+grip.h==438.0

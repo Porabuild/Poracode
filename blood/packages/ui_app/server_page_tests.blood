@@ -49,7 +49,7 @@ priv fn server_page_test_loaded(surface: Surface, servers: str) -> Model needs {
 
 test "MCP servers desktop page exposes projects, toolbar, empty state, built-ins and crew navigation" {
     let model = provide { std.sys.Host } { server_page_test_empty(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let prefix = "surface/settings/detail/page/mcp-servers"
     assert h.find("$prefix/description").is_some()
@@ -117,7 +117,7 @@ test "MCP servers page keeps desktop rails at narrow widths and hides built-ins 
         (Surface.Browser, 390.0f32), (Surface.Browser, 767.0f32), (Surface.Browser, 768.0f32), (Surface.Browser, 1280.0f32)
     ] {
         let model = provide { std.sys.Host } { server_page_test_empty(surface)? }
-        let h = hero.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
         h.redraw()
         let prefix = "surface/settings/detail/page/mcp-servers"
         let small = surface == .Browser && width < 768.0
@@ -148,7 +148,7 @@ test "MCP servers page keeps desktop rails at narrow widths and hides built-ins 
 
 test "MCP servers compact editor and row controls drive exact host commands" {
     let model = provide { std.sys.Host } { server_page_test_empty(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let prefix = "surface/settings/detail/page/mcp-servers"
     assert h.click("$prefix/sections/manager/toolbar/add/action")
@@ -160,10 +160,10 @@ test "MCP servers compact editor and row controls drive exact host commands" {
     h.redraw()
     assert h.model.server_page.editor.show_errors && h.model.connection.take().is_none()
     assert h.find("$modal/name-error").is_some()
-    h.input(.Focus(hero.scene.id("$modal/name-field/name/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
     h.input(.Commit { text: "remote-memory" })
     h.redraw()
-    h.input(.Focus(hero.scene.id("$modal/command-field/command/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
     h.input(.Commit { text: "npx" })
     h.redraw()
     assert h.click("$modal/mode-row/scope-trigger/action")
@@ -175,18 +175,18 @@ test "MCP servers compact editor and row controls drive exact host commands" {
     assert h.click("$modal/mode-row/json-mode")
     h.redraw()
     assert h.find("$modal/json-field/json/edit").is_some()
-    h.input(.Focus(hero.scene.id("$modal/json-field/json/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/json-field/json/edit")))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "{\"temp\":{\"command\":\"node\"}}" })
     h.redraw()
     assert h.click("$modal/mode-row/form-mode")
     h.redraw()
     assert h.model.server_page.editor.form.name == "temp" && h.model.server_page.editor.form.command == "node"
-    h.input(.Focus(hero.scene.id("$modal/name-field/name/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "remote-memory" })
     h.redraw()
-    h.input(.Focus(hero.scene.id("$modal/command-field/command/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "npx" })
     h.redraw()
@@ -241,7 +241,7 @@ test "MCP servers compact editor and row controls drive exact host commands" {
 test "MCP servers desktop row runs probes and OAuth completion through host operations" {
     let servers = "{\"servers\":[${server_page_test_http("http-id", "remote")}]}"
     let model = provide { std.sys.Host } { server_page_test_loaded(.Desktop, servers)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     let prefix = "surface/settings/detail/page/mcp-servers"
     let row = "$prefix/sections/manager/configured/list/configured-row/#0"
     let .Some(probe_req) = h.model.connection.take() else { assert false; return }
@@ -269,7 +269,7 @@ test "MCP servers desktop row runs probes and OAuth completion through host oper
     assert h.click("$oauth_modal/open/action")
     assert h.model.server_page.take_authorization(h.model.connection)=="https://login.example.test/"
     assert h.model.server_page.take_authorization(h.model.connection).is_empty()
-    h.input(.Focus(hero.scene.id("$oauth_modal/callback-field/callback/edit")))
+    h.input(.Focus(poraui.scene.id("$oauth_modal/callback-field/callback/edit")))
     h.input(.Commit { text: "http://127.0.0.1:49150/callback?code=test&state=test" })
     h.redraw()
     assert h.click("$oauth_modal/actions/continue/action")
@@ -324,7 +324,7 @@ test "MCP settings real navigation starts reads and releases state when leaving 
     desktop.connection.scopes = protocol.ALL_SCOPES
     desktop.open_options("general", true)
     desktop.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move desktop, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move desktop, 1280.0, 800.0, true)
     h.redraw()
     let mcp_index = h.model.directory.index("mcpServers") ?? 0
     let mcp_path = "surface/settings/sidebar/sections/#$mcp_index/open/action"
@@ -351,7 +351,7 @@ test "MCP settings real navigation starts reads and releases state when leaving 
     compact.connection.scopes = protocol.ALL_SCOPES
     compact.open_options("general", false)
     compact.reconcile()
-    let m = hero.scene.Harness.open<Model, Msg>(move compact, 390.0, 844.0, true)
+    let m = poraui.scene.Harness.open<Model, Msg>(move compact, 390.0, 844.0, true)
     m.redraw()
     assert m.click("surface/settings/sidebar/device/option/#6/open/action")
     m.redraw()
@@ -388,7 +388,7 @@ test "MCP settings real navigation starts reads and releases state when leaving 
 test "MCP editor, plugin-managed built-ins and unavailable probe status behave accurately in desktop UI" {
     let existing = "{\"servers\":[${server_page_test_http("http-id", "remote")}]}"
     let model = provide { std.sys.Host } { server_page_test_loaded(.Desktop, existing)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     // Reply to the automatic probe with a timeout unavailable result (no fake zero tool count) and settle oauth-status.
     let answered_probe = false
     while h.model.connection.take() is .Some(req) {
@@ -442,10 +442,10 @@ test "MCP editor, plugin-managed built-ins and unavailable probe status behave a
     h.redraw()
     let _ = h.settle(90)
     assert h.find(modal).is_some()
-    h.input(.Focus(hero.scene.id("$modal/name-field/name/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/name-field/name/edit")))
     h.input(.Commit { text: "proj-tool" })
     h.redraw()
-    h.input(.Focus(hero.scene.id("$modal/command-field/command/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/command-field/command/edit")))
     h.input(.Commit { text: "npx" })
     h.redraw()
     assert h.click("$modal/mode-row/scope-trigger/action")

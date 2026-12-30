@@ -17,9 +17,9 @@ test "named presentation tabs export their visible titles without the group titl
     let model=ui_app.new(.Desktop,true)
     model.page=.Draft
     model.connection.phase=.Live
-    model.composer.current.doc=hero.TextAreaState.new("private and unsent")
+    model.composer.current.doc=poraui.TextAreaState.new("private and unsent")
     for width in [390.0f32,1280.0] {
-        let h=hero.scene.Harness.open<ui_app.Model,ui_app.Msg>(model.clone(),width,844.0,true)
+        let h=poraui.scene.Harness.open<ui_app.Model,ui_app.Msg>(model.clone(),width,844.0,true)
         h.redraw()
         let nodes=controls(h.scene,width,844.0,false)
         let seen:Vec<str> = []

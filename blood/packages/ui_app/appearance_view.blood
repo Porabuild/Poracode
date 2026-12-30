@@ -10,10 +10,10 @@ priv fn upper_label(s:Model,label:str) -> str {
 
 priv fn section_heading(s:Model,mut v:ui.View<Msg>,key:str,label:str) {
     let text=upper_label(s,label)
-    hero.text(mut v,key,text,s.theme,hero.Text {size:11.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill,line_height:16.0})
+    poraui.text(mut v,key,text,s.theme,poraui.Text {size:11.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill,line_height:16.0})
 }
 
-priv fn rgb_ink(c:protocol.Rgb) -> hero.core.RgbaColor {
+priv fn rgb_ink(c:protocol.Rgb) -> poraui.core.RgbaColor {
     rgb_color(c)
 }
 
@@ -79,11 +79,11 @@ pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
         v.row("custom",ui.Box {w:.Hug,gap:8.0}) {mut v=>
             let p=s.appearance_ui.css.view().paint
             let base=if phone {phone_theme(s)} else {settings_controls(s)}
-            let fill=css_over(base.background,hero.core.rgba32(p.button_bg))
-            let hover=css_over(base.background,hero.core.rgba32(p.button_bg_hover))
-            let pressed=css_over(base.background,hero.core.rgba32(p.button_bg_pressed))
+            let fill=css_over(base.background,poraui.core.rgba32(p.button_bg))
+            let hover=css_over(base.background,poraui.core.rgba32(p.button_bg_hover))
+            let pressed=css_over(base.background,poraui.core.rgba32(p.button_bg_pressed))
             let alpha=base.disabled_opacity.to_f64()
-            let scheme=hero.theme.Theme {
+            let scheme=poraui.theme.Theme {
                 default:if busy {control_tint(base.background,fill,alpha)} else {fill}
                 default_hover:.Some(hover),surface_secondary:pressed
                 muted:if busy {control_tint(base.background,base.foreground,alpha)} else {base.muted}
@@ -107,7 +107,7 @@ pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
         }
         v.end(area)
         if s.appearance.import_error {
-            hero.field_error(mut v,"import-error",s.catalog.text("Could not import this theme. Use a version 1 theme JSON file under 32 KB with a name and valid light and dark palettes."),t)
+            poraui.field_error(mut v,"import-error",s.catalog.text("Could not import this theme. Use a version 1 theme JSON file under 32 KB with a name and valid light and dark palettes."),t)
         }
     }
 }
@@ -176,7 +176,7 @@ pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
                     row_title(s,mut v,"title",s.catalog.text("Colorful project badges"),phone)
                     row_desc(s,mut v,"description",s.catalog.text("Tint default project badges instead of using neutral tiles."),phone)
                 }
-                app_switch(s, mut v,"toggle",s.catalog.text("Colorful project badges"),s.appearance.colorful_badges,t,hero.Choice {compact:true,disabled:busy},
+                app_switch(s, mut v,"toggle",s.catalog.text("Colorful project badges"),s.appearance.colorful_badges,t,poraui.Choice {compact:true,disabled:busy},
                     .Appearance(.Badges {value:!s.appearance.colorful_badges}))
             }
             v.row("translucent",ui.Box {pad:row_padding(s,phone),gap:16.0,align:.Center}) { mut v =>
@@ -187,7 +187,7 @@ pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
                     row_title(s,mut v,"title",s.catalog.text("Translucent sidebar"),phone)
                     row_desc(s,mut v,"description",desc,phone)
                 }
-                app_switch(s, mut v,"toggle",s.catalog.text("Translucent sidebar"),s.appearance.translucent,t,hero.Choice {compact:true,disabled:busy},
+                app_switch(s, mut v,"toggle",s.catalog.text("Translucent sidebar"),s.appearance.translucent,t,poraui.Choice {compact:true,disabled:busy},
                     .Appearance(.Translucent {value:!s.appearance.translucent}))
             }
             if !remote && s.native_material {
@@ -215,40 +215,40 @@ pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
     }
 }
 
-priv fn contrast_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool) {
+priv fn contrast_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
     v.col("control",ui.Box {w:.Fixed(220.0),gap:2.0,min_h:54.0}) { mut v =>
         v.row("top",ui.Box {align:.Center,gap:6.0}) { mut v =>
             v.spacer("lead",.Fill,.Hug)
-            hero.text(mut v,"output","${s.appearance.contrast}%",t,hero.Text {size:12.0,muted:true})
+            poraui.text(mut v,"output","${s.appearance.contrast}%",t,poraui.Text {size:12.0,muted:true})
             if s.appearance.contrast!=100 {
-                app_button(s,mut v,"reset",s.catalog.text("Reset contrast to default"),t,hero.Button {
+                app_button(s,mut v,"reset",s.catalog.text("Reset contrast to default"),t,poraui.Button {
                     variant:.Ghost,icon:.Some(.RotateCcw),icon_only:true,size:.Sm,disabled:busy
                 },.Appearance(.Contrast {value:100.0}))
             } else {
                 v.spacer("reserve",.Fixed(28.0),.Hug)
             }
         }
-        hero.slider(mut v,"slider",s.catalog.text("Contrast"),s.appearance.contrast.to_f32(),t,hero.Slider {
+        poraui.slider(mut v,"slider",s.catalog.text("Contrast"),s.appearance.contrast.to_f32(),t,poraui.Slider {
             min:80.0,max:140.0,step:10.0,width:220.0,disabled:busy,show_label:false
         }) { value => .Appearance(.Contrast {value:value}) }
     }
 }
 
-priv fn frosting_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool,dark:bool) {
+priv fn frosting_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool,dark:bool) {
     v.col("control",ui.Box {w:.Fixed(220.0),gap:2.0,min_h:54.0}) { mut v =>
         let value=s.appearance.effective_tint(dark,s.platform).to_f32()
         v.row("top",ui.Box {align:.Center,gap:6.0}) { mut v =>
             v.spacer("lead",.Fill,.Hug)
-            hero.text(mut v,"output","${s.appearance.effective_tint(dark,s.platform)}%",t,hero.Text {size:12.0,muted:true})
+            poraui.text(mut v,"output","${s.appearance.effective_tint(dark,s.platform)}%",t,poraui.Text {size:12.0,muted:true})
             if s.appearance.tint_for(dark) is .Some(_) {
-                app_button(s,mut v,"reset",s.catalog.text("Reset sidebar frosting to default"),t,hero.Button {
+                app_button(s,mut v,"reset",s.catalog.text("Reset sidebar frosting to default"),t,poraui.Button {
                     variant:.Ghost,icon:.Some(.RotateCcw),icon_only:true,size:.Sm,disabled:busy
                 },.Appearance(.ResetTint))
             } else {
                 v.spacer("reserve",.Fixed(28.0),.Hug)
             }
         }
-        hero.slider(mut v,"slider",s.catalog.text("Sidebar frosting"),value,t,hero.Slider {
+        poraui.slider(mut v,"slider",s.catalog.text("Sidebar frosting"),value,t,poraui.Slider {
             min:0.0,max:100.0,step:5.0,width:220.0,disabled:busy,show_label:false
         }) { value => .Appearance(.Tint {value:value}) }
     }
@@ -274,9 +274,9 @@ pub fn appearance_content(s:Model,mut v:ui.View<Msg>,width:f32) {
             }
         } else {
             v.row("header",ui.Box {align:.Center,gap:10.0,pad:ui.Insets {bottom:4.0}}) { mut v =>
-                hero.text(mut v,"title",s.catalog.text("Appearance"),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+                poraui.text(mut v,"title",s.catalog.text("Appearance"),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})
                 if customized {
-                    app_button(s,mut v,"restore",s.catalog.text("Restore defaults"),t,hero.Button {
+                    app_button(s,mut v,"restore",s.catalog.text("Restore defaults"),t,poraui.Button {
                         variant:.Ghost,icon:.Some(.RotateCcw),size:.Sm,disabled:busy
                     },.Appearance(.Restore))
                 }

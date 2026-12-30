@@ -19,7 +19,7 @@ fn panel_tab_style(tab:state.PaneFocusTab) -> (str,Lucide) {
 
 /// Render the two navigation groups independently so title-bar offsets
 /// apply to the surrounding pill only. The close button remains pinned.
-fn panel_navigation(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,strip:state.PanelStrip,
+fn panel_navigation(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,strip:state.PanelStrip,
     measure:state.PanelMeasure,disabled:bool,send:(state.PanelNav)->Msg) {
     let layout=strip.layout(measure)
     let root=v.scope_id()

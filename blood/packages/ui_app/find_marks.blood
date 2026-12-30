@@ -48,10 +48,10 @@ fn find_marks(s: Model, mut v: ui.View<Msg>, text: str, from: u64, to: u64, face
         let left = advance(s, mut v, text[from..start], face)
         let width = std.f32.max(1.0, advance(s, mut v, text[start..end], face))
         let active = current == .Some(FindSpot { block, line, part, start: hits[i].start })
-        let fill = hero.core.with_alpha(s.theme.warning, if active { 0.65 } else { 0.28 })
+        let fill = poraui.core.with_alpha(s.theme.warning, if active { 0.65 } else { 0.28 })
         v.row_at(if active { "find-current" } else { "find-match" }, i, ui.Box { h: .Fixed(height), pad: ui.Insets { left } }) { mut v =>
             v.decorative()
-            v.rect("fill", ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(hero.ink(fill)), radius: 2.0 }) })
+            v.rect("fill", ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(poraui.ink(fill)), radius: 2.0 }) })
         }
     }
 }

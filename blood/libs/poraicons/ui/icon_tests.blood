@@ -5,7 +5,7 @@ priv struct Page {
     scale:f32=1.0
     side:f32=16.0
     cell:u64=0
-    bg:Option<hero.core.RgbaColor> = .None
+    bg:Option<poraui.core.RgbaColor> = .None
 }
 
 impl ui.App<u64> for Page {
@@ -29,10 +29,10 @@ priv fn fixture()->Page fails {image.Error,poraicons.Error} {
 }
 
 @budget(max_heap_allocs:0)
-priv fn redraw(mut h:hero.scene.Harness<Page,u64>) {h.redraw()}
+priv fn redraw(mut h:poraui.scene.Harness<Page,u64>) {h.redraw()}
 
 test "DPR scales the paint grid without resizing or adding an independent hit target" {
-    let h=hero.scene.Harness.open<Page,u64>(fixture()?,160.0,100.0,true)
+    let h=poraui.scene.Harness.open<Page,u64>(fixture()?,160.0,100.0,true)
     h.redraw()
     let .Some(box)=h.find("row/icon") else {assert false;return}
     assert box.w==16.0 && box.h==16.0
@@ -53,7 +53,7 @@ test "DPR scales the paint grid without resizing or adding an independent hit ta
 }
 
 test "invalid dimensions, scale and cell identities emit no stale artwork" {
-    let h=hero.scene.Harness.open<Page,u64>(fixture()?,160.0,100.0,false)
+    let h=poraui.scene.Harness.open<Page,u64>(fixture()?,160.0,100.0,false)
     h.redraw()
     assert h.scene.slab.v.decl.paints.len()>0
     for invalid in [std.f32.NAN,0.0f32,-1.0,600.0] {

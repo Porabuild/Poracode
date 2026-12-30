@@ -18,7 +18,7 @@ test "file opening always uses the center and preserves Git, Files, Usage or a h
             assert model.connection.accept(read,200,r#"{"result":{"path":"README.md","status":"ready","content":"Readme","modifiedAtMs":12}}"#,"")
             model.update_editor()
             assert model.explorer.session.ready()
-            let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
             h.redraw()
             let _=h.settle(90)
             let .Some(center)=h.find("surface/workspace/body/source") else {assert false;return}
@@ -53,7 +53,7 @@ test "opening from a Git review retains the selected review, and hiding its pane
     model.repository_action(.EditFile(false))
     assert model.explorer.session.tabs.preview.is_none()
     assert model.git.visible && !model.git.files && model.explorer.session.active()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     editor_reply(mut h,"lib/example.ts","const value = 2")?
     let _=h.settle(90)
     assert h.find("surface/review-panel/place/panel/git/review/files/changes/#0").is_some()
@@ -110,7 +110,7 @@ test "the preview button, shortcut, tab navigation and close commands share the 
     assert h.click("$source/toolbar/preview/action")
     h.redraw()
     assert !h.model.explorer.session.preview()
-    let edit=ui.FieldChange {operation:.Type,text:"Line ",selection:ui.FieldSelection {anchor:0,caret:0}}
+    let edit=ui.FieldChange {operation:.Type,text:"Line ",selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.edit_document(first,edit)
     h.redraw()
     assert h.click("$tree/rows/#1/select/action")

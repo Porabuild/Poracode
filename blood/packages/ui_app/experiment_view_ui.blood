@@ -89,45 +89,45 @@ priv fn experiment_card_view(s: Model, mut v: ui.View<Msg>, index: u64, card: Ex
     v.col_at("card", index, ui.Box {
         w: .Fill, gap: 6.0, pad: ui.Insets.all(10.0)
         style: v.style(ui.Style {
-            bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 8.0
+            bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 8.0
         })
     }) { mut v =>
         v.row("top", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
             v.col("identity", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                hero.text(mut v, "primary", card.model_label, t, hero.Text {
+                poraui.text(mut v, "primary", card.model_label, t, poraui.Text {
                     size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill
                 })
-                hero.text(mut v, "secondary", card.provider_label, t, hero.Text {
+                poraui.text(mut v, "secondary", card.provider_label, t, poraui.Text {
                     size: 11.0, muted: true, width: .Fill
                 })
             }
             if !card.pr_url.is_empty() {
-                hero.text(mut v, "pr-status", "PR #${card.pr_number}", t, hero.Text {
+                poraui.text(mut v, "pr-status", "PR #${card.pr_number}", t, poraui.Text {
                     size: 11.0, face: ui.FACE_MEDIUM, width: .Hug
                 })
             } else if card.pr_creating {
-                hero.text(mut v, "pr-progress", s.catalog.text("Creating PR…"), t, hero.Text {
+                poraui.text(mut v, "pr-progress", s.catalog.text("Creating PR…"), t, poraui.Text {
                     size: 11.0, muted: true, width: .Hug
                 })
             } else if card.merging_winner {
-                hero.text(mut v, "merge-progress", s.catalog.text("Merging winner…"), t, hero.Text {
+                poraui.text(mut v, "merge-progress", s.catalog.text("Merging winner…"), t, poraui.Text {
                     size: 11.0, muted: true, width: .Hug
                 })
             } else {
-                hero.text(mut v, "create-pr", s.catalog.text("Create PR"), t, hero.Text {
+                poraui.text(mut v, "create-pr", s.catalog.text("Create PR"), t, poraui.Text {
                     size: 11.0, face: ui.FACE_MEDIUM, width: .Hug
                 })
             }
-            app_button(s, mut v, "discard", s.catalog.text("Discard"), t, hero.Button {
+            app_button(s, mut v, "discard", s.catalog.text("Discard"), t, poraui.Button {
                 variant: .Ghost, size: .Sm, disabled: false
             }, .TrialsDraft(.RemoveCandidate { id: card.thread_id.clone() }))
         }
         if card.stats_ready {
             let stats = "+${card.insertions} -${card.deletions} · ${card.files} files"
             let label = if card.stats_refreshing { "${stats} · ${s.catalog.text("Refreshing…")}" } else { stats }
-            hero.text(mut v, "stats", label, t, hero.Text { size: 11.0, muted: true, width: .Fill })
+            poraui.text(mut v, "stats", label, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
         } else if card.stats_failed {
-            hero.text(mut v, "stats-error", s.catalog.text("Diff stats unavailable — retrying"), t, hero.Text {
+            poraui.text(mut v, "stats-error", s.catalog.text("Diff stats unavailable — retrying"), t, poraui.Text {
                 size: 11.0, muted: true, width: .Fill
             })
         }
@@ -139,22 +139,22 @@ priv fn experiment_judge_panel(s: Model, mut v: ui.View<Msg>, hub: ExperimentHub
     v.col("judge", ui.Box {
         w: .Fill, gap: 6.0, pad: ui.Insets.all(10.0)
         style: v.style(ui.Style {
-            bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 8.0
+            bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 8.0
         })
     }) { mut v =>
         if hub.judge_capturing_responses {
-            hero.text(mut v, "capture-progress",
+            poraui.text(mut v, "capture-progress",
                 "Capturing responses (${hub.judge_captured_count}/${hub.judge_total_count})",
-                t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                t, poraui.Text { size: 12.0, muted: true, width: .Fill })
         }
         if hub.judge_omitted_files > 0u64 {
-            hero.text(mut v, "omitted-warning",
+            poraui.text(mut v, "omitted-warning",
                 "${hub.judge_omitted_files} change files listed without contents",
-                t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                t, poraui.Text { size: 12.0, muted: true, width: .Fill })
         }
         if hub.saved_results_open && !hub.judge_winner_rationale.is_empty() {
             v.scroll("winner-results", ui.Box { w: .Fill, max_h: 220.0 }) { mut v =>
-                hero.text(mut v, "rationale", hub.judge_winner_rationale, t, hero.Text {
+                poraui.text(mut v, "rationale", hub.judge_winner_rationale, t, poraui.Text {
                     size: 12.0, width: .Fill
                 })
             }
@@ -169,12 +169,12 @@ pub fn experiment_view_hub(s: Model, mut v: ui.View<Msg>, width: f32) {
     v.col("experiment-view", ui.Box { w: .Fixed(width), gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
         if small {
             v.row("touch-toolbar", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                hero.text(mut v, "title", hub.title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-                app_button(s, mut v, "ai-judge", s.catalog.text("Judge with AI"), t, hero.Button {
+                poraui.text(mut v, "title", hub.title, t, poraui.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                app_button(s, mut v, "ai-judge", s.catalog.text("Judge with AI"), t, poraui.Button {
                     variant: .Tertiary, size: .Sm
                 }, .TrialsDraft(.Open))
                 if hub.has_saved_results {
-                    app_button(s, mut v, "saved-results", s.catalog.text("View results"), t, hero.Button {
+                    app_button(s, mut v, "saved-results", s.catalog.text("View results"), t, poraui.Button {
                         variant: .Ghost, size: .Sm
                     }, .TrialsDraft(.Open))
                 }
@@ -183,12 +183,12 @@ pub fn experiment_view_hub(s: Model, mut v: ui.View<Msg>, width: f32) {
             v.row("desktop-header", ui.Box {
                 w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { right: 96.0 }
             }) { mut v =>
-                hero.text(mut v, "title", hub.title, t, hero.Text { size: 15.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-                app_button(s, mut v, "ai-judge", s.catalog.text("Judge with AI"), t, hero.Button {
+                poraui.text(mut v, "title", hub.title, t, poraui.Text { size: 15.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                app_button(s, mut v, "ai-judge", s.catalog.text("Judge with AI"), t, poraui.Button {
                     variant: .Tertiary, size: .Sm
                 }, .TrialsDraft(.Open))
                 if hub.has_saved_results {
-                    app_button(s, mut v, "saved-results", s.catalog.text("View results"), t, hero.Button {
+                    app_button(s, mut v, "saved-results", s.catalog.text("View results"), t, poraui.Button {
                         variant: .Ghost, size: .Sm
                     }, .TrialsDraft(.Open))
                 }

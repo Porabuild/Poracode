@@ -17,14 +17,14 @@ priv fn dfp_idle_check(m: Model) -> bool {
 // DesktopFontAccessPrompt.test.tsx#1
 test "desktop font prompt asks without blocking the app and opens terminal settings on grant" {
     let m = provide { std.sys.Host } { dfp_model()? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let card = "surface/desktop-font-prompt/place/card"
     let .Some(card_rect) = h.find(card) else { assert false; return }
     assert card_rect.x > 640.0 && card_rect.y > 400.0
     assert h.speak("$card/header/copy/heading").contains("Use desktop fonts?")
     // Background workspace remains unblocked and focus is not stolen.
-    let .Some(overlay_node) = h.scene.slab.v.decl.find(hero.scene.id("surface/desktop-font-prompt")) else {
+    let .Some(overlay_node) = h.scene.slab.v.decl.find(poraui.scene.id("surface/desktop-font-prompt")) else {
         assert false; return
     }
     let style_ix = h.scene.slab.v.decl.style[overlay_node.to_u64()].to_u64()
@@ -72,7 +72,7 @@ test "desktop font prompt stays hidden when granted, denied, unsupported, font c
     assert !mobile.desktop_font_prompt_should_check(true)
     assert !mobile.desktop_font_prompt_open(true)
     assert mobile.desktop_font_prompt_poll() == 0
-    let h = hero.scene.Harness.open<Model, Msg>(move mobile, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move mobile, 390.0, 844.0, true)
     h.redraw()
     assert h.find("surface/desktop-font-prompt/place/card").is_none()
 }
@@ -107,7 +107,7 @@ test "desktop font prompt waits for shared settings hydration and startup permis
 // DesktopFontAccessPrompt.test.tsx#7, #8, #10
 test "desktop font prompt postpones on close, persists on decline, and closes on refusal" {
     let m = provide { std.sys.Host } { dfp_model()? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     let card = "surface/desktop-font-prompt/place/card"
     h.redraw()
     assert h.click("$card/header/close/action")

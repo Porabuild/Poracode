@@ -67,7 +67,7 @@ priv fn crew_template_choices(s:Model,mut v:ui.View<Msg>,max_h:f32,phone:bool) {
     let list=s.crew_page.templates
     let count=list.len()
     let hit=ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero(),
-        radius:6.0,hover_bg:.Some(hero.ink(t.default)),pressed_bg:.Some(hero.ink(t.surface_secondary))}
+        radius:6.0,hover_bg:.Some(poraui.ink(t.default)),pressed_bg:.Some(poraui.ink(t.surface_secondary))}
     v.scroll("options",ui.Box {max_h}) {mut v=>
         for i in 0..count {
             let item=list[i]
@@ -81,7 +81,7 @@ priv fn crew_template_choices(s:Model,mut v:ui.View<Msg>,max_h:f32,phone:bool) {
                     v.on_key(.Home,ui.Mods {},Msg.CrewMenu(.Focus(0)))
                     v.on_key(.End,ui.Mods {},Msg.CrewMenu(.Focus(count-1)))
                     if !phone && !item.description.is_empty() {
-                        hero.hover_target(mut v,s.crew_page.tip.item==.Some(i)) {event=>match event {
+                        poraui.hover_target(mut v,s.crew_page.tip.item==.Some(i)) {event=>match event {
                             .Enter(rect)=>.CrewMenu(.Hint {index:i,enter:true,rect})
                             .Leave=>.CrewMenu(.Hint {index:i,enter:false,rect:ui.Rect.new(0.0,0.0,0.0,0.0)})
                         }}
@@ -89,10 +89,10 @@ priv fn crew_template_choices(s:Model,mut v:ui.View<Msg>,max_h:f32,phone:bool) {
                     v.col("content",ui.Box {h:if phone {.Hug} else {.Fill},gap:2.0,justify:.Center,
                         pad:ui.Insets.xy(if phone {12.0} else {8.0},if phone {10.0} else {0.0})}) {mut v=>
                         v.decorative()
-                        hero.text(mut v,"label",item.name,t,hero.Text {size:if phone {15.0} else {13.0},
+                        poraui.text(mut v,"label",item.name,t,poraui.Text {size:if phone {15.0} else {13.0},
                             line_height:if phone {20.0} else {18.0},width:.Fill})
                         if phone && !item.description.is_empty() {
-                            hero.text(mut v,"description",item.description,t,hero.Text {muted:true,size:12.0,line_height:16.5,width:.Fill})
+                            poraui.text(mut v,"description",item.description,t,poraui.Text {muted:true,size:12.0,line_height:16.5,width:.Fill})
                         }
                     }
                 }
@@ -106,7 +106,7 @@ fn crew_template_menu(s:Model,mut v:ui.View<Msg>) {
     if compact(s.surface,v.width()) {
         let cap=std.f32.clamp(v.height()*0.8,1.0,672.0)
         compact_layer(s,mut v,"crew-page-new-menu",s.catalog.text("New crew"),s.theme,
-            hero.Panel {height:cap,gap:8.0},true,move close) {mut v=>
+            poraui.Panel {height:cap,gap:8.0},true,move close) {mut v=>
             crew_template_choices(s,mut v,std.f32.max(1.0,cap-68.0),true)
         }
         return
@@ -115,13 +115,13 @@ fn crew_template_menu(s:Model,mut v:ui.View<Msg>) {
     let t=popover_theme(s,s.theme)
     let available=std.f32.max(anchor.y,v.height()-anchor.y-anchor.h)-22.0
     let body=std.f32.clamp(s.crew_page.templates.len().to_f32()*28.0,1.0,std.f32.max(1.0,std.f32.min(240.0,available)))
-    let menu=hero.Popover {anchor,placement:.BottomEnd,offset:6.0,width:std.f32.min(282.0,v.width()-16.0),
+    let menu=poraui.Popover {anchor,placement:.BottomEnd,offset:6.0,width:std.f32.min(282.0,v.width()-16.0),
         height:body+12.0,padding:6.0}
     app_popover(s,mut v,"crew-page-new-menu",t,menu,move close) {mut v=>crew_template_choices(s,mut v,body,false)}
     let tip=s.crew_page.tip
     if tip.visible && tip.item is .Some(i) && i<s.crew_page.templates.len() {
-        hero.tooltip(mut v,"template-hint",s.crew_page.templates[i].description,t,
-            hero.Popover {anchor:tip.anchor,placement:.TopEnd},
+        poraui.tooltip(mut v,"template-hint",s.crew_page.templates[i].description,t,
+            poraui.Popover {anchor:tip.anchor,placement:.TopEnd},
             Msg.CrewMenu(.Hint {index:i,enter:false,rect:tip.anchor}))
     }
 }

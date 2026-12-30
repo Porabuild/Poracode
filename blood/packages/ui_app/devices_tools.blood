@@ -1,11 +1,11 @@
 namespace ui_app
 
-priv fn devices_tools_select(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, field: str,
-    label: str, picker: hero.PickerState, width: f32, busy: bool) {
+priv fn devices_tools_select(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, key: str, field: str,
+    label: str, picker: poraui.PickerState, width: f32, busy: bool) {
     v.col(key, ui.Box { gap: 4.0, w: .Fixed(width) }) { mut v =>
-        hero.label(mut v, "caption", s.catalog.text(label), false, hero.theme.Theme { font_sm: 12.0, foreground: t.muted, ..t })
+        poraui.label(mut v, "caption", s.catalog.text(label), false, poraui.theme.Theme { font_sm: 12.0, foreground: t.muted, ..t })
         let owner = v.scope_id().child("select")
-        app_select(s,mut v, "select", s.catalog.text(label), picker, settings_field(t, false), hero.Picker {
+        app_select(s,mut v, "select", s.catalog.text(label), picker, settings_field(t, false), poraui.Picker {
             width, rows: 5, disabled: busy,
         }) { move event =>
             .Devices(.Pick { field: field.clone(), event: picker_event(owner, picker, move event) })
@@ -37,7 +37,7 @@ priv fn devices_tools_modal(s: Model, mut v: ui.View<Msg>) {
     let supports_location = controls.actions.contains("location")
     if compact(s.surface, v.width()) {
         compact_layer(s, mut v, "device-tools", s.catalog.text("Device settings"), t,
-            hero.Panel { height: 620.0, width: 448.0, padding: 16.0, gap: 12.0, dismiss_outside: true },
+            poraui.Panel { height: 620.0, width: 448.0, padding: 16.0, gap: 12.0, dismiss_outside: true },
             false, Msg.Devices(.CloseTools)) { mut v =>
             devices_tools_fields(s, mut v, t, field_theme, busy, supports_open_url, supports_launch,
                 supports_permission, supports_appearance, supports_text_size, supports_orientation,
@@ -45,7 +45,7 @@ priv fn devices_tools_modal(s: Model, mut v: ui.View<Msg>) {
         }
     } else {
         modal(s, mut v, "device-tools", s.catalog.text("Device settings"), t,
-            hero.Panel { height: 620.0, width: 448.0, padding: 16.0, gap: 12.0, dismiss_outside: true },
+            poraui.Panel { height: 620.0, width: 448.0, padding: 16.0, gap: 12.0, dismiss_outside: true },
             Msg.Devices(.CloseTools)) { mut v =>
             devices_tools_fields(s, mut v, t, field_theme, busy, supports_open_url, supports_launch,
                 supports_permission, supports_appearance, supports_text_size, supports_orientation,
@@ -54,7 +54,7 @@ priv fn devices_tools_modal(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn devices_tools_fields(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, field_theme: hero.theme.Theme,
+priv fn devices_tools_fields(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, field_theme: poraui.theme.Theme,
     busy: bool, supports_open_url: bool, supports_launch: bool,
     supports_permission: bool, supports_appearance: bool, supports_text_size: bool,
     supports_orientation: bool, supports_reduce: bool, supports_network: bool, supports_location: bool) {
@@ -74,9 +74,9 @@ priv fn devices_tools_fields(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
         if supports_open_url {
             v.row("url-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 app_input(s,mut v, "url", s.catalog.text("URL or deep link"), s.devices.tools_url, field_theme,
-                    hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsUrl { value: move value }) }
+                    poraui.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsUrl { value: move value }) }
                 input_enter(mut v, "url", .Devices(.SubmitUrl))
-                app_button(s,mut v, "open", s.catalog.text("Open link"), t, hero.Button {
+                app_button(s,mut v, "open", s.catalog.text("Open link"), t, poraui.Button {
                     variant: .Primary, size: .Sm, disabled: busy || !url_valid,
                 }, .Devices(.SubmitUrl))
             }
@@ -85,10 +85,10 @@ priv fn devices_tools_fields(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
             v.col("app-block", ui.Box { gap: 6.0 }) { mut v =>
                 v.row("app-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     app_input(s,mut v, "app", s.catalog.text("App package ID"), s.devices.tools_app, field_theme,
-                        hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsApp { value: move value }) }
+                        poraui.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsApp { value: move value }) }
                     input_enter(mut v, "app", .Devices(.SubmitLaunch))
                     if supports_launch {
-                        app_button(s,mut v, "launch", s.catalog.text("Launch"), t, hero.Button {
+                        app_button(s,mut v, "launch", s.catalog.text("Launch"), t, poraui.Button {
                             variant: .Primary, size: .Sm, disabled: busy || !app_valid,
                         }, .Devices(.SubmitLaunch))
                     }
@@ -96,18 +96,18 @@ priv fn devices_tools_fields(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
                 if supports_permission {
                     v.row("permission-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                         v.col("permission-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
-                            hero.label(mut v, "caption", s.catalog.text("Permission"), false,
-                                hero.theme.Theme { font_sm: 12.0, foreground: t.muted, ..t })
+                            poraui.label(mut v, "caption", s.catalog.text("Permission"), false,
+                                poraui.theme.Theme { font_sm: 12.0, foreground: t.muted, ..t })
                             let owner = v.scope_id().child("select")
                             app_select(s,mut v, "select", s.catalog.text("Permission"), s.devices.permission,
-                                settings_field(t, false), hero.Picker { width: col_w, rows: 5, disabled: busy }) { move event =>
+                                settings_field(t, false), poraui.Picker { width: col_w, rows: 5, disabled: busy }) { move event =>
                                 .Devices(.Pick { field: "permission", event: picker_event(owner, s.devices.permission, move event) })
                             }
                         }
-                        app_button(s,mut v, "grant", s.catalog.text("Grant"), t, hero.Button {
+                        app_button(s,mut v, "grant", s.catalog.text("Grant"), t, poraui.Button {
                             variant: .Secondary, size: .Sm, disabled: busy || !app_valid,
                         }, .Devices(.SubmitPermission { decision: "grant" }))
-                        app_button(s,mut v, "revoke", s.catalog.text("Revoke"), t, hero.Button {
+                        app_button(s,mut v, "revoke", s.catalog.text("Revoke"), t, poraui.Button {
                             variant: .Secondary, size: .Sm, disabled: busy || !app_valid,
                         }, .Devices(.SubmitPermission { decision: "revoke" }))
                     }
@@ -170,15 +170,15 @@ priv fn devices_tools_fields(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
         if supports_location {
             v.row("location", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 app_input(s,mut v, "latitude", s.catalog.text("Latitude"), s.devices.tools_lat, field_theme,
-                    hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsLat { value: move value }) }
+                    poraui.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsLat { value: move value }) }
                 app_input(s,mut v, "longitude", s.catalog.text("Longitude"), s.devices.tools_lon, field_theme,
-                    hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsLon { value: move value }) }
-                app_button(s,mut v, "set-location", s.catalog.text("Set location"), t, hero.Button {
+                    poraui.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsLon { value: move value }) }
+                app_button(s,mut v, "set-location", s.catalog.text("Set location"), t, poraui.Button {
                     variant: .Primary, size: .Sm, disabled: busy || !loc_valid,
                 }, .Devices(.SubmitLocation))
             }
         }
-        hero.text(mut v, "note", s.catalog.text("Changes affect the selected emulator. App permissions depend on its Android version and the permissions requested by the app."),
-            t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
+        poraui.text(mut v, "note", s.catalog.text("Changes affect the selected emulator. App permissions depend on its Android version and the permissions requested by the app."),
+            t, poraui.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
     }
 }

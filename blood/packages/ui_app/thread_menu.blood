@@ -6,7 +6,7 @@ pub struct ThreadRename {
     pub thread: str = ""
     /// Set instead of `thread` while a whole group is being renamed.
     pub group: str = ""
-    pub doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
     before: str = ""
     /// What gets the focus back when the field closes.
     back: ui.Id = ui.Id.none()
@@ -306,28 +306,28 @@ priv fn risk_text(s: Model, row: state.RepositoryWork) -> str {
 }
 
 /// The work a removal would lose, repository by repository.
-fn removal_details(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, loss: state.WorktreeLoss) {
+fn removal_details(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, loss: state.WorktreeLoss) {
     if !loss.needs_attention() { return }
     if loss.failed {
         let text = if loss.failed_name.is_empty() { s.catalog.text("Couldn't check for work that has not been pushed.").to_owned() }
             else { s.catalog.text("Couldn't check {name} for work that has not been pushed.").to_owned().replace("{name}", loss.failed_name) }
-        hero.text(mut v, "failed", text, t, hero.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+        poraui.text(mut v, "failed", text, t, poraui.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
         return
     }
-    hero.text(mut v, "risk", s.catalog.text("This work has not been pushed."), t, hero.Text { size: 12.0, line_height: 16.0, width: .Fill })
+    poraui.text(mut v, "risk", s.catalog.text("This work has not been pushed."), t, poraui.Text { size: 12.0, line_height: 16.0, width: .Fill })
     v.scroll("repositories", ui.Box { max_h: 240.0, gap: 4.0 }) { mut v =>
         for i in 0..loss.rows.len() {
             let row = loss.rows[i]
             if !row.at_risk() && !row.kept { continue }
             v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                hero.text(mut v, "name", row.name, t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM })
-                hero.text(mut v, "work", risk_text(s, row), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill, align: .Right })
+                poraui.text(mut v, "name", row.name, t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM })
+                poraui.text(mut v, "work", risk_text(s, row), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill, align: .Right })
             }
         }
     }
 }
 
-priv fn removal_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool) {
+priv fn removal_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
     let removal = s.thread_removal
     let text = if removal.branch.is_empty() || removal.loss.keeps_all() {
         s.catalog.text("This will permanently delete the thread.").to_owned()
@@ -335,13 +335,13 @@ priv fn removal_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: 
         s.catalog.text("This will permanently delete the thread and remove worktree <0>{0}</0>.").to_owned()
             .replace("<0>", "").replace("</0>", "").replace("{0}", removal.branch)
     }
-    hero.text(mut v, "message", text, t, hero.Text { size: 12.0, line_height: 20.0, muted: true, width: .Fill })
+    poraui.text(mut v, "message", text, t, poraui.Text { size: 12.0, line_height: 20.0, muted: true, width: .Fill })
     removal_details(s, mut v, t, removal.loss)
-    app_checkbox(s, mut v, "skip", s.catalog.text("Don't ask again"), removal.skip, t, hero.Choice {}, .ThreadRemoval(.Skip))
+    app_checkbox(s, mut v, "skip", s.catalog.text("Don't ask again"), removal.skip, t, poraui.Choice {}, .ThreadRemoval(.Skip))
     v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-        if phone { app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .ThreadRemoval(.Close)) }
+        if phone { app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ThreadRemoval(.Close)) }
         app_button(s, mut v, "delete", s.catalog.text("Delete"), t,
-            hero.Button { variant: .Danger, size: .Sm, disabled: removal.loss.busy() }, .ThreadRemoval(.Confirm))
+            poraui.Button { variant: .Danger, size: .Sm, disabled: removal.loss.busy() }, .ThreadRemoval(.Confirm))
     }
 }
 
@@ -354,17 +354,17 @@ pub fn thread_removal_dialog(s: Model, mut v: ui.View<Msg>) {
     let phone = compact(s.surface, v.width())
     if phone {
         let height = compact_sheet_insets(s.appearance_ui.css.view().metrics) + 168.0 + extra
-        compact_layer(s, mut v, "delete-thread", title, t, hero.Panel { height, padding: 10.0, gap: 8.0 }, true, .ThreadRemoval(.Close)) { mut v =>
+        compact_layer(s, mut v, "delete-thread", title, t, poraui.Panel { height, padding: 10.0, gap: 8.0 }, true, .ThreadRemoval(.Close)) { mut v =>
             removal_body(s, mut v, t, true)
         }
         return
     }
     let anchor = if removal.anchor.w > 0.0 { removal.anchor } else { ui.Rect.new(v.width() / 2.0, v.height() / 2.0, 1.0, 1.0) }
-    app_popover(s, mut v, "delete-thread", t, hero.Popover {
+    app_popover(s, mut v, "delete-thread", t, poraui.Popover {
         anchor, placement: .BottomStart, width: 320.0, height: 172.0 + extra, offset: 4.0, padding: 16.0
     }, .ThreadRemoval(.Close)) { mut v =>
         v.col("body", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
-            hero.text(mut v, "title", title, t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+            poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
             removal_body(s, mut v, t, false)
         }
     }
@@ -406,9 +406,9 @@ fn Model.begin_group_rename(mut s: Model, group: str, name: str, row: ui.Id, mut
 }
 
 /// The name, selected so that typing replaces it.
-priv fn rename_doc(name: str) -> hero.TextAreaState {
-    let doc = hero.TextAreaState.new(name.clone())
-    let _ = doc.apply(ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: name.len() } })
+priv fn rename_doc(name: str) -> poraui.TextAreaState {
+    let doc = poraui.TextAreaState.new(name.clone())
+    let _ = doc.apply(ui.FieldChange { operation: .Select, selection: ui.doc.Selection { anchor: 0, caret: name.len() } })
     doc
 }
 

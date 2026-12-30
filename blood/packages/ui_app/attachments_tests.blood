@@ -23,7 +23,7 @@ test "attachment picker is visible at both breakpoints and a stale choice cannot
     for surface in [Surface.Browser,Surface.Desktop] {
         let model=provide {std.sys.Host} {attachment_editor(surface)?}
         for width in [390.0f32,768.0f32,1280.0f32] {
-            let h=hero.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
+            let h=poraui.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
             h.redraw()
             let root="surface/workspace/body/stage"
             let small=surface==.Browser && width<768.0
@@ -84,7 +84,7 @@ test "attachment-only send keeps a host refusal retryable, then releases bytes e
 test "a typed draft and its canvas attachment survive a tab change before an async upload completes" {
     let s=provide {std.sys.Host} {attachment_editor(.Browser)?}
     let grant=s.request_files(false)
-    s.composer.current.doc=hero.TextAreaState.new("Please inspect")
+    s.composer.current.doc=poraui.TextAreaState.new("Please inspect")
     assert s.attach(grant,state.LocalFile {handle:7,name:"view.png",size:22,mime:"image/png",prompt:"Focus on the header"})
     s.send()
     let .Some(file)=s.connection.take() else {assert false;return}

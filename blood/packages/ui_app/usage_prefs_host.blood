@@ -9,17 +9,17 @@ priv fn up_host_status(s: Model, mut v: ui.View<Msg>, configured: bool, data: st
     let t = page_theme(s)
     v.col("status", ui.Box { gap: 4.0 }) { mut v =>
         if !message.is_empty() {
-            hero.text(mut v, "message", message, t, hero.Text {
+            poraui.text(mut v, "message", message, t, poraui.Text {
                 size: 12.0, line_height: 16.0, muted: true, width: .Fill
             })
         }
         if read_only {
-            hero.text(mut v, "read-only", s.catalog.text("This connection does not have permission to refresh usage."),
-                t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            poraui.text(mut v, "read-only", s.catalog.text("This connection does not have permission to refresh usage."),
+                t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         }
         if empty {
-            hero.text(mut v, "empty", s.catalog.text("No usage data yet."), t,
-                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            poraui.text(mut v, "empty", s.catalog.text("No usage data yet."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         }
     }
 }
@@ -58,7 +58,7 @@ priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.Usag
             v.stack("main", ui.Box { w: .Fill }) { mut v =>
                 let clear = ui.Color.clear()
                 let style = ui.Style {
-                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.surface_hover())), pad: ui.Insets.zero(), radius: 6.0
+                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(t.surface_hover())), pad: ui.Insets.zero(), radius: 6.0
                 }
                 v.button_box("action", toggle_name, .Fill, .Fill, v.style(style), .UsagePrefs(.ToggleCollapse { id: card.id.clone() }))
                 v.describe(if collapsed { 0u8 } else { ui.EXPANDED }, "")
@@ -66,22 +66,22 @@ priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.Usag
                     agent_mark(s, mut v, "provider", card.id.clone(), 16.0, t.foreground)
                     v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
                         v.row("title", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                            hero.text(mut v, "label", label, t, hero.Text {
+                            poraui.text(mut v, "label", label, t, poraui.Text {
                                 size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM
                             })
                             if !plan.is_empty() {
-                                hero.text(mut v, "plan", plan, t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+                                poraui.text(mut v, "plan", plan, t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
                             }
                         }
                         if !account.is_empty() {
-                            hero.text(mut v, "account", account, t, hero.Text {
+                            poraui.text(mut v, "account", account, t, poraui.Text {
                                 size: 12.0, line_height: 16.0, muted: true, width: .Fill
                             })
                         }
                         if collapsed && (!has_windows || snapshot is .None) {
                             let status = usage_ui_snapshot_status(s, snapshot, label, card.id)
                             if !status.is_empty() {
-                                hero.text(mut v, "status", status, t, hero.Text {
+                                poraui.text(mut v, "status", status, t, poraui.Text {
                                     size: 12.0, line_height: 16.0, muted: true, width: .Fill
                                 })
                             }
@@ -133,7 +133,7 @@ priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.Usag
                         usage_ui_credits_rows(s, mut v, snap)
                     }
                     if show_cost && snap.cost is .Some(_) {
-                        hero.text(mut v, "cost", usage_ui_cost_line(s, snap, s.catalog.locale), t, hero.Text {
+                        poraui.text(mut v, "cost", usage_ui_cost_line(s, snap, s.catalog.locale), t, poraui.Text {
                             size: 11.0, line_height: 16.0, muted: true, width: .Fill
                         })
                     }
@@ -143,14 +143,14 @@ priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.Usag
                         } else {
                             s.catalog.text("{0} used").to_owned().replace("{0}", "${activity.credits_used}")
                         }
-                        hero.text(mut v, "local-activity", "${s.catalog.text("Local")} · $amount", t, hero.Text {
+                        poraui.text(mut v, "local-activity", "${s.catalog.text("Local")} · $amount", t, poraui.Text {
                             size: 12.0, line_height: 16.0, muted: true, width: .Fill
                         })
                     }
                 } else {
                     let status = usage_ui_snapshot_status(s, snapshot, label, card.id)
                     if !status.is_empty() {
-                        hero.text(mut v, "status", status, t, hero.Text {
+                        poraui.text(mut v, "status", status, t, poraui.Text {
                             size: 12.0, line_height: 16.0, muted: true, width: .Fill
                         })
                     }
@@ -158,7 +158,7 @@ priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.Usag
                 if snapshot is .Some(snap) && snap.fetched_at > 0 {
                     let footer = s.catalog.text("Last updated: {fetchedAt}").to_owned()
                         .replace("{fetchedAt}", usage_ui_datetime(s, snap.fetched_at))
-                    hero.text(mut v, "footer", footer, t, hero.Text {
+                    poraui.text(mut v, "footer", footer, t, poraui.Text {
                         size: 11.0, line_height: 16.0, muted: true, width: .Fill
                     })
                 }

@@ -1,10 +1,10 @@
 namespace ui_app
 
-priv fn appearance_model(surface:Surface,width:f32,height:f32) -> hero.scene.Harness<Model,Msg>
+priv fn appearance_model(surface:Surface,width:f32,height:f32) -> poraui.scene.Harness<Model,Msg>
     needs { std.sys.Fs } fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model=ready_model(surface)?
     model.open_options("appearance",true)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,width,height,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,width,height,true)
     h.redraw()
     move h
 }
@@ -26,7 +26,7 @@ priv fn merged_patch(raw:str, change:str) -> str fails { std.json.Bad } {
     "${body[0..end]},\"$key\":$value}"
 }
 
-priv fn commit_pending(mut h:hero.scene.Harness<Model,Msg>, raw:str) -> str fails { std.json.Bad } {
+priv fn commit_pending(mut h:poraui.scene.Harness<Model,Msg>, raw:str) -> str fails { std.json.Bad } {
     assert h.model.prefs.pending
     let revision=h.model.prefs.revision
     let change=h.model.prefs.take()
@@ -36,7 +36,7 @@ priv fn commit_pending(mut h:hero.scene.Harness<Model,Msg>, raw:str) -> str fail
     move next
 }
 
-priv fn drain_pending(mut h:hero.scene.Harness<Model,Msg>, raw:str) -> str fails { std.json.Bad } {
+priv fn drain_pending(mut h:poraui.scene.Harness<Model,Msg>, raw:str) -> str fails { std.json.Bad } {
     let data=raw.clone()
     let guard=0u64
     while h.model.prefs.pending && guard<24 {
@@ -53,13 +53,13 @@ priv fn current_editor(a:state.Appearance) -> state.ThemeEditor fails { protocol
     state.ThemeEditor {id:"",name:"",light:base.light,dark:base.dark}
 }
 
-priv fn scroll_by(mut h:hero.scene.Harness<Model,Msg>, x:f32, y:f32, dy:f32) {
+priv fn scroll_by(mut h:poraui.scene.Harness<Model,Msg>, x:f32, y:f32, dy:f32) {
     h.input(.Wheel {x,y,dy})
     h.redraw()
 }
 
-priv fn replace_input(mut h:hero.scene.Harness<Model,Msg>, path:str, text:str) {
-    h.input(.Focus(hero.scene.id(path)))
+priv fn replace_input(mut h:poraui.scene.Harness<Model,Msg>, path:str, text:str) {
+    h.input(.Focus(poraui.scene.id(path)))
     h.input(.Key {key:.Char(97),mods:ui.Mods {cmd:true}})
     h.input(.Commit {text:text.clone()})
 }
@@ -134,7 +134,7 @@ test "appearance scheme, density, width, contrast and switches drive hero tokens
     assert !h.model.appearance.translucent
     let slider="$page/sections/interface/rows/contrast/control/slider/slider/action"
     assert h.find(slider).is_some()
-    h.input(.Focus(hero.scene.id(slider)))
+    h.input(.Focus(poraui.scene.id(slider)))
     h.key(.End)
     h.redraw()
     assert h.model.prefs.pending && h.model.prefs.key=="interfaceContrast" && h.model.prefs.value=="140"
@@ -469,7 +469,7 @@ test "first paint restores saved custom theme tokens before the first frame and 
     model.device_values()
     assert model.appearance.custom.len()==1 && model.appearance.preset=="custom:sample"
     assert model.theme.background.packed()==rgb_color(protocol.rgb("#101010")).packed()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.model.theme.background.packed()==rgb_color(protocol.rgb("#101010")).packed()
     h.model.open_options("appearance",true)
@@ -482,7 +482,7 @@ test "first paint restores saved custom theme tokens before the first frame and 
     model2.device_values()
     assert model2.appearance.custom.is_empty()
     assert model2.theme.background.packed()==ui_app.palette(true).background.packed()
-    let h2=hero.scene.Harness.open<Model,Msg>(move model2,1280.0,800.0,true)
+    let h2=poraui.scene.Harness.open<Model,Msg>(move model2,1280.0,800.0,true)
     h2.redraw()
     assert h2.model.theme.background.packed()==ui_app.palette(true).background.packed()
 }
@@ -523,7 +523,7 @@ test "native sidebar frosting visibility and reset follow local versus remote au
     assert model.prefs.accept_local("{\"sidebarGlassTint\":{\"light\":80,\"dark\":null}}")
     model.native_material=true
     model.open_options("appearance",true)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let page="surface/settings/detail/page/appearance"
     h.input(.Wheel {x:600.0,y:400.0,dy:500.0})
@@ -531,7 +531,7 @@ test "native sidebar frosting visibility and reset follow local versus remote au
     let frost="$page/sections/interface/rows/frosting"
     assert h.find(frost).is_some()
     let slider="$frost/control/slider/slider/action"
-    h.input(.Focus(hero.scene.id(slider)))
+    h.input(.Focus(poraui.scene.id(slider)))
     h.key(.End)
     h.redraw()
     assert h.model.prefs.pending && h.model.prefs.key=="sidebarGlassTint"
@@ -717,7 +717,7 @@ test "picked color, automatic fill clearing and optional composer omission work 
     assert ((h.flags(automatic) ?? 0) & ui.DISABLED)!=0
     h.input(.Wheel {x:640.0,y:350.0,dy:800.0})
     h.redraw()
-    h.input(.Focus(hero.scene.id("$form/color-panel/area/action")))
+    h.input(.Focus(poraui.scene.id("$form/color-panel/area/action")))
     h.key(.Right)
     h.redraw()
     let picked=current_editor(h.model.appearance)?.dark.composer
@@ -758,7 +758,7 @@ test "light custom palette and stored System UI font label survive first paint a
     model.device_values()
     assert model.appearance.mode=="light" && !model.theme.is_dark()
     assert model.theme.background.packed()==rgb_color(protocol.rgb("#fafafa")).packed()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     h.model.open_options("appearance",true)
     h.redraw()
@@ -806,7 +806,7 @@ test "settings sidebar filter keeps the caret origin and clear target separate o
         let root="surface/settings/sidebar/search"
         let path="$root/edit"
         let button="$root/trailing/clear/action"
-        let owner=hero.scene.id(path)
+        let owner=poraui.scene.id(path)
         let .Some(empty)=h.find(path) else {assert false;return}
         let .Some(index)=h.scene.slab.v.decl.find(owner) else {assert false;return}
         let start=empty.x+h.scene.slab.v.decl.pad[index.to_u64()].left

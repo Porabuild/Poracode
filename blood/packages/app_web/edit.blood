@@ -424,7 +424,7 @@ pub fn multiline(mut s: State, id: u64, basis: u64, command: u32,
     let value = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return false }
     let change = ui.FieldChange {
         operation, text: move value, basis: .Some(basis), time_ns: time
-        selection: ui.FieldSelection { anchor: a.to_u64(), caret: b.to_u64() }
+        selection: ui.doc.Selection { anchor: a.to_u64(), caret: b.to_u64() }
     }
     if !s.model.edit_document(ui.Id {bits:id},change) {return false}
     invalidate_frame(mut s)

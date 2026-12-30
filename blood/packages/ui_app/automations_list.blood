@@ -1,12 +1,12 @@
 namespace ui_app
 
-fn automation_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+fn automation_list(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let data = s.automations.data.view()
     let groups = protocol.group_tasks(data.schedules, data.query, automation_now(s))
     if groups.is_empty() {
         if !data.query.trim().is_empty() {
-            hero.text(mut v, "empty", s.catalog.text("No matching automations."), t,
-                hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+            poraui.text(mut v, "empty", s.catalog.text("No matching automations."), t,
+                poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
         }
         return
     }
@@ -21,8 +21,8 @@ fn automation_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
         }
         v.col_ix(gi, ui.Box { gap: 2.0 }) { mut v =>
             v.row("header", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 6.0 }) { mut v =>
-                hero.text(mut v, "title", title, t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
-                hero.text(mut v, "count", "${group.tasks.len()}", t, hero.Text { size: 11.0, muted: true })
+                poraui.text(mut v, "title", title, t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                poraui.text(mut v, "count", "${group.tasks.len()}", t, poraui.Text { size: 11.0, muted: true })
             }
             for ti in 0..group.tasks.len() {
                 let task = group.tasks[ti]
@@ -38,11 +38,11 @@ fn automation_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
                         s.catalog.text("Next {0}").to_owned().replace("{0}", automation_next_run(s, task))
                     } else { "" }
                 let subtitle = "${automation_recurrence_text(s, task.recurrence)} · ${automation_project_name(s, task)}"
-                let bg = if active { hero.ink(t.default) } else { ui.Color.clear() }
+                let bg = if active { poraui.ink(t.default) } else { ui.Color.clear() }
                 v.stack_at("task", ti, ui.Box { h: .Fixed(if small { 58.0 } else { 46.0 }) }) { mut v =>
                     let style = ui.Style {
-                        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.surface))
-                        pressed_bg: .Some(hero.ink(t.surface_secondary)), pad: ui.Insets.zero(), radius: 8.0
+                        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(poraui.ink(t.surface))
+                        pressed_bg: .Some(poraui.ink(t.surface_secondary)), pad: ui.Insets.zero(), radius: 8.0
                     }
                     v.button_box("open", task.name, .Fill, .Fill, v.style(style), .Automations(.Select { id: id.clone() }))
                     v.describe(ui.SELECTABLE | if active { ui.SELECTED } else { 0u8 }, subtitle)
@@ -55,11 +55,11 @@ fn automation_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
                             agent_mark(s, mut v, "icon", task.agent_kind, 15.0, ink)
                         }
                         v.col("text", ui.Box { gap: 1.0 }) { mut v =>
-                            hero.text(mut v, "name", task.name, t, hero.Text { size: if small { 14.0 } else { 12.0 }, face: ui.FACE_MEDIUM, width: .Fill })
-                            hero.text(mut v, "sub", subtitle, t, hero.Text { size: if small { 11.0 } else { 10.0 }, muted: true, width: .Fill })
+                            poraui.text(mut v, "name", task.name, t, poraui.Text { size: if small { 14.0 } else { 12.0 }, face: ui.FACE_MEDIUM, width: .Fill })
+                            poraui.text(mut v, "sub", subtitle, t, poraui.Text { size: if small { 11.0 } else { 10.0 }, muted: true, width: .Fill })
                             if !status.is_empty() {
                                 let ink = if group_id == "attention" { t.danger } else { t.muted }
-                                hero.text(mut v, "status", status, t, hero.Text { size: if small { 11.0 } else { 10.0 }, color: .Some(ink), width: .Fill })
+                                poraui.text(mut v, "status", status, t, poraui.Text { size: if small { 11.0 } else { 10.0 }, color: .Some(ink), width: .Fill })
                             }
                         }
                     }
@@ -69,10 +69,10 @@ fn automation_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
     }
 }
 
-fn automation_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+fn automation_results(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let data = s.automations.data.view()
     if !data.loaded && data.runs.is_empty() {
-        hero.text(mut v, "loading", s.catalog.text("Loading results"), t, hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+        poraui.text(mut v, "loading", s.catalog.text("Loading results"), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
         return
     }
     let rows: Vec<protocol.ScheduleRun> = []
@@ -92,7 +92,7 @@ fn automation_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
             else if data.result_filter == "unread" { "You’re all caught up." }
             else if data.result_filter == "archived" { "No archived results." }
             else { "No results yet." }
-        hero.text(mut v, "empty", s.catalog.text(message), t, hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+        poraui.text(mut v, "empty", s.catalog.text(message), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
         return
     }
     for i in 0..rows.len() {
@@ -107,14 +107,14 @@ fn automation_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
         let preview = protocol.run_preview(run) ?? (if protocol.is_shell_run(run) {
             s.catalog.text("The command printed nothing.").to_owned()
         } else { s.catalog.text("No summary was provided.").to_owned() })
-        let bg = if selected { hero.ink(t.default) } else { ui.Color.clear() }
+        let bg = if selected { poraui.ink(t.default) } else { ui.Color.clear() }
         let aria = s.catalog.text("View result for {name}").to_owned().replace("{name}", name)
         let status = run.status.clone()
         let started = run.started_at.clone()
         v.stack_at("result", i, ui.Box { h: .Fixed(if small { 66.0 } else { 58.0 }) }) { mut v =>
             let style = ui.Style {
-                color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.surface))
-                pressed_bg: .Some(hero.ink(t.surface_secondary)), pad: ui.Insets.zero(), radius: 8.0
+                color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(poraui.ink(t.surface))
+                pressed_bg: .Some(poraui.ink(t.surface_secondary)), pad: ui.Insets.zero(), radius: 8.0
             }
             v.button_box("open", aria, .Fill, .Fill, v.style(style), .Automations(.OpenRun { id: id.clone() }))
             v.describe(ui.SELECTABLE | if selected { ui.SELECTED } else { 0u8 }, preview.clone())
@@ -126,23 +126,23 @@ fn automation_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
                 }
                 v.col("text", ui.Box { gap: 1.0 }) { mut v =>
                     v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                        hero.text(mut v, "name", name, t, hero.Text {
+                        poraui.text(mut v, "name", name, t, poraui.Text {
                             size: if small { 14.0 } else { 12.0 }, width: .Fill
                             face: if unread { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
                         })
                         if unread {
-                            v.row("unread", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.accent)), radius: 3.0 }) }) { mut _v => }
+                            v.row("unread", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.accent)), radius: 3.0 }) }) { mut _v => }
                         }
                     }
-                    hero.text(mut v, "preview", preview, t, hero.Text { size: if small { 12.0 } else { 11.0 }, width: .Fill,
+                    poraui.text(mut v, "preview", preview, t, poraui.Text { size: if small { 12.0 } else { 11.0 }, width: .Fill,
                         color: .Some(if run.status == "failed" { t.danger } else { t.foreground }) })
-                    hero.text(mut v, "time", automation_date_time(s, started), t, hero.Text { size: if small { 11.0 } else { 10.0 }, muted: true, width: .Fill })
+                    poraui.text(mut v, "time", automation_date_time(s, started), t, poraui.Text { size: if small { 11.0 } else { 10.0 }, muted: true, width: .Fill })
                 }
             }
         }
     }
     if data.has_more {
         app_button(s,mut v, "more", s.catalog.text("Load older results"), t,
-            hero.Button { variant: .Ghost, size: .Sm, pending: data.loading }, .Automations(.LoadMore))
+            poraui.Button { variant: .Ghost, size: .Sm, pending: data.loading }, .Automations(.LoadMore))
     }
 }

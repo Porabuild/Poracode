@@ -2,7 +2,7 @@ namespace ui_app
 
 pub fn host_badge(s: Model, mut v: ui.View<Msg>) {
     let font = ui.Font { size_pt: 10.0, explicit_face: true, face: ui.FACE_REGULAR }
-    let color = hero.ink(s.theme.muted)
+    let color = poraui.ink(s.theme.muted)
     v.row("host", ui.Box { w: .Fixed(94.0), h: .Fixed(18.0), gap: 4.0, align: .Center }) { mut v =>
         draw_icon(mut v, "mark", .Monitor, 11.0, s.theme.muted, "")
         v.text_box("name", s.connection.label, .Fill, .Fixed(14.0), v.style(ui.Style { font, color: .Some(color) }))

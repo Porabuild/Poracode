@@ -89,13 +89,13 @@ fn Model.panel_menu_event(mut s:Model,event:PanelMenuEvent,mut cmds:ui.Cmds<Msg>
     }
 }
 
-fn overflow_choices(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,strip:state.PanelStrip,
+fn overflow_choices(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,strip:state.PanelStrip,
     send:(state.PanelNav)->Msg) {
     let menu=s.panel_menu
     let m=s.appearance_ui.css.view().metrics
     let metrics=menu_row_style(s,false)
     let color=menu_choice_theme(s,t,false)
-    let popup=hero.Popover {
+    let popup=poraui.Popover {
         anchor:menu.anchor,placement:.BottomEnd,width:std.f32.min(v.width()-16.0,192.0),
         height:metrics.height*menu.items.count.to_f32()+2.0*m.menu_inset,padding:m.menu_inset
     }

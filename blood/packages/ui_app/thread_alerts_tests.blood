@@ -21,7 +21,7 @@ priv fn alert_detail() -> str {"$ALERT_HOST_SUMMARY\x00__LC_DETAILS__\x00$ALERT_
 
 test "renders an error with the danger treatment" {
     let model=provide {std.sys.Host} {alert_fixture(.Desktop,false,"boom")?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.speak("$ALERT_DOCK/header/title").contains("Error")
     assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss error")
@@ -42,13 +42,13 @@ test "renders a notice with the warning treatment" {
         model.apply_theme()
         let ink=model.theme.warning
         let danger=model.theme.danger
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,dark)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,dark)
         h.redraw()
         assert h.speak("$ALERT_DOCK/header/title").contains("Warning")
         assert h.speak("$ALERT_DOCK/header/summary").contains("Model rerouted.")
         assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss warning")
         let tree=h.scene.slab.v.decl
-        let .Some(node)=tree.find(hero.scene.id("$ALERT_DOCK/header/mark/type")) else {assert false;return}
+        let .Some(node)=tree.find(poraui.scene.id("$ALERT_DOCK/header/mark/type")) else {assert false;return}
         let .Some(record)=tree.canvases.find_index {entry=>entry.node==node} else {assert false;return}
         let sample=std.simd.f16x4.to_array(tree.strokes[tree.canvases[record].from.to_u64()].ink)
         assert sample[0]==ink.r.to_f16() && sample[1]==ink.g.to_f16() && sample[2]==ink.b.to_f16()
@@ -59,7 +59,7 @@ test "renders a notice with the warning treatment" {
 
 test "shows the localized summary collapsed and holds attached details back" {
     let model=provide {std.sys.Host} {alert_fixture(.Desktop,false,alert_detail())?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.speak("$ALERT_DOCK/header/summary").contains(ALERT_HOST_SUMMARY)
     assert !h.speak("$ALERT_DOCK/header/summary").contains("profile login expired")
@@ -82,7 +82,7 @@ test "shows the localized summary collapsed and holds attached details back" {
 
 test "discloses attached details through the expand affordance" {
     let model=provide {std.sys.Host} {alert_fixture(.Browser,false,alert_detail())?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let toggle="$ALERT_DOCK/header/buttons/expand/action"
     assert h.click(toggle)
@@ -99,7 +99,7 @@ test "discloses attached details through the expand affordance" {
 test "strips IPC framing and shows the localized summary with details attached" {
     let submitted="Error invoking remote method 'thread.sendMessage': Error: "
     let model=provide {std.sys.Host} {alert_fixture(.Desktop,false,"$submitted${alert_detail()}")?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let label=h.speak("$ALERT_DOCK/header/summary")
     assert label.contains(ALERT_HOST_SUMMARY) && !label.contains("Error invoking remote method")
@@ -109,7 +109,7 @@ test "strips IPC framing and shows the localized summary with details attached" 
 
 test "compact disclosure keeps raw diagnostics out of chat and clears on a host change" {
     let model=provide {std.sys.Host} {alert_fixture(.Browser,false,alert_detail())?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     let chip="surface/workspace/body/stage/chips/problems/target"
     h.redraw()
     assert h.find(ALERT_DOCK).is_none() && h.speak(chip).contains("Errors")

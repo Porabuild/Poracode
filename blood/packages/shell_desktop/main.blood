@@ -4,7 +4,7 @@ priv fn launch() -> u8
     needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let args = std.os.args()
-    let options = hero.capture.Options.parse(args, "workspace") catch { hero.capture.Error { .. } => fail .Install }
+    let options = poraui.capture.Options.parse(args, "workspace") catch { poraui.capture.Error { .. } => fail .Install }
     let platform = match std.os.target() { .MacOs => "darwin", .Windows => "win32", _ => "linux" }
     let model = ui_app.for_platform(.Desktop, !args.contains("light"), platform)
     model.remote_session=options.scene=="pair" || options.scene=="remote"
@@ -46,7 +46,7 @@ priv fn launch() -> u8
     defer {release_control(move remote)}
     if options.scene == "pair" {
         if options.offscreen() {
-            return hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
+            return poraui.capture.run<ui_app.Model, ui_app.Msg>("Poracode", poraui.capture.Size { width: 1440, height: 900 }, options, mut model)
         }
         return interactive(mut model, 0, 0,"",remote)?
     }

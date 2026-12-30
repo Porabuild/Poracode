@@ -29,7 +29,7 @@ pub fn release_link(s:Model, mut v:ui.View<Msg>, compact_row:bool) {
         },.Releases(.Open))
         if s.releases.announce {
             v.col("unread",ui.Box { w:.Fixed(8.0),h:.Fixed(8.0),style:v.style(ui.Style {
-                bg:.Some(hero.ink(t.accent)),radius:4.0
+                bg:.Some(poraui.ink(t.accent)),radius:4.0
             }) }) { mut _v => }
         }
         if !compact_row && v.hover_within(parent) {
@@ -47,32 +47,32 @@ priv fn release_block(s:Model,mut v:ui.View<Msg>,index:u64) {
     let small=compact(s.surface,v.width())
     v.col_at("entry",index,ui.Box { gap:12.0 }) { mut v =>
         if small {
-            hero.text(mut v,"title",release.title,t,hero.Text { face:ui.FACE_SEMIBOLD,size:16.0,width:.Fill })
+            poraui.text(mut v,"title",release.title,t,poraui.Text { face:ui.FACE_SEMIBOLD,size:16.0,width:.Fill })
         }
         v.row("version",ui.Box { gap:10.0,align:.Center }) { mut v =>
             if !small {
-                hero.text(mut v,"title",release.title,t,hero.Text { face:ui.FACE_SEMIBOLD,size:16.0,width:.Fill })
+                poraui.text(mut v,"title",release.title,t,poraui.Text { face:ui.FACE_SEMIBOLD,size:16.0,width:.Fill })
             }
-            hero.text(mut v,"tag",notes.tag,t,hero.Text { size:12.0,face:ui.FACE_MEDIUM,muted:true })
-            hero.text(mut v,"date",release.date,t,hero.Text { size:12.0,muted:true })
+            poraui.text(mut v,"tag",notes.tag,t,poraui.Text { size:12.0,face:ui.FACE_MEDIUM,muted:true })
+            poraui.text(mut v,"date",release.date,t,poraui.Text { size:12.0,muted:true })
         }
-        hero.text(mut v,"summary",release.summary,t,hero.Text { size:14.0,line_height:22.0,muted:true,width:.Fill })
+        poraui.text(mut v,"summary",release.summary,t,poraui.Text { size:14.0,line_height:22.0,muted:true,width:.Fill })
         for i in 0..notes.groups.len() {
             let group=notes.groups[i]
             v.col_at("kind",i,ui.Box { gap:6.0 }) { mut v =>
                 let (title,icon) = match group.kind {
-                    "added" => ("New",hero.theme.IconName.Plus)
-                    "improved" => ("Improved",hero.theme.IconName.ArrowUp)
-                    _ => ("Fixed",hero.theme.IconName.Wrench)
+                    "added" => ("New",poraui.theme.IconName.Plus)
+                    "improved" => ("Improved",poraui.theme.IconName.ArrowUp)
+                    _ => ("Fixed",poraui.theme.IconName.Wrench)
                 }
                 v.row("name",ui.Box { gap:6.0,align:.Center }) { mut v =>
                     draw_icon(mut v,"icon",icon,14.0,if group.kind=="fixed" {t.muted} else if group.kind=="added" {t.success} else {t.accent},"")
-                    hero.text(mut v,"label",s.catalog.text(title),t,hero.Text { size:12.0,face:ui.FACE_SEMIBOLD,muted:true })
+                    poraui.text(mut v,"label",s.catalog.text(title),t,poraui.Text { size:12.0,face:ui.FACE_SEMIBOLD,muted:true })
                 }
                 for j in 0..group.rows.len() {
                     v.row_ix(j,ui.Box { gap:9.0,align:.Start,pad:ui.Insets { left:7.0 } }) { mut v =>
-                        hero.text(mut v,"bullet","•",t,hero.Text { size:14.0,muted:true,line_height:22.0 })
-                        hero.text(mut v,"change",group.rows[j],t,hero.Text { size:14.0,width:.Fill,line_height:22.0 })
+                        poraui.text(mut v,"bullet","•",t,poraui.Text { size:14.0,muted:true,line_height:22.0 })
+                        poraui.text(mut v,"change",group.rows[j],t,poraui.Text { size:14.0,width:.Fill,line_height:22.0 })
                     }
                 }
             }
@@ -85,13 +85,13 @@ pub fn release_history(s:Model,mut v:ui.View<Msg>) {
     let count=std.num.min(available,s.directory.limit)
     for i in 0..count { release_block(s,mut v,i) }
     if count<available {
-        app_button(s,mut v,"more",s.catalog.text("Show more"),s.theme,hero.Button {variant:.Tertiary},.Releases(.More))
+        app_button(s,mut v,"more",s.catalog.text("Show more"),s.theme,poraui.Button {variant:.Tertiary},.Releases(.More))
     }
 }
 
 pub fn whats_new(s:Model,mut v:ui.View<Msg>) {
     let t=page_theme(s)
-    let spec=hero.Panel { header_icon:.Some(.Sparkles),width:512.0 }
+    let spec=poraui.Panel { header_icon:.Some(.Sparkles),width:512.0 }
     let small=compact(s.surface,v.width())
     let height=std.f32.max(64.0,std.f32.min(v.height()*0.6,v.height()-174.0))
     let dismiss=Msg.Releases(.Dismiss)
@@ -101,8 +101,8 @@ pub fn whats_new(s:Model,mut v:ui.View<Msg>) {
             else { for index in s.releases.unseen { release_block(s,mut v,index) } }
         }
         v.row("footer",ui.Box { gap:8.0,justify:.End }) { mut v =>
-            app_button(s,mut v,"all",s.catalog.text("View full changelog"),t,hero.Button {variant:.Tertiary},.Releases(.History))
-            app_button(s,mut v,"got",s.catalog.text("Got it"),t,hero.Button {},.Releases(.Dismiss))
+            app_button(s,mut v,"all",s.catalog.text("View full changelog"),t,poraui.Button {variant:.Tertiary},.Releases(.History))
+            app_button(s,mut v,"got",s.catalog.text("Got it"),t,poraui.Button {},.Releases(.Dismiss))
         }
     }
 }

@@ -13,7 +13,7 @@ test "terminal font selection keeps device and code faces separate and updates t
     assert cell.face==ui.FACE_MONO && cell.size==20.0 && cell.height==26.0 && cell.advance==12.0
     model.terminal_ui.device_face=true
     assert terminal_cell(model).face==TERMINAL_FACE
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
     let path="surface/workspace/body/terminal/grid"
     let .Some(box)=h.find(path) else {assert false;return}

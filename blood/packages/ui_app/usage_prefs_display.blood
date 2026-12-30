@@ -22,7 +22,7 @@ priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, p
                 s.catalog.text("Display quotas as amount used or remaining."),
                 phone, settings_stack(s, width, 180.0, phone)) { mut v =>
                 settings_select(s, mut v, "select", s.catalog.text("Quota display"),
-                    s.usage_prefs_ui.quota_picker, hero.Picker { width: 180.0, rows: 2, disabled: device_disabled }) { move event =>
+                    s.usage_prefs_ui.quota_picker, poraui.Picker { width: 180.0, rows: 2, disabled: device_disabled }) { move event =>
                     .UsagePrefs(.QuotaPicker { event: move event })
                 }
             }
@@ -31,7 +31,7 @@ priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, p
                 s.catalog.text("Show compact per-provider usage rings in the sidebar."),
                 phone, phone && settings_stack(s, width, 40.0, phone)) { mut v =>
                 app_switch(s, mut v, "toggle", s.catalog.text("Show circles in sidebar"),
-                    display.show_in_sidebar, t, hero.Choice { compact: true, disabled: device_disabled },
+                    display.show_in_sidebar, t, poraui.Choice { compact: true, disabled: device_disabled },
                     .UsagePrefs(.ToggleShowSidebar { value: !display.show_in_sidebar }))
             }
             scoped_setting_row(s, mut v, "visibility",
@@ -41,13 +41,13 @@ priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, p
                 let count_text = "$visible_count / $total"
                 let height = small_action_size(s.surface,v.width())
                 let p = s.appearance_ui.css.view().paint
-                let raw_fill = css_over(t.surface, hero.core.rgba32(p.button_bg))
+                let raw_fill = css_over(t.surface, poraui.core.rgba32(p.button_bg))
                 let alpha = t.disabled_opacity.to_f64()
                 let disabled = total == 0
-                let btn_t = hero.theme.Theme {
+                let btn_t = poraui.theme.Theme {
                     default: if disabled { control_tint(t.surface, raw_fill, alpha) } else { raw_fill }
-                    default_hover: .Some(css_over(t.surface, hero.core.rgba32(p.button_bg_hover)))
-                    surface_secondary: css_over(t.surface, hero.core.rgba32(p.button_bg_pressed))
+                    default_hover: .Some(css_over(t.surface, poraui.core.rgba32(p.button_bg_hover)))
+                    surface_secondary: css_over(t.surface, poraui.core.rgba32(p.button_bg_pressed))
                     muted: if disabled { control_tint(t.surface, t.foreground, alpha) } else { t.muted }
                     disabled_opacity: if disabled { 1.0 } else { t.disabled_opacity }
                     ..t
@@ -62,7 +62,7 @@ priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, p
                 s.catalog.text("Estimate cost from local logs at public API rates."),
                 phone, phone && settings_stack(s, width, 40.0, phone)) { mut v =>
                 app_switch(s, mut v, "toggle", s.catalog.text("Show estimated cost"),
-                    display.show_estimated_cost, t, hero.Choice { compact: true, disabled: device_disabled },
+                    display.show_estimated_cost, t, poraui.Choice { compact: true, disabled: device_disabled },
                     .UsagePrefs(.ToggleEstimatedCost { value: !display.show_estimated_cost }))
             }
         }
@@ -76,15 +76,15 @@ priv fn up_popover_text_button(s: Model, mut v: ui.View<Msg>, key: str, label: s
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(22.0) }) { mut v =>
         let clear = ui.Color.clear()
         let style = ui.Style {
-            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 4.0
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius: 4.0
         }
         v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
         if disabled { v.describe(ui.DISABLED, "") }
         v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.text(mut v, "label", label, t, hero.Text {
+            poraui.text(mut v, "label", label, t, poraui.Text {
                 size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM
-                color: .Some(if disabled { t.muted } else { hero.core.with_alpha(t.foreground, 0.72) })
+                color: .Some(if disabled { t.muted } else { poraui.core.with_alpha(t.foreground, 0.72) })
             })
         }
     }
@@ -92,12 +92,12 @@ priv fn up_popover_text_button(s: Model, mut v: ui.View<Msg>, key: str, label: s
 
 priv fn up_check_box(s: Model, mut v: ui.View<Msg>, selected: bool) {
     let t = page_theme(s)
-    let border = if selected { t.foreground } else { hero.core.mix_oklab(t.surface, t.foreground, 0.32) }
+    let border = if selected { t.foreground } else { poraui.core.mix_oklab(t.surface, t.foreground, 0.32) }
     v.row("check", ui.Box {
         w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center
         style: v.style(ui.Style {
-            bg: if selected { .Some(hero.ink(t.foreground)) } else { .Some(ui.Color.clear()) }
-            border: .Some(hero.ink(border)), border_w: 1.0, radius: 6.0
+            bg: if selected { .Some(poraui.ink(t.foreground)) } else { .Some(ui.Color.clear()) }
+            border: .Some(poraui.ink(border)), border_w: 1.0, radius: 6.0
         })
     }) { mut v =>
         v.decorative()
@@ -141,7 +141,7 @@ priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phon
         }) { mut v =>
             let summary = s.catalog.text("{visibleCount} of {totalCount} visible").to_owned()
                 .replace("{visibleCount}", "$visible_count").replace("{totalCount}", "$total")
-            hero.text(mut v, "count", summary, t, hero.Text {
+            poraui.text(mut v, "count", summary, t, poraui.Text {
                 size: 10.0, line_height: 14.0, face: ui.FACE_MEDIUM, muted: true, width: .Fill
             })
             v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -155,8 +155,8 @@ priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phon
             v.row("off-note", ui.Box {
                 align: .Center, pad: ui.Insets { left: edge_pad, right: edge_pad, top: 4.0, bottom: 4.0 }
             }) { mut v =>
-                hero.text(mut v, "text", s.catalog.text("Sidebar circles are currently turned off."), t,
-                    hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                poraui.text(mut v, "text", s.catalog.text("Sidebar circles are currently turned off."), t,
+                    poraui.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
             }
         }
         let list_height = std.f32.max(56.0, max_list)
@@ -166,8 +166,8 @@ priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phon
         }) { mut v =>
             if filtered.is_empty() {
                 v.row("empty", ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                    hero.text(mut v, "text", s.catalog.text("No providers found"), t,
-                        hero.Text { size: 12.0, muted: true })
+                    poraui.text(mut v, "text", s.catalog.text("No providers found"), t,
+                        poraui.Text { size: 12.0, muted: true })
                 }
             } else {
                 for i in 0..filtered.len() {
@@ -181,7 +181,7 @@ priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phon
                         }, .UsagePrefs(.VisibilityToggle { id: item.id.clone() })) { mut v =>
                             v.row("marks", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                                 up_check_box(s, mut v, selected)
-                                let mark_color = if selected { hero.core.with_alpha(t.foreground, 0.8) } else { t.muted }
+                                let mark_color = if selected { poraui.core.with_alpha(t.foreground, 0.8) } else { t.muted }
                                 agent_mark(s, mut v, "provider", item.id.clone(), 14.0, mark_color)
                             }
                         }
@@ -203,7 +203,7 @@ pub fn usage_prefs_visibility_overlay(s: Model, mut v: ui.View<Msg>) {
         // compact_layer gives the panel 12pt side padding and a 52pt title row.
         let available = sheet_h - 52.0 - (if show_search { 48.0 } else { 0.0 }) - 30.0 - (if show_note { 26.0 } else { 0.0 }) - 10.0
         compact_layer(s, mut v, "usage-visibility", s.catalog.text("Visible in sidebar"), t,
-            hero.Panel { height: sheet_h, padding: 0.0, gap: 0.0, close_button: false }, true,
+            poraui.Panel { height: sheet_h, padding: 0.0, gap: 0.0, close_button: false }, true,
             .UsagePrefs(.VisibilityClose)) { mut v =>
             let width = v.width()
             up_visibility_body_model(s, mut v, width, true, 0.0, std.f32.max(80.0, available))
@@ -215,7 +215,7 @@ pub fn usage_prefs_visibility_overlay(s: Model, mut v: ui.View<Msg>) {
     let show_search = providers.len() > state.USAGE_VISIBILITY_SEARCH_THRESHOLD
     let show_note = !usage_ui_display(s).show_in_sidebar
     let available = height - (if show_search { 38.0 } else { 0.0 }) - 30.0 - (if show_note { 24.0 } else { 0.0 }) - 10.0
-    app_popover(s,mut v, "usage-visibility", popover_theme(s,t), hero.Popover {
+    app_popover(s,mut v, "usage-visibility", popover_theme(s,t), poraui.Popover {
         anchor: s.usage_prefs_ui.visibility_anchor, width: 288.0, height
         placement: .BottomEnd, offset: 6.0, padding: 0.0, dismiss_outside: true
     }, .UsagePrefs(.VisibilityClose)) { mut v =>

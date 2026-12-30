@@ -46,7 +46,7 @@ pub fn prepared_composer_model(surface:Surface,install:bool) -> Model needs { st
 
 test "composer supports IME commits, Shift Enter, launch once and restoration after a refusal" {
     let model = provide { std.sys.Host } { ready_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let path = "surface/workspace/body/stage/compose"
     let edit = "$path/card/entry/#1/prompt"
@@ -56,7 +56,7 @@ test "composer supports IME commits, Shift Enter, launch once and restoration af
     assert box.w == 720.0 && box.x == 535.0 && box.h >= 95.0 && box.h <= 99.0
     assert h.speak(submit).contains("Launch thread")
     assert h.click(submit) && !h.model.connection.sending
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit { text: "東京" })
     h.redraw()
     h.input(.Key { key: .Enter, mods: ui.Mods { shift: true } })
@@ -95,14 +95,14 @@ test "composer supports IME commits, Shift Enter, launch once and restoration af
 
 test "compact draft, modal dismissal and thread navigation keep unsent drafts and stale IME updates isolated" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     assert h.click("surface/workspace/body/dock/compose/new/action")
     h.redraw()
     let key = "surface/workspace/body/stage/sheet/compose/card"
     let .Some(card) = h.find(key) else { assert false; return }
     assert card.x > 0.0 && card.w + card.x < 390.0
-    h.input(.Focus(hero.scene.id("$key/entry/#1/prompt")))
+    h.input(.Focus(poraui.scene.id("$key/entry/#1/prompt")))
     h.input(.Commit { text: "first" })
     h.redraw()
     assert h.click("$key/tools/model/action")
@@ -121,7 +121,7 @@ test "compact draft, modal dismissal and thread navigation keep unsent drafts an
     assert h.click("surface/workspace/body/stage/launch/expand")
     h.redraw()
     assert h.model.composer.expanded
-    h.input(.Focus(hero.scene.id("surface/workspace/body/stage/compose/card/entry/#2/prompt")))
+    h.input(.Focus(poraui.scene.id("surface/workspace/body/stage/compose/card/entry/#2/prompt")))
     h.input(.Commit { text: "second" })
     h.redraw()
     assert h.model.composer.current.doc.value() == "second"
@@ -148,7 +148,7 @@ test "the phone draft leads with Add and keeps microphone and Send reachable whi
         model.media.available=true
         model.voice.enabled=true
         let tiny=compact(surface,width)
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         h.redraw()
         if tiny {
             assert h.click("surface/workspace/body/dock/compose/new/action")

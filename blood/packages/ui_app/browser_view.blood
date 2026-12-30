@@ -111,14 +111,14 @@ priv fn receive_mirror_input(move event:ui.InputEvent,owner:state.BrowserTarget)
     .Send(.Browser(.Input {owner,event:move event}))
 }
 
-priv fn mirror_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,glyph:hero.theme.IconName,
-    t:hero.theme.Theme,kind:state.BrowserIntent,index:u64,disabled:bool) {
-    app_button(s,mut v,key,s.catalog.text(label),t,hero.Button {
+priv fn mirror_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,glyph:poraui.theme.IconName,
+    t:poraui.theme.Theme,kind:state.BrowserIntent,index:u64,disabled:bool) {
+    app_button(s,mut v,key,s.catalog.text(label),t,poraui.Button {
         variant:.Ghost,size:.Sm,icon_only:true,disabled,icon:.Some(glyph)
     },.Browser(.Command {owner:s.browser.target(),kind,index}),.Icon(IconOptions {size:.Sm,tone:.Subtle,compact:true}))
 }
 
-priv fn browser_tab_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn browser_tab_strip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let presentation=s.browser.commands.presentation
     let owner=s.browser.target()
     let blocked=!s.browser.can_operate(s.connection)
@@ -148,7 +148,7 @@ priv fn browser_tab_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     }
 }
 
-priv fn browser_address(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn browser_address(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let b=s.browser
     let owner=b.target()
     let disabled=!b.can_operate(s.connection)
@@ -162,7 +162,7 @@ priv fn browser_address(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         mirror_action(s,mut v,"reload","Reload",.RefreshCw,t,.Reload,index,disabled || index>=tabs.len())
         v.col("field",ui.Box {w:.Fill,justify:.Center}) {mut v=>
             app_input(s,mut v,"address",s.catalog.text("Search or enter address"),b.address,t,
-                hero.Input {size:.Sm,secondary:true,disabled}) {move value=>.Browser(.Address {owner,value:move value})}
+                poraui.Input {size:.Sm,secondary:true,disabled}) {move value=>.Browser(.Address {owner,value:move value})}
             if !disabled {input_enter(mut v,"address",.Browser(.Command {owner,kind:.Navigate}))}
         }
     }
@@ -176,12 +176,12 @@ fn browser_view(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
     let side=m.unit*2.0
     v.col("browser",ui.Box {
         w:.Fixed(width),h:.Fill,pad:ui.Insets.xy(side,m.unit),gap:m.unit,
-        style:v.style(ui.Style {bg:.Some(hero.ink(t.background))})
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))})
     }) {mut v=>
         browser_tab_strip(s,mut v,t)
         browser_address(s,mut v,t)
         v.stack("viewport",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center,
-            style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),clip_children:true})}) {mut v=>
+            style:v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),clip_children:true})}) {mut v=>
             if b.frame(s.connection).is_some() {
                 if s.surface==.Desktop {
                     if s.browser_image.lease==b.frame_lease && s.browser_image.texture is .Some(texture) {
@@ -196,7 +196,7 @@ fn browser_view(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
                 let text=if !b.available(s.connection) || s.connection.mirror.status=="unavailable" {
                     s.catalog.text("Browser forwarding isn't set up on this desktop.")
                 } else if b.commands.presentation.tabs.is_empty() {s.catalog.text("No browser tab open")} else {s.catalog.text("Loading")}
-                hero.text(mut v,"status",text,t,hero.Text {muted:true,size:m.text_sm.size,align:.Center,width:.Fill})
+                poraui.text(mut v,"status",text,t,poraui.Text {muted:true,size:m.text_sm.size,align:.Center,width:.Fill})
             }
         }
         if b.can_operate(s.connection) && b.frame(s.connection).is_some() {
@@ -204,7 +204,7 @@ fn browser_view(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
             v.describe(0u8,s.catalog.text("Browser"))
         } else {v.describe(ui.READ_ONLY,s.catalog.text("Browser"))}
         if b.commands.failed || s.connection.mirror.failed {
-            hero.field_error(mut v,"error",s.catalog.text("Device operation failed."),t)
+            poraui.field_error(mut v,"error",s.catalog.text("Device operation failed."),t)
         }
     }
 }
@@ -212,7 +212,7 @@ fn browser_view(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
 fn browser_drawer(s:Model,mut v:ui.View<Msg>) {
     let width=std.f32.clamp(v.width()-32.0,1.0,480.0)
     let close=Msg.Browser(.Command {owner:s.browser.target(),kind:.ClosePanel})
-    app_drawer(s,mut v,"browser-drawer",.Right,hero.Panel {
+    app_drawer(s,mut v,"browser-drawer",.Right,poraui.Panel {
         width,padding:0.0,gap:0.0,close_button:false
     },move close) {mut v=>browser_view(s,mut v,width,false)}
 }

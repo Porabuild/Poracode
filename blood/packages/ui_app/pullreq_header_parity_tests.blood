@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn pr_hdr_open(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn pr_hdr_open(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(9, "Header parity PR", "feat/hdr", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
@@ -8,7 +8,7 @@ priv fn pr_hdr_open(mut h: hero.scene.Harness<Model, Msg>) {
     ui_pr_finish_detail(mut h, 9, "Header parity PR", "Body", "feat/hdr", std.text.repeat("d", 40))
 }
 
-priv fn pr_hdr_set(mut h: hero.scene.Harness<Model, Msg>, pr_state: str, is_draft: bool,
+priv fn pr_hdr_set(mut h: poraui.scene.Harness<Model, Msg>, pr_state: str, is_draft: bool,
     in_queue: bool, can_draft: bool, blocked: bool, can_bypass: bool) {
     let head = std.text.repeat("d", 40)
     let src = protocol.Source {
@@ -48,7 +48,7 @@ priv fn pr_hdr_set(mut h: hero.scene.Harness<Model, Msg>, pr_state: str, is_draf
 
 test "PrMergeControls confirms preferred method, cancels cleanly, respects blocked/bypass/read-only and merge queue" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     pr_hdr_open(mut h)
     pr_hdr_set(mut h, "open", false, false, true, false, false)
     // Asking merge opens confirmation modal; dismissing merges nothing
@@ -84,7 +84,7 @@ test "PrMergeControls confirms preferred method, cancels cleanly, respects block
 
 test "PrStateMenu exposes open draft/close, capability-gates draft, marks ready, reopens, hides merged/read-only and offers dequeue" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     pr_hdr_open(mut h)
     // Open with draft capability offers draft + close
     pr_hdr_set(mut h, "open", false, false, true, false, false)

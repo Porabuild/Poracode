@@ -41,11 +41,11 @@ pub fn pr_mark_resolve(state:str,flags:PrStateFlags,tone:str) -> PrMarkResolved 
     PrMarkResolved {glyph:.Open,tone:pr_neutral_tone(tone,.Success)}
 }
 
-pub fn pr_mark_tint(s: Model, t: hero.theme.Theme, tone: PrMarkTone) -> hero.core.RgbaColor {
+pub fn pr_mark_tint(s: Model, t: poraui.theme.Theme, tone: PrMarkTone) -> poraui.core.RgbaColor {
     match tone {
-        .Merged => hero.core.rgba32(s.appearance_ui.css.view().paint.pr_merged)
+        .Merged => poraui.core.rgba32(s.appearance_ui.css.view().paint.pr_merged)
         .Muted => t.muted
-        .Draft => hero.core.rgba32(s.appearance_ui.css.view().paint.pr_draft)
+        .Draft => poraui.core.rgba32(s.appearance_ui.css.view().paint.pr_draft)
         .Danger => t.danger
         .Warning => t.warning
         .Success => t.success
@@ -56,10 +56,10 @@ priv fn pm_pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(x * k, y * k)
 }
 
-priv fn pm_draw_merge_queue(mut v: ui.View<Msg>, key: str, side: f32, tint: hero.core.RgbaColor) {
+priv fn pm_draw_merge_queue(mut v: ui.View<Msg>, key: str, side: f32, tint: poraui.core.RgbaColor) {
     v.canvas_static(key, ui.Size { w: side, h: side }) { mut ctx =>
         let k = side / 16.0
-        let pen = ui.canvas.StrokeStyle { width: 1.5 * k, ink: hero.ink(tint), caps: ui.CAP_ROUND }
+        let pen = ui.canvas.StrokeStyle { width: 1.5 * k, ink: poraui.ink(tint), caps: ui.CAP_ROUND }
         ctx.arc(pm_pt(4.0, 4.0, k), 1.75 * k, 0.0, std.f32.TAU, pen)
         ctx.arc(pm_pt(4.0, 12.0, k), 1.75 * k, 0.0, std.f32.TAU, pen)
         ctx.arc(pm_pt(12.0, 8.0, k), 1.75 * k, 0.0, std.f32.TAU, pen)
@@ -82,7 +82,7 @@ priv fn project_mark_label(mut v: ui.View<Msg>, label: str) {
 
 /// Canonical pull request status glyph with the renderer's default 14 pt size,
 /// tone roles and merge-queue geometry. `label` supplies host-provided text.
-pub fn pr_state_icon(s: Model, mut v: ui.View<Msg>, key: str, t: hero.theme.Theme,
+pub fn pr_state_icon(s: Model, mut v: ui.View<Msg>, key: str, t: poraui.theme.Theme,
     state: str = "", flags: PrStateFlags = PrStateFlags {}, tone: str = "",
     side: f32 = 14.0, label: str = "") {
     let resolved = pr_mark_resolve(state, flags, tone)

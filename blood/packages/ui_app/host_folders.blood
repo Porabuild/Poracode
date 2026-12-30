@@ -6,21 +6,21 @@ priv fn folder_event(project:bool,move action:TreePrefsAction) -> Msg {
     if project {.ProjectFolder(move action)} else {.TreePrefs(move action)}
 }
 
-priv fn folder_search(s:Model,mut v:ui.View<Msg>,value:str,t:hero.theme.Theme,project:bool) {
-    let h = hero.control_height(.Sm)
+priv fn folder_search(s:Model,mut v:ui.View<Msg>,value:str,t:poraui.theme.Theme,project:bool) {
+    let h = poraui.control_height(.Sm)
     let rest = t.field
     let hover_bg = t.field_hover()
     let edge = if t.field_border.a == 0.0 { t.surface_ring() } else { t.field_border }
-    let hover_edge = hero.for_blend(t.field_edge(false), rest)
-    let pressed_edge = hero.for_blend(t.field_edge(true), rest)
+    let hover_edge = poraui.for_blend(t.field_edge(false), rest)
+    let pressed_edge = poraui.for_blend(t.field_edge(true), rest)
     let drop = t.elevation(false)[0]
     let base = ui.Style {
         font: ui.Font { size_pt: t.font_xs, face: ui.FACE_REGULAR, explicit_face: true }
-        color: .Some(hero.ink(t.field_foreground))
-        caret_ink: .Some(hero.ink(t.accent))
-        bg: .Some(hero.ink(rest)), hover_bg: .Some(hero.ink(hover_bg)), pressed_bg: .Some(hero.ink(rest))
-        border: .Some(hero.ink(edge)), border_w: t.field_border_width
-        hover_border: .Some(hero.ink(hover_edge)), pressed_border: .Some(hero.ink(pressed_edge))
+        color: .Some(poraui.ink(t.field_foreground))
+        caret_ink: .Some(poraui.ink(t.accent))
+        bg: .Some(poraui.ink(rest)), hover_bg: .Some(poraui.ink(hover_bg)), pressed_bg: .Some(poraui.ink(rest))
+        border: .Some(poraui.ink(edge)), border_w: t.field_border_width
+        hover_border: .Some(poraui.ink(hover_edge)), pressed_border: .Some(poraui.ink(pressed_edge))
         pad: ui.Insets { left: 36.0, right: 12.0 }
         radius: t.field_radius
         shadow_alpha: drop.opacity, shadow_blur: drop.blur, shadow_dy: drop.y
@@ -29,7 +29,7 @@ priv fn folder_search(s:Model,mut v:ui.View<Msg>,value:str,t:hero.theme.Theme,pr
     let hint = s.catalog.text("Search this folder")
     v.stack("input", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         let control = ui.Style {
-            color: .Some(hero.ink(if value.is_empty() { t.field_placeholder } else { t.field_foreground }))
+            color: .Some(poraui.ink(if value.is_empty() { t.field_placeholder } else { t.field_foreground }))
             ..base
         }
         v.field("edit", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(h), style: v.style(control) }) { move next =>
@@ -55,11 +55,11 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
     let path_w = std.f32.max(1.0, inner - 2.0 * btn - 16.0)
     let key=if project {"add-project"} else {"tree-folder-browser"}
     modal(s, mut v, key, title, t,
-        hero.Panel { width: 560.0, padding: 20.0, gap: 10.0 }, folder_event(project,.CloseBrowser)) { mut v =>
+        poraui.Panel { width: 560.0, padding: 20.0, gap: 10.0 }, folder_event(project,.CloseBrowser)) { mut v =>
         v.col("body", ui.Box { gap: 10.0, w: .Fill }) { mut v =>
             if project {
                 app_input(s,mut v,"folder",s.catalog.text("Folder path on the server"),s.project_form.parent,t,
-                    hero.Input {disabled:s.project_form.submitted,invalid:!s.project_form.controller.error.is_empty()}) { move value =>
+                    poraui.Input {disabled:s.project_form.submitted,invalid:!s.project_form.controller.error.is_empty()}) { move value =>
                     .ProjectForm(.Path(move value))
                 }
                 input_enter(mut v,"folder",.ProjectFolder(.UseFolder))
@@ -84,7 +84,7 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                     label: false, center: true, muted: true, glyph: 14.0
                 }, folder_event(project,.GoHome))
                 v.col("path", ui.Box { w: .Fill, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
-                    hero.text(mut v, "label", bar_shown, t, hero.Text {
+                    poraui.text(mut v, "label", bar_shown, t, poraui.Text {
                         size: 12.0, face: ui.FACE_MONO, muted: true, width: .Fill, line_height: 16.0
                     })
                 }
@@ -98,7 +98,7 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                 }
                 if !b.query.is_empty() {
                     app_button(s,mut v, "clear", s.catalog.text("Clear search"), t,
-                        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
+                        poraui.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
                         folder_event(project,.Search { value: "" }))
                 }
             }
@@ -106,8 +106,8 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
             v.col("results", ui.Box {
                 h: results_h, w: .Fill
                 style: v.style(ui.Style {
-                    bg: .Some(hero.ink(t.surface))
-                    border: .Some(hero.ink(surface_edge(s, t.surface, t.foreground, true)))
+                    bg: .Some(poraui.ink(t.surface))
+                    border: .Some(poraui.ink(surface_edge(s, t.surface, t.foreground, true)))
                     border_w: 1.0, radius: 8.0, clip_children: true
                 })
             }) { mut v =>
@@ -115,16 +115,16 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                     let message = if b.error.is_empty() { s.catalog.text("Folder not found").to_owned() } else { b.error.clone() }
                     v.col("error", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: 8.0,
                         pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v =>
-                        hero.text(mut v, "message", message, t, hero.Text {
+                        poraui.text(mut v, "message", message, t, poraui.Text {
                             size: 12.0, line_height: 16.0, color: .Some(t.danger), align: .Center, width: .Fill
                         })
                         app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
-                            hero.Button { variant: .Tertiary, size: .Sm }, folder_event(project,.Retry))
+                            poraui.Button { variant: .Tertiary, size: .Sm }, folder_event(project,.Retry))
                     }
                 } else if b.listing is .None {
                     v.col("loading", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
                         pixel_loader(s, mut v, "spinner", 16.0, t.muted)
-                        hero.text(mut v, "label", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+                        poraui.text(mut v, "label", s.catalog.text("Loading…"), t, poraui.Text { size: 12.0, muted: true })
                     }
                 } else if b.listing is .Some(current) {
                     let listing = current.clone()
@@ -133,11 +133,11 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                         v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: 2.0,
                             pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v =>
                             let empty_label = if listing.entries.is_empty() { "This folder is empty." } else { "No matches." }
-                            hero.text(mut v, "message", s.catalog.text(empty_label), t,
-                                hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
+                            poraui.text(mut v, "message", s.catalog.text(empty_label), t,
+                                poraui.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
                             if listing.truncated {
-                                hero.text(mut v, "truncated", s.catalog.text("Showing the first 4,000 entries."), t,
-                                    hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
+                                poraui.text(mut v, "truncated", s.catalog.text("Showing the first 4,000 entries."), t,
+                                    poraui.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
                             }
                         }
                     } else {
@@ -160,9 +160,9 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                                 }) { mut v =>
                                     v.decorative()
                                     draw_icon(mut v, "icon", .File, 14.0, t.muted, "")
-                                    hero.text(mut v, "name", entry.name.clone(), t, hero.Text {
+                                    poraui.text(mut v, "name", entry.name.clone(), t, poraui.Text {
                                         size: 12.0, line_height: 16.0, width: .Fill,
-                                        color: .Some(hero.core.with_alpha(t.muted, 0.7))
+                                        color: .Some(poraui.core.with_alpha(t.muted, 0.7))
                                     })
                                 }
                             }
@@ -170,8 +170,8 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                                 v.row("truncated", ui.Box {
                                     pad: ui.Insets { left: 8.0, right: 8.0, top: 6.0, bottom: 6.0 }
                                 }) { mut v =>
-                                    hero.text(mut v, "label", s.catalog.text("Showing the first 4,000 entries."), t,
-                                        hero.Text { size: 12.0, muted: true, width: .Fill })
+                                    poraui.text(mut v, "label", s.catalog.text("Showing the first 4,000 entries."), t,
+                                        poraui.Text { size: 12.0, muted: true, width: .Fill })
                                 }
                             }
                         }
@@ -181,15 +181,15 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
             let phase = if b.loading { protocol.HostDirectoryPhase.Loading } else if b.failed { protocol.HostDirectoryPhase.Failed } else { protocol.HostDirectoryPhase.Ready }
             let selectable = protocol.host_directory_selectable(b.listing, phase)
             if project && !s.project_form.controller.error.is_empty() {
-                hero.text(mut v,"error",s.catalog.text(s.project_form.controller.error),t,
-                    hero.Text {width:.Fill,size:12.0,color:.Some(t.danger)})
+                poraui.text(mut v,"error",s.catalog.text(s.project_form.controller.error),t,
+                    poraui.Text {width:.Fill,size:12.0,color:.Some(t.danger)})
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center, w: .Fill }) { mut v =>
                 dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
-                    hero.Button { variant: .Ghost }, folder_event(project,.CloseBrowser))
+                    poraui.Button { variant: .Ghost }, folder_event(project,.CloseBrowser))
                 let manual=project && !s.project_form.parent.trim_view().is_empty()
                 dialog_button(s,mut v, "use", s.catalog.text(if manual {"Add Project"} else {"Use this folder"}), t,
-                    hero.Button { disabled: (!manual && selectable.is_none()) || (project && s.project_form.submitted),
+                    poraui.Button { disabled: (!manual && selectable.is_none()) || (project && s.project_form.submitted),
                         pending:project && s.project_form.submitted }, folder_event(project,.UseFolder))
             }
         }

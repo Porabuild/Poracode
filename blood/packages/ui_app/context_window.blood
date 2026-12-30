@@ -33,11 +33,11 @@ fn context_hover_card(s:Model,mut v:ui.View<Msg>) {
     let h=s.context_hover
     if !h.visible || h.generation!=s.context_window.revision || !s.context_visible() ||
         s.composer.menu!=.Closed || s.media.menu || s.navigation.menu!=.Closed || s.meter.detail {return}
-    hero.tooltip(mut v,"context-tooltip",s.context_window.tooltip,page_theme(s),
-        hero.Popover {anchor:h.anchor,placement:.Top},Msg.ContextHint(.Dismiss))
+    poraui.tooltip(mut v,"context-tooltip",s.context_window.tooltip,page_theme(s),
+        poraui.Popover {anchor:h.anchor,placement:.Top},Msg.ContextHint(.Dismiss))
 }
 
-fn composer_context(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn composer_context(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let data=s.context_window
     let value:Option<f32> = if data.summary.percent is .Some(n) {.Some(n.to_f32())} else {.None}
     let label=s.catalog.text(if data.expanded {"Hide context usage details"} else {"Show context usage details"})
@@ -45,7 +45,7 @@ fn composer_context(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         t,label,data.spoken,s.appearance_ui.css.view().metrics,.ContextToggle(data.revision),.Some(s.context_hover),data.revision)
 }
 
-fn context_dock(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
+fn context_dock(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     let data=s.context_window
     let summary=data.summary
     let ink=if data.critical {t.danger} else if data.warn {t.warning} else {t.foreground}
@@ -56,35 +56,35 @@ fn context_dock(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
         v.describe(ui.READ_ONLY,s.catalog.text("Thread context usage"))
         v.row("header",ui.Box {align:.Center,gap:6.0}) {mut v=>
             glyph(mut v,"gauge",.Gauge,14.0,t.muted)
-            hero.text(mut v,"title",s.catalog.text("Usage"),t,hero.Text {size,face:ui.FACE_MEDIUM})
-            hero.text(mut v,"progress",data.progress_label,t,hero.Text {size,muted:true,width:.Fill})
+            poraui.text(mut v,"title",s.catalog.text("Usage"),t,poraui.Text {size,face:ui.FACE_MEDIUM})
+            poraui.text(mut v,"progress",data.progress_label,t,poraui.Text {size,muted:true,width:.Fill})
             icon_button(s,mut v,"close",s.catalog.text("Close usage details"),.X,t,
                 .ContextToggle(data.revision),IconOptions {size:.Xs,tone:.Muted})
         }
         v.row("summary",ui.Box {gap:6.0,align:.Center}) {mut v=>
-            hero.text(mut v,"used",data.usage_label,t,hero.Text {size,face:ui.FACE_MEDIUM})
-            hero.text(mut v,"separator","/",t,hero.Text {size,muted:true})
-            hero.text(mut v,"limit",data.limit_label,t,hero.Text {size,muted:true,width:.Fill})
+            poraui.text(mut v,"used",data.usage_label,t,poraui.Text {size,face:ui.FACE_MEDIUM})
+            poraui.text(mut v,"separator","/",t,poraui.Text {size,muted:true})
+            poraui.text(mut v,"limit",data.limit_label,t,poraui.Text {size,muted:true,width:.Fill})
             if summary.percent.is_some() {
-                hero.text(mut v,"percent",summary.percent_label,t,hero.Text {size,color:.Some(ink),face:ui.FACE_MEDIUM})
+                poraui.text(mut v,"percent",summary.percent_label,t,poraui.Text {size,color:.Some(ink),face:ui.FACE_MEDIUM})
             }
         }
         let amount=(summary.percent ?? 0u64).to_f32()/100.0
-        hero.progress_bar(mut v,"bar","",.Some(amount),hero.theme.Theme {accent:ink,default:t.separator,..t},
-            hero.Progress {width:width_inner,height:6.0,show_value:false})
+        poraui.progress_bar(mut v,"bar","",.Some(amount),poraui.theme.Theme {accent:ink,default:t.separator,..t},
+            poraui.Progress {width:width_inner,height:6.0,show_value:false})
         if !summary.breakdown.is_empty() {
             let max_h=std.f32.max(20.0,std.f32.min(v.height()*0.22,180.0))
             v.scroll("breakdown",ui.Box {max_h}) {mut v=>
                 for i in 0..summary.breakdown.len() {
                     let entry=summary.breakdown[i]
                     v.row_at("entry",i,ui.Box {align:.Center,h:.Fixed(24.0),gap:16.0}) {mut v=>
-                        hero.text(mut v,"name",entry.label,t,hero.Text {size,width:.Fill,muted:true})
-                        hero.text(mut v,"value",data.counts[i],t,hero.Text {size,face:ui.FACE_MEDIUM})
+                        poraui.text(mut v,"name",entry.label,t,poraui.Text {size,width:.Fill,muted:true})
+                        poraui.text(mut v,"value",data.counts[i],t,poraui.Text {size,face:ui.FACE_MEDIUM})
                     }
                 }
             }
         } else {
-            hero.text(mut v,"empty",s.catalog.text("Provider has not reported token usage."),t,hero.Text {size,muted:true})
+            poraui.text(mut v,"empty",s.catalog.text("Provider has not reported token usage."),t,poraui.Text {size,muted:true})
         }
     }
 }

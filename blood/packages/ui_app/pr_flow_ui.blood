@@ -225,15 +225,15 @@ pub fn pr_flow_link_dialog(s: Model, mut v: ui.View<Msg>) {
     if !link.open { return }
     let visible = link.visible_items()
     modal_tone_desc(s, mut v, "pr-flow-link", s.catalog.text("Link pull request"), "", t,
-        hero.Panel { width: 460.0, padding: 16.0, gap: 10.0 }, .Default, link.submitting, .PrFlow(.CloseLink)) { mut v =>
+        poraui.Panel { width: 460.0, padding: 16.0, gap: 10.0 }, .Default, link.submitting, .PrFlow(.CloseLink)) { mut v =>
         app_input(s, mut v, "search", s.catalog.text("Filter pull requests"), link.query, t,
-            hero.Input { size: .Sm, disabled: link.submitting }) { move value => .PrFlow(.LinkQuery { value }) }
+            poraui.Input { size: .Sm, disabled: link.submitting }) { move value => .PrFlow(.LinkQuery { value }) }
         if link.list_loading {
-            hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+            poraui.text(mut v, "loading", s.catalog.text("Loading…"), t, poraui.Text { size: 12.0, muted: true })
         } else if !link.list_error.is_empty() {
-            hero.field_error(mut v, "list-error", link.list_error, t)
+            poraui.field_error(mut v, "list-error", link.list_error, t)
         } else if link.show_empty_search() {
-            hero.text(mut v, "empty", s.catalog.text("No matching pull requests."), t, hero.Text { size: 12.0, muted: true })
+            poraui.text(mut v, "empty", s.catalog.text("No matching pull requests."), t, poraui.Text { size: 12.0, muted: true })
         } else if !visible.is_empty() {
             v.scroll("items", ui.Box { max_h: 220.0, gap: 4.0 }) { mut v =>
                 for i in 0..visible.len() {
@@ -250,14 +250,14 @@ pub fn pr_flow_link_dialog(s: Model, mut v: ui.View<Msg>) {
         v.col("manual", ui.Box { gap: 4.0 }) { mut v =>
             v.key(.Enter, ui.Mods {}, .PrFlow(.LinkSubmitEnter))
             app_input(s, mut v, "value", s.catalog.text("PR number or URL"), link.manual_value, t,
-                hero.Input { size: .Sm, disabled: link.submitting }) { move value => .PrFlow(.LinkManual { value }) }
+                poraui.Input { size: .Sm, disabled: link.submitting }) { move value => .PrFlow(.LinkManual { value }) }
         }
-        if !link.error.is_empty() { hero.field_error(mut v, "error", link.error, t) }
+        if !link.error.is_empty() { poraui.field_error(mut v, "error", link.error, t) }
         v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
             app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
-                hero.Button { variant: .Ghost, size: .Sm, disabled: link.submitting }, .PrFlow(.CloseLink))
+                poraui.Button { variant: .Ghost, size: .Sm, disabled: link.submitting }, .PrFlow(.CloseLink))
             app_button(s, mut v, "submit", s.catalog.text("Link PR…"), t,
-                hero.Button { variant: .Primary, size: .Sm, disabled: link.submitting || link.manual_value.trim_view().is_empty(), pending: link.submitting },
+                poraui.Button { variant: .Primary, size: .Sm, disabled: link.submitting || link.manual_value.trim_view().is_empty(), pending: link.submitting },
                 .PrFlow(.LinkSubmitManual))
         }
     }

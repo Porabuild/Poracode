@@ -4,7 +4,7 @@ priv const CB: str = "surface/workspace/body/stage/chips"
 priv const CB_START: i64 = 1790000000000i64
 
 /// An open conversation whose turn began twelve seconds ago.
-priv fn cb_open(surface: Surface, width: f32, status: str) -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+priv fn cb_open(surface: Surface, width: f32, status: str) -> poraui.scene.Harness<Model, Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model = prepared_composer_model(surface, true)?
     model.page = .Conversation
@@ -14,12 +14,12 @@ priv fn cb_open(surface: Surface, width: f32, status: str) -> hero.scene.Harness
     model.connection.workspace.threads[0].status = status.clone()
     model.connection.workspace.threads[0].turn_started = protocol.iso_from_ms(CB_START)
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
     h.redraw()
     move h
 }
 
-priv fn cb_summary(mut h: hero.scene.Harness<Model, Msg>, additions: u64, deletions: u64, pr: str) {
+priv fn cb_summary(mut h: poraui.scene.Harness<Model, Msg>, additions: u64, deletions: u64, pr: str) {
     let id = h.model.connection.workspace.threads[0].id.clone()
     h.model.connection.workspace.summaries.insert(id, protocol.Summary {
         repo: true, branch: "feature", counts: "", additions, deletions, ahead: 0, behind: 0, pr: pr.clone(), raw: ""

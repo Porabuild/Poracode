@@ -14,14 +14,14 @@ test "switch tracks follow the surface and keep the accent foreground for checke
     assert light.default.packed() == 0x727275FFu32
     assert light.hover(.Default).packed() != light.default.packed()
     model.appearance.preset = "custom"
-    let override = hero.theme.Theme {
-        surface: hero.core.rgba32(0x243546FF)
-        accent: hero.core.rgba32(0x56DDCCFF)
-        accent_foreground: hero.core.rgba32(0x0B181AFF)
+    let override = poraui.theme.Theme {
+        surface: poraui.core.rgba32(0x243546FF)
+        accent: poraui.core.rgba32(0x56DDCCFF)
+        accent_foreground: poraui.core.rgba32(0x0B181AFF)
         ..palette(true)
     }
     let themed = switch_theme(model, override)
-    assert themed.default == hero.core.mix_oklab(override.surface, override.foreground, 0.30)
+    assert themed.default == poraui.core.mix_oklab(override.surface, override.foreground, 0.30)
     assert themed.accent == override.accent && themed.accent_foreground == override.accent_foreground
     assert themed.success == override.success && themed.success_foreground == override.success_foreground
 }
@@ -29,7 +29,7 @@ test "switch tracks follow the surface and keep the accent foreground for checke
 test "all wide settings pages use the same inset footer and preserve the return and collapse hit areas" {
     for surface in [Surface.Browser, Surface.Desktop] {
         let model = provide { std.sys.Host } { ready_model(surface)? }
-        let h = hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        let h = poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         for page in ["appearance","threads","git"] {
             h.model.open_options(page, false)
             h.redraw()

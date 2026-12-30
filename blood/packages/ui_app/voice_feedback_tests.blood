@@ -3,7 +3,7 @@ namespace ui_app
 test "recording anchors status above the microphone without moving Send and schedules time only while listening" {
     let m=provide {std.sys.Host} {recording_model()?}
     m.connection.advance(5000)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(110)
     h.model.track_controls(h.scene)
@@ -46,7 +46,7 @@ test "denial recovery opens native privacy only for a deliberate supported actio
         let m=provide {std.sys.Host} {recording_model()?}
         m.platform=platform.clone()
         m.surface=if platform=="web" {.Browser} else {.Desktop}
-        let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
         h.redraw()
         let _=h.settle(110)
         h.model.track_controls(h.scene)
@@ -86,7 +86,7 @@ test "denial recovery opens native privacy only for a deliberate supported actio
 
 test "a blocked send never stops dictation and a failed finish cannot submit the text already in the field" {
     let m=provide {std.sys.Host} {recording_model()?}
-    m.composer.current.doc=hero.TextAreaState.new("kept")
+    m.composer.current.doc=poraui.TextAreaState.new("kept")
     m.voice_action(.Toggle)
     assert m.take_voice()==9 && m.voice_result(1,1,"")
     m.composer.current.blocked=true
@@ -145,7 +145,7 @@ test "dictation shortcuts and the button share readiness and can still cancel a 
 test "the phone never publishes Discard at the previous microphone position when Send appears" {
     let m=provide {std.sys.Host} {recording_model()?}
     m.composer.expanded=false
-    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,false)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,false)
     h.redraw()
     let _=h.settle(400)
     h.model.track_controls(h.scene)

@@ -8,7 +8,7 @@ pub enum TerminalPrefsAction {
     SetAgentFontSize { value:u64 }
     SetPanelFontSize { value:u64 }
     SetScrollSpeed { value:u64 }
-    Picker { kind:str, event:hero.PickerEvent }
+    Picker { kind:str, event:poraui.PickerEvent }
     FontToggle
     FontDraft { value:str }
     FontComposing { text:str }
@@ -26,13 +26,13 @@ pub enum TerminalPrefsAction {
 }
 
 pub struct TerminalUi {
-    pub position:hero.PickerState
-    pub cli:hero.PickerState
-    pub agent_size:hero.PickerState
-    pub panel_size:hero.PickerState
-    pub scroll:hero.PickerState
-    pub shell:hero.PickerState
-    pub internal_shell:hero.PickerState
+    pub position:poraui.PickerState
+    pub cli:poraui.PickerState
+    pub agent_size:poraui.PickerState
+    pub panel_size:poraui.PickerState
+    pub scroll:poraui.PickerState
+    pub shell:poraui.PickerState
+    pub internal_shell:poraui.PickerState
     pub values_revision:u64 = 0
     pub shell_revision:u64 = 0
     pub locale:str = ""

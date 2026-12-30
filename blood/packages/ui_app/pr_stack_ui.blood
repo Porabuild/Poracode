@@ -48,7 +48,7 @@ priv fn pr_stack_pins(layers: Vec<protocol.StackLayer>) -> Vec<protocol.PrFlowSt
     pins
 }
 
-pub fn pr_stack_card_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, stack: protocol.StackInfo) {
+pub fn pr_stack_card_actions(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, stack: protocol.StackInfo) {
     let p = s.pullreq.view()
     let supports_stacks = p.detail_source is .Some(src) && src.capabilities.stacks
     let supports_actions = p.detail_source is .Some(src) && src.capabilities.stack_actions
@@ -58,25 +58,25 @@ pub fn pr_stack_card_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
     v.col("stack-actions", ui.Box { gap: 4.0 }) { mut v =>
         if supports_stacks && stack.kind != "native" {
             app_button(s, mut v, "link-stack", s.catalog.text("Link on GitHub"), t,
-                hero.Button { size: .Sm, variant: .Tertiary, disabled: busy },
+                poraui.Button { size: .Sm, variant: .Tertiary, disabled: busy },
                 .PrFlow(.Activity { action: .LinkStack }))
         }
         if supports_actions {
             app_button(s, mut v, "restack", s.catalog.text("Restack"), t,
-                hero.Button { size: .Sm, variant: .Tertiary, disabled: busy },
+                poraui.Button { size: .Sm, variant: .Tertiary, disabled: busy },
                 .PrFlow(.Activity { action: .AskRestack }))
             app_button(s, mut v, "merge-stack", s.catalog.text("Merge stack"), t,
-                hero.Button { size: .Sm, variant: .Primary, disabled: busy || !block_reason.is_empty() },
+                poraui.Button { size: .Sm, variant: .Primary, disabled: busy || !block_reason.is_empty() },
                 .PrFlow(.Activity { action: .AskMergeStack }))
         }
     }
     if supports_actions && !block_reason.is_empty() {
-        hero.text(mut v, "merge-block-reason", s.catalog.text(block_reason), t,
-            hero.Text { size: 11.0, muted: true, width: .Fill })
+        poraui.text(mut v, "merge-block-reason", s.catalog.text(block_reason), t,
+            poraui.Text { size: 11.0, muted: true, width: .Fill })
     }
 }
 
-pub fn pr_stack_confirm_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+pub fn pr_stack_confirm_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let kind = s.pr_flow.view().activity_ui.stack_confirm
     if kind == .None { return }
     let p = s.pullreq.view()
@@ -93,14 +93,14 @@ pub fn pr_stack_confirm_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
         s.catalog.text("Merge {layerCount} pull requests?").to_owned().replace("{layerCount}", "$count")
     }
     let confirm_label = if kind == .Restack { s.catalog.text("Restack") } else { s.catalog.text("Confirm merge") }
-    let icon: hero.theme.IconName = if kind == .Restack { .Layers } else { .GitMerge }
-    let panel = hero.Panel { header_icon: .Some(icon), padding: 16.0, gap: 10.0, close_button: false }
+    let icon: poraui.theme.IconName = if kind == .Restack { .Layers } else { .GitMerge }
+    let panel = poraui.Panel { header_icon: .Some(icon), padding: 16.0, gap: 10.0, close_button: false }
     modal(s, mut v, "pullreq-stack-confirm", title, t, panel, .PrFlow(.Activity { action: .CancelStackConfirm })) { mut v =>
         v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
             app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
-                hero.Button { variant: .Ghost, size: .Sm }, .PrFlow(.Activity { action: .CancelStackConfirm }))
+                poraui.Button { variant: .Ghost, size: .Sm }, .PrFlow(.Activity { action: .CancelStackConfirm }))
             app_button(s, mut v, "confirm", confirm_label, t,
-                hero.Button { variant: .Primary, size: .Sm }, .PrFlow(.Activity { action: .ConfirmStackAction }))
+                poraui.Button { variant: .Primary, size: .Sm }, .PrFlow(.Activity { action: .ConfirmStackAction }))
         }
     }
     let _ = small

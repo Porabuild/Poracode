@@ -9,7 +9,7 @@ test "the virtual row control preserves both diff sides and queues an annotation
         else {text.push(" line $i\n")}
     }
     model.git.repo.patch=state.Patch.parse("f.txt",false,move text)?
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
     let root="surface/workspace/git/review/files/changes/#0/patch"
     assert h.speak("$root/window/#14/line/source/label").contains("-line 15")
@@ -68,7 +68,7 @@ test "an editor from a prior host or changed patch cannot place a note in anothe
     assert !model.git.note.active
     model.review_action(.Open {epoch,revision:rev,version,index:4,side:.Additions})
     assert model.git.note.active
-    model.git.note.doc=hero.TextAreaState.new("not for a different version")
+    model.git.note.doc=poraui.TextAreaState.new("not for a different version")
     model.git.repo.revision+=1
     model.review_action(.Submit(1))
     assert model.composer.inbox.empty() && model.composer.current.files.empty()

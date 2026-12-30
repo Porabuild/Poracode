@@ -4,7 +4,7 @@ Package {
     caps: [.Stdio, .Net, .Random, .Clock]
     deps: [
         Dep { name: "protocol" }
-        Dep { name: "state" }
+        Dep { name: "state", allow_ffi: true }
         Dep { name: "transport_native", allow_ffi: true, caps: [.Net, .Random, .Clock] }
     ]
 }

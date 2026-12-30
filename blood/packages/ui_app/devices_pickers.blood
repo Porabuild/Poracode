@@ -1,16 +1,16 @@
 namespace ui_app
 
-pub fn devices_empty_picker() -> hero.PickerState {
-    let items: Vec<hero.Item> = []
-    hero.PickerState.new(move items)
+pub fn devices_empty_picker() -> poraui.PickerState {
+    let items: Vec<poraui.Item> = []
+    poraui.PickerState.new(move items)
 }
 
-priv fn devices_pick(catalog: state.Catalog, key: str, label: str) -> hero.Item {
-    hero.Item { key: key.clone(), label: catalog.text(label).to_owned() }
+priv fn devices_pick(catalog: state.Catalog, key: str, label: str) -> poraui.Item {
+    poraui.Item { key: key.clone(), label: catalog.text(label).to_owned() }
 }
 
-priv fn devices_picker_with(catalog: state.Catalog, kind: str, selected: str) -> hero.PickerState {
-    let items: Vec<hero.Item> = []
+priv fn devices_picker_with(catalog: state.Catalog, kind: str, selected: str) -> poraui.PickerState {
+    let items: Vec<poraui.Item> = []
     match kind {
         "appearance" => {
             items.push(devices_pick(catalog, "light", "Light"))
@@ -44,15 +44,15 @@ priv fn devices_picker_with(catalog: state.Catalog, kind: str, selected: str) ->
         }
         _ => {}
     }
-    let picker = hero.PickerState.new(move items)
+    let picker = poraui.PickerState.new(move items)
     devices_picker_select(mut picker, selected)
     move picker
 }
 
-priv fn devices_picker_select(mut picker: hero.PickerState, selected: str) {
+priv fn devices_picker_select(mut picker: poraui.PickerState, selected: str) {
     let keys: Vec<str> = []
     if !selected.is_empty() { keys.push(selected.clone()) }
-    picker.data.selected = hero.core.SelectedKeys.from_keys(keys.view_of(), .Single)
+    picker.data.selected = poraui.core.SelectedKeys.from_keys(keys.view_of(), .Single)
 }
 
 priv fn devices_f32_near(value: f64, target: f64) -> bool {

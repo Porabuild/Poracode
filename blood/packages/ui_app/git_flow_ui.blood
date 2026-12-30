@@ -229,7 +229,7 @@ pub fn Model.git_flow_sync_refresh(mut s: Model, now_ms: u64) -> u64 {
     calls
 }
 
-pub fn git_flow_step_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn git_flow_step_banner(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     repo_workspace_section(s, mut v, t)
     let gf = s.git.flow.view()
     let key = s.git_flow_key()
@@ -238,7 +238,7 @@ pub fn git_flow_step_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
         let caption = s.catalog.text(phase.msgid())
         v.row("git-flow-phase", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
             pixel_loader(s, mut v, "spinner", 12.0, t.accent)
-            hero.text(mut v, "label", caption, t, hero.Text { size: 11.5, color: .Some(t.accent), face: ui.FACE_MEDIUM })
+            poraui.text(mut v, "label", caption, t, poraui.Text { size: 11.5, color: .Some(t.accent), face: ui.FACE_MEDIUM })
         }
     }
 }

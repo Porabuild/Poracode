@@ -12,9 +12,9 @@ priv fn indicator_pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(x * k, y * k)
 }
 
-priv fn indicator_pen(side: f32, tint: hero.core.RgbaColor, stroke_width:f32=2.0) -> ui.canvas.StrokeStyle {
+priv fn indicator_pen(side: f32, tint: poraui.core.RgbaColor, stroke_width:f32=2.0) -> ui.canvas.StrokeStyle {
     let k = side / INDICATOR_ICON_VIEWBOX
-    ui.canvas.StrokeStyle { width: stroke_width * k, ink: hero.ink(tint), caps: ui.CAP_ROUND }
+    ui.canvas.StrokeStyle { width: stroke_width * k, ink: poraui.ink(tint), caps: ui.CAP_ROUND }
 }
 
 /// Whether continuous motion is enabled for this draw. Reduced and Instant
@@ -66,7 +66,7 @@ pub fn plan_check_opacity(t_ns: u64, check: u8, reduced: bool) -> f32 {
 /// Draw the square-terminal body without the cursor stroke. Geometry matches
 /// glyphs.SquareTerminal exactly (viewBox 0 0 24 24, stroke 2, round joins).
 @budget(max_heap_allocs: 0)
-priv fn paint_terminal_body(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor,stroke_width:f32) {
+priv fn paint_terminal_body(mut ctx: ui.canvas.Ctx, side: f32, tint: poraui.core.RgbaColor,stroke_width:f32) {
     let k = side / INDICATOR_ICON_VIEWBOX
     let pen = indicator_pen(side, tint,stroke_width)
     ctx.line(indicator_pt(7.0, 11.0, k), indicator_pt(9.0, 9.0, k), pen)
@@ -86,22 +86,22 @@ priv fn paint_terminal_body(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.R
 }
 
 @budget(max_heap_allocs: 0)
-priv fn paint_terminal_cursor(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor,stroke_width:f32) {
+priv fn paint_terminal_cursor(mut ctx: ui.canvas.Ctx, side: f32, tint: poraui.core.RgbaColor,stroke_width:f32) {
     let k = side / INDICATOR_ICON_VIEWBOX
     let pen = ui.canvas.StrokeStyle {
         width: stroke_width * k
-        ink: hero.ink(tint)
+        ink: poraui.ink(tint)
         caps: ui.CAP_ROUND
         drift: .Breathe { period_ns: TERMINAL_CURSOR_PERIOD_NS, low: 1.0 }
     }
     ctx.line(indicator_pt(11.0, 13.0, k), indicator_pt(15.0, 13.0, k), pen)
 }
 
-priv fn terminal_icon_draw(mut v: ui.View<Msg>, key: str, busy: bool, side: f32, tint: hero.core.RgbaColor, clock:IndicatorClock, stroke_width:f32) {
+priv fn terminal_icon_draw(mut v: ui.View<Msg>, key: str, busy: bool, side: f32, tint: poraui.core.RgbaColor, clock:IndicatorClock, stroke_width:f32) {
     let continuous = indicator_continuous(v)
     if busy && continuous {
         v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
-            let color=grouped_ink(tint,control_ground(mut v,hero.core.with_alpha(tint,0.0)))
+            let color=grouped_ink(tint,control_ground(mut v,poraui.core.with_alpha(tint,0.0)))
             // Keep the frame stationary. Only its separate cursor is live.
             v.canvas_static("body",ui.Size {w:side,h:side}) {mut ctx=>
                 paint_terminal_body(mut ctx,side,color,stroke_width)
@@ -122,7 +122,7 @@ priv fn terminal_icon_draw(mut v: ui.View<Msg>, key: str, busy: bool, side: f32,
 /// Reduced/instant motion and the idle state render one static glyph with no
 /// retained drift. An empty label is decorative; a label adds read-only
 /// semantics without changing the glyph bounds.
-pub fn terminal_icon(mut v:ui.View<Msg>,key:str,busy:bool,side:f32,tint:hero.core.RgbaColor,clock:IndicatorClock,
+pub fn terminal_icon(mut v:ui.View<Msg>,key:str,busy:bool,side:f32,tint:poraui.core.RgbaColor,clock:IndicatorClock,
     stroke_width:f32=2.0,label:str="") {
     let width=if stroke_width.is_finite() && stroke_width>0.0 {stroke_width} else {2.0}
     let edge = if side.is_finite() { std.f32.clamp(side, 1.0, 2048.0) } else { 14.0 }
@@ -137,7 +137,7 @@ pub fn terminal_icon(mut v:ui.View<Msg>,key:str,busy:bool,side:f32,tint:hero.cor
 }
 
 @budget(max_heap_allocs: 0)
-priv fn paint_plan(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor, active: bool) {
+priv fn paint_plan(mut ctx: ui.canvas.Ctx, side: f32, tint: poraui.core.RgbaColor, active: bool) {
     let k = side / INDICATOR_ICON_VIEWBOX
     let pen = indicator_pen(side, tint)
     ctx.line(indicator_pt(13.0, 6.0, k), indicator_pt(21.0, 6.0, k), pen)
@@ -146,7 +146,7 @@ priv fn paint_plan(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor,
     let check = if active {
         ui.canvas.StrokeStyle {
             width: 2.0 * k
-            ink: hero.ink(tint)
+            ink: poraui.ink(tint)
             caps: ui.CAP_ROUND
             drift: .Breathe { period_ns: PLAN_CHECK_PERIOD_NS, low: 1.0 }
         }
@@ -157,7 +157,7 @@ priv fn paint_plan(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor,
     ctx.line(indicator_pt(5.0, 19.0, k), indicator_pt(9.0, 15.0, k), check)
 }
 
-priv fn plan_icon_draw(mut v: ui.View<Msg>, key: str, active: bool, side: f32, tint: hero.core.RgbaColor, clock:IndicatorClock) {
+priv fn plan_icon_draw(mut v: ui.View<Msg>, key: str, active: bool, side: f32, tint: poraui.core.RgbaColor, clock:IndicatorClock) {
     if active && indicator_continuous(v) {
         v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
             v.canvas("plan-motion",ui.Size {w:side,h:side}) {mut ctx,_=>
@@ -175,7 +175,7 @@ priv fn plan_icon_draw(mut v: ui.View<Msg>, key: str, active: bool, side: f32, t
 /// AnimatingPlanIcon port. `active` cycles the two checkmarks over 2.2 seconds.
 /// Reduced/instant motion and the settled state render the complete static
 /// icon with no retained drift. An empty label is decorative.
-pub fn plan_icon(mut v: ui.View<Msg>, key: str, active: bool, side: f32, tint: hero.core.RgbaColor, clock:IndicatorClock, label: str = "") {
+pub fn plan_icon(mut v: ui.View<Msg>, key: str, active: bool, side: f32, tint: poraui.core.RgbaColor, clock:IndicatorClock, label: str = "") {
     let edge = if side.is_finite() { std.f32.clamp(side, 1.0, 2048.0) } else { 12.0 }
     if label.is_empty() {
         plan_icon_draw(mut v, key, active, edge, tint,clock)

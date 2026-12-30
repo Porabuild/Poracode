@@ -4,7 +4,7 @@ namespace ui_app
 
 priv const PR_ASK_AGENT_JSON: str = r#"{"kind":"agent-a","installed":true,"authState":"authenticated","label":"Agent A","capabilities":{"presentationMode":"gui","modes":["agent"],"models":[{"id":"fast-1","label":"Fast 1"}]}}"#
 
-priv fn pr_ask_test_harness(surface: Surface, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+priv fn pr_ask_test_harness(surface: Surface, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model = prepared_composer_model(surface, true)?
     model.connection.scopes = protocol.ALL_SCOPES
@@ -12,7 +12,7 @@ priv fn pr_ask_test_harness(surface: Surface, width: f32, height: f32) -> hero.s
     model.connection.refresh_picker()?
     model.page = .Home
     model.open_pullreq()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
     h.redraw()
     let entries = ui_pr_vlist([
         ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")

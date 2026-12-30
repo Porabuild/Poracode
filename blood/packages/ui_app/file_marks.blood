@@ -8,7 +8,7 @@ pub fn Model.install_file_marks(mut s:Model,bytes:[u8]) -> bool {
     true
 }
 
-pub fn file_mark(s:Model,mut v:ui.View<Msg>,key:str,path:str,folder:bool,side:f32,t:hero.theme.Theme) {
+pub fn file_mark(s:Model,mut v:ui.View<Msg>,key:str,path:str,folder:bool,side:f32,t:poraui.theme.Theme) {
     if s.file_marks is .Some(atlas) {
         let index=atlas.path(path,folder)
         let ground=control_ground(mut v,t.background)
@@ -26,7 +26,7 @@ struct TreeFileMark {
 
 /// Tree expansion and file type are independent. Searching the flat list
 /// drops the disclosure column and keeps the original file mark.
-fn tree_file_mark(s:Model,mut v:ui.View<Msg>,name:str,item:TreeFileMark,t:hero.theme.Theme) {
+fn tree_file_mark(s:Model,mut v:ui.View<Msg>,name:str,item:TreeFileMark,t:poraui.theme.Theme) {
     if !item.flat {
         if item.folder {
             v.row("disclosure",ui.Box {w:.Fixed(16.0),h:.Fixed(16.0),align:.Center,justify:.Center}) {mut v=>

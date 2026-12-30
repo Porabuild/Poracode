@@ -39,7 +39,7 @@ priv fn prompt_rail_tick_preview(s: Model, prompt: state.RowWindowRailPrompt) ->
 priv fn prompt_rail_inline_pieces(
     s: Model,
     mut v: ui.View<Msg>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     pieces: [protocol.PromptPiece],
     fallback: str,
     size: f32,
@@ -48,12 +48,12 @@ priv fn prompt_rail_inline_pieces(
     let has_chip = for piece in pieces { if piece.chip.is_some() { break true } } else { false }
     if !has_chip {
         let label: view str = fallback
-        hero.text(mut v, "text", label, t, hero.Text { size, face, width: .Fill })
+        poraui.text(mut v, "text", label, t, poraui.Text { size, face, width: .Fill })
         return
     }
     let p = s.appearance_ui.css.view().paint
     let ground = content_fill(s)
-    let chip_bg = css_over(ground, hero.core.rgba32(p.prompt_chip_fill))
+    let chip_bg = css_over(ground, poraui.core.rgba32(p.prompt_chip_fill))
     let chip_font = ui.Font { size_pt: std.f32.max(10.0, size - 1.0), face: ui.FACE_MEDIUM, explicit_face: true }
     let text_font = ui.Font { size_pt: size, face, explicit_face: true }
     v.row("inline", ui.Box { gap: 4.0, align: .Center, w: .Fill }) { mut v =>
@@ -62,14 +62,14 @@ priv fn prompt_rail_inline_pieces(
             if piece.chip.is_some() {
                 v.row_at("chip", i, ui.Box {
                     h: .Hug, w: .Hug, align: .Center, pad: ui.Insets.xy(4.0, 1.0)
-                    style: v.style(ui.Style { bg: .Some(hero.ink(chip_bg)), radius: 4.0 })
+                    style: v.style(ui.Style { bg: .Some(poraui.ink(chip_bg)), radius: 4.0 })
                 }) { mut v =>
                     v.text_box("label", piece.text, .Hug, .Hug,
-                        v.style(ui.Style { font: chip_font, color: .Some(hero.ink(t.foreground)) }))
+                        v.style(ui.Style { font: chip_font, color: .Some(poraui.ink(t.foreground)) }))
                 }
             } else if !piece.text.is_empty() {
                 v.text_box("part", piece.text, .Hug, .Hug,
-                    v.style(ui.Style { font: text_font, color: .Some(hero.ink(t.foreground)) }))
+                    v.style(ui.Style { font: text_font, color: .Some(poraui.ink(t.foreground)) }))
             }
         }
     }
@@ -78,7 +78,7 @@ priv fn prompt_rail_inline_pieces(
 priv fn prompt_rail_tick_row(
     s: Model,
     mut v: ui.View<Msg>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     position: u64,
     prompt: state.RowWindowRailPrompt,
     vis_range: Option<state.RowWindowVisibleRange>,
@@ -98,11 +98,11 @@ priv fn prompt_rail_tick_row(
     let clear = ui.Color.clear()
     let pitch = state.ROW_WINDOW_RAIL_TICK_PITCH_PX.to_f32()
     let bar_w = std.f32.max(2.0, PROMPT_RAIL_WIDTH_PX * scale.to_f32())
-    let bar_bg = css_over(t.background, hero.core.with_alpha(t.muted, 0.4))
+    let bar_bg = css_over(t.background, poraui.core.with_alpha(t.muted, 0.4))
     let fg_bg = if is_pending {
-        css_over(bar_bg, hero.core.with_alpha(t.accent, 0.9))
+        css_over(bar_bg, poraui.core.with_alpha(t.accent, 0.9))
     } else {
-        css_over(bar_bg, hero.core.with_alpha(t.foreground, emphasis))
+        css_over(bar_bg, poraui.core.with_alpha(t.foreground, emphasis))
     }
     v.stack_at("tick", position, ui.Box {
         w: .Fixed(PROMPT_RAIL_WIDTH_PX), h: .Fixed(if overscan { 0.0 } else { pitch })
@@ -123,7 +123,7 @@ priv fn prompt_rail_tick_row(
         owner_key(mut v, action_id, .Up, ui.Mods {}, .PromptRail(.Arrow { down: false, current: position }))
         owner_key(mut v, action_id, .Down, ui.Mods {}, .PromptRail(.Arrow { down: true, current: position }))
         if !overscan {
-            hero.hover_target(mut v, is_hovered) { event =>
+            poraui.hover_target(mut v, is_hovered) { event =>
                 match event {
                     .Enter(_) => .PromptRail(.HoverTick { position })
                     .Leave => .PromptRail(.ClosePreviewDue { serial: s.prompt_rail.close_serial + 1 })
@@ -133,16 +133,16 @@ priv fn prompt_rail_tick_row(
                 v.decorative()
                 v.stack("bar", ui.Box {
                     w: .Fixed(bar_w), h: .Fixed(2.0)
-                    style: v.style(ui.Style { bg: .Some(hero.ink(bar_bg)), radius: 1.0 })
+                    style: v.style(ui.Style { bg: .Some(poraui.ink(bar_bg)), radius: 1.0 })
                 }) { mut v =>
                     v.rect("fill", ui.Box {
                         w: .Fill, h: .Fill
-                        style: v.style(ui.Style { bg: .Some(hero.ink(fg_bg)), radius: 1.0 })
+                        style: v.style(ui.Style { bg: .Some(poraui.ink(fg_bg)), radius: 1.0 })
                     })
                     if is_pending {
                         v.rect("pending", ui.Box {
                             w: .Fill, h: .Fill
-                            style: v.style(ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.accent, 0.75))), radius: 1.0 })
+                            style: v.style(ui.Style { bg: .Some(poraui.ink(poraui.core.with_alpha(t.accent, 0.75))), radius: 1.0 })
                         })
                     }
                 }
@@ -154,7 +154,7 @@ priv fn prompt_rail_tick_row(
 priv fn prompt_rail_preview_card(
     s: Model,
     mut v: ui.View<Msg>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     sidebar: f32,
     rail_top: f32,
     preview_pos: u64,
@@ -168,15 +168,15 @@ priv fn prompt_rail_preview_card(
     let width = std.f32.min(PROMPT_RAIL_CARD_WIDTH_PX, std.f32.max(120.0, v.width() - sidebar - 56.0))
     let height: f32 = if !prompt_text.is_empty() && !reply_text.is_empty() { 96.0 } else { 52.0 }
     let anchor = ui.Rect.new(sidebar + PROMPT_RAIL_INSET_LEFT_PX, tick_y, PROMPT_RAIL_WIDTH_PX, pitch)
-    let spec = hero.Popover { anchor, width, height, placement: .Right, offset: 8.0, padding: 10.0, dismiss_outside: false }
+    let spec = poraui.Popover { anchor, width, height, placement: .Right, offset: 8.0, padding: 10.0, dismiss_outside: false }
     app_hover_card(s, mut v, "prompt-rail-card", popover_theme(s, t), spec,
         .PromptRail(.ClosePreviewDue { serial: s.prompt_rail.close_serial + 1 })) { mut v =>
         v.col("body", ui.Box { gap: if !prompt_text.is_empty() && !reply_text.is_empty() { 4.0 } else { 0.0 }, w: .Fill }) { mut v =>
             if !prompt_text.is_empty() {
-                hero.text(mut v, "prompt", prompt_text, t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "prompt", prompt_text, t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
             }
             if !reply_text.is_empty() {
-                hero.text(mut v, "reply", reply_text, t, hero.Text { size: 11.0, line_height: 15.0, muted: true, width: .Fill })
+                poraui.text(mut v, "reply", reply_text, t, poraui.Text { size: 11.0, line_height: 15.0, muted: true, width: .Fill })
             }
         }
     }
@@ -222,7 +222,7 @@ pub fn prompt_rail_overlay(s: Model, mut v: ui.View<Msg>, sidebar: f32, _pane_w:
                 }
                 .Pass
             }
-            hero.hover_target(mut v, s.prompt_rail.hovered_position.is_some()) { event =>
+            poraui.hover_target(mut v, s.prompt_rail.hovered_position.is_some()) { event =>
                 match event {
                     .Enter(_) => .PromptRail(.ClosePreviewDue { serial: s.prompt_rail.close_serial + 1 })
                     .Leave => .PromptRail(.LeaveRail)
@@ -249,25 +249,25 @@ pub fn prompt_rail_overlay(s: Model, mut v: ui.View<Msg>, sidebar: f32, _pane_w:
     }
 }
 
-priv fn sticky_prompt_counter(mut v: ui.View<Msg>, t: hero.theme.Theme, num: Option<u64>, total: Option<u64>, size: f32, spaced: bool) {
+priv fn sticky_prompt_counter(mut v: ui.View<Msg>, t: poraui.theme.Theme, num: Option<u64>, total: Option<u64>, size: f32, spaced: bool) {
     let (.Some(n), .Some(tot)) = (num, total) else { return }
     let label = if spaced { "$n / $tot" } else { "$n/$tot" }
     let font = ui.Font { size_pt: size, face: ui.FACE_MONO, explicit_face: true, tabular_digits: true }
-    v.text_box("counter", label, .Hug, .Hug, v.style(ui.Style { font, color: .Some(hero.ink(hero.core.with_alpha(t.muted, 0.75))) }))
+    v.text_box("counter", label, .Hug, .Hug, v.style(ui.Style { font, color: .Some(poraui.ink(poraui.core.with_alpha(t.muted, 0.75))) }))
 }
 
 /// Desktop thread header title replacement showing `<prompt> ↑ N/M`.
-pub fn sticky_prompt_desktop(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn sticky_prompt_desktop(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     if !s.sticky_prompt_shown() { return }
     let st = s.prompt_rail.sticky
     let label = prompt_rail_scroll_label(s, st.preview)
     let clear = ui.Color.clear()
-    let hover = css_over(t.background, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
+    let hover = css_over(t.background, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
     v.stack("sticky-prompt", ui.Box { h: .Fixed(24.0), w: .Fill }) { mut v =>
         let action_id = v.scope_id().child("action")
         v.button_box("action", label, .Fill, .Fill, v.style(ui.Style {
-            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(hover))
-            pressed_bg: .Some(hero.ink(hover)), radius: 5.0, pad: ui.Insets.zero()
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(hover))
+            pressed_bg: .Some(poraui.ink(hover)), radius: 5.0, pad: ui.Insets.zero()
         }), .PromptRail(.StickyPress))
         v.describe(if st.popover_open { ui.EXPANDED } else { 0u8 }, "")
         v.on_input { move e =>
@@ -280,7 +280,7 @@ pub fn sticky_prompt_desktop(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
         if st.popover_open {
             owner_key(mut v, action_id, .Escape, ui.Mods {}, .PromptRail(.StickyPopoverEscape))
         }
-        hero.hover_target(mut v, st.pointer_in_trigger) { event =>
+        poraui.hover_target(mut v, st.pointer_in_trigger) { event =>
             match event {
                 .Enter(_) => .PromptRail(.StickyHoverEnter)
                 .Leave => .PromptRail(.StickyHoverLeave)
@@ -292,7 +292,7 @@ pub fn sticky_prompt_desktop(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
                 prompt_rail_inline_pieces(s, mut v, t, st.pieces, st.preview, 12.0, ui.FACE_REGULAR)
             }
             v.row("meta", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
-                draw_icon(mut v, "arrow", .ArrowUp, 12.0, hero.core.with_alpha(t.muted, 0.75), "")
+                draw_icon(mut v, "arrow", .ArrowUp, 12.0, poraui.core.with_alpha(t.muted, 0.75), "")
                 sticky_prompt_counter(mut v, t, st.prompt_number, st.total_prompts, 11.0, false)
             }
         }
@@ -300,7 +300,7 @@ pub fn sticky_prompt_desktop(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
 }
 
 /// Compact mobile PWA thread header title replacement (`--m-tap-min` touch target).
-pub fn sticky_prompt_compact(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, subtitle: (mut ui.View<Msg>) -> ()) {
+pub fn sticky_prompt_compact(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, subtitle: (mut ui.View<Msg>) -> ()) {
     if !s.sticky_prompt_shown() { return }
     let st = s.prompt_rail.sticky
     let label = prompt_rail_scroll_label(s, st.preview)
@@ -316,7 +316,7 @@ pub fn sticky_prompt_compact(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
                     prompt_rail_inline_pieces(s, mut v, t, st.pieces, st.preview, 14.0, ui.FACE_MEDIUM)
                 }
                 v.row("meta", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
-                    draw_icon(mut v, "arrow", .ArrowUp, 12.0, hero.core.with_alpha(t.muted, 0.75), "")
+                    draw_icon(mut v, "arrow", .ArrowUp, 12.0, poraui.core.with_alpha(t.muted, 0.75), "")
                     sticky_prompt_counter(mut v, t, st.prompt_number, st.total_prompts, 10.5, false)
                 }
             }
@@ -334,10 +334,10 @@ pub fn sticky_prompt_popover(s: Model, mut v: ui.View<Msg>) {
     let height: f32 = if st.preview.len() > 140 { 132.0 } else { 96.0 }
     let fallback = ui.Rect.new(12.0, 32.0, 200.0, 24.0)
     let anchor = if st.trigger_anchor.w > 0.0 { st.trigger_anchor } else { fallback }
-    let spec = hero.Popover { anchor, width, height, placement: .BottomStart, offset: PROMPT_RAIL_POPOVER_GAP_PX, padding: 12.0, dismiss_outside: false }
+    let spec = poraui.Popover { anchor, width, height, placement: .BottomStart, offset: PROMPT_RAIL_POPOVER_GAP_PX, padding: 12.0, dismiss_outside: false }
     app_hover_card(s, mut v, "sticky-prompt-popover", popover_theme(s, t), spec, .PromptRail(.StickyPopoverEscape)) { mut v =>
         v.key(.Escape, ui.Mods {}, .PromptRail(.StickyPopoverEscape))
-        hero.hover_target(mut v, st.pointer_in_popover) { event =>
+        poraui.hover_target(mut v, st.pointer_in_popover) { event =>
             match event {
                 .Enter(_) => .PromptRail(.StickyPopoverEnter)
                 .Leave => .PromptRail(.StickyPopoverLeave)
@@ -345,12 +345,12 @@ pub fn sticky_prompt_popover(s: Model, mut v: ui.View<Msg>) {
         }
         v.col("body", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
             v.row("head", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
-                hero.text(mut v, "title", s.title, t, hero.Text { size: 11.0, muted: true, width: .Fill })
+                poraui.text(mut v, "title", s.title, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
                 v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
                     sticky_prompt_counter(mut v, t, st.prompt_number, st.total_prompts, 10.5, true)
                     if st.has_copy_text {
                         let copied = s.selection.serial == st.copy_serial && st.copy_serial != 0 && s.selection.copied
-                        let icon = if copied { hero.theme.IconName.Check } else { hero.theme.IconName.Copy }
+                        let icon = if copied { poraui.theme.IconName.Check } else { poraui.theme.IconName.Copy }
                         icon_button(s, mut v, "copy", s.catalog.text("Copy prompt"), icon, t, .PromptRail(.StickyCopy))
                     }
                 }
@@ -362,12 +362,12 @@ pub fn sticky_prompt_popover(s: Model, mut v: ui.View<Msg>) {
 }
 
 /// Warning toast shown when a prompt jump target is no longer available.
-pub fn prompt_rail_toast(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn prompt_rail_toast(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     if s.prompt_rail.toast_text.is_empty() { return }
-    let notice = hero.Toast {
+    let notice = poraui.Toast {
         key: "prompt-rail-${s.prompt_rail.toast_serial}"
         title: s.prompt_rail.toast_text.clone()
         color: .Warning
     }
-    hero.toast_region(mut v, "prompt-rail-toast", [notice], t) { _key => .PromptRail(.DismissToast) }
+    poraui.toast_region(mut v, "prompt-rail-toast", [notice], t) { _key => .PromptRail(.DismissToast) }
 }

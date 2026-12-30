@@ -5,7 +5,7 @@ test "notification disclosure stays browser-only and closes without changing per
         let model=provide {std.sys.Host} {prepared_composer_model(surface,true)?}
         model.push.update(mut model.connection)
         assert model.push.offer(1)
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         h.redraw()
         let _=h.settle(200)
         let path="surface/notification-prompt/place/panel"
@@ -25,7 +25,7 @@ test "only Allow initiates a permission request and compact disclosure owns the 
     let model=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
     model.push.update(mut model.connection)
     assert model.push.offer(1)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let _=h.settle(200)
     let key="surface/notification-prompt/place/panel"
@@ -42,7 +42,7 @@ test "shared alert heading reserves its close target, matches each inset and nev
         let model=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
         model.push.update(mut model.connection)
         assert model.push.offer(1)
-        let h=hero.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
         h.redraw()
         let _=h.settle(200)
         let path="surface/notification-prompt/place/panel"

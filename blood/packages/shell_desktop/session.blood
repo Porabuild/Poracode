@@ -164,7 +164,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         open_terminal_panel = false
                         model.terminal_hub_toggle()
                         if !model.terminal_hub_open() { fail .Bootstrap }
-                        prime_layout(mut model, hero.capture.Size { width: 1440, height: 900 })?
+                        prime_layout(mut model, poraui.capture.Size { width: 1440, height: 900 })?
                         terminal_wait_deadline = std.sys.Clock.now() / 1000000 + 10000u64
                         continue
                     }
@@ -296,7 +296,7 @@ priv fn flush_test_preferences(mut model: ui_app.Model, control: std.sync.Mutex<
 pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
     needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
-    let options = hero.capture.Options.parse(std.os.args(), "workspace") catch { hero.capture.Error { .. } => fail .Install }
+    let options = poraui.capture.Options.parse(std.os.args(), "workspace") catch { poraui.capture.Error { .. } => fail .Install }
     if options.offscreen() {
         let thread = if options.scene == "remote" { std.sys.Env.var("PORACODE_CAPTURE_THREAD_ID") ?? "" } else { "" }
         let panel=if options.scene=="remote" {std.sys.Env.var("PORACODE_CAPTURE_PANE")??""}
@@ -333,13 +333,13 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,
             if !model.additions.learning.accept(model.connection,result.serial,result.data,model.catalog) ||
                 model.additions.learning.status.is_none() {fail .IPC}
         }
-        if !options.script.is_empty() { prime_layout(mut model, options.size ?? hero.capture.Size { width: 1440, height: 900 })? }
+        if !options.script.is_empty() { prime_layout(mut model, options.size ?? poraui.capture.Size { width: 1440, height: 900 })? }
         std.sys.Stdio.write_out("Managed session connected. Protocol ${protocol.VERSION}, snapshot ${model.connection.cursor}.\n")?
         if options.scene == "remote" && std.sys.Env.var("PORACODE_CAPTURE_SET") is .Some(plan) {
             let bytes = std.sys.Fs.read_regular_bounded(plan, 1048576)?
             return capture_set(model, bytes.to_str()?)?
         }
-        let status=hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
+        let status=poraui.capture.run<ui_app.Model, ui_app.Msg>("Poracode", poraui.capture.Size { width: 1440, height: 900 }, options, mut model)
         let test_change=status==0 && test_script
         if test_change && options.scene=="settings-mcp" && model.server_page.take_tool_access() is .Some(job) {
             let reply=tool_permissions(control,job)

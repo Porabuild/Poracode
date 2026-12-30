@@ -64,7 +64,7 @@ test "project Skills starts directly on its own descriptor and does not request 
         assert m.connection.accept(scan,200,ui_scan([],true),"")
         m.update_skill_page()
         assert m.skill_page.scan.is_some() && m.connection.take().is_none()
-        let h=hero.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
         h.redraw()
         let _=h.settle(90)
         let base=if width<768.0 {"surface/project-options/compact/body/skills"}

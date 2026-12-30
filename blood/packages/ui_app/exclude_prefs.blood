@@ -91,7 +91,7 @@ priv struct ExcludeNoteToken {
 
 /// Inline rich description for the ignore-files note. Inline code keeps the
 /// localized wording and wraps at word boundaries like the reference note.
-priv fn exclude_note_desc(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, plain: str,
+priv fn exclude_note_desc(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, plain: str,
     parts: Vec<protocol.ExcludeNotePart>, phone: bool, available_width: f32) {
     let size: f32 = if phone { 11.0 } else { 12.0 }
     let line_h: f32 = if phone { 14.85 } else { 16.0 }
@@ -166,7 +166,7 @@ priv fn exclude_note_desc(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, pl
                                     size_pt: size, face: face, explicit_face: true
                                     line_height: line_h, trim_line_height: false
                                 }
-                                color: .Some(hero.ink(t.muted))
+                                color: .Some(poraui.ink(t.muted))
                             }))
                         }
                     }
@@ -176,7 +176,7 @@ priv fn exclude_note_desc(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, pl
     }
 }
 
-priv fn exclude_setting_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, title: str,
+priv fn exclude_setting_row(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, key: str, title: str,
     description: str, parts: Vec<protocol.ExcludeNotePart>, phone: bool, stacked: bool, desc_width: f32,
     control: (mut ui.View<Msg>) -> ()) {
     let pad = exclude_row_padding(s, phone)
@@ -185,7 +185,7 @@ priv fn exclude_setting_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
     v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
         let size: f32 = if phone { 13.0 } else { 14.0 }
         let line: f32 = if phone { 16.25 } else { 20.0 }
-        hero.text(mut v, "title", title, t, hero.Text {
+        poraui.text(mut v, "title", title, t, poraui.Text {
             size, face: ui.FACE_MEDIUM, width: .Fill, line_height: line
         })
         exclude_note_desc(s, mut v, t, description, parts, phone, desc_width)
@@ -224,7 +224,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                 props.note.clone(), note_parts, phone, stacked, desc_width) { mut v =>
                 v.row("control", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     app_switch(s, mut v, "toggle", s.catalog.text("Use ignore files"), props.use_ignore_files, t,
-                        hero.Choice { compact: true, disabled: props.disabled },
+                        poraui.Choice { compact: true, disabled: props.disabled },
                         send(.SetIgnoreFiles { value: !props.use_ignore_files }))
                     if props.reset_ignore_files {
                         let label = s.catalog.text("reset")
@@ -242,7 +242,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                             v.row("label-row", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.decorative()
                                 v.text_box("label", label, .Hug, .Fixed(16.0), v.style(ui.Style {
-                                    font: face, color: .Some(hero.ink(t.muted))
+                                    font: face, color: .Some(poraui.ink(t.muted))
                                 }))
                             }
                         }
@@ -255,14 +255,14 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
         v.col("head", ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
             v.text_box("title", std.text.upper(s.catalog.text("Exclude patterns").to_owned()), .Fill, .Fixed(16.5),
                 v.style(ui.Style {
-                    color: .Some(hero.ink(t.muted))
+                    color: .Some(poraui.ink(t.muted))
                     font: ui.Font {
                         size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true
                         line_height: 16.5, trim_line_height: false, letter_spacing: 0.275
                     }
                 }))
-            hero.text(mut v, "description", s.catalog.text("Globs hidden from @file search."), t,
-                hero.Text {
+            poraui.text(mut v, "description", s.catalog.text("Globs hidden from @file search."), t,
+                poraui.Text {
                     size: if phone { 11.0 } else { 12.0 }
                     line_height: if phone { 14.85 } else { 16.0 }
                     muted: true, width: .Fill
@@ -273,7 +273,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                 v.row("list", ui.Box {
                     pad: ui.Insets.xy(10.0, 4.0), style: v.style(scoped_surface(s, t))
                 }) { mut v =>
-                    hero.text(mut v, "empty", s.catalog.text("No patterns."), t, hero.Text {
+                    poraui.text(mut v, "empty", s.catalog.text("No patterns."), t, poraui.Text {
                         size: if phone { 11.0 } else { 12.0 }
                         line_height: if phone { 14.85 } else { 16.0 }
                         muted: true, width: .Hug
@@ -301,7 +301,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                                         size_pt: code_size, face: ui.FACE_MONO, explicit_face: true
                                         line_height: code_h, trim_line_height: false
                                     }
-                                    color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                                    color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
                                 }))
                             }
                             if row.inherited && !row.locked {
@@ -311,7 +311,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                                     line_height: 15.0, trim_line_height: false, letter_spacing: 0.25
                                 }
                                 v.text_box("inherited", badge, .Hug, .Hug, v.style(ui.Style {
-                                    color: .Some(hero.ink(t.muted)), font: badge_face
+                                    color: .Some(poraui.ink(t.muted)), font: badge_face
                                 }))
                             }
                             if row.locked {
@@ -328,8 +328,8 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                                     let clear = ui.Color.clear()
                                     let style = ui.Style {
                                         bg: .Some(clear)
-                                        hover_bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.08)))
-                                        pressed_bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.14)))
+                                        hover_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08)))
+                                        pressed_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.14)))
                                         color: .Some(clear), pad: ui.Insets.zero(), radius: 12.0
                                         opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
                                         transition: .Curve(motion.SNAP.enter)
@@ -356,7 +356,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                 let input_fill = if phone && t.is_dark() { css_over(t.background, t.field) } else { t.surface }
                 v.stack("pattern", ui.Box {
                     w: .Fill, h: .Fixed(input_height), style: v.style(ui.Style {
-                        bg: .Some(hero.ink(input_fill)), radius: 4.0
+                        bg: .Some(poraui.ink(input_fill)), radius: 4.0
                         opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
                     })
                 }) { mut v =>
@@ -371,13 +371,13 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                                     size_pt: input_size, face: ui.FACE_REGULAR, explicit_face: true,
                                     line_height: input_line, trim_line_height: false
                                 }
-                                color: .Some(hero.ink(t.field_placeholder)), text_trim: .Cap
+                                color: .Some(poraui.ink(t.field_placeholder)), text_trim: .Cap
                             }))
                         }
                     }
                     let field_style = ui.Style {
-                        color: .Some(if props.draft.is_empty() { ui.Color.clear() } else { hero.ink(t.field_foreground) })
-                        caret_ink: .Some(hero.ink(t.accent)), bg: .Some(ui.Color.clear()), text_trim: .Cap
+                        color: .Some(if props.draft.is_empty() { ui.Color.clear() } else { poraui.ink(t.field_foreground) })
+                        caret_ink: .Some(poraui.ink(t.accent)), bg: .Some(ui.Color.clear()), text_trim: .Cap
                         font: ui.Font {
                             size_pt: input_size, face: ui.FACE_REGULAR, explicit_face: true,
                             line_height: input_line, trim_line_height: false
@@ -405,9 +405,9 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                 v.stack("add", ui.Box { w: .Fixed(add_w), h: .Fixed(add_h) }) { mut v =>
                     let clear = ui.Color.clear()
                     let style = ui.Style {
-                        bg: .Some(hero.ink(button_bg))
-                        hover_bg: .Some(hero.ink(button_hover))
-                        pressed_bg: .Some(hero.ink(button_down))
+                        bg: .Some(poraui.ink(button_bg))
+                        hover_bg: .Some(poraui.ink(button_hover))
+                        pressed_bg: .Some(poraui.ink(button_down))
                         color: .Some(clear), pad: ui.Insets.zero(), radius: 6.0
                         opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
                         transition: .Curve(motion.SNAP.enter)
@@ -416,7 +416,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                     if props.disabled { v.describe(ui.DISABLED, "") }
                     v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        hero.text(mut v, "label", add_label, t, hero.Text {
+                        poraui.text(mut v, "label", add_label, t, poraui.Text {
                             size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Hug
                         })
                     }
@@ -435,14 +435,14 @@ pub fn exclude_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
     v.col("search", ui.Box { gap: 0.0 }) { mut v =>
         if !phone {
             v.col("header", ui.Box { pad: ui.Insets { bottom: 6.0 } }) { mut v =>
-                hero.text(mut v, "title", s.catalog.text("Search"), t, hero.Text {
+                poraui.text(mut v, "title", s.catalog.text("Search"), t, poraui.Text {
                     size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
                 })
             }
         }
-        hero.text(mut v, "description",
+        poraui.text(mut v, "description",
             s.catalog.text("Control which files appear in @file search. Projects can override these."), t,
-            hero.Text {
+            poraui.Text {
                 size: if phone { 11.0 } else { 12.0 }
                 line_height: if phone { 15.4 } else { 16.0 }
                 muted: true, width: .Fill
@@ -450,18 +450,18 @@ pub fn exclude_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
         v.spacer("description-gap", .Hug, .Fixed(if phone { 12.0 } else { 20.0 }))
         if view.failed {
             v.col("save-error", ui.Box { gap: 6.0 }) { mut v =>
-                hero.field_error(mut v, "message", s.catalog.text(state.EXCLUDE_PREFS_SAVE_ERROR), t)
+                poraui.field_error(mut v, "message", s.catalog.text(state.EXCLUDE_PREFS_SAVE_ERROR), t)
                 if view.retry && !view.pending {
                     v.row("actions", ui.Box {}) { mut v =>
                         app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
-                            hero.Button { variant: .Tertiary, size: .Sm }, .ExcludePrefs(.Retry))
+                            poraui.Button { variant: .Tertiary, size: .Sm }, .ExcludePrefs(.Retry))
                     }
                 }
             }
             v.spacer("error-gap", .Hug, .Fixed(if phone { 12.0 } else { 16.0 }))
         }
         if !view.available {
-            hero.text(mut v, "unavailable", s.catalog.text("Settings unavailable"), t, hero.Text {
+            poraui.text(mut v, "unavailable", s.catalog.text("Settings unavailable"), t, poraui.Text {
                 size: if phone { 11.0 } else { 12.0 }
                 line_height: if phone { 14.85 } else { 16.0 }
                 muted: true, width: .Fill

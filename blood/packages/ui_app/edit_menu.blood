@@ -319,7 +319,7 @@ priv fn edit_menu_list(
             let item = items[i]
             if item.separator {
                 v.col_ix(i, ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-                    v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) }) })
+                    v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
                 }
                 continue
             }
@@ -340,7 +340,7 @@ priv fn edit_menu_list(
                         style: v.style(ui.Style { blocks_input: false })
                     }) { mut v =>
                         v.decorative()
-                        hero.text(mut v, "shortcut", item.shortcut, t, hero.Text { size: 11.0, muted: true })
+                        poraui.text(mut v, "shortcut", item.shortcut, t, poraui.Text { size: 11.0, muted: true })
                     }
                 }
             }
@@ -371,14 +371,14 @@ pub fn edit_menu(s: Model, mut v: ui.View<Msg>) {
             most,
         )
         compact_layer(s, mut v, "edit-context-menu", s.catalog.text("Actions").to_owned(), t,
-            hero.Panel { height, padding: 0.0, gap: 0.0 }, true, Msg.EditMenu(.Close)) { mut v =>
+            poraui.Panel { height, padding: 0.0, gap: 0.0 }, true, Msg.EditMenu(.Close)) { mut v =>
             edit_menu_list(s, mut v, items, true)
         }
         return
     }
     let anchor = ui.Rect.new(anchor_x, anchor_y, 1.0, 1.0)
     let height = std.f32.min(edit_menu_height(items, row.height, 0.0) + 2.0 * m.menu_inset, most)
-    app_popover(s, mut v, "edit-context-menu", t, hero.Popover {
+    app_popover(s, mut v, "edit-context-menu", t, poraui.Popover {
         anchor, placement: .BottomStart, width: EDIT_MENU_WIDTH, offset: 2.0,
         padding: m.menu_inset, height,
     }, Msg.EditMenu(.Close)) { mut v =>

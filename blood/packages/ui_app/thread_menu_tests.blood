@@ -16,10 +16,10 @@ priv fn tm_model(surface: Surface, extra: str = "", contract: bool = true) -> Mo
     move model
 }
 
-priv fn tm_open(mut h: hero.scene.Harness<Model, Msg>) -> bool {
+priv fn tm_open(mut h: poraui.scene.Harness<Model, Msg>) -> bool {
     let row = "surface/workspace/sidebar/list/threads/thread:t1/row/open"
     if h.find(row).is_none() { return false }
-    h.input(.Focus(hero.scene.id(row)))
+    h.input(.Focus(poraui.scene.id(row)))
     h.input(.Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } })
     h.redraw()
     let _ = h.settle(300)
@@ -27,7 +27,7 @@ priv fn tm_open(mut h: hero.scene.Harness<Model, Msg>) -> bool {
     h.model.context_menu_open()
 }
 
-priv fn tm_write(mut h: hero.scene.Harness<Model, Msg>, operation: str) -> Option<protocol.Request> {
+priv fn tm_write(mut h: poraui.scene.Harness<Model, Msg>, operation: str) -> Option<protocol.Request> {
     for _ in 0..12 {
         let .Some(next) = h.model.connection.take() else { return .None }
         if next.operation == operation { return .Some(move next) }
@@ -37,7 +37,7 @@ priv fn tm_write(mut h: hero.scene.Harness<Model, Msg>, operation: str) -> Optio
 }
 
 test "a conversation's menu names its commands and leaves out what an experiment owns" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     assert tm_open(mut h)
     let labels: Vec<str> = []
@@ -61,13 +61,13 @@ test "an unloaded conversation cannot be unloaded again and says why" {
 }
 
 test "renaming edits the title in the row, keeps the old title on Escape and saves a trimmed one on Enter" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     let field = "surface/workspace/sidebar/list/threads/thread:t1/row/item/info/first/rename"
     assert tm_open(mut h)
     assert h.click("$TM_MENU/rename/action")
     h.redraw()
-    assert h.scene.focused() == hero.scene.id(field)
+    assert h.scene.focused() == poraui.scene.id(field)
     h.input(.Commit { text: "Nope" })
     h.input(.Key { key: .Escape, mods: ui.Mods {} })
     h.redraw()
@@ -87,7 +87,7 @@ test "renaming edits the title in the row, keeps the old title on Escape and sav
 }
 
 test "deleting asks first, and only the confirmation sends the command" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     assert tm_open(mut h)
     assert h.click("$TM_MENU/delete/action")
@@ -117,7 +117,7 @@ test "a worktree with unpushed work is always asked about and its loss is confir
     let row = model.connection.workspace.threads[0].clone()
     model.request_thread_removal(row, ui.Rect.zero(), ui.Id.none())
     assert !model.thread_removal.asking && model.thread_removal.loss.busy()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     let .Some(list) = tm_write(mut h, "procedure-call") else { assert false; return }
     assert list.body.contains("listProjectRepositories") || list.path.contains("listProjectRepositories")
     assert h.model.connection.accept(list, 200, r#"{"result":{"projectId":"p1","layout":"separate","repositories":[{"id":"r1","name":"web","location":{"kind":"posix","path":"/repo/web"},"source":"root","submodule":false,"hidden":false,"state":"ready"},{"id":"r2","name":"api","location":{"kind":"posix","path":"/repo/api"},"source":"found","submodule":false,"hidden":false,"state":"ready"}],"truncated":false}}"#, "")
@@ -140,7 +140,7 @@ test "a worktree with unpushed work is always asked about and its loss is confir
 }
 
 test "the menu closes when its conversation goes away" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { tm_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     assert tm_open(mut h)
     h.model.connection.workspace.threads = []
@@ -167,7 +167,7 @@ test "a phone conversation's header opens its own actions and renames in place" 
     model.title = "First chat"
     model.selected_project = "p1"
     model.page = .Conversation
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let top = "surface/workspace/body/top"
     assert h.click("$top/more/action")
@@ -179,7 +179,7 @@ test "a phone conversation's header opens its own actions and renames in place" 
     assert labels == ["Rename", "Notes & to-dos", "Files", "Git", "Open terminal", "Mark Done", "Pin to top", "Archive Thread", "Delete Thread"]
     assert h.click("$TM_MENU/rename/action")
     h.redraw()
-    assert h.scene.focused() == hero.scene.id("$top/summary/rename")
+    assert h.scene.focused() == poraui.scene.id("$top/summary/rename")
     h.input(.Commit { text: "Phone name" })
     h.input(.Key { key: .Enter, mods: ui.Mods {} })
     h.redraw()

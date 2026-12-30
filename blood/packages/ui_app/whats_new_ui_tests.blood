@@ -37,7 +37,7 @@ test "whats new overlay renders unseen release notes, navigates to full changelo
     assert m.releases.visible()
     assert m.releases.announce
     assert m.releases.unseen.len() == 1u64
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 1600.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 1600.0, true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/news/open/action")
     h.redraw()
@@ -69,7 +69,7 @@ test "whats new overlay renders unseen release notes, navigates to full changelo
 test "whats new modal Got it button acknowledges and hides release banner" {
     let m = provide { std.sys.Host } { whats_new_ready_model(.Browser)? }
     m.release_action(.Open)
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 1600.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 1600.0, true)
     h.redraw()
     let _ = h.settle(300)
     h.redraw()

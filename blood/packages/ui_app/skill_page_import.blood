@@ -27,39 +27,39 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
         if p.import_state_for(workspace, candidates[i]) == "conflict" { has_conflict = true }
     }
     let body_h = std.f32.max(200.0, std.f32.min(v.height() * 0.65, 512.0))
-    sk_modal(s, mut v, "skill-import", "Import external agent skills", t, hero.Panel { width:720.0, padding:24.0, gap:12.0, close_button:true }, .SkillPage(.ImportClose)) { mut v =>
+    sk_modal(s, mut v, "skill-import", "Import external agent skills", t, poraui.Panel { width:720.0, padding:24.0, gap:12.0, close_button:true }, .SkillPage(.ImportClose)) { mut v =>
         v.row("controls", ui.Box { gap:12.0, align:.End, w:.Fill }) { mut v =>
             v.col("destination", ui.Box { gap:6.0, w:.Fill }) { mut v =>
-                hero.text(mut v,"label",s.catalog.text("Destination"),t,hero.Text { size:12.0, muted:true })
+                poraui.text(mut v,"label",s.catalog.text("Destination"),t,poraui.Text { size:12.0, muted:true })
                 sk_select(s, mut v, "control", "Import destination", destination_label, t, 240.0, 36.0, .SkillPage(.Picker { pick:.Some(.ImportDestination) }))
             }
             v.col("availability", ui.Box { gap:6.0, w:.Fill }) { mut v =>
-                hero.text(mut v,"label",s.catalog.text("Availability"),t,hero.Text { size:12.0, muted:true })
+                poraui.text(mut v,"label",s.catalog.text("Availability"),t,poraui.Text { size:12.0, muted:true })
                 sk_select(s, mut v, "control", "Skill availability", availability_label, t, 200.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketAvailability) }))
             }
             v.col("method", ui.Box { gap:6.0, w:.Fill }) { mut v =>
-                hero.text(mut v,"label",s.catalog.text("Import method"),t,hero.Text { size:12.0, muted:true })
+                poraui.text(mut v,"label",s.catalog.text("Import method"),t,poraui.Text { size:12.0, muted:true })
                 sk_select(s, mut v, "control", "Import method", mode_label, t, 200.0, 36.0, .SkillPage(.Picker { pick:.Some(.ImportMode) }))
             }
         }
-        hero.text(mut v,"method-hint",s.catalog.text(if p.import_mode == "link" {
+        poraui.text(mut v,"method-hint",s.catalog.text(if p.import_mode == "link" {
             "The skill stays synchronized with its source and stops working if the source moves."
         } else { "The skill is copied into the destination and can be changed independently." }),t,
-            hero.Text { size:12.0, muted:true, width:.Fill })
+            poraui.Text { size:12.0, muted:true, width:.Fill })
         if !candidates.is_empty() {
             v.row("select-all", ui.Box { gap:8.0, align:.Center, pad:ui.Insets.xy(4.0,0.0), w:.Fill }) { mut v =>
                 app_checkbox(s,mut v,"all",s.catalog.text("Select all skills"),all_selected,t,
-                    hero.Choice { disabled:selectable_count == 0 }, .SkillPage(.ImportAll))
+                    poraui.Choice { disabled:selectable_count == 0 }, .SkillPage(.ImportAll))
                 v.spacer("air", .Fill, .Hug)
-                hero.text(mut v,"count","$selected_count/$selectable_count selected",t,hero.Text { size:12.0, muted:true })
+                poraui.text(mut v,"count","$selected_count/$selectable_count selected",t,poraui.Text { size:12.0, muted:true })
             }
         }
-        let surface = ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.03))), border_w:1.0 }
+        let surface = ui.Style { bg:.Some(poraui.ink(t.surface)), radius:8.0, clip_children:true, border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.03))), border_w:1.0 }
         v.col("list", ui.Box { h:.Fixed(body_h), style:v.style(surface), w:.Fill }) { mut v =>
             if candidates.is_empty() {
                 v.col("empty", ui.Box { h:.Fill, align:.Center, justify:.Center, pad:ui.Insets.xy(16.0,24.0) }) { mut v =>
-                    hero.text(mut v,"text",s.catalog.text("No external skills were found in this scope."),t,
-                        hero.Text { size:12.0, muted:true, align:.Center, width:.Fill })
+                    poraui.text(mut v,"text",s.catalog.text("No external skills were found in this scope."),t,
+                        poraui.Text { size:12.0, muted:true, align:.Center, width:.Fill })
                 }
             } else {
                 v.scroll("groups", ui.Box { h:.Fill, gap:0.0, w:.Fill }) { mut v =>
@@ -71,13 +71,13 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
                         v.col_at("group", gi, ui.Box { gap:0.0, w:.Fill }) { mut v =>
                             v.row("head", ui.Box { h:.Fixed(44.0), align:.Center, gap:8.0, pad:ui.Insets.xy(12.0,8.0), w:.Fill }) { mut v =>
                                 v.row("names", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
-                                    hero.text(mut v,"provider",first.provider_label,t,hero.Text { size:14.0, face:ui.FACE_MEDIUM })
+                                    poraui.text(mut v,"provider",first.provider_label,t,poraui.Text { size:14.0, face:ui.FACE_MEDIUM })
                                     sk_badge(mut v,"scope",scope_label,t,false)
-                                    hero.text(mut v,"root",first.root_path,t,hero.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
-                                    hero.text(mut v,"count",sk_count(s,group.skills.len()),t,hero.Text { size:12.0, muted:true })
+                                    poraui.text(mut v,"root",first.root_path,t,poraui.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
+                                    poraui.text(mut v,"count",sk_count(s,group.skills.len()),t,poraui.Text { size:12.0, muted:true })
                                 }
                                 let toggle_label = if expanded { "Hide skills from ${first.provider_label}" } else { "Show skills from ${first.provider_label}" }
-                                app_button(s,mut v,"expand",toggle_label,t,hero.Button {
+                                app_button(s,mut v,"expand",toggle_label,t,poraui.Button {
                                     variant:.Ghost, size:.Sm, icon:.Some(.ChevronRight), icon_only:true
                                 }, .SkillPage(.ImportGroup { key:group.key.clone() }))
                             }
@@ -97,16 +97,16 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
                                         }
                                         let checked = !unavailable && p.import_selected.contains(skill.id)
                                         v.row_at("skill", ri, ui.Box { align:.Center, gap:8.0, pad:ui.Insets { left:44.0, right:12.0, top:6.0, bottom:6.0 }, w:.Fill }) { mut v =>
-                                            app_checkbox(s,mut v,"select",name,checked,t,hero.Choice { disabled:unavailable },
+                                            app_checkbox(s,mut v,"select",name,checked,t,poraui.Choice { disabled:unavailable },
                                                 .SkillPage(.ImportSelect { id:skill.id.clone() }))
                                             v.col("info", ui.Box { w:.Fill, gap:0.0 }) { mut v =>
-                                                hero.text(mut v,"name",skill.name,t,hero.Text { size:14.0, width:.Fill })
+                                                poraui.text(mut v,"name",skill.name,t,poraui.Text { size:14.0, width:.Fill })
                                                 if !skill.description.is_empty() {
-                                                    hero.text(mut v,"description",skill.description,t,hero.Text { size:12.0, muted:true, width:.Fill })
+                                                    poraui.text(mut v,"description",skill.description,t,poraui.Text { size:12.0, muted:true, width:.Fill })
                                                 }
                                             }
                                             if !state_label.is_empty() {
-                                                hero.text(mut v,"state",state_label,t,hero.Text { size:12.0, muted:true })
+                                                poraui.text(mut v,"state",state_label,t,poraui.Text { size:12.0, muted:true })
                                             }
                                         }
                                     }
@@ -118,18 +118,18 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
             }
         }
         if has_conflict {
-            app_checkbox(s,mut v,"replace",s.catalog.text("Allow replacing conflicting managed skills"),p.import_replace,t,hero.Choice {}, .SkillPage(.ImportReplace { value:!p.import_replace }))
+            app_checkbox(s,mut v,"replace",s.catalog.text("Allow replacing conflicting managed skills"),p.import_replace,t,poraui.Choice {}, .SkillPage(.ImportReplace { value:!p.import_replace }))
         }
         if p.import_error {
-            hero.text(mut v,"load-error",s.catalog.text("Couldn't scan agent skills."),t,hero.Text { size:12.0, color:.Some(t.danger), width:.Fill })
+            poraui.text(mut v,"load-error",s.catalog.text("Couldn't scan agent skills."),t,poraui.Text { size:12.0, color:.Some(t.danger), width:.Fill })
         }
         if p.import_failed {
-            hero.text(mut v,"error",s.catalog.text("Couldn't import the selected skills."),t,hero.Text { size:12.0, color:.Some(t.danger), width:.Fill })
+            poraui.text(mut v,"error",s.catalog.text("Couldn't import the selected skills."),t,poraui.Text { size:12.0, color:.Some(t.danger), width:.Fill })
         }
         v.row("footer", ui.Box { gap:8.0, align:.Center, justify:.End, w:.Fill }) { mut v =>
             let found = if selectable_count == 1 { "Found 1 importable skill" } else { "Found $selectable_count importable skills" }
-            hero.text(mut v,"found",found,t,hero.Text { size:12.0, muted:true, width:.Fill })
-            app_button(s,mut v,"submit",s.catalog.text("Import selected"),t,hero.Button {
+            poraui.text(mut v,"found",found,t,poraui.Text { size:12.0, muted:true, width:.Fill })
+            app_button(s,mut v,"submit",s.catalog.text("Import selected"),t,poraui.Button {
                 disabled:!can_import, pending:p.import_busy
             }, .SkillPage(.ImportSubmit))
         }

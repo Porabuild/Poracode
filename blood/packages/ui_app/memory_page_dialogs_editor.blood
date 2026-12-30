@@ -8,19 +8,19 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
     let saving = st.saving_editor
     let title = if editor.mode == "add" { s.catalog.text("Add a memory") } else { s.catalog.text("Edit memory") }
     modal(s, mut v, "memory-editor", title, t,
-        hero.Panel { width: 448.0, padding: 20.0, gap: 12.0, dismiss_outside: !saving, close_button: !saving },
+        poraui.Panel { width: 448.0, padding: 20.0, gap: 12.0, dismiss_outside: !saving, close_button: !saving },
         .MemoryPage(.EditorClose)) { mut v =>
         let scope_options = state.memory_editor_scope_options(st, s.connection)
         let show_scope = scope_options.len() > 1u64
         let scope_label = memory_editor_scope_label(s)
         let editing = editor.mode == "edit"
         if st.editor_error {
-            hero.field_error(mut v, "error", s.catalog.text("Couldn't save memory."), t)
+            poraui.field_error(mut v, "error", s.catalog.text("Couldn't save memory."), t)
         }
         if show_scope {
             v.col("scope-field", ui.Box { gap: 6.0 }) { mut v =>
-                hero.text(mut v, "label", s.catalog.text("Scope"), t,
-                    hero.Text { size: 13.0, face: ui.FACE_MEDIUM })
+                poraui.text(mut v, "label", s.catalog.text("Scope"), t,
+                    poraui.Text { size: 13.0, face: ui.FACE_MEDIUM })
                 action(mut v, "scope", s.catalog.text("Scope"), scope_label, t, ActionStyle {
                     width: std.f32.min(220.0, v.width() - 40.0), height: 34.0, size: 13.0, active: true,
                     disabled: saving || editing, trailing: .Some(.ChevronDown)
@@ -28,10 +28,10 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
             }
         }
         v.col("field", ui.Box { gap: 6.0 }) { mut v =>
-            hero.label(mut v, "label", s.catalog.text("Memory"), false, t)
+            poraui.label(mut v, "label", s.catalog.text("Memory"), false, t)
             v.col("entry", ui.Box { h: .Fixed(136.0) }) { mut v =>
-                hero.text_area(mut v, "input", s.catalog.text("Memory"), s.memory_page.editor_text,
-                    136.0, t, hero.Input { disabled: saving }) { move change =>
+                poraui.text_area(mut v, "input", s.catalog.text("Memory"), s.memory_page.editor_text,
+                    136.0, t, poraui.Input { disabled: saving }) { move change =>
                     .MemoryPage(.EditorDraft { change: move change })
                 }
                 v.on_key(.Enter, ui.Mods { ctrl: true }, .MemoryPage(.EditorSubmit))
@@ -40,12 +40,12 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
         }
         let pin_title = s.catalog.text("Pin to top")
         v.row("pin-row", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0),
-            style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }) }) { mut v =>
+            style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 8.0 }) }) { mut v =>
             draw_icon(mut v, "icon", .Pin, 14.0, t.muted, "")
-            hero.text(mut v, "label", pin_title, t,
-                hero.Text { size: 14.0, width: .Fill, line_height: 20.0 })
+            poraui.text(mut v, "label", pin_title, t,
+                poraui.Text { size: 14.0, width: .Fill, line_height: 20.0 })
             app_switch(s, mut v, "toggle", pin_title, editor.pinned, t,
-                hero.Choice { compact: true, disabled: saving },
+                poraui.Choice { compact: true, disabled: saving },
                 .MemoryPage(.EditorTogglePin { value: !editor.pinned }))
         }
         let draft_empty = s.memory_page.editor_text.value().trim_view().is_empty()
@@ -53,16 +53,16 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
         v.row("footer", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             if !compact_mode {
                 v.row("hint", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    hero.kbd(mut v, "chord", s.catalog.text("Ctrl+Enter"), t)
-                    hero.text(mut v, "text", s.catalog.text(if editor.mode == "add" { "to add" } else { "to save" }), t,
-                        hero.Text { size: 12.0, muted: true })
+                    poraui.kbd(mut v, "chord", s.catalog.text("Ctrl+Enter"), t)
+                    poraui.text(mut v, "text", s.catalog.text(if editor.mode == "add" { "to add" } else { "to save" }), t,
+                        poraui.Text { size: 12.0, muted: true })
                 }
             }
             v.spacer("space", .Fill, .Hug)
             app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
-                hero.Button { size: .Sm, variant: .Ghost, disabled: saving }, .MemoryPage(.EditorClose))
+                poraui.Button { size: .Sm, variant: .Ghost, disabled: saving }, .MemoryPage(.EditorClose))
             app_button(s,mut v, "submit", s.catalog.text(if editor.mode == "add" { "Add" } else { "Save" }), t,
-                hero.Button { size: .Sm, pending: saving, disabled: !can_submit }, .MemoryPage(.EditorSubmit))
+                poraui.Button { size: .Sm, pending: saving, disabled: !can_submit }, .MemoryPage(.EditorSubmit))
         }
     }
 }
@@ -74,13 +74,13 @@ priv fn mp_picker_modal(s: Model, mut v: ui.View<Msg>) {
     let compact_mode = compact(s.surface, v.width())
     let width = if kind == "capture-model" || kind == "dream-model" { 420.0 } else { 360.0 }
     modal(s, mut v, "memory-picker", memory_picker_title(s), t,
-        hero.Panel { width, padding: 16.0, gap: 10.0 }, .MemoryPage(.PickerClose)) { mut v =>
+        poraui.Panel { width, padding: 16.0, gap: 10.0 }, .MemoryPage(.PickerClose)) { mut v =>
         v.col("body", ui.Box { w: .Fill, h: if compact_mode { .Fill } else { .Hug }, gap: 8.0 }) { mut v =>
             if kind == "capture-model" || kind == "dream-model" {
                 let purpose: state.MemoryPickerPurpose = if kind == "capture-model" { .Capture } else { .Dream }
                 v.col("picker-search", ui.Box { w: .Fill }) { mut v =>
                     app_input(s,mut v, "input", s.catalog.text("Search models..."), st.picker_query, t,
-                        hero.Input { size: .Sm, icon: .Some(.Search) }) { move value =>
+                        poraui.Input { size: .Sm, icon: .Some(.Search) }) { move value =>
                         .MemoryPage(.PickerSearch { query: move value })
                     }
                 }
@@ -88,8 +88,8 @@ priv fn mp_picker_modal(s: Model, mut v: ui.View<Msg>) {
                 let list_h = if compact_mode { v.height() - 120.0 } else { 320.0 }
                 v.scroll("options", ui.Box { h: if compact_mode { .Fill } else { .Fixed(std.f32.min(list_h, 320.0)) }, gap: 4.0 }) { mut v =>
                     if entries.is_empty() {
-                        hero.text(mut v, "empty", s.catalog.text("No results"), t,
-                            hero.Text { size: 13.0, muted: true })
+                        poraui.text(mut v, "empty", s.catalog.text("No results"), t,
+                            poraui.Text { size: 13.0, muted: true })
                     }
                     for i in 0..entries.len() {
                         let label = entries[i].label.clone()

@@ -10,8 +10,8 @@ priv struct SidePen {
     row: ui.Id
     /// The pointer or the keyboard is somewhere in the row.
     near: bool
-    t: hero.theme.Theme
-    faint: hero.core.RgbaColor
+    t: poraui.theme.Theme
+    faint: poraui.core.RgbaColor
 }
 
 /// Is one of the row's own controls the focused one?
@@ -31,7 +31,7 @@ priv fn side_focus(s: Model, row: ui.Id) -> bool {
 priv fn side_control(s: Model, mut v: ui.View<Msg>, key: str, name: str, part: SidePart, pen: SidePen, wide: f32,
     captioned: bool, paint: (mut ui.View<Msg>, bool) -> ()) {
     let clear = ui.Color.clear()
-    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
+    let hover = poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
     let owner = v.scope_id().child(key).child("action")
     let over = v.is_hovered(owner)
     v.stack(key, ui.Box { w: if wide > 0.0 { .Fixed(wide) } else { .Hug }, h: .Fixed(SIDE_CONTROL) }) { mut v =>
@@ -40,7 +40,7 @@ priv fn side_control(s: Model, mut v: ui.View<Msg>, key: str, name: str, part: S
         }), .Side(.Press { slot: pen.slot, part, row: pen.row }))
         if captioned {
             let slot = pen.slot
-            hero.hover_target(mut v, s.side.tip.owner == owner) { event => match event {
+            poraui.hover_target(mut v, s.side.tip.owner == owner) { event => match event {
                 .Enter(anchor) => .Side(.Tip(.Enter { owner, anchor, slot, part }))
                 .Leave => .Side(.Tip(.Leave { owner }))
             } }
@@ -87,7 +87,7 @@ priv fn side_time(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
         return
     }
     if row.thread >= s.connection.workspace.threads.len() { return }
-    hero.text(mut v, "age", s.connection.workspace.threads[row.thread].age, pen.t, hero.Text {
+    poraui.text(mut v, "age", s.connection.workspace.threads[row.thread].age, pen.t, poraui.Text {
         size: 10.0, muted: true, width: .Fixed(SIDE_CONTROL), align: .Center, face: ui.FACE_MONO
     })
 }
@@ -108,16 +108,16 @@ priv fn side_sync(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
     side_control(s, mut v, "sync", row.names.sync, .Sync, pen, 0.0, true) { mut v, _over =>
         if busy { pixel_loader(s, mut v, "busy", 12.0, t.accent) }
         else {
-            let count = hero.Text { size: 10.0, face: ui.FACE_MEDIUM, color: .Some(t.accent) }
-            if git.behind > 0 { hero.text(mut v, "behind", row.names.behind, t, count) }
-            if git.ahead > 0 { hero.text(mut v, "ahead", row.names.ahead, t, count) }
+            let count = poraui.Text { size: 10.0, face: ui.FACE_MEDIUM, color: .Some(t.accent) }
+            if git.behind > 0 { poraui.text(mut v, "behind", row.names.behind, t, count) }
+            if git.ahead > 0 { poraui.text(mut v, "ahead", row.names.ahead, t, count) }
         }
         if problem { draw_icon(mut v, "warning", .TriangleAlert, 10.0, t.warning, "") }
     }
 }
 
-priv fn side_branch_ink(s: Model, t: hero.theme.Theme) -> hero.core.RgbaColor {
-    if t.is_dark() { t.muted } else { hero.core.rgba32(s.appearance_ui.css.view().paint.git_branch_tone) }
+priv fn side_branch_ink(s: Model, t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    if t.is_dark() { t.muted } else { poraui.core.rgba32(s.appearance_ui.css.view().paint.git_branch_tone) }
 }
 
 /// Changes, the branch's pull request, or a quiet way into the Git panel.
@@ -145,9 +145,9 @@ priv fn side_git(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
     }
     side_control(s, mut v, "git", row.names.git, .Git, pen, 0.0, false) { mut v, _over =>
         if git.changed() {
-            let count = hero.Text { size: 10.0, face: ui.FACE_MEDIUM }
-            hero.text(mut v, "added", row.names.added, t, hero.Text { color: .Some(t.success), ..count })
-            hero.text(mut v, "removed", row.names.removed, t, hero.Text { color: .Some(t.danger), ..count })
+            let count = poraui.Text { size: 10.0, face: ui.FACE_MEDIUM }
+            poraui.text(mut v, "added", row.names.added, t, poraui.Text { color: .Some(t.success), ..count })
+            poraui.text(mut v, "removed", row.names.removed, t, poraui.Text { color: .Some(t.danger), ..count })
         }
         if pull {
             if git.pr_queued && git.pr_state == "open" && !git.pr_draft {
@@ -168,7 +168,7 @@ priv fn side_pulls(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
     side_control(s, mut v, "pulls", row.names.pulls, .Pulls, pen, 0.0, true) { mut v, _over =>
         pr_state_icon(s, mut v, "state", pen.t, pulls.state, PrStateFlags { is_draft: pulls.draft, in_merge_queue: pulls.queued }, pulls.tone, 12.0)
         if pulls.count > 1 {
-            hero.text(mut v, "count", row.names.linked, pen.t, hero.Text { size: 10.0, face: ui.FACE_MEDIUM, muted: true })
+            poraui.text(mut v, "count", row.names.linked, pen.t, poraui.Text { size: 10.0, face: ui.FACE_MEDIUM, muted: true })
         }
     }
 }
@@ -186,27 +186,27 @@ priv fn side_badges(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
 }
 
 /// A title on one line. Finished work is faded and struck through.
-priv fn side_title(s: Model, mut v: ui.View<Msg>, row: SideRow, ink: hero.core.RgbaColor, face: u8) {
+priv fn side_title(s: Model, mut v: ui.View<Msg>, row: SideRow, ink: poraui.core.RgbaColor, face: u8) {
     let renaming = (row.kind == .Thread && s.thread_rename.thread == row.id) || (row.kind == .Group && s.thread_rename.group == row.id)
     if renaming {
-        thread_rename_field(s, mut v, ui.Style { font: ui.Font { size_pt: 12.0, explicit_face: true, face }, color: .Some(hero.ink(ink)) }, SIDE_CONTROL)
+        thread_rename_field(s, mut v, ui.Style { font: ui.Font { size_pt: 12.0, explicit_face: true, face }, color: .Some(poraui.ink(ink)) }, SIDE_CONTROL)
         return
     }
     let font = ui.Font { size_pt: 12.0, explicit_face: true, face }
-    let tint = if row.done { hero.core.with_alpha(ink, ink.a * 0.5) } else { ink }
+    let tint = if row.done { poraui.core.with_alpha(ink, ink.a * 0.5) } else { ink }
     let wide = if row.done { v.measure_text(row.title, font) } else { 0.0 }
     v.stack("title", ui.Box { w: .Fill, h: .Fixed(SIDE_CONTROL), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.decorative()
-        v.text_box("name", row.title, .Fill, .Fill, v.style(ui.Style { font, color: .Some(hero.ink(tint)) }))
+        v.text_box("name", row.title, .Fill, .Fill, v.style(ui.Style { font, color: .Some(poraui.ink(tint)) }))
         if row.done {
             v.col("line", ui.Box { w: .Fixed(wide), h: .Fill, justify: .Center }) { mut v =>
-                v.rect("strike", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(tint)) }) })
+                v.rect("strike", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(tint)) }) })
             }
         }
     }
 }
 
-priv fn side_mark(s: Model, mut v: ui.View<Msg>, row: SideRow, t: hero.theme.Theme) {
+priv fn side_mark(s: Model, mut v: ui.View<Msg>, row: SideRow, t: poraui.theme.Theme) {
     match row.kind {
         .Thread => if row.thread < s.connection.workspace.threads.len() {
             let source = s.connection.workspace.threads[row.thread]
@@ -216,11 +216,11 @@ priv fn side_mark(s: Model, mut v: ui.View<Msg>, row: SideRow, t: hero.theme.The
         }
         .Worktree => {
             let tint = if !row.collapsed { t.foreground } else {
-                match row.tone { .Finished => status_ink(s, t, .Finished), .Working => t.success, _ => hero.core.with_alpha(t.muted, t.muted.a * 0.6) }
+                match row.tone { .Finished => status_ink(s, t, .Finished), .Working => t.success, _ => poraui.core.with_alpha(t.muted, t.muted.a * 0.6) }
             }
             v.stack("mark", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
                 if row.collapsed && row.done {
-                    draw_lucide(mut v, "fork", .Extra(.GitFork), 14.0, hero.core.with_alpha(t.muted, t.muted.a * 0.4))
+                    draw_lucide(mut v, "fork", .Extra(.GitFork), 14.0, poraui.core.with_alpha(t.muted, t.muted.a * 0.4))
                     draw_icon(mut v, "check", .Check, 10.0, t.success, "", 4.0)
                 } else { draw_lucide(mut v, "fork", .Extra(.GitFork), 12.0, tint) }
             }
@@ -248,18 +248,18 @@ priv fn side_selected(s: Model, row: SideRow) -> bool {
     }
 }
 
-priv fn side_quiet_row(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlot, id: ui.Id, t: hero.theme.Theme) {
+priv fn side_quiet_row(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlot, id: ui.Id, t: poraui.theme.Theme) {
     let name = s.catalog.text(if row.kind == .New { "New thread" } else { "See more" })
     let on = side_selected(s, row)
-    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
+    let hover = poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
     v.button_box("open", name, .Fill, .Fill, v.style(ui.Style {
         color: .Some(ui.Color.clear()), hover_bg: .Some(hover), pressed_bg: .Some(hover), pad: ui.Insets.zero(), radius: s.appearance_ui.css.view().metrics.thread_row_radius
-        bg: .Some(if on { hero.ink(sidebar_row_active_color(s)) } else { ui.Color.clear() })
+        bg: .Some(if on { poraui.ink(sidebar_row_active_color(s)) } else { ui.Color.clear() })
     }), .Side(.Press { slot, part: .Row, row: id }))
     v.row("item", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.decorative()
         draw_icon(mut v, "mark", if row.kind == .New { .Plus } else { .ChevronDown }, 14.0, t.muted, "")
-        hero.text(mut v, "name", name, t, hero.Text { size: 12.0, muted: !on, width: .Fill })
+        poraui.text(mut v, "name", name, t, poraui.Text { size: 12.0, muted: !on, width: .Fill })
     }
 }
 
@@ -270,11 +270,11 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
     let paint = s.appearance_ui.css.view().paint
     let on = side_selected(s, row)
     let clear = ui.Color.clear()
-    let hover = if row.disabled { clear } else { hero.ink(hero.core.rgba32(paint.sidebar_row_hover)) }
-    let faint = hero.core.with_alpha(t.muted, t.muted.a * 0.6)
+    let hover = if row.disabled { clear } else { poraui.ink(poraui.core.rgba32(paint.sidebar_row_hover)) }
+    let faint = poraui.core.with_alpha(t.muted, t.muted.a * 0.6)
     let pen = SidePen { slot, row: id, near: !row.disabled && (v.hover_within(id) || side_focus(s, id)), t: t.clone(), faint }
     v.button_box("open", row.title, .Fill, .Fill, v.style(ui.Style {
-        color: .Some(clear), bg: .Some(if on { hero.ink(sidebar_row_active_color(s)) } else { clear })
+        color: .Some(clear), bg: .Some(if on { poraui.ink(sidebar_row_active_color(s)) } else { clear })
         hover_bg: .Some(hover), pressed_bg: .Some(hover), pad: ui.Insets.zero(), radius: s.appearance_ui.css.view().metrics.thread_row_radius
     }), if row.kind == .Thread { Msg.Thread(row.thread) } else { Msg.Side(.Press { slot, part: .Row, row: id }) })
     let flags = if row.kind == .Thread { ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }) }
@@ -299,7 +299,7 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
             v.row("first", ui.Box { h: .Fixed(SIDE_CONTROL), align: .Center, gap: 6.0 }) { mut v =>
                 side_title(s, mut v, row, ink, face)
                 if row.kind == .Group || row.kind == .Experiment {
-                    hero.text(mut v, "count", row.names.count, t, hero.Text { size: 12.0, color: .Some(faint) })
+                    poraui.text(mut v, "count", row.names.count, t, poraui.Text { size: 12.0, color: .Some(faint) })
                 }
                 v.row("trail", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
                     if row.starred && row.kind == .Thread { draw_lucide(mut v, "pin", .Builtin(.Pin), 12.0, t.muted, s.catalog.text("Pinned")) }
@@ -314,7 +314,7 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
                 v.row("meta", ui.Box { h: .Fixed(SIDE_CONTROL), align: .Center, gap: 3.0 }) { mut v =>
                     v.row("tag", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                         v.decorative()
-                        thread_project_caption(s, mut v, row.project_slot, row.project, row.project_name, t, hero.core.with_alpha(t.muted, t.muted.a * 0.7), false)
+                        thread_project_caption(s, mut v, row.project_slot, row.project, row.project_name, t, poraui.core.with_alpha(t.muted, t.muted.a * 0.7), false)
                     }
                     side_badges(s, mut v, row, pen)
                 }
@@ -324,9 +324,9 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
 }
 
 /// Conversations in a group hang from a dashed rail under its header.
-priv fn side_rail(mut v: ui.View<Msg>, t: hero.theme.Theme, height: f32) {
+priv fn side_rail(mut v: ui.View<Msg>, t: poraui.theme.Theme, height: f32) {
     v.canvas_static("rail", ui.Size { w: 1.0, h: height }) { mut ctx =>
-        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: hero.ink(t.border) }
+        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: poraui.ink(t.border) }
         let y = 0.0f32
         while y < height {
             ctx.line(ui.canvas.Pt.new(0.5, y), ui.canvas.Pt.new(0.5, std.f32.min(y + 3.0, height)), pen)
@@ -351,17 +351,17 @@ priv fn side_entry(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlot) 
 }
 
 /// The soft-square counter that section headers share.
-fn count_badge(s: Model, mut v: ui.View<Msg>, key: str, text: str, t: hero.theme.Theme) {
+fn count_badge(s: Model, mut v: ui.View<Msg>, key: str, text: str, t: poraui.theme.Theme) {
     v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(6.0, 2.0), align: .Center, style: v.style(ui.Style {
-        bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.04))), radius: 4.0, border_w: 1.0
-        border: .Some(hero.ink(surface_edge(s, sidebar_color(s), t.foreground, false)))
-    }) }) { mut v => hero.text(mut v, "value", text, t, hero.Text { size: 11.0, line_height: 11.0, muted: true }) }
+        bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.04))), radius: 4.0, border_w: 1.0
+        border: .Some(poraui.ink(surface_edge(s, sidebar_color(s), t.foreground, false)))
+    }) }) { mut v => poraui.text(mut v, "value", text, t, poraui.Text { size: 11.0, line_height: 11.0, muted: true }) }
 }
 
 priv fn side_done_header(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlot) {
     let t = page_theme(s)
     let id = v.scope_id()
-    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
+    let hover = poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
     let near = v.hover_within(id) || s.side.focused == id.child("item").child("clear").child("action")
     let bright = !row.collapsed || s.side.confirm_done || near
     let shown = !row.members.is_empty() && (near || !row.collapsed || s.side.confirm_done)
@@ -371,12 +371,12 @@ priv fn side_done_header(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: Side
     }), .Side(.Press { slot, part: .Row, row: id }))
     v.describe(if row.collapsed { 0u8 } else { ui.EXPANDED }, "")
     v.row("item", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        hero.text(mut v, "name", row.title, t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, muted: !bright, width: .Fill })
+        poraui.text(mut v, "name", row.title, t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, muted: !bright, width: .Fill })
         v.decorative()
         if shown {
             let archive = s.removes_by_archiving()
             let tone = if archive { t.warning } else { t.danger }
-            let wash = hero.ink(hero.core.with_alpha(tone, 0.1))
+            let wash = poraui.ink(poraui.core.with_alpha(tone, 0.1))
             let over = v.is_hovered(v.scope_id().child("clear").child("action"))
             v.stack("clear", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
                 v.button_box("action", s.catalog.text(if archive { "Archive done threads" } else { "Delete done threads" }), .Fill, .Fill, v.style(ui.Style {
@@ -417,7 +417,7 @@ pub fn side_list(s: Model, mut v: ui.View<Msg>) {
                 side_entry(s, mut v, s.side.rows[i], SideSlot { index: i, serial: s.side.serial })
             }
             if s.side.rows.is_empty() && s.side.header.is_none() {
-                hero.text(mut v, "empty", s.catalog.text("No threads yet."), t, hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+                poraui.text(mut v, "empty", s.catalog.text("No threads yet."), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
             }
         }
         if s.side.header is .Some(header) {
@@ -437,7 +437,7 @@ pub fn side_list(s: Model, mut v: ui.View<Msg>) {
 }
 
 /// The caption of the control the pointer rests on.
-fn side_caption(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn side_caption(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let tip = s.side.tip
     if !tip.visible { return }
     let .Some(row) = s.side_at(tip.slot) else { return }

@@ -7,12 +7,12 @@ fn notification_prompt(s:Model,mut v:ui.View<Msg>) {
     let title=s.catalog.text("Enable notifications")
     let message=s.catalog.text("Allow the browser to show notifications while the app is in the background.")
     modal_tone(s,mut v,"notification-prompt",title,s.theme,
-        hero.Panel {width:460.0,gap:if small {18.0} else {21.0},header_icon:.Some(.Bell)},.Accent,.Notify(false)) {mut v=>
-        hero.text(mut v,"message",message,t,hero.Text {width:.Fill,size:14.0,line_height:20.0,muted:true})
+        poraui.Panel {width:460.0,gap:if small {18.0} else {21.0},header_icon:.Some(.Bell)},.Accent,.Notify(false)) {mut v=>
+        poraui.text(mut v,"message",message,t,poraui.Text {width:.Fill,size:14.0,line_height:20.0,muted:true})
         if small {v.spacer("body",.Hug,.Fill)}
         v.row("actions",ui.Box {justify:.End,gap:8.0}) {mut v=>
-            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost},.Notify(false))
-            dialog_button(s,mut v,"allow",s.catalog.text("Allow"),s.theme,hero.Button {
+            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,poraui.Button {variant:.Ghost},.Notify(false))
+            dialog_button(s,mut v,"allow",s.catalog.text("Allow"),s.theme,poraui.Button {
                 pending:s.push.requesting,disabled:s.push.requesting
             },.Notify(true))
         }

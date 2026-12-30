@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn pa_ui_seed_scoped_detail(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn pa_ui_seed_scoped_detail(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "[{\"name\":\"bug\"}]")]))
     let row = if h.find("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open").is_some() {
@@ -60,7 +60,7 @@ priv fn pa_ui_seed_scoped_detail(mut h: hero.scene.Harness<Model, Msg>) {
 
 test "pr_activity summary tab renders description, activity, composer, all rail headings and reactions" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pa_ui_seed_scoped_detail(mut h)
     let base = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid"
     assert h.find("$base/main/description/body/markdown/#0").is_some()
@@ -77,7 +77,7 @@ test "pr_activity summary tab renders description, activity, composer, all rail 
 
 test "pr_activity desktop reaction picker lays eight reactions in a 4x2 grid inside viewport and closes on toggle" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pa_ui_seed_scoped_detail(mut h)
     let rx = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/description/body/reactions"
     assert h.click("$rx/chips/add/action")
@@ -98,7 +98,7 @@ test "pr_activity desktop reaction picker lays eight reactions in a 4x2 grid ins
 
 test "pr_activity compact reaction picker opens bottom sheet with 48px touch cells" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     pa_ui_seed_scoped_detail(mut h)
     let rx = "surface/pullreq/compact/content/description/body/reactions"
     assert h.click("$rx/chips/add/action")
@@ -107,13 +107,13 @@ test "pr_activity compact reaction picker opens bottom sheet with 48px touch cel
     let sheet = "$rx/reaction-sheet/place/panel/reaction-picker-grid"
     assert h.find("$sheet/row/#0/cell-0/action").is_some()
     assert h.find("$sheet/row/#1/cell-7/action").is_some()
-    let .Some(rect) = h.scene.rect_of(hero.scene.id("$sheet/row/#0/cell-0/action")) else { assert false; return }
+    let .Some(rect) = h.scene.rect_of(poraui.scene.id("$sheet/row/#0/cell-0/action")) else { assert false; return }
     assert rect.w >= 47.0 && rect.h >= 47.0
 }
 
 test "pr_activity comment composer posts, blocks empty drafts, and disables while read-only" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pa_ui_seed_scoped_detail(mut h)
     let submit = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment-form/comment-submit/action"
     // Empty comment cannot post
@@ -149,7 +149,7 @@ test "pr_activity comment composer posts, blocks empty drafts, and disables whil
 
 test "pr_activity rail labels, reviewers and inline description editor dispatch live host calls" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pa_ui_seed_scoped_detail(mut h)
     let rail = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail"
     assert h.click("$rail/labels-card/head/edit/action")

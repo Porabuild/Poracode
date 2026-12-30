@@ -35,7 +35,7 @@ priv fn git_merged_patch(raw: str, change: str) -> str fails { std.json.Bad } {
     "${body[0..end]},\"$key\":$value}"
 }
 
-priv fn git_finish_device(mut h: hero.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
+priv fn git_finish_device(mut h: poraui.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
     assert h.model.prefs.pending && h.model.prefs.ticket == 0
     let revision = h.model.prefs.revision
     let change = h.model.prefs.take()
@@ -47,7 +47,7 @@ priv fn git_finish_device(mut h: hero.scene.Harness<Model, Msg>, raw: str) -> st
 
 test "Git settings show device and host scopes with every localized control in local sessions" {
     let model = provide { std.sys.Host } { git_test_model(.Desktop, false, "Local")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let base = "surface/settings/detail/page/git"
     assert h.speak("$base/header/title").contains("Git")
@@ -80,7 +80,7 @@ test "Git settings show device and host scopes with every localized control in l
 
 test "Git review mode stays on wide remote sessions and desktop widths while compact browser layouts hide it" {
     let wide = provide { std.sys.Host } { git_test_model(.Desktop, true, "")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move wide, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move wide, 1280.0, 800.0, true)
     h.redraw()
     let base = "surface/settings/detail/page/git"
     assert h.find("$base/sections/device/group/review-mode").is_some()
@@ -89,7 +89,7 @@ test "Git review mode stays on wide remote sessions and desktop widths while com
     assert h.find("$base/sections/host/body/group/merge-method").is_some()
 
     let compact = provide { std.sys.Host } { git_test_model(.Browser, true, "")? }
-    let c = hero.scene.Harness.open<Model, Msg>(move compact, 390.0, 844.0, true)
+    let c = poraui.scene.Harness.open<Model, Msg>(move compact, 390.0, 844.0, true)
     c.redraw()
     assert c.find("$base/header/title").is_none()
     assert c.find("$base/sections/device/group/review-mode").is_none()
@@ -107,7 +107,7 @@ test "Git review mode stays on wide remote sessions and desktop widths while com
     assert c.find("$base/sections/device/group/create-pr").is_some()
 
     let narrow = provide { std.sys.Host } { git_test_model(.Desktop, false, "")? }
-    let d = hero.scene.Harness.open<Model, Msg>(move narrow, 390.0, 844.0, true)
+    let d = poraui.scene.Harness.open<Model, Msg>(move narrow, 390.0, 844.0, true)
     d.redraw()
     assert d.find("$base/sections/device/group/review-mode").is_some()
     assert d.find("$base/sections/device/group/create-pr").is_some()
@@ -122,7 +122,7 @@ test "Git review mode stays on wide remote sessions and desktop widths while com
 test "Git device controls remain editable when the selected remote host is unavailable" {
     let model = provide { std.sys.Host } { git_test_model(.Desktop, true, "Mac Studio")? }
     model.connection.settings = ""
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let base = "surface/settings/detail/page/git"
     assert h.find("$base/sections/device/group/review-mode").is_some()
@@ -158,7 +158,7 @@ test "Git device controls remain editable when the selected remote host is unava
 
 test "Git preference callbacks wait for device and host receipts, revert failures and allow retry" {
     let model = provide { std.sys.Host } { git_test_model(.Desktop, false, "")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let base = "surface/settings/detail/page/git"
     let review = "$base/sections/device/group/review-mode/control/action"
@@ -200,7 +200,7 @@ test "Git preference callbacks wait for device and host receipts, revert failure
     raw = git_finish_device(mut h, raw)?
     assert h.speak(create).contains("Open dialog")
 
-    h.input(.Focus(hero.scene.id(slider)))
+    h.input(.Focus(poraui.scene.id(slider)))
     h.key(.End)
     h.redraw()
     assert h.model.prefs.pending && h.model.prefs.key == "prAutomationDefault" && h.model.prefs.value == "\"merge\""
@@ -215,7 +215,7 @@ test "Git preference callbacks wait for device and host receipts, revert failure
     assert !h.model.prefs.pending && !h.model.prefs.failed && h.model.git_prefs_ui.automation_draft.is_none()
     assert state.git_prefs_project(h.model.prefs.local, h.model.connection.settings, false).pr_automation_default == "merge"
 
-    h.input(.Focus(hero.scene.id(slider)))
+    h.input(.Focus(poraui.scene.id(slider)))
     h.key(.Left)
     h.redraw()
     assert h.model.prefs.pending && h.model.prefs.value == "\"fix\""
@@ -226,7 +226,7 @@ test "Git preference callbacks wait for device and host receipts, revert failure
     assert !h.model.prefs.pending && h.model.prefs.failed && h.model.git_prefs_ui.automation_draft.is_none()
     assert state.git_prefs_project(h.model.prefs.local, h.model.connection.settings, false).pr_automation_default == "merge"
     assert h.find("surface/settings/detail/page/problem").is_some()
-    h.input(.Focus(hero.scene.id(slider)))
+    h.input(.Focus(poraui.scene.id(slider)))
     h.key(.Left)
     h.redraw()
     assert h.model.prefs.pending && !h.model.prefs.failed && h.model.prefs.value == "\"fix\""
@@ -260,13 +260,13 @@ test "Git preference callbacks wait for device and host receipts, revert failure
 
 test "Git host writes disable without permission while device edits stay editable and stale host drafts clear" {
     let model = provide { std.sys.Host } { git_test_model(.Desktop, false, "")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let base = "surface/settings/detail/page/git"
     let slider = "$base/sections/host/body/group/automation/control/slider/slider/action"
     let merge = "$base/sections/host/body/group/merge-method/control/action"
     let review = "$base/sections/device/group/review-mode/control/action"
-    h.input(.Focus(hero.scene.id(slider)))
+    h.input(.Focus(poraui.scene.id(slider)))
     h.key(.End)
     h.redraw()
     assert h.model.prefs.pending && h.model.git_prefs_ui.automation_draft == .Some(2.0)
@@ -308,7 +308,7 @@ test "Git host writes disable without permission while device edits stay editabl
 
 test "Git settings preserve group geometry and responsive stacking without clipping at phone and desktop widths" {
     let wide = provide { std.sys.Host } { git_test_model(.Desktop, false, "Local")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move wide, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move wide, 1280.0, 800.0, true)
     h.redraw()
     let base = "surface/settings/detail/page/git"
     let .Some(group) = h.find("$base/sections/device/group") else { assert false; return }
@@ -326,7 +326,7 @@ test "Git settings preserve group geometry and responsive stacking without clipp
     assert host_divider.y >= device_section.y + device_section.h + 20.0
 
     let phone = provide { std.sys.Host } { git_test_model(.Browser, true, "")? }
-    let p = hero.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    let p = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
     p.redraw()
     let .Some(pg) = p.find("$base/sections/device/group") else { assert false; return }
     assert pg.x >= 0.0 && pg.x + pg.w <= 390.0
@@ -368,7 +368,7 @@ test "Git review follows the registered Mac and PC chords, active project and sa
         model.keys = ShortcutMap.defaults(os)
         assert model.project_index().is_some()
         assert model.prefs.accept_local(r#"{"gitReviewMode":"panel"}"#)
-        let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
         let primary=if os=="darwin" {"meta+shift+g"} else {"ctrl+shift+g"}
         let other=if os=="darwin" {"ctrl+shift+g"} else {"meta+shift+g"}
         assert h.model.key_action(primary,ui.Id.none(),false) is .Some(.Git(.OpenReview))

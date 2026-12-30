@@ -4,7 +4,7 @@ namespace poradiff.ui
 /// view uses a single source run, with the old and new gutters alongside
 /// it. In split mode missing sides stay blank and hunk labels span both.
 pub fn diff_row<Msg>(mut v:ui.View<Msg>,file:poradiff.FileDiff,layout:poradiff.Layout,
-    index:u64,width:f32,t:hero.theme.Theme,defaults:Metrics=Metrics {}) {
+    index:u64,width:f32,t:poraui.theme.Theme,defaults:Metrics=Metrics {}) {
     let metrics=defaults.for_file(file)
     let .Some(row)=file.view.row(layout,index) else {return}
     let index_of_line=if row.right.is_some() {row.right} else {row.left}

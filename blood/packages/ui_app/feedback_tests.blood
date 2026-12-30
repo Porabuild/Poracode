@@ -20,14 +20,14 @@ impl ui.App<Msg> for FeedbackProbe {
             alert_content(s,mut v,"warning",InlineAlert {
                 tone:.Warning,compact:true,icon:.Some(.TriangleAlert),icon_size:14.0
             },area,"Some items will be skipped.","Protected data",true) {mut v=>
-                app_button(s,mut v,"retry","Retry",t,hero.Button {size:.Sm},.Home)
+                app_button(s,mut v,"retry","Retry",t,poraui.Button {size:.Sm},.Home)
             }
             empty_state(s,mut v,"default",EmptyState {body:true},400.0,"No results")
             empty_state(s,mut v,"compact",EmptyState {body:true,density:.Compact},400.0,"No results")
             empty_state(s,mut v,"spacious",EmptyState {body:true,density:.Spacious},400.0,"No results")
             empty_with_actions(s,mut v,"framed",EmptyState {framed:true,icon:.Some(.Box),icon_size:24.0},
                 400.0,"No skills found","Add a skill to .agents/skills.",s.appearance_ui.css.view().metrics.button_sm_height) {mut v=>
-                app_button(s,mut v,"browse","Browse",t,hero.Button {size:.Sm},.Home)
+                app_button(s,mut v,"browse","Browse",t,poraui.Button {size:.Sm},.Home)
             }
         }
     }
@@ -38,16 +38,16 @@ impl ui.App<Msg> for FeedbackProbe {
     }
 }
 
-priv fn feedback_probe(dark:bool) -> hero.scene.Harness<FeedbackProbe,Msg> {
+priv fn feedback_probe(dark:bool) -> poraui.scene.Harness<FeedbackProbe,Msg> {
     let model=new(.Desktop,dark)
-    let h=hero.scene.Harness.open<FeedbackProbe,Msg>(FeedbackProbe {model:move model},430.0,1200.0,true)
+    let h=poraui.scene.Harness.open<FeedbackProbe,Msg>(FeedbackProbe {model:move model},430.0,1200.0,true)
     h.redraw()
     move h
 }
 
-priv fn feedback_style(h:hero.scene.Harness<FeedbackProbe,Msg>,path:str) -> ui.Style {
+priv fn feedback_style(h:poraui.scene.Harness<FeedbackProbe,Msg>,path:str) -> ui.Style {
     let d=h.scene.slab.v.decl
-    let .Some(i)=d.find(hero.scene.id(path)) else {assert false;return ui.Style.plain()}
+    let .Some(i)=d.find(poraui.scene.id(path)) else {assert false;return ui.Style.plain()}
     d.styles[d.style[i.to_u64()].to_u64()]
 }
 
@@ -62,13 +62,13 @@ test "inline alerts default to urgent danger and polite warning, success and inf
             ("warning/content","status-title",.Status,p.inline_alert_warning_fg)
         ] {
             let path="feedback/$box/$label"
-            let id=hero.scene.id(path)
-            assert notice_role(hero.scene.id("feedback/$box"),id)==expected
+            let id=poraui.scene.id(path)
+            assert notice_role(poraui.scene.id("feedback/$box"),id)==expected
             assert h.find(path).is_some()
             let .Some(item)=h.scene.a11y.node(id) else {assert false;return}
             assert item.role==.Label && item.label_len>0
             assert notice_role(item.parent,item.id)==expected
-            assert feedback_style(h,path).color==.Some(hero.ink(hero.core.rgba32(color)))
+            assert feedback_style(h,path).color==.Some(poraui.ink(poraui.core.rgba32(color)))
         }
     }
 }
@@ -78,7 +78,7 @@ test "inline alerts honor explicit silent, status and alert overrides without a 
     for (box,key,role) in [("silent","message",InlineAlertRole.None),("polite","status-copy",.Status),("urgent","alert-copy",.Alert)] {
         let path="feedback/$box/$key"
         assert h.find(path).is_some()
-        assert notice_role(hero.scene.id("feedback/$box"),hero.scene.id(path))==role
+        assert notice_role(poraui.scene.id("feedback/$box"),poraui.scene.id(path))==role
     }
     assert h.find("feedback/silent/alert-copy").is_none()
     assert h.speak("feedback/silent/message").contains("Silent")
@@ -111,7 +111,7 @@ test "inline alerts without an icon or title put the message directly inside the
     let style=feedback_style(h,"feedback/failure")
     assert style.radius==8.0 && style.border_w==1.0
     let d=h.scene.slab.v.decl
-    let .Some(i)=d.find(hero.scene.id("feedback/failure")) else {assert false;return}
+    let .Some(i)=d.find(poraui.scene.id("feedback/failure")) else {assert false;return}
     assert d.end[i.to_u64()]==i+2
 }
 
@@ -126,7 +126,7 @@ test "empty state centers muted copy for default, compact and spacious densities
         assert title.y==root.y+py && root.h==title.h+py*2.0
         assert h.speak("$path/title").contains("No results")
         let style=feedback_style(h,"$path/title")
-        assert style.font.align==.Center && style.color==.Some(hero.ink(t.muted))
+        assert style.font.align==.Center && style.color==.Some(poraui.ink(t.muted))
         assert h.find("$path/frame").is_none() && h.find("$path/actions").is_none()
     }
 }
@@ -139,17 +139,17 @@ test "empty state framed variant includes its icon, heading, description and Bro
     assert icon.h==24.0 && icon.w==24.0
     assert h.find("feedback/framed/frame").is_some()
     let heading=feedback_style(h,"$path/title")
-    assert heading.font.face==ui.FACE_MEDIUM && heading.color==.Some(hero.ink(t.foreground))
+    assert heading.font.face==ui.FACE_MEDIUM && heading.color==.Some(poraui.ink(t.foreground))
     assert h.speak("$path/title").contains("No skills found")
     let desc=feedback_style(h,"$path/description")
-    assert desc.font.size_pt==12.0 && desc.color==.Some(hero.ink(t.muted))
+    assert desc.font.size_pt==12.0 && desc.color==.Some(poraui.ink(t.muted))
     assert h.speak("$path/description").contains("Add a skill to .agents/skills.")
     assert h.speak("$path/actions/browse/action").contains("Browse")
     assert h.click("$path/actions/browse/action") && h.model.invoked==1
 }
 
 @budget(max_heap_allocs:0)
-priv fn feedback_redraw(mut h:hero.scene.Harness<FeedbackProbe,Msg>) {h.redraw()}
+priv fn feedback_redraw(mut h:poraui.scene.Harness<FeedbackProbe,Msg>) {h.redraw()}
 
 test "empty state measures explicit newlines and graphemes and redraws with all alerts without allocations" {
     let h=feedback_probe(true)

@@ -18,9 +18,9 @@ pub struct RequestUi {
     pub generation:u64=0
     pub phone:bool=false
     pub comment_id:u64=0
-    pub answer:hero.TextAreaState=hero.TextAreaState.new("")
-    pub overall:hero.TextAreaState=hero.TextAreaState.new("")
-    pub comment:hero.TextAreaState=hero.TextAreaState.new("")
+    pub answer:poraui.TextAreaState=poraui.TextAreaState.new("")
+    pub overall:poraui.TextAreaState=poraui.TextAreaState.new("")
+    pub comment:poraui.TextAreaState=poraui.TextAreaState.new("")
     pub source:Option<state.Markdown> = .None
     pub copy_owner:str=""
     pub lines:Vec<protocol.RequestPlanLineView>=[]
@@ -79,8 +79,8 @@ fn Model.sync_requests(mut s:Model) {
         s.request_ui.source=.Some(state.Markdown.parse(p.plan.plan))
     }
     if p.plan.open {
-        s.request_ui.overall=hero.TextAreaState.new(p.plan.request_plan_overall())
-        s.request_ui.comment=hero.TextAreaState.new(p.plan.body.clone())
+        s.request_ui.overall=poraui.TextAreaState.new(p.plan.request_plan_overall())
+        s.request_ui.comment=poraui.TextAreaState.new(p.plan.body.clone())
         s.request_ui.lines=p.plan.request_plan_views()
         for i in 0..s.request_ui.lines.len() {
             let n="${i+1}"
@@ -119,7 +119,7 @@ priv fn Model.review_focus(mut s:Model,mut cmds:ui.Cmds<Msg>) {
             cmds.focus(plan_review_root().child("body").child("lines").child("row").index(effect.line).child("line").child("select"))
         } else if effect.kind==.FocusCommentInput {
             s.request_ui.comment_id+=1
-            s.request_ui.comment=hero.TextAreaState.new(s.requests.panel.plan.body.clone())
+            s.request_ui.comment=poraui.TextAreaState.new(s.requests.panel.plan.body.clone())
             cmds.focus(plan_review_root().child("comment").index(s.request_ui.comment_id).child("input"))
         }
     }

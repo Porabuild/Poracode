@@ -2,9 +2,9 @@ namespace ui_app
 
 /// OKLab uses unit coordinates. Compare squared distance in the 0..100
 /// scale used by uidiff and check opacity independently from hue.
-priv fn css_matches(actual:hero.core.RgbaColor,reference:u32) -> bool {
+priv fn css_matches(actual:poraui.core.RgbaColor,reference:u32) -> bool {
     let a=actual.oklab()
-    let b=hero.core.rgba32(reference).oklab()
+    let b=poraui.core.rgba32(reference).oklab()
     let l=a.l-b.l
     let x=a.a-b.a
     let y=a.b-b.b
@@ -136,9 +136,9 @@ test "CSS foundation applies one dimming wash over the whole scene while preserv
         assert glass_enabled(model) && appearance_remote(model) && model.remote_session
         let t=page_theme(model)
         let scrim=dialog_theme(model,t).backdrop
-        let gpu=hero.for_blend(scrim,t.background)
+        let gpu=poraui.for_blend(scrim,t.background)
         assert gpu.a>0.0 && gpu.a<1.0 && scrim.a>0.0
-        let dimmed=hero.core.RgbaColor {
+        let dimmed=poraui.core.RgbaColor {
             r:t.background.r*(1.0-gpu.a)+gpu.r*gpu.a
             g:t.background.g*(1.0-gpu.a)+gpu.g*gpu.a
             b:t.background.b*(1.0-gpu.a)+gpu.b*gpu.a
@@ -174,14 +174,14 @@ test "sidebar tooltip keeps its authored wash across background and foreground o
         let desktop=new(.Desktop,dark)
         let browser=new(.Browser,dark)
         let t=page_theme(desktop)
-        let authored=hero.core.rgba32(desktop.appearance_ui.css.view().paint.popover_surface)
-        let source=hero.core.with_alpha(t.overlay,authored.a)
+        let authored=poraui.core.rgba32(desktop.appearance_ui.css.view().paint.popover_surface)
+        let source=poraui.core.with_alpha(t.overlay,authored.a)
         let native=tooltip_paint(desktop,t)
         assert native.a>0.0 && native.a<1.0
         assert tooltip_paint(browser,page_theme(browser)).a==authored.a
         for base in [t.background,t.foreground] {
             let through=1.0-native.a
-            let composite=hero.core.RgbaColor {
+            let composite=poraui.core.RgbaColor {
                 r:native.r*native.a+base.r*through
                 g:native.g*native.a+base.g*through
                 b:native.b*native.a+base.b*through

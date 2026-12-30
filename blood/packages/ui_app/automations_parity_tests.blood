@@ -27,7 +27,7 @@ test "AutomationsView renders shell output scroll container, omits open conversa
         data[0].detail = .Some(move run)
         data[0].revision += 1
     }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let base = "surface/automations/layout/content/page/run-detail"
     assert h.find("$base/surface/summary/shell-output").is_some()

@@ -11,7 +11,7 @@ priv struct SortPage {
 impl ui.App<ui.DragEvent> for SortPage {
     fn draw(p:SortPage,mut v:ui.View<ui.DragEvent>) {
         v.row("source",ui.Box {w:.Fixed(80.0),h:.Fixed(40.0)}) {mut v=>
-            hero.text(mut v,"label","Move",hero.theme.Theme.light(),hero.Text {})
+            poraui.text(mut v,"label","Move",poraui.theme.Theme.light(),poraui.Text {})
         }
         on_sortable(mut v,p.active) {e=>e}
     }
@@ -28,7 +28,7 @@ impl ui.App<ui.DragEvent> for SortPage {
 }
 
 test "sortable gesture distinguishes threshold clicks from an out-and-back drag" {
-    let h=hero.scene.Harness.open<SortPage,ui.DragEvent>(SortPage {},240.0,110.0,true)
+    let h=poraui.scene.Harness.open<SortPage,ui.DragEvent>(SortPage {},240.0,110.0,true)
     h.redraw()
     h.input(.Down {x:10.0,y:10.0})
     h.input(.Move {x:13.0,y:14.0})

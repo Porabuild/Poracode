@@ -36,14 +36,14 @@ fn appearance_segments(s:Model,mut v:ui.View<Msg>,values:[str;3],labels:[str;3],
         pad:ui.Insets.xy(9.0,0.0),opacity:if disabled {0.6} else {1.0},radius:4.0
     }
     let muted=s.catalog.text(if width {"Chat width"} else {"UI density"})
-    hero.button_group(mut v,"options",.Horizontal) {mut v=>
+    poraui.button_group(mut v,"options",.Horizontal) {mut v=>
         for i in 0..3u64 {
             let selected=current==values[i]
             let target=appearance_choice_id(width,i)
             let bg=if selected {css_over(t.surface,t.soft(.Accent,false))} else {t.default}
             let hover=if selected {css_over(t.surface,t.soft(.Accent,true))} else {t.surface_secondary}
             let fg=if selected {t.soft_foreground(.Accent)} else {t.foreground}
-            let option=v.style(ui.Style {color:.Some(hero.ink(fg)),bg:.Some(hero.ink(bg)),hover_bg:.Some(hero.ink(hover)),focus_for:target,..style})
+            let option=v.style(ui.Style {color:.Some(poraui.ink(fg)),bg:.Some(poraui.ink(bg)),hover_bg:.Some(poraui.ink(hover)),focus_for:target,..style})
             let extent=std.f32.ceil(advance(s,mut v,labels[i],style.font))+20.0
             v.row_ix(i,ui.Box {w:.Fixed(extent)}) {mut v=>
                 let pick=Msg.Appearance(.MoveOption {width,index:i})

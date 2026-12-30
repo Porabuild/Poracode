@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let p = s.pullreq.view()
     let method = p.active_merge_method()
     if method.is_empty() { return }
@@ -8,7 +8,7 @@ priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
     let enqueue = p.will_enqueue()
     let title = if enqueue { s.catalog.text("Add to merge queue").to_owned() }
         else { s.catalog.text(match method { "merge" => "Merge commit", "rebase" => "Rebase and merge", _ => "Squash and merge" }).to_owned() }
-    let panel = hero.Panel { header_icon: .Some(.GitMerge), padding: 16.0, gap: 10.0, close_button: false }
+    let panel = poraui.Panel { header_icon: .Some(.GitMerge), padding: 16.0, gap: 10.0, close_button: false }
     modal(s, mut v, "pullreq-merge", title, t, panel, Msg.PullRequests(.DismissMerge)) { mut v =>
         if small {
             if ready.uses_queue && ready.can_bypass {
@@ -36,51 +36,51 @@ priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         } else {
             s.catalog.text("The review's changes are merged into its base branch. This cannot be undone here.")
         }
-        hero.text(mut v, "detail", body_text, t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
+        poraui.text(mut v, "detail", body_text, t, poraui.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
         if ready.is_blocked && (!enqueue || ready.can_bypass) {
             if !ready.block_reason.is_empty() {
-                hero.text(mut v, "reason", ready.block_reason, t, hero.Text {
+                poraui.text(mut v, "reason", ready.block_reason, t, poraui.Text {
                     size: 12.0, width: .Fill
                     color: .Some(if ready.is_soft_block { t.warning } else { t.danger })
                 })
             }
             if ready.can_bypass {
                 app_switch(s, mut v, "bypass", s.catalog.text("Bypass branch protection (admin merge)"), p.merge_bypass, t,
-                    hero.Choice { size: .Sm }, .PullRequests(.ToggleBypass))
+                    poraui.Choice { size: .Sm }, .PullRequests(.ToggleBypass))
             }
         }
         if !p.action_error.is_empty() {
-            hero.field_error(mut v, "error", p.action_error, t)
+            poraui.field_error(mut v, "error", p.action_error, t)
             if p.retry_admin {
                 app_button(s,mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
-                    hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
+                    poraui.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
             }
         }
         v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
-            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .PullRequests(.DismissMerge))
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm }, .PullRequests(.DismissMerge))
             let confirm_label = if enqueue { s.catalog.text("Add to merge queue") } else { s.catalog.text("Confirm merge") }
-            app_button(s,mut v, "confirm", confirm_label, t, hero.Button {
+            app_button(s,mut v, "confirm", confirm_label, t, poraui.Button {
                 variant: .Primary, size: .Sm, disabled: p.confirm_disabled(), pending: p.busy()
             }, .PullRequests(.ConfirmMerge))
         }
     }
 }
 
-priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let p = s.pullreq.view()
     let editing_title = p.editing_title
     let title = if editing_title { s.catalog.text("Edit title") } else { s.catalog.text("Edit description") }
-    let panel = hero.Panel { header_icon: .Some(.Pencil), padding: 16.0, gap: 10.0 }
+    let panel = poraui.Panel { header_icon: .Some(.Pencil), padding: 16.0, gap: 10.0 }
     modal(s, mut v, "pullreq-edit", title, t, panel, Msg.PullRequests(.CancelEdit)) { mut v =>
         if editing_title {
-            app_input(s,mut v, "title", s.catalog.text("Title"), p.edit_title.clone(), t, hero.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.EditTitle { value }) }
+            app_input(s,mut v, "title", s.catalog.text("Title"), p.edit_title.clone(), t, poraui.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.EditTitle { value }) }
         } else {
-            app_input(s,mut v, "description", s.catalog.text("Description"), p.edit_body.clone(), t, hero.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.EditBody { value }) }
+            app_input(s,mut v, "description", s.catalog.text("Description"), p.edit_body.clone(), t, poraui.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.EditBody { value }) }
         }
-        if !p.action_error.is_empty() { hero.field_error(mut v, "error", p.action_error, t) }
+        if !p.action_error.is_empty() { poraui.field_error(mut v, "error", p.action_error, t) }
         v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.CancelEdit))
-            app_button(s,mut v, "save", s.catalog.text("Save"), t, hero.Button {
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.CancelEdit))
+            app_button(s,mut v, "save", s.catalog.text("Save"), t, poraui.Button {
                 variant: .Primary, size: .Sm, pending: p.busy()
                 disabled: p.busy() || (editing_title && p.edit_title.trim_view().is_empty())
             }, .PullRequests(.SaveEdit))
@@ -89,6 +89,6 @@ priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
     let _ = small
 }
 
-priv fn review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn review_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     pr_review_dialog(s, mut v, t, small)
 }

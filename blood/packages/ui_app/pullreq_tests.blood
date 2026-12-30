@@ -67,24 +67,24 @@ priv fn ui_pr_model(surface: Surface) -> Model needs { std.sys.Fs }
     move model
 }
 
-priv fn ui_pr_settle(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn ui_pr_settle(mut h: poraui.scene.Harness<Model, Msg>) {
     let _ = h.settle(120)
     h.redraw()
 }
 
-priv fn ui_pr_replace(mut h: hero.scene.Harness<Model, Msg>, path: str, move text: str) {
-    h.input(.Focus(hero.scene.id(path)))
+priv fn ui_pr_replace(mut h: poraui.scene.Harness<Model, Msg>, path: str, move text: str) {
+    h.input(.Focus(poraui.scene.id(path)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text })
 }
 
-priv fn ui_pr_clear(mut h: hero.scene.Harness<Model, Msg>, path: str) {
-    h.input(.Focus(hero.scene.id(path)))
+priv fn ui_pr_clear(mut h: poraui.scene.Harness<Model, Msg>, path: str) {
+    h.input(.Focus(poraui.scene.id(path)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Key { key: .Backspace, mods: ui.Mods {} })
 }
 
-priv fn ui_pr_accept_list(mut h: hero.scene.Harness<Model, Msg>, entries: Vec<str>) {
+priv fn ui_pr_accept_list(mut h: poraui.scene.Harness<Model, Msg>, entries: Vec<str>) {
     let .Some(request) = h.model.connection.take() else { assert false; return }
     assert ui_pr_is_call(request, "ghListPullRequests")
     assert h.model.connection.accept(request, 200, ui_pr_list(entries), "")
@@ -92,7 +92,7 @@ priv fn ui_pr_accept_list(mut h: hero.scene.Harness<Model, Msg>, entries: Vec<st
     h.redraw()
 }
 
-priv fn ui_pr_finish_detail(mut h: hero.scene.Harness<Model, Msg>, number: u64, title: str, body: str, head_branch: str, head_sha: str) {
+priv fn ui_pr_finish_detail(mut h: poraui.scene.Harness<Model, Msg>, number: u64, title: str, body: str, head_branch: str, head_sha: str) {
     let .Some(details) = h.model.connection.take() else { assert false; return }
     assert ui_pr_is_call(details, "forgeGetPrDetails")
     assert h.model.connection.accept(details, 200, ui_pr_details(number, title, body, head_branch, head_sha), "")
@@ -116,7 +116,7 @@ priv fn ui_pr_finish_detail(mut h: hero.scene.Harness<Model, Msg>, number: u64, 
 
 test "pullreq desktop list filters, reference search and detail navigation" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     assert h.find("surface/pullreq/desktop/sidebar/list/entries-scroll").is_some()
     assert h.speak("surface/pullreq/desktop/detail/empty-detail/title") == "Select a pull request, text"
@@ -142,7 +142,7 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     ui_pr_clear(mut h, search)
     h.redraw()
     assert h.model.pullreq.view().entries.len() == 3
-    h.input(.Focus(hero.scene.id(search)))
+    h.input(.Focus(poraui.scene.id(search)))
     h.input(.Commit { text: "https://github.com/example/app/pull/1" })
     h.input(.Key { key: .Enter, mods: ui.Mods {} })
     h.redraw()
@@ -220,7 +220,7 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     assert h.find("surface/pullreq").is_none()
 }
 
-priv fn observe_pr_merge(mut h:hero.scene.Harness<Model,Msg>) {
+priv fn observe_pr_merge(mut h:poraui.scene.Harness<Model,Msg>) {
     assert h.model.pullreq.view().pr is .Some(waiting) && waiting.state=="open" && h.model.pullreq.view().read_only()
     let .Some(confirm)=h.model.connection.take() else {assert false;return}
     assert ui_pr_is_call(confirm,"forgeGetPrDetails")
@@ -233,7 +233,7 @@ priv fn observe_pr_merge(mut h:hero.scene.Harness<Model,Msg>) {
 
 test "pullreq desktop merge split confirmation, admin retry and rejection" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
@@ -299,7 +299,7 @@ test "pullreq desktop merge split confirmation, admin retry and rejection" {
 
 test "pullreq desktop edit dialogs, comment composer and review submission" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
@@ -373,7 +373,7 @@ test "pullreq desktop edit dialogs, comment composer and review submission" {
 
 test "pullreq desktop comment composer and review dialog submit mutations" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
@@ -381,7 +381,7 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
     ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     let comment_input = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment-form/comment/edit"
     assert h.find(comment_input).is_some()
-    h.input(.Focus(hero.scene.id(comment_input)))
+    h.input(.Focus(poraui.scene.id(comment_input)))
     h.input(.Commit { text: "New comment" })
     h.redraw()
     assert h.model.pullreq.view().comment_draft == "New comment"
@@ -420,7 +420,7 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
 
 test "pullreq compact phone list bottom bar, review detail, more menu and back flow" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     assert h.speak("surface/pullreq/compact/compact-header/back/content/title") == "Pull requests, text"
     assert h.find("surface/pullreq/desktop").is_none()
@@ -493,7 +493,7 @@ test "pullreq compact phone list bottom bar, review detail, more menu and back f
 
 test "pullreq compact merge sheet asks before merging" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/compact/list/entries-scroll/entries/section/#0/row/#0/open")
@@ -532,17 +532,17 @@ test "pullreq compact merge sheet asks before merging" {
 
 test "pullreq breakpoint keeps desktop browser at 768 and mobile compact at 767" {
     let desktop_model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let hd = hero.scene.Harness.open<Model, Msg>(move desktop_model, 768.0, 844.0, true)
+    let hd = poraui.scene.Harness.open<Model, Msg>(move desktop_model, 768.0, 844.0, true)
     hd.redraw()
     assert hd.find("surface/pullreq/desktop/rail").is_some()
     assert hd.find("surface/pullreq/compact").is_none()
     let compact_model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let hc = hero.scene.Harness.open<Model, Msg>(move compact_model, 767.0, 844.0, true)
+    let hc = poraui.scene.Harness.open<Model, Msg>(move compact_model, 767.0, 844.0, true)
     hc.redraw()
     assert hc.find("surface/pullreq/compact").is_some()
     assert hc.find("surface/pullreq/desktop").is_none()
     let narrow_model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let hn = hero.scene.Harness.open<Model, Msg>(move narrow_model, 390.0, 844.0, true)
+    let hn = poraui.scene.Harness.open<Model, Msg>(move narrow_model, 390.0, 844.0, true)
     hn.redraw()
     assert hn.find("surface/pullreq/desktop/rail").is_some()
     assert hn.find("surface/pullreq/compact").is_none()

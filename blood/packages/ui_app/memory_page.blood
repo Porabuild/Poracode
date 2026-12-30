@@ -47,7 +47,7 @@ pub enum MemoryPageAction {
 
 pub struct MemoryPage {
     pub state: state.MemoryPageState = state.MemoryPageState.new()
-    pub editor_text: hero.TextAreaState = hero.TextAreaState.new("")
+    pub editor_text: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub editor_revision: u64 = 0
 }
 
@@ -61,7 +61,7 @@ pub fn Model.sync_memory_editor(mut s: Model) {
             if editor.entry is .Some(entry) { initial = entry.summary.clone() }
         }
     }
-    s.memory_page.editor_text = hero.TextAreaState.new(initial)
+    s.memory_page.editor_text = poraui.TextAreaState.new(initial)
 }
 
 pub fn memory_project_view(s:Model) -> bool {
@@ -90,7 +90,7 @@ pub fn Model.memory_page_enter(mut s: Model) {
 
 pub fn Model.memory_page_leave(mut s: Model) {
     s.memory_page.state.leave(mut s.connection)
-    s.memory_page.editor_text=hero.TextAreaState.new("")
+    s.memory_page.editor_text=poraui.TextAreaState.new("")
     s.memory_page.editor_revision=0
 }
 

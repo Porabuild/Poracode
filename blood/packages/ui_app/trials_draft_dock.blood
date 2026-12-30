@@ -42,8 +42,8 @@ pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
     let total_agents = trial_draft_total_agents(ops.draft_candidates.view_of())
     let over_limit = total_agents > TRIAL_DRAFT_AGENT_LIMIT
     let surface = v.style(ui.Style {
-        bg: .Some(hero.ink(t.surface)),
-        border: .Some(hero.ink(t.border)),
+        bg: .Some(poraui.ink(t.surface)),
+        border: .Some(poraui.ink(t.border)),
         border_w: 1.0,
         radius: 8.0
     })
@@ -51,7 +51,7 @@ pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
         w: .Fixed(width), gap: 6.0, pad: ui.Insets.xy(10.0, 8.0), style: surface
     }) { mut v =>
         v.row("header", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            hero.text(mut v, "title", s.catalog.text("Experiment"), t, hero.Text {
+            poraui.text(mut v, "title", s.catalog.text("Experiment"), t, poraui.Text {
                 size: 13.0, face: ui.FACE_SEMIBOLD
             })
             if count > 0u64 {
@@ -60,17 +60,17 @@ pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
                 } else {
                     "$count candidates"
                 }
-                let tone = if over_limit { hero.theme.Theme { foreground: t.danger, muted: t.danger, ..t } } else { t }
-                hero.text(mut v, "summary", summary, tone, hero.Text {
+                let tone = if over_limit { poraui.theme.Theme { foreground: t.danger, muted: t.danger, ..t } } else { t }
+                poraui.text(mut v, "summary", summary, tone, poraui.Text {
                     size: 12.0, muted: !over_limit, width: .Fill
                 })
             } else {
                 v.spacer("gap", .Fill, .Hug)
             }
-            app_button(s, mut v, "add", s.catalog.text("Add candidate"), t, hero.Button {
+            app_button(s, mut v, "add", s.catalog.text("Add candidate"), t, poraui.Button {
                 size: .Sm, variant: .Tertiary, disabled: ops.draft_submitting
             }, .TrialsDraft(.Open))
-            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button {
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button {
                 size: .Sm, variant: .Ghost, disabled: ops.draft_submitting
             }, .TrialsDraft(.Cancel))
         }
@@ -83,14 +83,14 @@ pub fn trials_draft_dock(s: Model, mut v: ui.View<Msg>, width: f32) {
                     let remove_label = "Remove candidate ${i + 1u64}"
                     v.row_at("candidate", i, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                         v.col("labels", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                            hero.text(mut v, "primary", primary, t, hero.Text {
+                            poraui.text(mut v, "primary", primary, t, poraui.Text {
                                 size: 13.0, face: ui.FACE_MEDIUM, width: .Fill
                             })
-                            hero.text(mut v, "secondary", secondary, t, hero.Text {
+                            poraui.text(mut v, "secondary", secondary, t, poraui.Text {
                                 size: 12.0, muted: true, width: .Fill
                             })
                         }
-                        app_button(s, mut v, "remove", remove_label, t, hero.Button {
+                        app_button(s, mut v, "remove", remove_label, t, poraui.Button {
                             size: .Sm, variant: .Ghost, icon: .Some(.X), icon_only: true,
                             disabled: ops.draft_submitting
                         }, .TrialsDraft(.RemoveCandidate { id: row.id.clone() }))

@@ -35,7 +35,7 @@ test "one named image surrounds the square module field in both themes" {
         let code=kodaqr.encode("local example",.M)?
         let expected=layout(code.side,Size {})??Layout {pitch:0.0,margin:0.0,extent:0.0}
         let page=Page {code:move code,size:Size {}}
-        let h=hero.scene.Harness.open<Page,Action>(move page,300.0,300.0,dark)
+        let h=poraui.scene.Harness.open<Page,Action>(move page,300.0,300.0,dark)
         h.redraw()
         let .Some(rect)=h.find("page/code") else {assert false;return}
         assert rect.w==224.0 && rect.h==224.0 && rect.x==38.0 && rect.y==38.0
@@ -51,7 +51,7 @@ test "the maximum width never overflows either static triangle budget" {
     for i in 0..177u64 {tiles[i]=(i%2).to_u8()}
     let left=ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,128.0,1.0),0)
     let right=ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,49.0,1.0),0)
-    let dark=hero.ink(hero.core.rgba32(0x000000FF))
+    let dark=poraui.ink(poraui.core.rgba32(0x000000FF))
     paint_run(mut left,tiles[0..128],1.0,dark)
     paint_run(mut right,tiles[128..177],1.0,dark)
     assert left.tri_len()==128 && right.tri_len()==48

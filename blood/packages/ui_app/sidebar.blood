@@ -29,7 +29,7 @@ pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {
     350.0
 }
 
-pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: hero.theme.Theme) {
+pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: poraui.theme.Theme) {
     let tint=status_ink(s,t,row.tone())
     if row.starred { draw_icon(mut v,"mark",.Star,16.0,tint,"") }
     else if row.presentation == "terminal" {terminal_icon(mut v,"mark",row.tone()==.Working,16.0,tint,s.indicator_clock)}
@@ -40,10 +40,10 @@ fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> 
     let t=if small {phone_theme(s)} else {page_theme(s)}
     let row = s.connection.workspace.threads[i]
     let active = s.page == .Conversation && s.connection.timeline.thread == row.id
-    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(sidebar_row_active_color(s)) } else { ui.Color.clear() }
+    let bg = if small { poraui.ink(t.surface) } else if active { poraui.ink(sidebar_row_active_color(s)) } else { ui.Color.clear() }
     let style = if small {mobile_thread_style(s,t,false)} else {ui.Style {
-        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.default))
-        pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius:6.0
+        color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(poraui.ink(t.default))
+        pressed_bg: .Some(poraui.ink(t.default)), pad: ui.Insets.zero(), radius:6.0
     }}
     let m=control_metrics(s,v.width())
     let (mobile,project_ink)=mobile_thread_inks(s,active)
@@ -65,10 +65,10 @@ fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> 
                 v.row("first", ui.Box { align: .Center, h: .Fixed(if small {height} else {17.0}), gap: 8.0 }) { mut v =>
                     let face = ui.Font { size_pt: 12.0, explicit_face: true, face: ui.FACE_MEDIUM }
                     let color=if small {mobile} else if active {t.foreground} else {t.muted}
-                    let ink=ui.Style { font: face, color: .Some(hero.ink(color)) }
+                    let ink=ui.Style { font: face, color: .Some(poraui.ink(color)) }
                     if renaming {thread_rename_field(s,mut v,ink,17.0)}
                     else {v.text_box("name", row.title, .Fill, .Fixed(17.0), v.style(ink))}
-                    hero.text(mut v, "age", row.age, t, hero.Text { size: 10.0, muted: true, width: .Fixed(48.0), align: .Right })
+                    poraui.text(mut v, "age", row.age, t, poraui.Text { size: 10.0, muted: true, width: .Fixed(48.0), align: .Right })
                 }
                 v.row("project", ui.Box {gap:4.0,h:.Fixed(height),align:.Center}) {mut v=>
                     if small {
@@ -78,12 +78,12 @@ fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> 
                     } else {thread_project_caption(s,mut v,row.project_slot,row.project,row.project_name,t,t.muted,false)}
                     if s.surface != .Desktop {
                         draw_icon(mut v, "host", .Server, 10.0, t.muted, "")
-                        hero.text(mut v, "server", s.connection.label, t, hero.Text { size: 10.0, muted: true, width: .Fixed(90.0) })
+                        poraui.text(mut v, "server", s.connection.label, t, poraui.Text { size: 10.0, muted: true, width: .Fixed(90.0) })
                     }
                     v.spacer("space", .Fill, .Hug)
                     let changes = thread_changes(s, row.id)
                     if !changes.is_empty() {
-                        hero.text(mut v, "changes", changes, t, hero.Text { size: 10.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
+                        poraui.text(mut v, "changes", changes, t, poraui.Text { size: 10.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
                     }
                 }
             }
@@ -106,7 +106,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
             if s.mobile_ui.flat_filter is .Some(ids) && !ids.contains(row.project) { continue }
         }
         if count == s.navigation.visible {
-            app_button(s,mut v, "more", s.catalog.text("See more"), t, hero.Button { variant: .Ghost, full_width: true }, .MoreThreads)
+            app_button(s,mut v, "more", s.catalog.text("See more"), t, poraui.Button { variant: .Ghost, full_width: true }, .MoreThreads)
             break
         }
         thread_link(s, mut v, i, small)
@@ -114,7 +114,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
     }
     if count == 0 {
         let label = if search { "No results" } else { "No threads yet." }
-        hero.text(mut v, "empty", s.catalog.text(label), t, hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+        poraui.text(mut v, "empty", s.catalog.text(label), t, poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
     }
 }
 
@@ -191,10 +191,10 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
 
 /// The inset top edge and eight points above the first navigation row
 /// belong to the shared sidebar footer. Account for the parent row gap.
-priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, gap: f32 = 0.0) {
+priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, gap: f32 = 0.0) {
     let ink = surface_edge(s, sidebar_color(s), t.foreground, false)
     v.col("footer-inset", ui.Box { h: .Fixed(9.0 - gap) }) { mut v =>
-        v.rect("edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(ink)) }) })
+        v.rect("edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(ink)) }) })
     }
 }
 
@@ -244,7 +244,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         let new_active = s.page == .Draft || (s.page == .Start && !web)
         // Resolve against the opaque sidebar token when native translucency drops alpha below 1.0,
         // avoiding linear-light GPU blending on the 85% foreground label.
-        let new_ground = control_ground(mut v, hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background))
+        let new_ground = control_ground(mut v, poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background))
         // Two or more projects are needed for a filter to choose between.
         if s.side.filtered && !s.side.grouped {v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
             let button = v.scope_id().child("all").child("action")
@@ -252,7 +252,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
                 ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown), expanded: s.context_menu.target is .Filter }, .Side(.Filter { button }))
             let label = s.catalog.text("New thread")
             let btn_t = if new_active || v.is_hovered(v.scope_id().child("new").child("action")) { t } else {
-                hero.theme.Theme { foreground: grouped_ink(hero.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
+                poraui.theme.Theme { foreground: grouped_ink(poraui.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
             }
             action(mut v, "new", label, label, btn_t,
                 ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: new_active }, .NewThread)
@@ -260,7 +260,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         else if !s.side.grouped {
             let label=s.catalog.text("New thread")
             let btn_t = if new_active || v.is_hovered(v.scope_id().child("new").child("action")) { t } else {
-                hero.theme.Theme { foreground: grouped_ink(hero.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
+                poraui.theme.Theme { foreground: grouped_ink(poraui.core.with_alpha(t.foreground, 0.85), new_ground), ..t }
             }
             action(mut v,"new",label,label,btn_t,ActionStyle {icon:.Some(.Plus),glyph:14.0,active:new_active},.NewThread)
         }

@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn pr_rev_seed_changes(mut h: hero.scene.Harness<Model, Msg>, ask_available: bool) {
+priv fn pr_rev_seed_changes(mut h: poraui.scene.Harness<Model, Msg>, ask_available: bool) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
@@ -47,7 +47,7 @@ priv fn pr_rev_seed_changes(mut h: hero.scene.Harness<Model, Msg>, ask_available
 
 test "pr_review dialog lays each decision as one clickable row with radio control inside and submits drafts via PrReviewActions" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_rev_seed_changes(mut h, true)
     let cmds = ui.Cmds.new<Msg>()
     // Add one current-head line draft so PrReviewActions sends forgeSubmitPrReviewDraft
@@ -61,8 +61,8 @@ test "pr_review dialog lays each decision as one clickable row with radio contro
     for key in ["comment", "approve", "changes"] {
         assert h.find("$base/$key/action").is_some()
         assert h.find("$base/$key/radio-content/radio-control").is_some()
-        let .Some(row_rect) = h.scene.rect_of(hero.scene.id("$base/$key/action")) else { assert false; return }
-        let .Some(radio_rect) = h.scene.rect_of(hero.scene.id("$base/$key/radio-content/radio-control")) else { assert false; return }
+        let .Some(row_rect) = h.scene.rect_of(poraui.scene.id("$base/$key/action")) else { assert false; return }
+        let .Some(radio_rect) = h.scene.rect_of(poraui.scene.id("$base/$key/radio-content/radio-control")) else { assert false; return }
         assert radio_rect.x >= row_rect.x && radio_rect.y >= row_rect.y
         assert radio_rect.x + radio_rect.w <= row_rect.x + row_rect.w
         assert radio_rect.y + radio_rect.h <= row_rect.y + row_rect.h
@@ -86,7 +86,7 @@ test "pr_review dialog lays each decision as one clickable row with radio contro
 
 test "pr_review line composer cancels without saving and submits on Ctrl+Enter" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_rev_seed_changes(mut h, true)
     let key = pr_flow_draft_key(h.model.pullreq.view())
     let cmds = ui.Cmds.new<Msg>()
@@ -102,7 +102,7 @@ test "pr_review line composer cancels without saving and submits on Ctrl+Enter" 
     h.model.pr_flow_action(.LineDraftBody { value: "Via keyboard" }, mut cmds)
     h.redraw()
     let box = "surface/pullreq/desktop/detail/detail-pane/content/changes/line-editor/body/edit"
-    h.input(.Focus(hero.scene.id(box)))
+    h.input(.Focus(poraui.scene.id(box)))
     h.input(.Key { key: .Enter, mods: ui.Mods { ctrl: true } })
     h.redraw()
     assert !h.model.pr_flow.view().line_editor.open
@@ -113,7 +113,7 @@ test "pr_review line composer cancels without saving and submits on Ctrl+Enter" 
 
 test "pr_review changes tab sends draft, new-side thread and old-side thread to agent chat and hides action when unavailable" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_rev_seed_changes(mut h, true)
     let cmds = ui.Cmds.new<Msg>()
     h.model.pr_flow_action(.OpenLineDraft { path: "src/a.ts", side: .Right, line: 2 }, mut cmds)

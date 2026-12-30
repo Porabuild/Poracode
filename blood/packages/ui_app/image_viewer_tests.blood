@@ -28,7 +28,7 @@ priv fn viewer_test_model(surface: Surface) -> Model needs { std.sys.Fs }
 
 test "clicking a chat image opens the viewer, pages across thread images, zooms, pans, and closes on Escape and backdrop" {
     let model = provide { std.sys.Host } { viewer_test_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     assert !h.model.image_viewer.open
     assert h.find("surface/image-viewer").is_none()
@@ -109,7 +109,7 @@ test "image viewer fits Electron, desktop PWA, and compact mobile viewports and 
     for entry in cases {
         let (surface, width, height) = entry
         let model = provide { std.sys.Host } { viewer_test_model(surface)? }
-        let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
         h.redraw()
         let card = "surface/workspace/body/timeline/transcript/item/#0/line/message/images/image-card/#0/open"
         assert h.click(card)
@@ -127,7 +127,7 @@ test "image viewer fits Electron, desktop PWA, and compact mobile viewports and 
     let am = provide { std.sys.Host } { attachment_editor(.Desktop)? }
     let grant = am.request_files(true)
     assert am.attach(grant, state.LocalFile { handle: 55, name: "draft.png", size: 12, mime: "image/png" })
-    let ah = hero.scene.Harness.open<Model, Msg>(move am, 1280.0, 800.0, true)
+    let ah = poraui.scene.Harness.open<Model, Msg>(move am, 1280.0, 800.0, true)
     ah.redraw()
     let thumb = "surface/workspace/body/stage/compose/attachments/chosen/file/#55/thumbnail/show/action"
     assert ah.click(thumb)

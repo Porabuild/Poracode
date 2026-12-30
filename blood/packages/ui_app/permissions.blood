@@ -8,7 +8,7 @@ priv fn permission_label(t:state.Catalog,policy:state.LabeledOption,kind:protoco
     }
 }
 
-fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,t:hero.theme.Theme,small:bool) {
+fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,t:poraui.theme.Theme,small:bool) {
     let c=s.connection
     let current=s.composer.current.selection.approval
     let surface=c.providers[slot.provider].surfaces[slot.surface]
@@ -101,7 +101,7 @@ fn permission_button(s:Model,mut v:ui.View<Msg>,slot:state.RuntimeKey,room:f32) 
     }
 }
 
-fn permission_glyph(mut v:ui.View<Msg>,key:str,level:u64,side:f32,t:hero.theme.Theme) {
+fn permission_glyph(mut v:ui.View<Msg>,key:str,level:u64,side:f32,t:poraui.theme.Theme) {
     match level {
         4=>glyph(mut v,key,.ShieldPlus,side,t.foreground)
         3=>draw_icon(mut v,key,.ShieldCheck,side,t.foreground,"")

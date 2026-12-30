@@ -2,7 +2,7 @@
 /// and out-of-flow owning-host guidance popover in `usage_prefs_page.blood`).
 namespace ui_app
 
-priv fn hui_open() -> hero.scene.Harness<Model, Msg>
+priv fn hui_open() -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     let snap = "[{\"providerId\":\"provider\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
@@ -12,8 +12,8 @@ priv fn hui_open() -> hero.scene.Harness<Model, Msg>
     move h
 }
 
-priv fn hui_focus_info(mut h: hero.scene.Harness<Model, Msg>, info_path: str) -> bool {
-    let target = hero.scene.id(info_path)
+priv fn hui_focus_info(mut h: poraui.scene.Harness<Model, Msg>, info_path: str) -> bool {
+    let target = poraui.scene.id(info_path)
     for _ in 0..40u64 {
         h.key(.Tab)
         h.redraw()

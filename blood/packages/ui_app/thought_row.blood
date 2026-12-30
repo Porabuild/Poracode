@@ -16,7 +16,7 @@ fn thought_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, widt
         let id = v.scope_id().child("header")
         let trigger = id.child("hug").child("show")
         let lit = v.hover_within(id) || s.keys.focus == trigger
-        let ink = if lit { t.foreground } else if grouped { t.muted } else { hero.core.with_alpha(t.muted, 0.8) }
+        let ink = if lit { t.foreground } else if grouped { t.muted } else { poraui.core.with_alpha(t.muted, 0.8) }
         let look = CallLook { size, ink, name: ink }
         let words = call_font(size, if grouped { ui.FACE_MONO } else { ui.FACE_REGULAR })
         v.row("header", ui.Box { h: .Fixed(height), align: .Center }) { mut v =>
@@ -33,7 +33,7 @@ fn thought_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, widt
                     let line = std.f32.ceil(size * 1.25)
                     v.text_box("title", title, .Fixed(lead), .Fixed(line), v.style(ui.Style {
                         font: ui.Font { size_pt: size, line_height: size * 1.25, face: words.face, explicit_face: true }
-                        color: .Some(hero.ink(ink))
+                        color: .Some(poraui.ink(ink))
                     }))
                     let preview = if grouped { item.preview_dotted } else { item.preview }
                     if !open && !preview.is_empty() {
@@ -42,7 +42,7 @@ fn thought_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, widt
                         let left = std.f32.max(8.0, room - lead - 18.0 - 20.0 - (if grouped { 12.0 } else { 6.0 }))
                         let extent = std.f32.min(left, advance(s, mut v, preview, face) + 2.0)
                         v.text_box("preview", preview, .Fixed(extent), .Fixed(line), v.style(ui.Style {
-                            font: face, color: .Some(hero.ink(if grouped { ink } else { hero.core.with_alpha(ink, ink.a * 0.7) }))
+                            font: face, color: .Some(poraui.ink(if grouped { ink } else { poraui.core.with_alpha(ink, ink.a * 0.7) }))
                         }))
                     }
                     if lit || touch {
@@ -57,7 +57,7 @@ fn thought_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, widt
             if item.rich is .Some(doc) && !doc.blocks.is_empty() {
                 let _ = render_markdown(s, mut v, doc, index, std.f32.max(1.0, room - inset.left))
             } else {
-                hero.text(mut v, "text", item.body(), t, hero.Text { width: .Fill, size: s.chat_size, line_height: s.chat_size + 7.0, muted: true })
+                poraui.text(mut v, "text", item.body(), t, poraui.Text { width: .Fill, size: s.chat_size, line_height: s.chat_size + 7.0, muted: true })
             }
         }
     }

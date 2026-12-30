@@ -2,7 +2,7 @@ namespace ui_app
 
 priv fn pqt_root() -> str { "surface/workspace/body/stage/pending" }
 
-priv fn pqt_harness(surface: Surface, width: f32, height: f32) -> hero.scene.Harness<Model, Msg>
+priv fn pqt_harness(surface: Surface, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model = prepared_composer_model(surface, true)?
@@ -23,7 +23,7 @@ priv fn pqt_harness(surface: Surface, width: f32, height: f32) -> hero.scene.Har
         model.connection.answer(usage.epoch, usage.serial, 200, body, "")?
         model.reconcile()
     }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
     h.redraw()
     let _ = h.settle(30)
     h.redraw()
@@ -38,7 +38,7 @@ priv fn pqt_steer_event(m: Model, raw: str) -> str {
     "{\"type\":\"thread-pending-steer\",\"threadId\":${std.json.encode(m.connection.timeline.thread)},\"pending\":${raw}}"
 }
 
-priv fn pqt_apply_queue(mut h: hero.scene.Harness<Model, Msg>, raw: str, seq: u64) -> bool {
+priv fn pqt_apply_queue(mut h: poraui.scene.Harness<Model, Msg>, raw: str, seq: u64) -> bool {
     let event = pqt_queue_event(h.model, raw)
     let applied = h.model.connection.apply(std.json.Cursor.new(event), seq) catch {
         std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
@@ -49,7 +49,7 @@ priv fn pqt_apply_queue(mut h: hero.scene.Harness<Model, Msg>, raw: str, seq: u6
     applied
 }
 
-priv fn pqt_apply_steer(mut h: hero.scene.Harness<Model, Msg>, raw: str, seq: u64) -> bool {
+priv fn pqt_apply_steer(mut h: poraui.scene.Harness<Model, Msg>, raw: str, seq: u64) -> bool {
     let event = pqt_steer_event(h.model, raw)
     let applied = h.model.connection.apply(std.json.Cursor.new(event), seq) catch {
         std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
@@ -60,7 +60,7 @@ priv fn pqt_apply_steer(mut h: hero.scene.Harness<Model, Msg>, raw: str, seq: u6
     applied
 }
 
-priv fn pqt_press(mut h: hero.scene.Harness<Model, Msg>, path: str) {
+priv fn pqt_press(mut h: poraui.scene.Harness<Model, Msg>, path: str) {
     assert h.find(path) is .Some
     assert h.click(path)
     h.redraw()
@@ -68,21 +68,21 @@ priv fn pqt_press(mut h: hero.scene.Harness<Model, Msg>, path: str) {
     h.redraw()
 }
 
-priv fn pqt_disabled(h: hero.scene.Harness<Model, Msg>, path: str) -> bool {
+priv fn pqt_disabled(h: poraui.scene.Harness<Model, Msg>, path: str) -> bool {
     let flags = h.flags(path) ?? 0u8
     (flags & ui.DISABLED) != 0
 }
 
-priv fn pqt_type(mut h: hero.scene.Harness<Model, Msg>, path: str, text: str) {
+priv fn pqt_type(mut h: poraui.scene.Harness<Model, Msg>, path: str, text: str) {
     h.redraw()
     assert h.find(path) is .Some
-    h.input(.Focus(hero.scene.id(path)))
+    h.input(.Focus(poraui.scene.id(path)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: text.clone() })
     h.redraw()
 }
 
-priv fn pqt_visible_ids(h: hero.scene.Harness<Model, Msg>) -> Vec<str> {
+priv fn pqt_visible_ids(h: poraui.scene.Harness<Model, Msg>) -> Vec<str> {
     let ids: Vec<str> = []
     let thread = h.model.connection.timeline.thread.clone()
     for item in state.followup_queue_controller_visible_items(h.model.pending_ui.queue, thread) {
@@ -95,7 +95,7 @@ priv fn pqt_error_body(message: str) -> str {
     "{\"error\":{\"code\":\"host_unavailable\",\"message\":${std.json.encode(message)}}}"
 }
 
-priv fn pqt_working(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn pqt_working(mut h: poraui.scene.Harness<Model, Msg>) {
     let thread = h.model.connection.timeline.thread.clone()
     for i in 0..h.model.connection.workspace.threads.len() {
         if h.model.connection.workspace.threads[i].id == thread {
@@ -202,7 +202,7 @@ test "working composer steers or queues immediately with inline segments and res
     let root = pqt_root()
     pqt_working(mut h)
     h.model.prefs.local = r#"{"followUpBehavior":"steer"}"#
-    h.model.composer.current.doc = hero.TextAreaState.new("Steer me")
+    h.model.composer.current.doc = poraui.TextAreaState.new("Steer me")
     let segments: Vec<protocol.AttachedFile> = [protocol.AttachedFile { path: "/tmp/shot.png", mime: "image/png" }]
     h.model.send_ready(segments, "")
     assert h.model.composer.current.doc.value().is_empty()
@@ -226,7 +226,7 @@ test "working composer steers or queues immediately with inline segments and res
     let queued = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
     pqt_working(mut queued)
     queued.model.prefs.local = r#"{"followUpBehavior":"queue"}"#
-    queued.model.composer.current.doc = hero.TextAreaState.new("Queued task")
+    queued.model.composer.current.doc = poraui.TextAreaState.new("Queued task")
     queued.model.send_ready(segments, "")
     assert queued.model.composer.current.doc.value().is_empty()
     let .Some(queue_req) = queued.model.connection.take() else { assert false; return }
@@ -236,11 +236,11 @@ test "working composer steers or queues immediately with inline segments and res
     assert payload.field("prompt")?.as_str()? == "Queued task"
     assert protocol.field_json(payload, "segments")?.contains("/tmp/shot.png")
     // Duplicate submits while the first receipt is pending coalesce.
-    queued.model.composer.current.doc = hero.TextAreaState.new("Second task")
+    queued.model.composer.current.doc = poraui.TextAreaState.new("Second task")
     queued.model.send_ready([], "")
     assert queued.model.composer.current.doc.value() == "Second task"
     assert queued.model.connection.take().is_none()
-    queued.model.composer.current.doc = hero.TextAreaState.new("")
+    queued.model.composer.current.doc = poraui.TextAreaState.new("")
     assert queued.model.connection.accept(queue_req, 200, "{}", "")
     queued.model.reconcile()
     assert pqt_apply_queue(mut queued, r#"{"paused":false,"items":[{"id":"q1","prompt":"Queued task","stagedAt":1}]}"#, 2)
@@ -250,7 +250,7 @@ test "working composer steers or queues immediately with inline segments and res
     let failed = provide { std.sys.Host } { pqt_harness(.Desktop, 1280.0, 800.0)? }
     pqt_working(mut failed)
     failed.model.prefs.local = r#"{"followUpBehavior":"queue"}"#
-    failed.model.composer.current.doc = hero.TextAreaState.new("Keep this draft")
+    failed.model.composer.current.doc = poraui.TextAreaState.new("Keep this draft")
     failed.model.send_ready(segments, "")
     assert failed.model.composer.current.doc.value().is_empty()
     let .Some(fail_req) = failed.model.connection.take() else { assert false; return }
@@ -267,7 +267,7 @@ test "pending steer set preserves a preexisting host steer and reports a failure
     assert pqt_apply_steer(mut h, r#"{"id":"host-1","prompt":"Existing steer","stagedAt":1786557590000}"#, 1)
     h.redraw()
     pqt_working(mut h)
-    h.model.composer.current.doc = hero.TextAreaState.new("Replace")
+    h.model.composer.current.doc = poraui.TextAreaState.new("Replace")
     h.model.send_ready([], "")
     let .Some(req) = h.model.connection.take() else { assert false; return }
     assert req.operation == "thread-steer-set"
@@ -294,7 +294,7 @@ test "follow-up queue renders rows, strips canvas headers, pauses, resumes, stee
     // Cancel only the chosen item optimistically and keep focus in the remaining row.
     pqt_press(mut h, "$root/queue/list/row/#1/remove/action")
     assert pqt_visible_ids(h) == ["first"]
-    assert h.scene.focused() == hero.scene.id("$root/queue/list/row/#0/edit/action")
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
     let .Some(remove) = h.model.connection.take() else { assert false; return }
     assert protocol.call_name(remove.body)? == "removeQueuedThreadFollowUp"
     let remove_payload = std.json.Cursor.new(remove.body).field("payload")?
@@ -343,7 +343,7 @@ test "follow-up queue renders rows, strips canvas headers, pauses, resumes, stee
     h.frame(16000000u64)
     h.redraw()
     assert pqt_visible_ids(h) == ["first"]
-    assert h.scene.focused() == hero.scene.id("$root/queue/list/row/#0/edit/action")
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
 
     // Steering the last row hands focus back to the composer once the queue empties.
     pqt_press(mut h, "$root/queue/list/row/#0/steer/action")
@@ -366,7 +366,7 @@ test "follow-up queue reorders optimistically from the keyboard, snaps back on f
     assert pqt_apply_queue(mut h, r#"{"paused":false,"items":[{"id":"first","prompt":"First task","stagedAt":1}]}"#, 1)
     h.redraw()
     assert pqt_disabled(h, "$root/queue/list/row/#0/reorder/action")
-    h.input(.Focus(hero.scene.id("$root/queue/list/row/#0/reorder/action")))
+    h.input(.Focus(poraui.scene.id("$root/queue/list/row/#0/reorder/action")))
     h.redraw()
     h.key(.Down)
     h.redraw()
@@ -376,7 +376,7 @@ test "follow-up queue reorders optimistically from the keyboard, snaps back on f
     h.redraw()
     assert !pqt_disabled(h, "$root/queue/list/row/#0/reorder/action")
     // Boundary move emits no request.
-    h.input(.Focus(hero.scene.id("$root/queue/list/row/#0/reorder/action")))
+    h.input(.Focus(poraui.scene.id("$root/queue/list/row/#0/reorder/action")))
     h.redraw()
     h.key(.Up)
     h.redraw()
@@ -386,7 +386,7 @@ test "follow-up queue reorders optimistically from the keyboard, snaps back on f
     h.key(.Down)
     h.redraw()
     assert pqt_visible_ids(h) == ["second", "first", "third"]
-    assert h.scene.focused() == hero.scene.id("$root/queue/list/row/#1/reorder/action")
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#1/reorder/action")
     let .Some(req) = h.model.connection.take() else { assert false; return }
     assert protocol.call_name(req.body)? == "reorderQueuedThreadFollowUp"
     let payload = std.json.Cursor.new(req.body).field("payload")?
@@ -408,7 +408,7 @@ test "follow-up queue reorders optimistically from the keyboard, snaps back on f
     assert pqt_visible_ids(h) == ["second", "first", "third"]
 
     // Moving the middle row down to the tail uses a null anchor.
-    h.input(.Focus(hero.scene.id("$root/queue/list/row/#1/reorder/action")))
+    h.input(.Focus(poraui.scene.id("$root/queue/list/row/#1/reorder/action")))
     h.redraw()
     h.key(.Down)
     h.redraw()
@@ -443,7 +443,7 @@ test "in-place editor focuses after pause, previews attachments, saves rich segm
     h.model.reconcile()
     h.frame(16000000u64)
     h.redraw()
-    assert h.scene.focused() == hero.scene.id(field)
+    assert h.scene.focused() == poraui.scene.id(field)
     assert !pqt_disabled(h, field)
     pqt_type(mut h, field, "Updated task")
     assert h.model.composer.current.doc.value().is_empty()
@@ -461,7 +461,7 @@ test "in-place editor focuses after pause, previews attachments, saves rich segm
     h.frame(16000000u64)
     h.redraw()
     assert h.find("$root/queue/list/row/#0/editor") is .None
-    assert h.scene.focused() == hero.scene.id("$root/queue/list/row/#0/edit/action")
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
 
     // Escape cancels an edit without calling editQueuedThreadFollowUp.
     pqt_press(mut h, "$root/queue/list/row/#0/edit/action")
@@ -473,7 +473,7 @@ test "in-place editor focuses after pause, previews attachments, saves rich segm
     h.redraw()
     assert h.model.connection.take().is_none()
     assert h.find("$root/queue/list/row/#0/editor") is .None
-    assert h.scene.focused() == hero.scene.id("$root/queue/list/row/#0/edit/action")
+    assert h.scene.focused() == poraui.scene.id("$root/queue/list/row/#0/edit/action")
 
     // Dirty text survives a remote edit and a save failure blocks until Cancel.
     pqt_press(mut h, "$root/queue/list/row/#0/edit/action")

@@ -30,13 +30,13 @@ priv fn find_placeholder(s: Model, surface: state.FindTarget) -> view str from {
     }
 }
 
-priv fn find_bar_style(s: Model, t: hero.theme.Theme) -> ui.Style {
+priv fn find_bar_style(s: Model, t: poraui.theme.Theme) -> ui.Style {
     let surface = popover_theme(s, t)
     let fill = control_tint(surface.overlay, t.foreground, 0.02)
     let border = css_over(fill, t.border)
     floating_shadow(ui.Style {
-        bg: .Some(hero.ink(fill))
-        border: .Some(hero.ink(border))
+        bg: .Some(poraui.ink(fill))
+        border: .Some(poraui.ink(border))
         border_w: 1.0
         radius: 18.0
         overlay: true
@@ -49,23 +49,23 @@ priv fn find_bar_button(
     mut v: ui.View<Msg>,
     key: str,
     label: view str,
-    icon: Option<hero.theme.IconName>,
+    icon: Option<poraui.theme.IconName>,
     extra: Option<Glyph>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     pressed: Option<bool>,
     disabled: bool,
     move msg: Msg,
 ) {
     let active = pressed == .Some(true)
     let base = popover_theme(s, t)
-    let fill = if active { hero.core.with_alpha(t.accent, 0.16) } else { hero.core.with_alpha(t.foreground, 0.0) }
-    let hover = if disabled { fill } else { css_over(base.overlay, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
-    let ink = if disabled { hero.core.with_alpha(t.muted, 0.4) } else if active { t.accent } else { t.muted }
+    let fill = if active { poraui.core.with_alpha(t.accent, 0.16) } else { poraui.core.with_alpha(t.foreground, 0.0) }
+    let hover = if disabled { fill } else { css_over(base.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
+    let ink = if disabled { poraui.core.with_alpha(t.muted, 0.4) } else if active { t.accent } else { t.muted }
     let style = ui.Style {
         color: .Some(ui.Color.clear())
-        bg: .Some(hero.ink(fill))
-        hover_bg: .Some(hero.ink(hover))
-        pressed_bg: .Some(hero.ink(hover))
+        bg: .Some(poraui.ink(fill))
+        hover_bg: .Some(poraui.ink(hover))
+        pressed_bg: .Some(poraui.ink(hover))
         radius: 14.0
         pad: ui.Insets.zero()
     }
@@ -97,9 +97,9 @@ priv fn draw_find_bar(
     let counter = find_counter_label(s, cursor)
     let input_w = if small { std.f32.clamp(v.width() - 224.0, 76.0, 176.0) } else { 176.0f32 }
     let counter_w = if small && counter.is_empty() { 0.0f32 } else if small { 58.0f32 } else { 72.0f32 }
-    let editor_theme = hero.theme.Theme {
-        field: hero.core.with_alpha(t.overlay, 0.0)
-        field_border: hero.core.with_alpha(t.overlay, 0.0)
+    let editor_theme = poraui.theme.Theme {
+        field: poraui.core.with_alpha(t.overlay, 0.0)
+        field_border: poraui.core.with_alpha(t.overlay, 0.0)
         field_border_width: 0.0
         field_radius: 0.0
         font_sm: 13.0
@@ -119,7 +119,7 @@ priv fn draw_find_bar(
             }) { mut v =>
                 draw_icon(mut v, "search-icon", .Search, 14.0, t.muted, "")
                 app_inline_input(mut v, "query", placeholder, cursor.query, editor_theme,
-                    hero.Input { size: .Sm, width: .Fixed(input_w) }, 28.0, ui.Insets.xy(6.0, 0.0)) { move value =>
+                    poraui.Input { size: .Sm, width: .Fixed(input_w) }, 28.0, ui.Insets.xy(6.0, 0.0)) { move value =>
                     .Find(.Query { surface, value: move value })
                 }
                 let first_key = v.decl.keys.len()
@@ -129,7 +129,7 @@ priv fn draw_find_bar(
                 let edit_id = v.scope_id().child("query").child("edit")
                 keys_belong(mut v, first_key, edit_id)
                 if counter_w > 0.0 {
-                    hero.text(mut v, "counter", counter, t, hero.Text {
+                    poraui.text(mut v, "counter", counter, t, poraui.Text {
                         size: 11.0, muted: true, width: .Fixed(counter_w), align: .Right
                     })
                 }
@@ -137,7 +137,7 @@ priv fn draw_find_bar(
                     t, .Some(cursor.case_sensitive), false, .Find(.ToggleCase { surface }))
                 v.rect("divider", ui.Box {
                     w: .Fixed(1.0), h: .Fixed(16.0)
-                    style: v.style(ui.Style { bg: .Some(hero.ink(content_edge(s))) })
+                    style: v.style(ui.Style { bg: .Some(poraui.ink(content_edge(s))) })
                 })
                 let no_matches = cursor.match_count == 0
                 find_bar_button(s, mut v, "prev", s.catalog.text("Previous match"), .Some(.ChevronUp), .None,
@@ -154,8 +154,8 @@ priv fn draw_find_bar(
                     pad: ui.Insets.xy(10.0, 6.0)
                     style: v.style(find_bar_style(s, t))
                 }) { mut v =>
-                    hero.text(mut v, "location", loc, t, hero.Text { size: 11.0, muted: true, width: .Fill })
-                    hero.text(mut v, "excerpt", preview.text, t, hero.Text { size: 12.0, face: ui.FACE_MONO, width: .Fill })
+                    poraui.text(mut v, "location", loc, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
+                    poraui.text(mut v, "excerpt", preview.text, t, poraui.Text { size: 12.0, face: ui.FACE_MONO, width: .Fill })
                 }
             }
         }

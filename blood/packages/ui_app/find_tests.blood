@@ -29,7 +29,7 @@ priv fn find_test_model(surface: Surface, platform: str) -> Model needs { std.sy
 
 test "Cmd/Ctrl+F opens chat Find, counts and highlights matches, navigates with scroll, toggles case, and Escape returns focus" {
     let model = provide { std.sys.Host } { find_test_model(.Desktop, "darwin")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let prompt = h.model.prompt_id()
     h.input(.Focus(prompt))
@@ -65,7 +65,7 @@ test "Cmd/Ctrl+F opens chat Find, counts and highlights matches, navigates with 
     assert h.speak("surface/find-chat/place/bar/counter").contains("4 of 4")
     prepare_frame(mut h.model, mut h.scene)
     h.redraw()
-    let scroller = hero.scene.id("surface/workspace/body/timeline")
+    let scroller = poraui.scene.id("surface/workspace/body/timeline")
     assert h.scene.eph.scroll_of(scroller) > 0.0
 
     assert h.click("surface/find-chat/place/bar/prev/action")
@@ -103,7 +103,7 @@ test "Chat Find works across Electron, desktop PWA, and compact mobile layouts w
     for entry in cases {
         let (surface, width, height) = entry
         let model = provide { std.sys.Host } { find_test_model(surface, "linux")? }
-        let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
         h.redraw()
         h.model.track_controls(h.scene)
         h.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })
@@ -124,7 +124,7 @@ test "Find routes to Git diff, Settings search, Files tree search, and Terminal 
     let model = provide { std.sys.Host } { patch_review(.Desktop)? }
     model.keys = ShortcutMap.defaults("linux")
     model.platform = "linux"
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     prepare_frame(mut h.model, mut h.scene)
     h.model.track_controls(h.scene)
@@ -172,7 +172,7 @@ test "Find routes to Git diff, Settings search, Files tree search, and Terminal 
     tmodel.connection.terminals = [move feed]
     tmodel.connection.active_terminal = "term-1"
     tmodel.terminal_open = true
-    let th = hero.scene.Harness.open<Model, Msg>(move tmodel, 1280.0, 800.0, true)
+    let th = poraui.scene.Harness.open<Model, Msg>(move tmodel, 1280.0, 800.0, true)
     th.redraw()
     th.model.track_controls(th.scene)
     th.input(.Key { key: .Char(102), mods: ui.Mods { cmd: true } })

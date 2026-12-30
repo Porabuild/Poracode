@@ -58,8 +58,8 @@ priv fn paint_run(mut ctx:ui.canvas.Ctx,modules:[u8],pitch:f32,ink:ui.Color) {
 pub fn symbol<Msg>(mut v:ui.View<Msg>,key:str,label:str,matrix:kodaqr.Matrix,size:Size) -> bool {
     let .Some(box)=layout(matrix.side,size) else {return false}
     if matrix.cells.len()!=matrix.side*matrix.side || (matrix.cells.any {cell=>cell>1u8}) {return false}
-    let white=hero.ink(hero.core.rgba32(0xFFFFFFFF))
-    let black=hero.ink(hero.core.rgba32(0x000000FF))
+    let white=poraui.ink(poraui.core.rgba32(0xFFFFFFFF))
+    let black=poraui.ink(poraui.core.rgba32(0x000000FF))
     let pad=ui.Insets {left:box.margin,top:box.margin}
     let rect=ui.Box {w:.Fixed(size.side),h:.Fixed(size.side),pad,style:v.style(ui.Style {bg:.Some(white)})}
     v.col(key,rect) {mut v=>

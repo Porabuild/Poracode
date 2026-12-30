@@ -9,7 +9,7 @@ priv fn sent_prompt(id:str,blocks:str) -> state.Item fails {protocol.Rejection,s
     move item
 }
 
-priv fn prompt_harness(surface:Surface,width:f32,blocks:str) -> hero.scene.Harness<Model,Msg> needs { std.sys.Fs }
+priv fn prompt_harness(surface:Surface,width:f32,blocks:str) -> poraui.scene.Harness<Model,Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let h=pqt_harness(surface,width,900.0)?
     h.model.connection.timeline.append(state.Item {id:"answer",kind:"assistant_message",status:"completed",text:"Earlier answer"
@@ -26,7 +26,7 @@ priv fn prompt_harness(surface:Surface,width:f32,blocks:str) -> hero.scene.Harne
 priv fn prompt_plain(text:str) -> str {"[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]"}
 
 /// Answer everything until `name` leaves, and return that request.
-priv fn prompt_take(mut h:hero.scene.Harness<Model,Msg>,name:str) -> Option<protocol.Request> {
+priv fn prompt_take(mut h:poraui.scene.Harness<Model,Msg>,name:str) -> Option<protocol.Request> {
     while h.model.connection.take() is .Some(request) {
         if request.operation==name {return .Some(move request)}
         let _=h.model.connection.accept(request,200,"{\"result\":{}}","")
@@ -35,7 +35,7 @@ priv fn prompt_take(mut h:hero.scene.Harness<Model,Msg>,name:str) -> Option<prot
     .None
 }
 
-priv fn prompt_confirm(mut h:hero.scene.Harness<Model,Msg>) {
+priv fn prompt_confirm(mut h:poraui.scene.Harness<Model,Msg>) {
     h.model.revert.confirm(mut h.model.connection)
     h.model.reconcile()
 }

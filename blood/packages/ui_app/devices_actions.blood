@@ -3,7 +3,7 @@ namespace ui_app
 priv fn devices_pick_and_apply(
     mut s: Model,
     field: str,
-    event: hero.PickerEvent,
+    event: poraui.PickerEvent,
     mut cmds: ui.Cmds<Msg>,
 ) {
     match field {

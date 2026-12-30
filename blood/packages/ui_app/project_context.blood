@@ -74,7 +74,7 @@ fn project_context_menu(s:Model,mut v:ui.View<Msg>) {
     let blocked=s.connection.phase!=.Live || s.connection.awaiting_baseline()
     let h=if context.git {148.0f32} else {112.0f32}
     let close=Msg.ProjectContext {kind:.Close,anchor:ui.Rect.zero()}
-    app_popover(s,mut v,"project-actions",page_theme(s),hero.Popover {
+    app_popover(s,mut v,"project-actions",page_theme(s),poraui.Popover {
         anchor:context.anchor,placement:.BottomStart,width:226.0,height:h,offset:2.0,padding:6.0
     },move close) {mut v=>
         if !context.git {

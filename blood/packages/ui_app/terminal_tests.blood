@@ -24,12 +24,12 @@ priv fn terminal_fixture() -> Model {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn redraw_terminal(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn redraw_terminal(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
 }
 
 test "terminal viewport draws styled VT rows and the cursor without steady-state allocations" {
-    let h = hero.scene.Harness.open<Model, Msg>(terminal_fixture(), 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(terminal_fixture(), 1440.0, 900.0, true)
     h.redraw()
     h.redraw()
     assert h.find("surface/workspace/body/terminal/grid").is_some()

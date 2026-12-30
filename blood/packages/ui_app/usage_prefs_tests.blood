@@ -102,11 +102,11 @@ priv fn up_data(snapshots_json: str) -> state.UsageDataState fails { std.json.Ba
     state.UsageDataState { snapshots: response.snapshots, initialized: true, last_read_completed: true }
 }
 
-priv fn up_open(model: Model, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> {
+priv fn up_open(model: Model, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg> {
     let owned = model.clone()
     owned.open_options("usage", true)
     let local = owned
-    let h = hero.scene.Harness.open<Model, Msg>(move local, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move local, width, height, true)
     h.redraw()
     h.model.track_controls(h.scene)
     h.redraw()
@@ -126,7 +126,7 @@ priv fn up_merged_patch(raw: str, change: str) -> str fails { std.json.Bad } {
     move next
 }
 
-priv fn up_commit_device(mut h: hero.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
+priv fn up_commit_device(mut h: poraui.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
     assert h.model.prefs.pending && h.model.prefs.ticket == 0
     let revision = h.model.prefs.revision
     let change = h.model.prefs.take()
@@ -143,20 +143,20 @@ priv fn up_call_named(req: protocol.Request, name: str) -> bool {
     actual == name
 }
 
-priv fn up_take_call(mut h: hero.scene.Harness<Model, Msg>, name: str) -> protocol.Request {
+priv fn up_take_call(mut h: poraui.scene.Harness<Model, Msg>, name: str) -> protocol.Request {
     let .Some(req) = h.model.connection.take() else { assert false; return protocol.Request { epoch: 0, serial: 0, operation: "", path: "", endpoint: "", method: "", body: "", pin: "", command: "", required: 0 } }
     assert up_call_named(req, name)
     move req
 }
 
-priv fn up_answer_result(mut h: hero.scene.Harness<Model, Msg>, name: str, result: str) {
+priv fn up_answer_result(mut h: poraui.scene.Harness<Model, Msg>, name: str, result: str) {
     let req = up_take_call(mut h, name)
     assert h.model.connection.accept(req, 200, "{\"result\":$result}", "")
     h.model.reconcile()
     h.redraw()
 }
 
-priv fn up_initial_read(mut h: hero.scene.Harness<Model, Msg>, snapshots: str) {
+priv fn up_initial_read(mut h: poraui.scene.Harness<Model, Msg>, snapshots: str) {
     up_answer_result(mut h, "getProviderUsage", "{\"snapshots\":$snapshots,\"fromCache\":false}")
 }
 
@@ -172,7 +172,7 @@ priv fn up_settings_response(usage: str) -> str needs { std.sys.Fs }
     protocol.field_json(std.json.Cursor.new(modified), "settingsResponse")?
 }
 
-priv fn up_settings_write(mut h: hero.scene.Harness<Model, Msg>) -> str
+priv fn up_settings_write(mut h: poraui.scene.Harness<Model, Msg>) -> str
     needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed } {
     let .Some(write) = h.model.connection.take() else { assert false; return "{}" }
     assert write.operation == "settings-write" && write.path == "/api/settings" && write.method == "POST"
@@ -184,14 +184,14 @@ priv fn up_settings_write(mut h: hero.scene.Harness<Model, Msg>) -> str
     move usage
 }
 
-priv fn up_replace_input(mut h: hero.scene.Harness<Model, Msg>, path: str, text: str) {
-    h.input(.Focus(hero.scene.id(path)))
+priv fn up_replace_input(mut h: poraui.scene.Harness<Model, Msg>, path: str, text: str) {
+    h.input(.Focus(poraui.scene.id(path)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     if text.is_empty() { h.key(.Backspace) } else { h.input(.Commit { text: text.clone() }) }
     h.redraw()
 }
 
-priv fn up_choose_option(mut h: hero.scene.Harness<Model, Msg>, trigger: str, index: u64) {
+priv fn up_choose_option(mut h: poraui.scene.Harness<Model, Msg>, trigger: str, index: u64) {
     assert h.click(trigger)
     h.redraw()
     let _ = h.settle(80)
@@ -206,8 +206,8 @@ priv fn up_choose_option(mut h: hero.scene.Harness<Model, Msg>, trigger: str, in
 }
 
 // UPSTREAM(blood/utf8-speech): up_value reads the raw value without the lossy debug conversion.
-priv fn up_value(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
-    let .Some(node) = h.scene.a11y.node(hero.scene.id(path)) else { return "" }
+priv fn up_value(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
+    let .Some(node) = h.scene.a11y.node(poraui.scene.id(path)) else { return "" }
     let bytes = h.scene.a11y.curr.name_bytes()
     let start = node.value_at.to_u64()
     let end = start + node.value_len.to_u64()
@@ -215,25 +215,25 @@ priv fn up_value(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
     std.text.from_utf8_slice(bytes[start..end]) ?? ""
 }
 
-priv fn up_untracked_count(h: hero.scene.Harness<Model, Msg>) -> u64 {
+priv fn up_untracked_count(h: poraui.scene.Harness<Model, Msg>) -> u64 {
     let providers = usage_ui_providers(h.model)
     let policy = state.usage_policy(h.model.connection.settings)
     state.usage_untracked_providers(providers, policy.disabled_providers, h.model.usage_prefs.aliases).len()
 }
 
-priv fn up_host_request(mut h: hero.scene.Harness<Model, Msg>) -> state.UsageHostRequest {
+priv fn up_host_request(mut h: poraui.scene.Harness<Model, Msg>) -> state.UsageHostRequest {
     let .Some(req) = h.model.take_usage_host_request() else { assert false; return state.UsageHostRequest { host: "", request: 0, refresh: false } }
     move req
 }
 
-priv fn up_host_complete(mut h: hero.scene.Harness<Model, Msg>, host: str, request: u64, snapshots: str) {
+priv fn up_host_complete(mut h: poraui.scene.Harness<Model, Msg>, host: str, request: u64, snapshots: str) {
     let raw = "{\"fromCache\":false,\"snapshots\":$snapshots}"
     assert h.model.usage_prefs_host_complete(host, request, raw)
     h.model.reconcile()
     h.redraw()
 }
 
-priv fn up_host_fail(mut h: hero.scene.Harness<Model, Msg>, host: str, request: u64, update_required: bool) {
+priv fn up_host_fail(mut h: poraui.scene.Harness<Model, Msg>, host: str, request: u64, update_required: bool) {
     assert h.model.usage_prefs_host_fail(host, request, update_required)
     h.model.reconcile()
     h.redraw()

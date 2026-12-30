@@ -14,17 +14,17 @@ priv fn section_name(kind: str, key: str) -> str {
     std.text.upper(key)
 }
 
-priv fn full_text(mut v: ui.View<Msg>, key: str, text: str, code: bool, t: hero.theme.Theme) {
+priv fn full_text(mut v: ui.View<Msg>, key: str, text: str, code: bool, t: poraui.theme.Theme) {
     if text.is_empty() { return }
-    let spec = hero.Text {
+    let spec = poraui.Text {
         width: .Fill, size: if code { 12.0 } else { 14.0 }, line_height: if code { 18.0 } else { 21.0 }
         face: if code { ui.FACE_MONO } else { ui.FACE_REGULAR }
     }
-    hero.text(mut v, key, text, t, spec)
+    poraui.text(mut v, key, text, t, spec)
 }
 
 priv fn more(s: Model, mut v: ui.View<Msg>, index: u64) {
-    app_button(s,mut v, "more", s.catalog.text("Show more"), s.theme, hero.Button { variant: .Ghost, full_width: true },
+    app_button(s,mut v, "more", s.catalog.text("Show more"), s.theme, poraui.Button { variant: .Ghost, full_width: true },
         Msg.ToolRows { position: index, revision: s.feed_revision(index), row: .None })
 }
 
@@ -37,8 +37,8 @@ priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.To
                 full_text(mut v, "content", block.text, block.kind == "code", t)
                 return
             }
-            hero.text(mut v, "count", block.count_label, t,
-                hero.Text { muted: true, face: ui.FACE_MEDIUM, size: 12.0, width: .Fill })
+            poraui.text(mut v, "count", block.count_label, t,
+                poraui.Text { muted: true, face: ui.FACE_MEDIUM, size: 12.0, width: .Fill })
             for j in 0..std.num.min(tool.shown,block.rows.len()) {
                 let row = block.rows[j]
                 let id = i * 4096 + j
@@ -54,12 +54,12 @@ priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.To
                         for k in 0..row.fields.len() {
                             let field = row.fields[k]
                             v.col_at("field", k, ui.Box { gap: 2.0 }) { mut v =>
-                                hero.text(mut v, "key", field.label, t, hero.Text { size: 11.0, muted: true })
+                                poraui.text(mut v, "key", field.label, t, poraui.Text { size: 11.0, muted: true })
                                 full_text(mut v, "value", field.text, field.kind == "code",t)
                             }
                         }
                     } else if !row.title.is_empty() && row.title != row.summary {
-                        hero.text(mut v, "preview", row.summary, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                        poraui.text(mut v, "preview", row.summary, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
                     }
                 }
             }
@@ -73,7 +73,7 @@ priv fn output_text(s: Model, mut v: ui.View<Msg>, key: str, text: str) {
     if text.is_empty() { return }
     let t = page_theme(s)
     let size = call_size(s)
-    hero.text(mut v, key, text, t, hero.Text {
+    poraui.text(mut v, key, text, t, poraui.Text {
         width: .Fill, size, line_height: size * 1.375, face: ui.FACE_MONO, muted: true
     })
 }
@@ -98,7 +98,7 @@ priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Ite
     for section in tool.display.sections {
         if section.label == "args" && tool.plan.is_some() { continue }
         if shown > 0 {
-            v.row_at("rule", section.index, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.separator)) }) }) { mut v => v.decorative() }
+            v.row_at("rule", section.index, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.separator)) }) }) { mut v => v.decorative() }
         }
         shown += 1
         v.col_at("section", section.index, ui.Box { gap: 4.0 }) { mut v =>
@@ -117,8 +117,8 @@ priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Ite
                 return
             }
             if !section.label.is_empty() && section.label != "changes" {
-                hero.text(mut v, "label", section_name(item.kind, section.label), t, hero.Text {
-                    size: 10.0, face: ui.FACE_MONO, color: .Some(hero.core.with_alpha(t.muted, 0.8)), width: .Fill
+                poraui.text(mut v, "label", section_name(item.kind, section.label), t, poraui.Text {
+                    size: 10.0, face: ui.FACE_MONO, color: .Some(poraui.core.with_alpha(t.muted, 0.8)), width: .Fill
                 })
             }
             if section.kind == "markdown" { full_text(mut v, "text", section.part.text, false, t) }
@@ -134,7 +134,7 @@ priv fn call_body(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, t
     let pad = if grouped { ui.Insets { left: 16.0, top: 4.0, bottom: 4.0 } } else { ui.Insets { left: 8.0, right: 8.0, top: 10.0 } }
     if !grouped {
         v.spacer("air", .Fill, .Fixed(4.0))
-        v.rect("hairline", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.separator)) }) })
+        v.rect("hairline", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(poraui.ink(t.separator)) }) })
     }
     v.scroll("body", ui.Box { max_h: std.f32.min(384.0, v.height() * 0.5) + pad.top + pad.bottom, gap: 8.0, pad }) { mut v =>
         if item.kind == "command_execution" { command_contents(s, mut v, tool, row.command, grouped) }

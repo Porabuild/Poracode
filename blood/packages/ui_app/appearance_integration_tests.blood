@@ -33,9 +33,9 @@ test "appearance controls retain single-choice keyboard focus after an asynchron
     let h=provide {std.sys.Host} {appearance_model(.Browser,1280.0,800.0)?}
     let path="surface/settings/detail/page/appearance/sections/interface/rows"
     let wide="$path/chat-width/options/#1/choice"
-    assert appearance_group(hero.scene.id(wide).bits)==1
-    assert appearance_group(hero.scene.id("$path/density/options/#2/choice").bits)==2
-    assert settings_slider(hero.scene.id("$path/contrast/control/slider/slider/action").bits)==1
+    assert appearance_group(poraui.scene.id(wide).bits)==1
+    assert appearance_group(poraui.scene.id("$path/density/options/#2/choice").bits)==2
+    assert settings_slider(poraui.scene.id("$path/contrast/control/slider/slider/action").bits)==1
     assert h.click(wide)
     h.redraw()
     let raw=commit_pending(mut h,"{}")?
@@ -101,8 +101,8 @@ test "desktop settings preserve the visible navigation rows above the anchored f
 }
 
 test "dismissing the theme editor with escape restores the initiating control on both surfaces" {
-    let trigger=hero.scene.id("surface/settings/detail/page/appearance/sections/theme/actions/custom/create/action")
-    let name=hero.scene.id("surface/theme-editor/place/panel/form/name/input/edit")
+    let trigger=poraui.scene.id("surface/settings/detail/page/appearance/sections/theme/actions/custom/create/action")
+    let name=poraui.scene.id("surface/theme-editor/place/panel/form/name/input/edit")
     for surface in [Surface.Browser, Surface.Desktop] {
         let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
         h.input(.Focus(trigger))
@@ -143,13 +143,13 @@ test "native tabular digits use registered figures only for their own weight and
 }
 
 priv fn packed_ui_color(c:ui.Color) -> u32 {
-    hero.core.RgbaColor {r:c.r,g:c.g,b:c.b,a:c.a}.packed()
+    poraui.core.RgbaColor {r:c.r,g:c.g,b:c.b,a:c.a}.packed()
 }
 
-priv fn sidebar_linear_over(base:hero.core.RgbaColor,src:hero.core.RgbaColor) -> hero.core.RgbaColor {
+priv fn sidebar_linear_over(base:poraui.core.RgbaColor,src:poraui.core.RgbaColor) -> poraui.core.RgbaColor {
     let keep=base.a*(1.0-src.a)
     let oa=src.a+keep
-    hero.core.RgbaColor {
+    poraui.core.RgbaColor {
         r:(src.r*src.a+base.r*keep)/oa
         g:(src.g*src.a+base.g*keep)/oa
         b:(src.b*src.a+base.b*keep)/oa
@@ -164,7 +164,7 @@ test "sidebar color keeps browser rows on the generated panel background with na
         s.apply_theme()
         let panel_bg=s.appearance_ui.css.view().paint.sidebar_panel_background
         let row_active=s.appearance_ui.css.view().paint.sidebar_row_active
-        let expected_opaque=css_over(hero.core.rgba32(panel_bg),hero.core.rgba32(row_active)).packed()
+        let expected_opaque=css_over(poraui.core.rgba32(panel_bg),poraui.core.rgba32(row_active)).packed()
         assert !glass_enabled(s) && !sidebar_fallback_enabled(s)
         assert sidebar_color(s).packed()==panel_bg
         let opaque_style=sidebar_style(s)
@@ -204,7 +204,7 @@ test "sidebar active row matches CSS sRGB target on native glass and preserves c
         assert packed_ui_color(bg)==base.packed() && style.gradient.is_none()
         let active=sidebar_row_active_color(s)
         let target_rgba=if dark {0x25252BACu32} else {0xBCBCBF6Bu32}
-        let target=srgb_over_target(base,hero.core.rgba32(css.paint.sidebar_row_active_glass))
+        let target=srgb_over_target(base,poraui.core.rgba32(css.paint.sidebar_row_active_glass))
         assert target.packed()==target_rgba
         let composed=sidebar_linear_over(base,active)
         assert (composed.packed()>>8)==(target_rgba>>8)
@@ -212,9 +212,9 @@ test "sidebar active row matches CSS sRGB target on native glass and preserves c
         else {assert (composed.packed()&255u32)>=(target_rgba&255u32) && (composed.packed()&255u32)<255u32}
         let row_theme=chrome_row_theme(s,page_theme(s),true)
         assert row_theme.default.packed()==active.packed()
-        assert row_theme.surface_secondary.packed()==css_over(target,hero.core.rgba32(css.paint.row_hover)).packed()
+        assert row_theme.surface_secondary.packed()==css_over(target,poraui.core.rgba32(css.paint.row_hover)).packed()
         assert sidebar_row_active_color(s,true).packed()==
-            srgb_over_ink(base,hero.core.rgba32(css.paint.sidebar_row_active)).packed()
+            srgb_over_ink(base,poraui.core.rgba32(css.paint.sidebar_row_active)).packed()
     }
     let source=protocol.generated_anchors(true)
     let p_default=protocol.theme_paint(.Electron,true)
@@ -243,8 +243,8 @@ test "panel sheet controls composite hover and pressed states on the sheet inste
             let colors=chrome_row_theme(model,sheet,false)
             let .Some(hover)=colors.default_hover else {assert false;return}
             assert sheet.background.packed()==css.paint.right_panel
-            assert hover.packed()==css_over(sheet.background,hero.core.rgba32(css.paint.row_hover)).packed()
-            assert colors.default.packed()==css_over(sheet.background,hero.core.rgba32(css.paint.row_active)).packed()
+            assert hover.packed()==css_over(sheet.background,poraui.core.rgba32(css.paint.row_hover)).packed()
+            assert colors.default.packed()==css_over(sheet.background,poraui.core.rgba32(css.paint.row_active)).packed()
             assert hover.packed()!=sheet.background.packed()
             assert hover.packed()!=colors.default.packed()
         }

@@ -36,9 +36,9 @@ pub fn usage_circle_geometry(size: f32) -> (f32, f32, f32) {
 
 @budget(max_heap_allocs: 0)
 priv fn paint_usage_arc(mut ctx: ui.canvas.Ctx, center: ui.canvas.Pt, radius: f32,
-    stroke_width: f32, ink: hero.core.RgbaColor, fraction: f32) {
+    stroke_width: f32, ink: poraui.core.RgbaColor, fraction: f32) {
     let start = -std.f32.TAU * 0.25
-    let pen = ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(ink), caps: ui.CAP_ROUND }
+    let pen = ui.canvas.StrokeStyle { width: stroke_width, ink: poraui.ink(ink), caps: ui.CAP_ROUND }
     if !(fraction > 0.0) {
         // A zero-length round-capped SVG dash renders one cap dot at the start.
         // Keep the arc span above f16 angle quantization so the caps are emitted.
@@ -61,7 +61,7 @@ priv fn usage_exhausted_remaining(window: UsageRingWindow, mode: UsageMode) -> b
 /// match CSS sRGB source-over on translucent sidebars without falling back
 /// to an opaque background token.
 @budget(max_heap_allocs: 0)
-priv fn usage_ground(mut v: ui.View<Msg>, fallback: hero.core.RgbaColor) -> hero.core.RgbaColor {
+priv fn usage_ground(mut v: ui.View<Msg>, fallback: poraui.core.RgbaColor) -> poraui.core.RgbaColor {
     let count = v.open.len()
     while count > 0 {
         count -= 1
@@ -69,7 +69,7 @@ priv fn usage_ground(mut v: ui.View<Msg>, fallback: hero.core.RgbaColor) -> hero
         let slot = v.decl.style[i].to_u64()
         if slot >= v.decl.styles.len() { continue }
         if v.decl.styles[slot].bg is .Some(color) && color.a > 0.0 {
-            return hero.core.RgbaColor { r: color.r, g: color.g, b: color.b, a: color.a }
+            return poraui.core.RgbaColor { r: color.r, g: color.g, b: color.b, a: color.a }
         }
     }
     fallback
@@ -78,15 +78,15 @@ priv fn usage_ground(mut v: ui.View<Msg>, fallback: hero.core.RgbaColor) -> hero
 @budget(max_heap_allocs: 0)
 priv fn paint_usage_ring(mut ctx: ui.canvas.Ctx, window: UsageRingWindow, mode: UsageMode,
     center: ui.canvas.Pt, radius: f32, stroke_width: f32,
-    t: hero.theme.Theme, base: hero.core.RgbaColor) {
+    t: poraui.theme.Theme, base: poraui.core.RgbaColor) {
     let exhausted = usage_exhausted_remaining(window, mode)
     let track = if exhausted {
-        srgb_over_ink(base, hero.core.with_alpha(t.danger, hero.core.rgba32(css_swatch(t).quota_exhausted).a))
+        srgb_over_ink(base, poraui.core.with_alpha(t.danger, poraui.core.rgba32(css_swatch(t).quota_exhausted).a))
     } else {
-        srgb_over_ink(base, hero.core.with_alpha(t.foreground, hero.core.rgba32(css_swatch(t).quota_track).a))
+        srgb_over_ink(base, poraui.core.with_alpha(t.foreground, poraui.core.rgba32(css_swatch(t).quota_track).a))
     }
     ctx.arc(center, radius, 0.0, std.f32.TAU,
-        ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
+        ui.canvas.StrokeStyle { width: stroke_width, ink: poraui.ink(track) })
     let finite = match window.used_percent {
         .Some(value) => std.f32.is_finite(value)
         .None => false
@@ -104,15 +104,15 @@ priv fn paint_usage_ring(mut ctx: ui.canvas.Ctx, window: UsageRingWindow, mode: 
 
 @budget(max_heap_allocs: 0)
 priv fn paint_usage_circle(mut ctx: ui.canvas.Ctx, data: UsageCircleData, size: f32,
-    t: hero.theme.Theme, base: hero.core.RgbaColor) {
+    t: poraui.theme.Theme, base: poraui.core.RgbaColor) {
     let (outer_radius, inner_radius, stroke_width) = usage_circle_geometry(size)
     let center = ui.canvas.Pt.new(size * 0.5, size * 0.5)
     if data.outer is .Some(window) {
         paint_usage_ring(mut ctx, window, data.mode, center, outer_radius, stroke_width, t, base)
     } else {
-        let track = srgb_over_ink(base, hero.core.with_alpha(t.foreground, hero.core.rgba32(css_swatch(t).quota_track).a))
+        let track = srgb_over_ink(base, poraui.core.with_alpha(t.foreground, poraui.core.rgba32(css_swatch(t).quota_track).a))
         ctx.arc(center, outer_radius, 0.0, std.f32.TAU,
-            ui.canvas.StrokeStyle { width: stroke_width, ink: hero.ink(track) })
+            ui.canvas.StrokeStyle { width: stroke_width, ink: poraui.ink(track) })
     }
     if data.inner is .Some(window) {
         paint_usage_ring(mut ctx, window, data.mode, center, inner_radius, stroke_width, t, base)
@@ -120,7 +120,7 @@ priv fn paint_usage_circle(mut ctx: ui.canvas.Ctx, data: UsageCircleData, size: 
 }
 
 priv fn usage_circle_rings(mut v: ui.View<Msg>, key: str, data: UsageCircleData,
-    size: f32, t: hero.theme.Theme, base: hero.core.RgbaColor) {
+    size: f32, t: poraui.theme.Theme, base: poraui.core.RgbaColor) {
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx =>
         paint_usage_circle(mut ctx, data, size, t, base)
     }
@@ -129,7 +129,7 @@ priv fn usage_circle_rings(mut v: ui.View<Msg>, key: str, data: UsageCircleData,
 /// ProviderUsageCircle port with declared ring data only. Outer and inner
 /// windows/radii/strokes match the 24-unit source geometry scaled to `size`.
 /// Ring-only variant for surfaces whose provider glyph is supplied elsewhere.
-pub fn usage_circle(mut v: ui.View<Msg>, key: str, data: UsageCircleData, size: f32, t: hero.theme.Theme) {
+pub fn usage_circle(mut v: ui.View<Msg>, key: str, data: UsageCircleData, size: f32, t: poraui.theme.Theme) {
     let edge = if size.is_finite() { std.f32.clamp(size, 1.0, 2048.0) } else { USAGE_CIRCLE_SIZE }
     let base = usage_ground(mut v, t.background)
     v.stack(key, ui.Box { w: .Fixed(edge), h: .Fixed(edge) }) { mut v =>
@@ -139,7 +139,7 @@ pub fn usage_circle(mut v: ui.View<Msg>, key: str, data: UsageCircleData, size: 
 
 /// Ring variant with a centered 10-point provider mark supplied by the caller.
 pub fn usage_circle_with_mark(mut v: ui.View<Msg>, key: str, data: UsageCircleData,
-    size: f32, t: hero.theme.Theme, mark: (mut ui.View<Msg>) -> ()) {
+    size: f32, t: poraui.theme.Theme, mark: (mut ui.View<Msg>) -> ()) {
     let edge = if size.is_finite() { std.f32.clamp(size, 1.0, 2048.0) } else { USAGE_CIRCLE_SIZE }
     let base = usage_ground(mut v, t.background)
     v.stack(key, ui.Box { w: .Fixed(edge), h: .Fixed(edge) }) { mut v =>

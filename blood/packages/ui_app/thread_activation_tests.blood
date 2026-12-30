@@ -3,7 +3,7 @@ namespace ui_app
 test "snapshot activation opens the selected identity once after replay even when the sidebar reorders" {
     let model=provide {std.sys.Host} {ready_model(.Browser)?}
     model.connection.phase=.Synchronizing
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.model.reconcile()
     h.redraw()
     assert h.click("surface/workspace/sidebar/list/threads/thread:thread-fixture-001/row/open")
@@ -36,7 +36,7 @@ test "snapshot activation is single choice and Home cancels it while waiting" {
     model.connection.phase=.Live
     assert choice.resolve(model.connection)==.Some(1u64)
     model.connection.phase=.Recovering
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/actions/brand/home")
     assert h.model.deferred_thread.is_none()

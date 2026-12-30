@@ -83,7 +83,7 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
 
 /// hero.capture leaves the app at its final scripted state. Measure that
 /// state using the native Retina font and clip pipeline, never outline text.
-pub fn write_controls(mut model: ui_app.Model, size: hero.capture.Size, path: str)
+pub fn write_controls(mut model: ui_app.Model, size: poraui.capture.Size, path: str)
     needs { ui.WindowHost, std.sys.Fs } fails { Startup } {
     let w = size.width.to_f32()
     let h = size.height.to_f32()

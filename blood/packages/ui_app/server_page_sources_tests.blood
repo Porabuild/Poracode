@@ -9,8 +9,8 @@ priv fn source_group(key:str,label:str,rows:str) -> str {
     "{\"providerId\":\"$key\",\"providerLabel\":\"$label\",\"sourcePath\":\"/data/$key\",\"servers\":[$rows]}"
 }
 
-priv fn source_mixed(h:hero.scene.Harness<Model,Msg>,path:str) -> bool {
-    let .Some(node)=h.scene.a11y.node(hero.scene.id(path)) else {return false}
+priv fn source_mixed(h:poraui.scene.Harness<Model,Msg>,path:str) -> bool {
+    let .Some(node)=h.scene.a11y.node(poraui.scene.id(path)) else {return false}
     let bytes=h.scene.a11y.curr.name_bytes()
     let start=node.value_at.to_u64()
     let end=start+node.value_len.to_u64()
@@ -20,7 +20,7 @@ priv fn source_mixed(h:hero.scene.Harness<Model,Msg>,path:str) -> bool {
 
 test "MCP import presents grouped checkboxes with mixed states, accessible labels and split destination" {
     let model=provide {std.sys.Host} {server_page_test_empty(.Desktop)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.click("surface/settings/detail/page/mcp-servers/sections/manager/toolbar/import/action")
     h.redraw()
@@ -93,7 +93,7 @@ test "MCP import clearly marks existing, reserved, repeated and unsupported cand
     m.update_server_page()
     assert m.server_page.import.status=="success" && m.server_page.import.groups.len()==1
     m.server_page_action(.ImportToggleGroup {provider_id:"test"})
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,900.0,true)
     h.redraw()
     let _=h.settle(90)
     let root="surface/server-page-import/place/panel"
@@ -127,7 +127,7 @@ test "MCP import lists WSL only for a managed Windows owner and retries an empty
             assert model.wsls.receive(model.connection,list,"[\"Ubuntu\"]")
             assert model.wsls.pending(model.connection,true).is_none()
         }
-        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
         h.redraw()
         let _=h.settle(90)
         let root="surface/server-page-import/place/panel"
@@ -207,7 +207,7 @@ test "MCP discovery clicks preserve canonical server fields and route one import
         assert model.connection.accept(request,200,"{\"result\":{\"groups\":[$group]}}","")
         model.update_server_page()
         let width:f32=if scoped {390.0} else {1280.0}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,800.0,true)
         h.redraw()
         let _=h.settle(90)
         let root="surface/server-page-import/place/panel"

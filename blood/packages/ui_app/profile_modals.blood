@@ -1,7 +1,7 @@
 namespace ui_app
 
-priv fn pv_menu_option(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, index:u64, name:str,
-    hint:str, icon:hero.theme.IconName, selected:bool, move action_msg: Msg) {
+priv fn pv_menu_option(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, index:u64, name:str,
+    hint:str, icon:poraui.theme.IconName, selected:bool, move action_msg: Msg) {
     v.col_at("option", index, ui.Box {}) { mut v =>
         v.stack("pick", ui.Box { h:.Fixed(34.0) }) { mut v =>
             v.button_box("target", name, .Fill, .Fill, v.style(pv_clear_style(t, 6.0)), move action_msg)
@@ -9,18 +9,18 @@ priv fn pv_menu_option(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, index
             v.row("line", ui.Box { h:.Fill, gap:8.0, align:.Center, pad:ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.decorative()
                 draw_icon(mut v, "icon", icon, 15.0, t.foreground, "")
-                hero.text(mut v, "label", name, t, hero.Text { size:13.0, width:.Fill })
-                if !hint.is_empty() { hero.text(mut v, "hint", hint, t, hero.Text { size:11.0, muted:true }) }
+                poraui.text(mut v, "label", name, t, poraui.Text { size:13.0, width:.Fill })
+                if !hint.is_empty() { poraui.text(mut v, "hint", hint, t, poraui.Text { size:11.0, muted:true }) }
                 if selected { draw_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
             }
         }
     }
 }
 
-priv fn pv_device_popover(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, anchor: ui.Rect) {
+priv fn pv_device_popover(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, anchor: ui.Rect) {
     let d = s.profile.data
     let height = 48.0 + (d.devices.len() + 1u64).to_f32() * 34.0
-    app_popover(s,mut v, "profile-device", popover_theme(s,t), hero.Popover {
+    app_popover(s,mut v, "profile-device", popover_theme(s,t), poraui.Popover {
         anchor, width:260.0, height, padding:6.0, offset:6.0
     }, Msg.Profile(.ToggleDevice)) { mut v =>
         v.col("options", ui.Box { gap:2.0 }) { mut v =>
@@ -39,11 +39,11 @@ priv fn pv_device_popover(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, an
     }
 }
 
-priv fn pv_account_popover(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, anchor: ui.Rect) {
+priv fn pv_account_popover(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, anchor: ui.Rect) {
     let d = s.profile.data
     let .Some(core) = d.core else { return }
     let height = 48.0 + (core.available_accounts.len() + 1u64).to_f32() * 34.0
-    app_popover(s,mut v, "profile-account", popover_theme(s,t), hero.Popover {
+    app_popover(s,mut v, "profile-account", popover_theme(s,t), poraui.Popover {
         anchor, width:260.0, height, padding:6.0, offset:6.0
     }, Msg.Profile(.ToggleAccount)) { mut v =>
         v.col("options", ui.Box { gap:2.0 }) { mut v =>
@@ -58,46 +58,46 @@ priv fn pv_account_popover(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, a
     }
 }
 
-priv fn pv_avatar_badge(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, name:str, color:str, side:f32) {
+priv fn pv_avatar_badge(mut v: ui.View<Msg>, key:str, t:poraui.theme.Theme, name:str, color:str, side:f32) {
     let ink_color = pv_avatar_ink(color, t.accent)
     v.row(key, ui.Box { w:.Fixed(side), h:.Fixed(side), align:.Center, justify:.Center, style:v.style(ui.Style {
-        bg:.Some(hero.ink(ink_color)), corners:.Circle, clip_children:true
+        bg:.Some(poraui.ink(ink_color)), corners:.Circle, clip_children:true
     }) }) { mut v =>
         let initials = state.profile_initials(name)
         let font = ui.Font { size_pt: if side >= 36.0 {14.0} else {10.0}, face:ui.FACE_SEMIBOLD, explicit_face:true, align:.Center }
         v.text_box("initials", initials, .Fill, .Fill, v.style(ui.Style {
-            font, color:.Some(hero.ink(hero.core.rgba32(css_swatch(t).white))), text_align:.Some(.Center), text_trim:.Cap
+            font, color:.Some(poraui.ink(poraui.core.rgba32(css_swatch(t).white))), text_align:.Some(.Center), text_trim:.Cap
         }))
     }
 }
 
-priv fn pv_edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn pv_edit_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let saving = s.profile.edit_saving
     let labels = s.catalog
-    let panel = hero.Panel { width:420.0, dismiss_outside:!saving, close_button:!saving }
+    let panel = poraui.Panel { width:420.0, dismiss_outside:!saving, close_button:!saving }
     modal(s, mut v, "profile-edit", labels.text("Edit profile"), t, panel, Msg.Profile(.CloseEdit)) { mut v =>
         let display_name = if s.profile.edit_name.trim_view().is_empty() { "Profile" } else { s.profile.edit_name.clone() }
         let shown_name = if s.profile.edit_name.is_empty() { labels.text("Your name").to_owned() } else { s.profile.edit_name.clone() }
         v.row("identity", ui.Box { align:.Center, gap:12.0 }) { mut v =>
             pv_avatar_badge(mut v, "avatar", t, display_name, s.profile.edit_color, 40.0)
-            hero.text(mut v, "name", shown_name, t, hero.Text { size:16.0, face:ui.FACE_SEMIBOLD, width:.Fill })
+            poraui.text(mut v, "name", shown_name, t, poraui.Text { size:16.0, face:ui.FACE_SEMIBOLD, width:.Fill })
         }
         v.col("name-field", ui.Box { gap:6.0 }) { mut v =>
-            hero.text(mut v, "label", labels.text("Name"), t, hero.Text { size:12.0, muted:true })
+            poraui.text(mut v, "label", labels.text("Name"), t, poraui.Text { size:12.0, muted:true })
             app_input(s,mut v, "name", labels.text("Your name"), s.profile.edit_name, t,
-                hero.Input { disabled:saving, invalid:!s.profile.edit_error.is_empty() }) { move value =>
+                poraui.Input { disabled:saving, invalid:!s.profile.edit_error.is_empty() }) { move value =>
                 .Profile(.EditName { value:move value })
             }
         }
         v.col("handle-field", ui.Box { gap:6.0 }) { mut v =>
-            hero.text(mut v, "label", labels.text("Handle"), t, hero.Text { size:12.0, muted:true })
+            poraui.text(mut v, "label", labels.text("Handle"), t, poraui.Text { size:12.0, muted:true })
             app_input(s,mut v, "handle", labels.text("handle"), s.profile.edit_handle, t,
-                hero.Input { disabled:saving }) { move value =>
+                poraui.Input { disabled:saving }) { move value =>
                 .Profile(.EditHandle { value:move value })
             }
         }
         v.col("color-field", ui.Box { gap:8.0 }) { mut v =>
-            hero.text(mut v, "label", labels.text("Avatar color"), t, hero.Text { size:12.0, muted:true })
+            poraui.text(mut v, "label", labels.text("Avatar color"), t, poraui.Text { size:12.0, muted:true })
             let palette = protocol.profile_avatar_palette()
             v.row("colors", ui.Box { gap:8.0, align:.Center }) { mut v =>
                 for i in 0u64..palette.len() {
@@ -108,33 +108,33 @@ priv fn pv_edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                         v.button_box("pick", labels.text("Avatar color {color}").to_owned().replace("{color}", color),
                             .Fill, .Fill, v.style(pv_clear_style(t, 14.0)), .Profile(.PickColor { color:color.clone() }))
                         v.row("dot", ui.Box { h:.Fill, align:.Center, justify:.Center, style:v.style(ui.Style {
-                            bg:.Some(hero.ink(ink_color)), corners:.Circle, border_w: if selected { 2.0 } else { 0.0 }
-                            border:.Some(hero.ink(t.foreground))
+                            bg:.Some(poraui.ink(ink_color)), corners:.Circle, border_w: if selected { 2.0 } else { 0.0 }
+                            border:.Some(poraui.ink(t.foreground))
                         }) }) { mut v =>
-                            if selected { draw_icon(mut v, "check", .Check, 14.0, hero.core.rgba32(css_swatch(t).white), "") }
+                            if selected { draw_icon(mut v, "check", .Check, 14.0, poraui.core.rgba32(css_swatch(t).white), "") }
                         }
                     }
                 }
             }
         }
         if !s.profile.edit_error.is_empty() {
-            hero.field_error(mut v, "error", s.profile.edit_error, t)
+            poraui.field_error(mut v, "error", s.profile.edit_error, t)
         }
         v.row("actions", ui.Box { gap:8.0, justify:.End }) { mut v =>
             app_button(s,mut v, "cancel", labels.text("Cancel"), t,
-                hero.Button { variant:.Ghost, disabled:saving }, .Profile(.CloseEdit))
+                poraui.Button { variant:.Ghost, disabled:saving }, .Profile(.CloseEdit))
             app_button(s,mut v, "save", labels.text("Save"), t,
-                hero.Button { pending:saving, disabled:saving || s.profile.edit_name.trim_view().is_empty() }, .Profile(.SaveEdit))
+                poraui.Button { pending:saving, disabled:saving || s.profile.edit_name.trim_view().is_empty() }, .Profile(.SaveEdit))
         }
     }
 }
 
-priv fn pv_info_dialog(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
+priv fn pv_info_dialog(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme) {
     let labels = s.catalog
     let key = s.profile.info.clone()
     if key != "categories" && key != "breakdown" { return }
     let title = if key == "categories" { labels.text("About recorded token categories") } else { labels.text("About cost breakdown") }
-    let panel = hero.Panel { width:420.0 }
+    let panel = poraui.Panel { width:420.0 }
     modal(s, mut v, "profile-info", title, t, panel, Msg.Profile(.ToggleInfo { key:key.clone() })) { mut v =>
         if key == "categories" {
             let tokens_opt = s.profile.data.tokens.clone()
@@ -143,17 +143,17 @@ priv fn pv_info_dialog(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
             let first = labels.text("Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown.").to_owned()
                 .replace("{0}", state.profile_number(categorized))
                 .replace("{1}", state.profile_number(total_tokens))
-            hero.text(mut v, "categories", first, t, hero.Text { size:13.0, muted:true, width:.Fill, line_height:19.0 })
-            hero.text(mut v, "overlap", labels.text("Input, output and cache categories do not overlap. Reasoning is included in output."), t,
-                hero.Text { size:13.0, muted:true, width:.Fill, line_height:19.0 })
+            poraui.text(mut v, "categories", first, t, poraui.Text { size:13.0, muted:true, width:.Fill, line_height:19.0 })
+            poraui.text(mut v, "overlap", labels.text("Input, output and cache categories do not overlap. Reasoning is included in output."), t,
+                poraui.Text { size:13.0, muted:true, width:.Fill, line_height:19.0 })
         } else {
-            hero.text(mut v, "unpriced", labels.text("Unpriced tokens have neither a provider-reported cost nor an API estimate."), t,
-                hero.Text { size:13.0, muted:true, width:.Fill, line_height:19.0 })
+            poraui.text(mut v, "unpriced", labels.text("Unpriced tokens have neither a provider-reported cost nor an API estimate."), t,
+                poraui.Text { size:13.0, muted:true, width:.Fill, line_height:19.0 })
         }
     }
 }
 
-priv fn pv_model_dialog(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
+priv fn pv_model_dialog(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme) {
     let labels = s.catalog
     let .Some(tokens) = s.profile.data.tokens.clone() else { return }
     let .Some(costs) = tokens.costs.clone() else { return }
@@ -166,7 +166,7 @@ priv fn pv_model_dialog(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
         else { "${display.model_label} · ${display.account_suffix}" }
     let modal_w = std.f32.min(640.0, v.width() - 32.0)
     let body_w = modal_w - 48.0
-    let panel = hero.Panel { width:640.0 }
+    let panel = poraui.Panel { width:640.0 }
     modal(s, mut v, "profile-model", title, t, panel, Msg.Profile(.CloseModel)) { mut v =>
         let model_amount = state.profile_cost_amount(model.totals.clone(), basis)
         let priced_tokens = state.profile_cost_coverage(model.totals.clone(), basis)
@@ -177,31 +177,31 @@ priv fn pv_model_dialog(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
             if total is .Some(all) && all > 0.0 { .Some(state.profile_share(amount / all)) } else { .None }
         } else { .None }
         if cost_share is .Some(share) {
-            hero.text(mut v, "share", "${share} ${labels.text("of cost")}", t, hero.Text { size:12.0, muted:true })
+            poraui.text(mut v, "share", "${share} ${labels.text("of cost")}", t, poraui.Text { size:12.0, muted:true })
         }
         let cols = if narrow_modal(body_w) { 2u64 } else { 4u64 }
         let gap = 10.0f32
         let tile_w = (body_w - gap * (cols.to_f32() - 1.0)) / cols.to_f32()
         let cost_text = if model_amount is .Some(amount) { state.profile_cost(amount, currency.clone(), locale.clone()) } else { labels.text("Unpriced").to_owned() }
         v.row("stats", ui.Box { gap, align:.Start }) { mut v =>
-            v.col_at("tile", 0u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0 }) }) { mut v =>
-                hero.text(mut v, "label", labels.text("Cost"), t, hero.Text { size:11.0, muted:true })
-                hero.text(mut v, "value", cost_text, t, hero.Text { size:16.0, face:ui.FACE_SEMIBOLD })
+            v.col_at("tile", 0u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(poraui.ink(t.surface)), radius:8.0 }) }) { mut v =>
+                poraui.text(mut v, "label", labels.text("Cost"), t, poraui.Text { size:11.0, muted:true })
+                poraui.text(mut v, "value", cost_text, t, poraui.Text { size:16.0, face:ui.FACE_SEMIBOLD })
             }
-            v.col_at("tile", 1u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0 }) }) { mut v =>
-                hero.text(mut v, "label", labels.text("Tokens"), t, hero.Text { size:11.0, muted:true })
-                hero.text(mut v, "value", state.profile_compact(model.totals.tokens.to_f64()), t, hero.Text { size:16.0, face:ui.FACE_SEMIBOLD })
+            v.col_at("tile", 1u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(poraui.ink(t.surface)), radius:8.0 }) }) { mut v =>
+                poraui.text(mut v, "label", labels.text("Tokens"), t, poraui.Text { size:11.0, muted:true })
+                poraui.text(mut v, "value", state.profile_compact(model.totals.tokens.to_f64()), t, poraui.Text { size:16.0, face:ui.FACE_SEMIBOLD })
             }
             if per_million is .Some(value) && cols == 4u64 {
-                v.col_at("tile", 2u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0 }) }) { mut v =>
-                    hero.text(mut v, "label", labels.text("Per 1M tokens"), t, hero.Text { size:11.0, muted:true })
-                    hero.text(mut v, "value", state.profile_cost(value, currency.clone(), locale.clone()), t, hero.Text { size:16.0, face:ui.FACE_SEMIBOLD })
+                v.col_at("tile", 2u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(poraui.ink(t.surface)), radius:8.0 }) }) { mut v =>
+                    poraui.text(mut v, "label", labels.text("Per 1M tokens"), t, poraui.Text { size:11.0, muted:true })
+                    poraui.text(mut v, "value", state.profile_cost(value, currency.clone(), locale.clone()), t, poraui.Text { size:16.0, face:ui.FACE_SEMIBOLD })
                 }
             }
             if hit_rate is .Some(rate) && cols == 4u64 {
-                v.col_at("tile", 3u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0 }) }) { mut v =>
-                    hero.text(mut v, "label", labels.text("Cache hit"), t, hero.Text { size:11.0, muted:true })
-                    hero.text(mut v, "value", state.profile_share(rate), t, hero.Text { size:16.0, face:ui.FACE_SEMIBOLD })
+                v.col_at("tile", 3u64, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(ui.Style { bg:.Some(poraui.ink(t.surface)), radius:8.0 }) }) { mut v =>
+                    poraui.text(mut v, "label", labels.text("Cache hit"), t, poraui.Text { size:11.0, muted:true })
+                    poraui.text(mut v, "value", state.profile_share(rate), t, poraui.Text { size:16.0, face:ui.FACE_SEMIBOLD })
                 }
             }
         }
@@ -210,10 +210,10 @@ priv fn pv_model_dialog(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
         if has_day_models {
             pv_card(mut v, "model-trend", t) { mut v =>
                 v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
-                    hero.text(mut v, "title", labels.text(if actual_metric == "tokens" { "Daily tokens" } else { "Daily cost" }), t,
-                        hero.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
+                    poraui.text(mut v, "title", labels.text(if actual_metric == "tokens" { "Daily tokens" } else { "Daily cost" }), t,
+                        poraui.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
                     if model_amount is .None {
-                        hero.text(mut v, "note", labels.text("Showing tokens (model is unpriced)"), t, hero.Text { size:11.0, muted:true })
+                        poraui.text(mut v, "note", labels.text("Showing tokens (model is unpriced)"), t, poraui.Text { size:11.0, muted:true })
                     }
                 }
                 let values = state.profile_model_day_values(model.key.clone(), costs.clone(), basis, actual_metric)
@@ -228,7 +228,7 @@ priv fn pv_model_dialog(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
         if model.totals.unpriced_tokens > 0u64 {
             let note = labels.text("{0} tokens have no known price.").to_owned()
                 .replace("{0}", state.profile_compact(model.totals.unpriced_tokens.to_f64()))
-            hero.text(mut v, "unpriced", note, t, hero.Text { size:12.0, muted:true, width:.Fill })
+            poraui.text(mut v, "unpriced", note, t, poraui.Text { size:12.0, muted:true, width:.Fill })
         }
     }
 }

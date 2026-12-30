@@ -17,7 +17,7 @@ fn request_constraints(p:state.RuntimePrompt,catalog:state.Catalog) -> str {
 }
 
 // UPSTREAM(blood/focus-key-owner): question_tabs retargets arrow and digit keys to each selectable tab.
-priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool) {
+priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
     let fields=s.requests.panel.view
     let size=fields.steps.len()
     if size<2 {return}
@@ -36,7 +36,7 @@ priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
                     let step=fields.steps[i]
                     let span=std.f32.min(extent,std.f32.ceil(advance(s,mut v,step.label,font))+28.0)
                     v.col_at("step",i,ui.Box {w:.Fixed(span)}) {mut v=>
-                        let colors=hero.theme.Theme {
+                        let colors=poraui.theme.Theme {
                             default:if step.answered {t.accent} else {control_tint(t.surface,t.foreground,0.18)}
                             foreground:if step.answered {t.accent_foreground} else {t.foreground},..t
                         }
@@ -45,7 +45,7 @@ priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
                             muted:!step.active && !step.answered,toggle:.Some(step.active),disabled
                         },request_msg(s,.Step,i)) {mut v=>
                             if step.answered {draw_icon(mut v,"check",.Check,12.0,colors.foreground,"",3.0)}
-                            else {hero.text(mut v,"step","${i+1}",colors,hero.Text {size:10.0,face:ui.FACE_MEDIUM,
+                            else {poraui.text(mut v,"step","${i+1}",colors,poraui.Text {size:10.0,face:ui.FACE_MEDIUM,
                                 align:.Center,width:.Fixed(12.0),muted:!step.active})}
                         }
                         if !disabled {
@@ -65,15 +65,15 @@ priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
     }
 }
 
-priv fn request_title(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool) {
+priv fn request_title(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
     let p=s.requests.panel
     let f=p.view
-    let note=hero.Text {size:11.0,line_height:15.0,muted:true,width:.Fill}
+    let note=poraui.Text {size:11.0,line_height:15.0,muted:true,width:.Fill}
     let tabs=f.steps.len()>1
     if !f.source.is_empty() {
         v.row("source",ui.Box {gap:8.0,pad:ui.Insets {left:4.0,top:2.0,bottom:9.0,right:4.0}}) {mut v=>
             glyph(mut v,"icon",.Plug,14.0,t.muted)
-            hero.text(mut v,"text",f.source,t,note)
+            poraui.text(mut v,"text",f.source,t,note)
         }
     }
     question_tabs(s,mut v,t,width,disabled)
@@ -88,13 +88,13 @@ priv fn request_title(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
                 let measured=advance(s,mut v,title,ui.Font {size_pt:12.0,face,explicit_face:true})
                 let size=std.f32.max(1.0,std.f32.min(std.f32.ceil(measured)+1.0,width-49.0))
                 v.row("question",ui.Box {gap:3.0}) {mut v=>
-                    hero.text(mut v,"title",title,t,hero.Text {size:12.0,line_height:16.5,face,color:.Some(ink),
+                    poraui.text(mut v,"title",title,t,poraui.Text {size:12.0,line_height:16.5,face,color:.Some(ink),
                         width:if f.required {.Fixed(size)} else {.Fill}})
-                    if f.required {hero.text(mut v,"required","*",t,hero.Text {size:12.0,color:.Some(t.warning)})}
+                    if f.required {poraui.text(mut v,"required","*",t,poraui.Text {size:12.0,color:.Some(t.warning)})}
                 }
-                if !tabs && !f.description.is_empty() {hero.text(mut v,"description",f.description,t,note)}
-                if p.kind==.Rows {hero.text(mut v,"context",s.request_ui.label,t,note)}
-                if f.multiple && p.kind!=.Rows {hero.text(mut v,"hint",s.catalog.text("Select all that apply"),t,note)}
+                if !tabs && !f.description.is_empty() {poraui.text(mut v,"description",f.description,t,note)}
+                if p.kind==.Rows {poraui.text(mut v,"context",s.request_ui.label,t,note)}
+                if f.multiple && p.kind!=.Rows {poraui.text(mut v,"hint",s.catalog.text("Select all that apply"),t,note)}
             }
         }
     }
@@ -123,13 +123,13 @@ priv fn request_option_keys(s:Model,mut v:ui.View<Msg>,i:u64) {
     request_shortcuts(s,mut v,f.choices.len())
 }
 
-priv fn question_option(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,i:u64,width:f32,disabled:bool) {
+priv fn question_option(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,i:u64,width:f32,disabled:bool) {
     let option=s.requests.panel.view.choices[i]
     let name=question_label(s,i)
     let clear=ui.Color.clear()
-    let shade=if option.selected {hero.ink(hero.core.with_alpha(t.accent,0.10))} else {clear}
+    let shade=if option.selected {poraui.ink(poraui.core.with_alpha(t.accent,0.10))} else {clear}
     let style=ui.Style {color:.Some(clear),bg:.Some(shade),pad:ui.Insets.zero(),radius:14.0,
-        hover_bg:.Some(hero.ink(if option.selected {hero.core.with_alpha(t.accent,0.15)} else {t.default}))}
+        hover_bg:.Some(poraui.ink(if option.selected {poraui.core.with_alpha(t.accent,0.15)} else {t.default}))}
     v.stack("row",ui.Box {}) {mut v=>
         let caption:view str=if i<s.request_ui.option_names.len() {s.request_ui.option_names[i]} else {name}
         v.button_box("select",caption,.Fill,.Fill,v.style(style),request_msg(s,.Choose,i))
@@ -146,9 +146,9 @@ priv fn question_option(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,i:u64,widt
             v.decorative()
             prompt_marker(mut v,t,i,option.selected)
             v.col("labels",ui.Box {gap:2.0}) {mut v=>
-                hero.text(mut v,"name",name,t,hero.Text {width:.Fill,size:12.0,line_height:16.0,face:ui.FACE_MEDIUM})
+                poraui.text(mut v,"name",name,t,poraui.Text {width:.Fill,size:12.0,line_height:16.0,face:ui.FACE_MEDIUM})
                 if !option.description.is_empty() {
-                    hero.text(mut v,"detail",option.description,t,hero.Text {width:.Fill,size:11.0,line_height:15.0,muted:true})
+                    poraui.text(mut v,"detail",option.description,t,poraui.Text {width:.Fill,size:11.0,line_height:15.0,muted:true})
                 }
             }
         }
@@ -164,22 +164,22 @@ priv fn answer_hint(s:Model) -> view str from {s} {
 }
 
 // UPSTREAM(blood/focus-key-owner): request_field binds to the generated child field rather than the surrounding card.
-priv fn request_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool) {
+priv fn request_field(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disabled:bool) {
     let f=s.requests.panel.view
     if f.boolean {
         app_checkbox(s,mut v,"yes",s.catalog.text("Yes"),f.checked,t,
-            hero.Choice {compact:true,disabled},request_msg(s,.Toggle))
+            poraui.Choice {compact:true,disabled},request_msg(s,.Toggle))
     }
     if !f.input {return}
     for i in 0..f.custom.len() {
         v.row_at("added",i,ui.Box {align:.Center,gap:8.0,pad:ui.Insets.xy(8.0,0.0)}) {mut v=>
             prompt_marker(mut v,t,i,true)
-            hero.text(mut v,"value",if f.secret {"••••••"} else {f.custom[i]},t,
-                hero.Text {width:.Fill,size:12.0,line_height:16.0})
+            poraui.text(mut v,"value",if f.secret {"••••••"} else {f.custom[i]},t,
+                poraui.Text {width:.Fill,size:12.0,line_height:16.0})
             compact_action(mut v,"remove",s.catalog.text("Remove"),.X,t,24.0,request_msg(s,.Remove,i))
         }
     }
-    let field=hero.theme.Theme {field:t.default,field_border_width:0.0,field_radius:12.0,font_sm:12.0,..t}
+    let field=poraui.theme.Theme {field:t.default,field_border_width:0.0,field_radius:12.0,font_sm:12.0,..t}
     let generation=s.requests.generation
     let height=if f.secret || f.custom_entry || f.numeric {48.0f32} else {64.0f32}
     if f.custom_entry {
@@ -188,8 +188,8 @@ priv fn request_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
             custom_answer(s,mut v,t,disabled || f.full)
         }
     } else {
-        hero.text_area(mut v,"answer",answer_hint(s),s.request_ui.answer,height,field,
-            hero.Input {disabled:disabled || f.full,invalid:f.invalid,size:.Sm}) {move change=>
+        poraui.text_area(mut v,"answer",answer_hint(s),s.request_ui.answer,height,field,
+            poraui.Input {disabled:disabled || f.full,invalid:f.invalid,size:.Sm}) {move change=>
             .Runtime(.Edit {generation,field:.Answer,change:move change})
         }
     }
@@ -204,13 +204,13 @@ priv fn request_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
         }
         if custom && f.can_add {
             app_button(s,mut v,"add",s.catalog.text("Add"),t,
-                hero.Button {size:.Sm,variant:.Tertiary,icon:.Some(.Plus)},request_msg(s,.Add),.Standard,3.0)
+                poraui.Button {size:.Sm,variant:.Tertiary,icon:.Some(.Plus)},request_msg(s,.Add),.Standard,3.0)
         }
     }
-    if f.invalid {hero.field_error(mut v,"invalid",s.catalog.text("Enter a valid value."),t)}
+    if f.invalid {poraui.field_error(mut v,"invalid",s.catalog.text("Enter a valid value."),t)}
 }
 
-priv fn custom_answer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool) {
+priv fn custom_answer(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disabled:bool) {
     let f=s.requests.panel.view
     let generation=s.requests.generation
     let doc=s.request_ui.answer
@@ -219,8 +219,8 @@ priv fn custom_answer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
     let style=ui.Style {
         font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true,line_height:16.0}
         bg:.Some(ui.Color.clear())
-        color:.Some(hero.ink(if doc.value().is_empty() {t.muted} else {t.foreground}))
-        caret_ink:.Some(hero.ink(t.accent)),clip_children:true,pad:ui.Insets.zero()
+        color:.Some(poraui.ink(if doc.value().is_empty() {t.muted} else {t.foreground}))
+        caret_ink:.Some(poraui.ink(t.accent)),clip_children:true,pad:ui.Insets.zero()
     }
     v.platform_field_with_hint("answer",label,hint,doc.value(),doc.range(),doc.revision(),true,
         ui.FieldSpec {w:.Fill,h:.Fixed(16.0),style:v.style(style)})
@@ -232,7 +232,7 @@ priv fn custom_answer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
     }
 }
 
-priv fn request_links(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool) {
+priv fn request_links(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disabled:bool) {
     let .Some(f)=s.requests.panel.elicitation else {return}
     let generation=s.requests.generation
     if f.request.mode==.Url {
@@ -246,7 +246,7 @@ priv fn request_links(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
                 action(mut v,"open",item.title,item.title,t,ActionStyle {disabled,trailing:.Some(.ArrowUpRight)},
                     .Runtime(.Link {generation,index:i}))
                 if !item.description.is_empty() {
-                    hero.text(mut v,"detail",item.description,t,hero.Text {size:11.0,width:.Fill,muted:true})
+                    poraui.text(mut v,"detail",item.description,t,poraui.Text {size:11.0,width:.Fill,muted:true})
                 }
             }
         }
@@ -254,7 +254,7 @@ priv fn request_links(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
 }
 
 // UPSTREAM(blood/focus-key-owner): question_panel scopes navigation to the active question control.
-fn question_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool) {
+fn question_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
     let p=s.requests.panel
     let f=p.view
     request_title(s,mut v,t,width,disabled)
@@ -267,25 +267,25 @@ fn question_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabl
         request_field(s,mut v,t,disabled)
         if !s.request_ui.constraints.is_empty() {
             v.col("limits",ui.Box {pad:ui.Insets {top:7.0,left:10.0,right:10.0,bottom:2.0}}) {mut v=>
-                hero.text(mut v,"summary",s.request_ui.constraints,t,hero.Text {width:.Fill,muted:true,size:11.0,line_height:15.0})
+                poraui.text(mut v,"summary",s.request_ui.constraints,t,poraui.Text {width:.Fill,muted:true,size:11.0,line_height:15.0})
             }
         }
     }
     if !f.footer {return}
     v.row("actions",ui.Box {justify:.End,gap:4.0,pad:ui.Insets.xy(4.0,2.0)}) {mut v=>
         if p.kind!=.Rows {
-            app_button(s,mut v,"decline",s.catalog.text("Decline"),t,hero.Button {
+            app_button(s,mut v,"decline",s.catalog.text("Decline"),t,poraui.Button {
                 size:.Sm,variant:.Ghost,disabled
             },request_msg(s,.Dismiss))
         }
         if f.early {
-            dialog_button(s,mut v,"submit",s.catalog.text("Submit"),t,hero.Button {
+            dialog_button(s,mut v,"submit",s.catalog.text("Submit"),t,poraui.Button {
                 size:.Sm,variant:.Tertiary,disabled
             },request_msg(s,.Submit))
         }
         let last=f.last && !(p.elicitation is .Some(form) && form.request.mode==.Url)
         dialog_button(s,mut v,"next",s.catalog.text(if last {"Submit"} else {"Continue"}),t,
-            hero.Button {size:.Sm,disabled:disabled || !f.advance,trailing:true,icon:if last {.None} else {.Some(.ArrowRight)}},
+            poraui.Button {size:.Sm,disabled:disabled || !f.advance,trailing:true,icon:if last {.None} else {.Some(.ArrowRight)}},
             request_msg(s,if p.kind==.Rows {.Submit} else {.Next}))
         if !disabled && !f.choices.is_empty() {
             let from=v.decl.keys.len()

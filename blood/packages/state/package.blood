@@ -5,7 +5,7 @@ Package {
     deps: [
         Dep { name: "protocol" }
         Dep { name: "poradrag" }
-        Dep { name: "poradiff" }
+        Dep { name: "poradiff", allow_ffi: true }
         Dep { name: "vt", source: .Blood }
         // This package exports its pure algorithms for other frontends.
         // The pinned implementation imports no libraries or OS services.

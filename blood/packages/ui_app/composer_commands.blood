@@ -78,7 +78,7 @@ fn Model.palette_action(mut s:Model,event:PaletteEvent,mut cmds:ui.Cmds<Msg>) {
             let .Some(entry)=picked else {return}
             // One paste keeps the insertion a single undo step.
             let change=ui.FieldChange {operation:.Paste,text:entry.text.clone(),basis:.Some(s.composer.current.doc.revision())
-                selection:ui.FieldSelection {anchor:entry.start,caret:entry.end}}
+                selection:ui.doc.Selection {anchor:entry.start,caret:entry.end}}
             let _=s.apply_prompt_edit(change)
             cmds.focus(s.prompt_id())
         }
@@ -86,7 +86,7 @@ fn Model.palette_action(mut s:Model,event:PaletteEvent,mut cmds:ui.Cmds<Msg>) {
 }
 
 priv fn Model.clear_prompt(mut s:Model) {
-    s.composer.current.doc=hero.TextAreaState.new("")
+    s.composer.current.doc=poraui.TextAreaState.new("")
     s.composer.generation+=1
 }
 
@@ -197,7 +197,7 @@ fn command_keys(s:Model,mut v:ui.View<Msg>) {
     }
 }
 
-priv fn command_name(s:Model,mut v:ui.View<Msg>,row:protocol.SlashCommand,t:hero.theme.Theme) {
+priv fn command_name(s:Model,mut v:ui.View<Msg>,row:protocol.SlashCommand,t:poraui.theme.Theme) {
     let m=s.appearance_ui.css.view().metrics
     let font=ui.Font {size_pt:m.text_xs.size,face:ui.FACE_BOLD,explicit_face:true}
     let name=protocol.slash_command_display_id(row)
@@ -216,22 +216,22 @@ priv fn command_name(s:Model,mut v:ui.View<Msg>,row:protocol.SlashCommand,t:hero
             if parts[i].is_empty() {continue}
             v.row_ix(i,ui.Box {w:.Hug}) {mut v=>
                 v.text_box("part",parts[i],.Hug,.Fixed(m.unit*5.0),v.style(ui.Style {
-                    font,color:.Some(hero.ink(if i==1 {t.accent} else {t.foreground}))
+                    font,color:.Some(poraui.ink(if i==1 {t.accent} else {t.foreground}))
                 }))
             }
         }
     }
 }
 
-priv fn command_row(s:Model,mut v:ui.View<Msg>,index:u64,t:hero.theme.Theme) {
+priv fn command_row(s:Model,mut v:ui.View<Msg>,index:u64,t:poraui.theme.Theme) {
     let row=s.palette.rows[index]
     let m=s.appearance_ui.css.view().metrics
     let revision=s.palette.revision
     let active=index==s.palette.active
     let clear=ui.Color.clear()
-    let base=if active {hero.core.with_alpha(t.accent,0.1)} else {hero.core.with_alpha(t.accent,0.0)}
-    let style=ui.Style {bg:.Some(hero.ink(base)),color:.Some(clear),radius:4.0,pad:ui.Insets.zero()
-        hover_bg:.Some(hero.ink(if active {base} else {hero.core.with_alpha(t.foreground,0.05)}))}
+    let base=if active {poraui.core.with_alpha(t.accent,0.1)} else {poraui.core.with_alpha(t.accent,0.0)}
+    let style=ui.Style {bg:.Some(poraui.ink(base)),color:.Some(clear),radius:4.0,pad:ui.Insets.zero()
+        hover_bg:.Some(poraui.ink(if active {base} else {poraui.core.with_alpha(t.foreground,0.05)}))}
     let name=protocol.slash_command_display_id(row)
     let label=if row.section=="skills" {s.catalog.text("Skill: {skill}").to_owned().replace("{skill}",name)}
         else {"/$name"}
@@ -250,14 +250,14 @@ priv fn command_row(s:Model,mut v:ui.View<Msg>,index:u64,t:hero.theme.Theme) {
             }
             v.text_box("description",row.description,.Fill,.Fixed(m.unit*5.0),v.style(ui.Style {
                 font:ui.Font {size_pt:m.text_xs.size,face:ui.FACE_REGULAR,explicit_face:true}
-                color:.Some(hero.ink(t.muted)),clip_children:true
+                color:.Some(poraui.ink(t.muted)),clip_children:true
             }))
             let note=if row.section=="skills" && row.skill_provider is .Some(provider) {
                 "$provider · ${s.catalog.text(if row.skill_scope=="project" {"Project"} else {"Global"})}"
             } else {row.argument_hint.clone()}
             if !note.is_empty() {
-                hero.text(mut v,"note",note,t,hero.Text {size:m.text_xs.size,
-                    color:.Some(hero.core.with_alpha(t.muted,t.muted.a*0.6))})
+                poraui.text(mut v,"note",note,t,poraui.Text {size:m.text_xs.size,
+                    color:.Some(poraui.core.with_alpha(t.muted,t.muted.a*0.6))})
             }
         }
     }
@@ -274,8 +274,8 @@ fn command_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
             v.row("mark",ui.Box {w:.Fixed(m.unit*4.0),align:.Center,justify:.Center}) {mut v=>
                 draw_icon(mut v,"icon",.Terminal,m.unit*3.5,t.muted,"")
             }
-            hero.text(mut v,"title",s.catalog.text("Slash commands"),t,hero.Text {size:m.text_xs.size,face:ui.FACE_SEMIBOLD})
-            hero.text(mut v,"count","${s.palette.rows.len()}",t,hero.Text {size:m.text_xs.size*0.85,muted:true})
+            poraui.text(mut v,"title",s.catalog.text("Slash commands"),t,poraui.Text {size:m.text_xs.size,face:ui.FACE_SEMIBOLD})
+            poraui.text(mut v,"count","${s.palette.rows.len()}",t,poraui.Text {size:m.text_xs.size*0.85,muted:true})
         }
         v.scroll("list",ui.Box {h:.Fixed(height),pad:ui.Insets.xy(m.unit,0.0)}) {mut v=>
             for i in 0..s.palette.rows.len() {
@@ -284,15 +284,15 @@ fn command_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
                     v.row_at("heading",i,ui.Box {h:.Fixed(COMMAND_HEADING),pad:ui.Insets {
                         left:m.unit*2.0,right:m.unit*2.0,top:m.unit*2.0,bottom:m.unit}}) {mut v=>
                         let title=std.text.upper(s.catalog.text(if section=="skills" {"Skills"} else {"Commands"}))
-                        hero.text(mut v,"title",title,t,hero.Text {size:m.unit*2.72,face:ui.FACE_SEMIBOLD,
-                            color:.Some(hero.core.with_alpha(t.muted,t.muted.a*0.7))})
+                        poraui.text(mut v,"title",title,t,poraui.Text {size:m.unit*2.72,face:ui.FACE_SEMIBOLD,
+                            color:.Some(poraui.core.with_alpha(t.muted,t.muted.a*0.7))})
                     }
                 }
                 command_row(s,mut v,i,t)
             }
         }
         v.spacer("bottom",.Fill,.Fixed(m.unit))
-        let line=ui.Style {bg:.Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.hairline_soft)))}
+        let line=ui.Style {bg:.Some(poraui.ink(poraui.core.rgba32(s.appearance_ui.css.view().paint.hairline_soft)))}
         v.row("rule",ui.Box {h:.Fixed(m.card_border),style:v.style(line)}) {mut _=>()}
     }
 }

@@ -20,7 +20,7 @@ priv fn publish_context(mut s:Model,report:str) fails {protocol.Rejection,std.js
 
 test "composer context ring carries no printed figure and exposes the live breakdown on one press" {
     let model=provide {std.sys.Host} {reported_thread_meter(.Browser)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     let root="surface/workspace/body/stage/compose"
     let slot="$root/card/tools/context"
     let edit="$slot/action"
@@ -41,7 +41,7 @@ test "composer context ring carries no printed figure and exposes the live break
     assert ring.w==16.0 && ring.h==16.0
     assert trigger.w>ring.w && trigger.h==36.0
     assert h.find("$slot/percent").is_none() && h.find(dock).is_none()
-    let .Some(canvas)=h.scene.slab.v.decl.find(hero.scene.id("$slot/center/ring")) else {assert false;return}
+    let .Some(canvas)=h.scene.slab.v.decl.find(poraui.scene.id("$slot/center/ring")) else {assert false;return}
     assert h.scene.slab.v.decl.canvases.any {r=>r.node==canvas && r.to-r.from==2}
     assert h.click(edit)
     h.redraw()
@@ -86,7 +86,7 @@ test "composer context is bound to the active peer and never replaces the compac
     model.context_window.toggle(model.connection,rev)
     assert model.context_window.expanded
     let _=model.theme_viewport(390.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let slot="surface/workspace/body/stage/compose/card/tools/context/action"
     assert !h.model.context_visible() && !h.model.context_window.expanded

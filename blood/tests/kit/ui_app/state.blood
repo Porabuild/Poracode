@@ -22,8 +22,8 @@ pub struct KitState {
     dismissed:bool=false
     name:str=""
     value:str=""
-    area:hero.TextAreaState=hero.TextAreaState.new("")
-    picker:hero.PickerState=hero.PickerState.new([hero.Item {key:"a",label:"Default"}])
+    area:poraui.TextAreaState=poraui.TextAreaState.new("")
+    picker:poraui.PickerState=poraui.PickerState.new([poraui.Item {key:"a",label:"Default"}])
 }
 
 pub enum KitAction {
@@ -36,7 +36,7 @@ pub enum KitAction {
     Name {value:str}
     Type {edit:SearchChange}
     Edit {value:ui.FieldChange}
-    Pick {event:hero.PickerEvent}
+    Pick {event:poraui.PickerEvent}
 }
 
 pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
@@ -61,11 +61,11 @@ pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
         project_examples(mut s,s.kit.spec.variant=="colorful")
     }
     if s.kit.spec.scene=="kit-inputs" {
-        let items:Vec<hero.Item> = [hero.Item {key:"a",label:"Collapsed"},hero.Item {key:"b",label:"Expanded"}]
-        let picker=hero.PickerState.new(move items)
+        let items:Vec<poraui.Item> = [poraui.Item {key:"a",label:"Collapsed"},poraui.Item {key:"b",label:"Expanded"}]
+        let picker=poraui.PickerState.new(move items)
         let keys:Vec<str> = []
         keys.push("a")
-        picker.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(),.Single)
+        picker.data.selected=poraui.core.SelectedKeys.from_keys(keys.view_of(),.Single)
         s.kit.picker=picker
     }
     s.apply_theme()
@@ -95,7 +95,7 @@ fn Model.kit_on(mut s:Model,action:KitAction,mut cmds:ui.Cmds<Msg>) {
 
 fn kit_draw(s:Model,mut v:ui.View<Msg>) {
     let t=page_theme(s)
-    v.stack("kit",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.background))})}) {mut v=>
+    v.stack("kit",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))})}) {mut v=>
         match s.kit.spec.scene {
             "kit-tokens"=>kit_tokens(s,mut v,t)
             "kit-overlays"=>kit_overlays(s,mut v,t)
@@ -113,7 +113,7 @@ test "isolated kit cannot open an unknown scene or replace a desktop with the co
     assert !model.kit_open(KitSpec {scene:"unknown"},390.0)
     assert model.kit_open(KitSpec {scene:"kit-tokens",dark:false},390.0)
     assert !model.appearance_ui.phone && !model.theme.is_dark()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.find("kit/tokens").is_some()
 }

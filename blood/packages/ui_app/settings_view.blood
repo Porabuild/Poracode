@@ -147,7 +147,7 @@ priv fn option_symbol(id:str) -> Option<Glyph> {
     }
 }
 
-priv fn option_icon(id:str) -> hero.theme.IconName {
+priv fn option_icon(id:str) -> poraui.theme.IconName {
     match id {
         "desktop"=>.Monitor, "policy"=>.ShieldCheck, "support"=>.Info, "schedules"=>.Clock
         "profile" => .User, "workspaces" => .Layers, "general" => .Settings2, "appearance" => .Palette
@@ -176,8 +176,8 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
     let t=settings_controls(s)
     let expanded=small || (d.expanded && !(s.surface==.Desktop && v.width()<890.0))
     if expanded {
-        let field=if s.surface==.Desktop {hero.theme.Theme {field:hero.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
-            else {hero.theme.Theme {field:hero.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
+        let field=if s.surface==.Desktop {poraui.theme.Theme {field:poraui.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
+            else {poraui.theme.Theme {field:poraui.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
         sidebar_search(s,mut v,"search",s.catalog.text("Search settings"),d.filter_text,field) {move edit=>
             .QueryField {field:.Options,edit:move edit}
         }
@@ -205,7 +205,7 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
                 if start && expanded {
                     v.spacer("air",.Hug,.Fixed(if small {14.0} else if shown==0 {1.0} else {5.0}))
                     v.row("heading",ui.Box {pad:ui.Insets {left:8.0}}) {mut v=>
-                        hero.text(mut v,"header",item.group,t,hero.Text {size:10.0,line_height:16.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+                        poraui.text(mut v,"header",item.group,t,poraui.Text {size:10.0,line_height:16.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
                     }
                 }
                 let text=option_label(s,item)
@@ -219,7 +219,7 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
             last=i
             shown+=1
         }
-        if shown==0 {hero.text(mut v,"empty",s.catalog.text("No results"),t,hero.Text { muted:true })}
+        if shown==0 {poraui.text(mut v,"empty",s.catalog.text("No results"),t,poraui.Text { muted:true })}
     }
 }
 
@@ -236,7 +236,7 @@ priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
                 v.row("body",ui.Box {h:.Fill,gap:12.0,align:.Center,pad:ui.Insets {left:12.0}}) {mut v=>
                     v.decorative()
                     draw_icon(mut v,"icon",.ChevronLeft,16.0,t.foreground,"")
-                    hero.text(mut v,"title",title,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+                    poraui.text(mut v,"title",title,t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
                 }
             }
         }
@@ -244,7 +244,7 @@ priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
     }
     let expanded=s.directory.expanded && !(s.surface==.Desktop && v.width()<890.0)
     v.row("header",ui.Box {h:.Fixed(32.0),align:.Center,pad:ui.Insets {left:if s.surface==.Desktop {78.0} else {0.0}}}) {mut v=>
-        if expanded {hero.text(mut v,"title",s.catalog.text("Settings"),t,hero.Text {width:.Fill,size:12.0,face:ui.FACE_SEMIBOLD,muted:true})}
+        if expanded {poraui.text(mut v,"title",s.catalog.text("Settings"),t,poraui.Text {width:.Fill,size:12.0,face:ui.FACE_SEMIBOLD,muted:true})}
     }
 }
 
@@ -256,7 +256,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let view_width=std.f32.max(1.0,if small {v.width()} else {v.width()-sidebar})
     let glass=glass_enabled(s)
     if glass {sidebar_backdrop(mut v,sidebar,t)}
-    v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
+    v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(poraui.ink(t.background))}}) }) { mut v =>
         let terminal_picker_open=terminal_picker_active(s)
         let recording_shortcut=s.directory.active=="shortcuts" && s.shortcut_settings.recording.is_some()
         if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() && !session_import_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
@@ -281,7 +281,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
         }
         if !small || !root {
             v.col("detail",ui.Box {h:.Fill,align:.Center,style:v.style(ui.Style {
-                bg:.Some(hero.ink(t.background))
+                bg:.Some(poraui.ink(t.background))
             })}) { mut v =>
                 if small {options_header(s,mut v,true,false)}
                 let appearance_page=s.directory.active=="appearance"
@@ -305,7 +305,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                     archive_prefs_page(s,mut v,width,side_pad,top_pad)
                 } else {
                     v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
-                        if !small && (!page_layout || mcp || skills_page) && s.directory.active!="crews" {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp || skills_page {28.0} else {0.0}})}
+                        if !small && (!page_layout || mcp || skills_page) && s.directory.active!="crews" {poraui.text(mut v,"title",option_title(s),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp || skills_page {28.0} else {0.0}})}
                         settings_content(s,mut v,width-2.0*side_pad)
                     }
                 }

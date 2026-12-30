@@ -5,9 +5,9 @@ Package {
     deps: [
         Dep { name: "poradrag" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/core" } }
-        Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/theme" } }
-        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/components" } }
-        Dep { name: "hero.scene", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/scene" } }
+        Dep { name: "poraui.core", source: .Git { url: "https://github.com/Porabuild/PoraUI.git", rev: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7", path: "bindings/blood/packages/core" } }
+        Dep { name: "poraui.theme", source: .Git { url: "https://github.com/Porabuild/PoraUI.git", rev: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7", path: "bindings/blood/packages/theme" } }
+        Dep { name: "poraui", source: .Git { url: "https://github.com/Porabuild/PoraUI.git", rev: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7", path: "bindings/blood/packages/components" } }
+        Dep { name: "poraui.scene", source: .Git { url: "https://github.com/Porabuild/PoraUI.git", rev: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7", path: "bindings/blood/packages/scene" } }
     ]
 }

@@ -7,7 +7,7 @@ priv fn checks_more(s:Model,count:u64) -> str {
         .replace("{hidden, plural, other {","").replace("}}","").replace("#","$count")
 }
 
-priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.Check,index:u64) {
+priv fn check_item(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,item:protocol.Check,index:u64) {
     let presentation=item.display()
     let tint=match presentation.tone() {
         "success"=>t.success
@@ -16,9 +16,9 @@ priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.C
         _=>t.muted
     }
     let glyph=match presentation.tone() {
-        "success"=>hero.theme.IconName.CircleCheck
-        "danger"=>hero.theme.IconName.CircleX
-        _=>hero.theme.IconName.Clock
+        "success"=>poraui.theme.IconName.CircleCheck
+        "danger"=>poraui.theme.IconName.CircleX
+        _=>poraui.theme.IconName.Clock
     }
     let state_text=s.catalog.text(presentation.label())
     let duration=item.duration(s.pullreq.view().check_time)
@@ -33,9 +33,9 @@ priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.C
                 action(mut v,"name",name,item.name,t,ActionStyle {height:20.0,size:12.0,inset:0.0},
                     .PullRequests(.OpenCheck {index,generation,target:item.url.clone(),in_app:false}))
             } else {
-                hero.text(mut v,"label",item.name,t,hero.Text {size:12.0,face:ui.FACE_MEDIUM,width:.Fill})
+                poraui.text(mut v,"label",item.name,t,poraui.Text {size:12.0,face:ui.FACE_MEDIUM,width:.Fill})
             }
-            hero.text(mut v,"status",status,t,hero.Text {size:11.0,width:.Fill,color:.Some(tint)})
+            poraui.text(mut v,"status",status,t,poraui.Text {size:11.0,width:.Fill,color:.Some(tint)})
         }
         if can_open && protocol.actions_run_id(item.url).is_some() {
             action(mut v,"run",s.catalog.text("Open run in GitHub Actions"),"",t,ActionStyle {
@@ -45,7 +45,7 @@ priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.C
     }
 }
 
-fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,checks:Vec<protocol.Check>) {
+fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,checks:Vec<protocol.Check>) {
     if checks.is_empty() {return}
     let pf=s.pr_flow.view()
     let has_active=for check in checks.view_of() {
@@ -73,11 +73,11 @@ fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,checks:Vec<proto
     let bar_w=std.f32.max(80.0,std.f32.min(v.width()-48.0,248.0))
     v.col("checks",ui.Box {gap:8.0}) {mut v=>
         v.row("heading",ui.Box {align:.Center,gap:6.0}) {mut v=>
-            hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
-            hero.text(mut v,"summary",head_counts,t,hero.Text {size:11.0,muted:true})
+            poraui.text(mut v,"label",s.catalog.text("Checks"),t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+            poraui.text(mut v,"summary",head_counts,t,poraui.Text {size:11.0,muted:true})
             if vm is .Some(model) {
                 if !model.percent_text.is_empty() {
-                    hero.text(mut v,"percent",model.percent_text,t,hero.Text {size:11.0,color:.Some(bar_tint),face:ui.FACE_MEDIUM})
+                    poraui.text(mut v,"percent",model.percent_text,t,poraui.Text {size:11.0,color:.Some(bar_tint),face:ui.FACE_MEDIUM})
                 }
             } else if has_active {
                 action(mut v,"eta",s.catalog.text("Estimate completion"),s.catalog.text("ETA"),t,ActionStyle {
@@ -87,19 +87,19 @@ fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,checks:Vec<proto
         }
         if vm is .Some(model) {
             if !model.trigger_label.is_empty() {
-                hero.text(mut v,"trigger",model.trigger_label,t,hero.Text {size:11.0,muted:true,width:.Fill})
+                poraui.text(mut v,"trigger",model.trigger_label,t,poraui.Text {size:11.0,muted:true,width:.Fill})
             }
             let ratio=std.f32.clamp(model.progress_ratio.to_f32(),0.0,1.0)
-            hero.progress_bar(mut v,"bar","",.Some(ratio),hero.theme.Theme {accent:bar_tint,default:t.separator,..t},
-                hero.Progress {width:bar_w,height:4.0,show_value:false})
+            poraui.progress_bar(mut v,"bar","",.Some(ratio),poraui.theme.Theme {accent:bar_tint,default:t.separator,..t},
+                poraui.Progress {width:bar_w,height:4.0,show_value:false})
             if model.show_estimate_line && !model.estimate_line.is_empty() {
-                hero.text(mut v,"eta-line",model.estimate_line,t,hero.Text {
+                poraui.text(mut v,"eta-line",model.estimate_line,t,poraui.Text {
                     size:11.0,width:.Fill,color:.Some(if model.overdue {t.warning} else {t.muted})
                 })
             } else if pf.checks_eta.loading_runs {
-                hero.text(mut v,"eta-loading",s.catalog.text("Estimating…"),t,hero.Text {size:11.0,muted:true,width:.Fill})
+                poraui.text(mut v,"eta-loading",s.catalog.text("Estimating…"),t,poraui.Text {size:11.0,muted:true,width:.Fill})
             } else if !pf.checks_eta.last_error.is_empty() {
-                hero.text(mut v,"eta-error",pf.checks_eta.last_error,t,hero.Text {size:11.0,color:.Some(t.warning),width:.Fill})
+                poraui.text(mut v,"eta-error",pf.checks_eta.last_error,t,poraui.Text {size:11.0,color:.Some(t.warning),width:.Fill})
             }
         }
         for i in 0..visible {

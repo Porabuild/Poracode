@@ -8,8 +8,8 @@ pub struct Grip {
     pub mark:f32=3.0
     pub hover_length:f32=36.0
     pub drag_length:f32=52.0
-    pub hover:Option<hero.core.RgbaColor> = .None
-    pub down:Option<hero.core.RgbaColor> = .None
+    pub hover:Option<poraui.core.RgbaColor> = .None
+    pub down:Option<poraui.core.RgbaColor> = .None
     pub disabled:bool=false
     pub keyboard_focus:bool=false
     /// Some hosts commit the last preview on blur or pointer cancellation.
@@ -38,7 +38,7 @@ pub fn handle_axis(tree:ui.engine.Decl,id:ui.Id) -> Option<poradrag.Axis> {
 /// pointer, including moves outside the handle. Value is spoken text for
 /// hosts with no native range projection.
 pub fn splitter<Msg:std.Storable>(mut v:ui.View<Msg>,key:str,label:str,value:str,
-    split:poradrag.Split,extent:f32,t:hero.theme.Theme,style:Grip,
+    split:poradrag.Split,extent:f32,t:poraui.theme.Theme,style:Grip,
     send:(poradrag.SplitEvent)->Msg) {
     let vertical=split.policy.axis==.Vertical
     let size=ui.Sizing.Fixed(style.thickness)
@@ -84,7 +84,7 @@ pub fn splitter<Msg:std.Storable>(mut v:ui.View<Msg>,key:str,label:str,value:str
                 v.decorative()
                 v.rect("mark",ui.Box {
                     w:if vertical {length} else {thickness},h:if vertical {thickness} else {length},
-                    style:v.style(ui.Style {bg:.Some(hero.ink(ink)),radius:style.mark})
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(ink)),radius:style.mark})
                 })
             }
         }

@@ -6,7 +6,7 @@ pub enum Menu { Closed, Models, Project, Effort, Mode, Permissions }
 pub struct Editor {
     pub key: str = ""
     pub files:state.Attachments=state.Attachments {}
-    pub doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub selection: state.Selection = state.Selection {}
     pub blocked: bool = false
     pub invalid: bool = false
@@ -271,7 +271,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
             if !s.connection.send_failed && saved.doc.revision() == sent.revision && saved.files.revision==sent.file_revision {
                 s.unsent_delivered(sent.owner)
                 s.media.forget(mut saved.files)
-                saved.doc = hero.TextAreaState.new("")
+                saved.doc = poraui.TextAreaState.new("")
             }
             saved.invalid = s.connection.send_failed
             s.composer.drafts.insert(sent.owner.clone(), move saved)
@@ -285,7 +285,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
     s.palette.sent(sent.owner)
     s.mentions.sent(sent.owner)
     s.media.forget(mut s.composer.current.files)
-    s.composer.current.doc = hero.TextAreaState.new("")
+    s.composer.current.doc = poraui.TextAreaState.new("")
     s.composer.generation += 1
     if sent.start && (s.page == .Draft || s.page == .Start) && s.connection.timeline.thread == sent.thread {
         s.composer.switch("thread:${sent.thread}")

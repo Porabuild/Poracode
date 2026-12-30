@@ -104,7 +104,7 @@ priv fn automation_ui_model(surface: Surface) -> Model needs { std.sys.Fs }
     move m
 }
 
-priv fn open_automation_view(mut h: hero.scene.Harness<Model, Msg>, snapshot: str, history: str) {
+priv fn open_automation_view(mut h: poraui.scene.Harness<Model, Msg>, snapshot: str, history: str) {
     h.model.open_automations()
     let .Some(request) = h.model.connection.take() else { assert false; return }
     assert request.operation == "automations-snapshot" && request.method == "GET"
@@ -123,7 +123,7 @@ test "automations show the paired empty state across desktop split, desktop rail
     for surface in [Surface.Desktop, Surface.Browser] {
         for width in [390.0f32, 700.0, 768.0, 1280.0] {
             let model = provide { std.sys.Host } { automation_ui_model(surface)? }
-            let h = hero.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+            let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
             h.redraw()
             open_automation_view(mut h, automation_snapshot("", "", 0), automation_runs(""))
             assert h.model.automations.open && h.model.automations.data.view().loaded && h.model.automations.data.view().schedules.is_empty()
@@ -186,7 +186,7 @@ test "automations show the paired empty state across desktop split, desktop rail
 
 test "automations desktop detail runs optimistic toggles, editor guards, delete confirmation and option gating" {
     let model = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     open_automation_view(mut h, automation_snapshot(automation_task_json(), automation_unread_result_json(), 1), automation_runs(automation_run_json()))
     assert h.model.automations.data.view().schedules.len() == 1 && h.model.automations.data.view().selected == automation_task_id()
@@ -247,7 +247,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     // Editing then cancelling asks first; keeping the form preserves edits, discarding closes it.
     assert h.click("$detail/header/actions/edit/action")
     h.redraw()
-    h.input(.Focus(hero.scene.id("$editor/name/input/edit")))
+    h.input(.Focus(poraui.scene.id("$editor/name/input/edit")))
     h.input(.Commit { text: "Renamed brief" })
     h.redraw()
     assert h.model.automations.data.view().draft.name.contains("Renamed") && h.model.automations.data.view().dirty()
@@ -328,7 +328,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
 test "automations compact keeps one pane, opens result triage and lays out the phone editor" {
     let model = provide { std.sys.Host } { automation_ui_model(.Browser)? }
     model.automations.machine_toolbar = false
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     open_automation_view(mut h, automation_snapshot(automation_task_json(), automation_unread_result_json(), 1), automation_runs(automation_run_json()))
     let list = "surface/automations/list-page"
@@ -410,9 +410,9 @@ test "automations compact keeps one pane, opens result triage and lays out the p
     assert enabled.x >= 0.0 && enabled.x + enabled.w <= 390.0
     let .Some(name_box) = h.find("$editor/name/input/edit") else { assert false; return }
     assert name_box.w > 250.0 && name_box.x >= 0.0 && name_box.x + name_box.w <= 390.0
-    h.input(.Focus(hero.scene.id("$editor/name/input/edit")))
+    h.input(.Focus(poraui.scene.id("$editor/name/input/edit")))
     h.input(.Commit { text: "Compact check" })
-    h.input(.Focus(hero.scene.id("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field")))
+    h.input(.Focus(poraui.scene.id("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field")))
     h.input(.Commit { text: "Check the build." })
     h.redraw()
     assert h.model.automations.data.view().draft.name == "Compact check"
@@ -443,7 +443,7 @@ test "automations compact keeps one pane, opens result triage and lays out the p
 test "automations suggestions, command output and saved result details stay honest in the phone layout" {
     // Empty state suggestions open a prefilled form and create only after Save.
     let model = provide { std.sys.Host } { automation_ui_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     open_automation_view(mut h, automation_snapshot("", "", 0), automation_runs(""))
     let list = "surface/automations/list-page"
@@ -508,7 +508,7 @@ test "automations suggestions, command output and saved result details stay hone
 
     // A shell automation shows its command output and offers no conversation link.
     let shell_model = provide { std.sys.Host } { automation_ui_model(.Browser)? }
-    let sh = hero.scene.Harness.open<Model, Msg>(move shell_model, 390.0, 844.0, true)
+    let sh = poraui.scene.Harness.open<Model, Msg>(move shell_model, 390.0, 844.0, true)
     sh.redraw()
     open_automation_view(mut sh, automation_snapshot(automation_shell_task_json(), automation_shell_run_json(), 0), automation_runs(automation_shell_run_json()))
     assert sh.click("$list/list/#0/task/#0/open")
@@ -535,7 +535,7 @@ test "automations suggestions, command output and saved result details stay hone
 
     // A saved result whose conversation is gone still opens and explains the missing thread.
     let gone_model = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
-    let gh = hero.scene.Harness.open<Model, Msg>(move gone_model, 1280.0, 800.0, true)
+    let gh = poraui.scene.Harness.open<Model, Msg>(move gone_model, 1280.0, 800.0, true)
     gh.redraw()
     let gone = automation_run_json().replace("\"threadId\":\"thread-fixture-001\"", "\"threadId\":\"thread-deleted-404\"")
     open_automation_view(mut gh, automation_snapshot(automation_task_json(), gone, 0), automation_runs(gone))
@@ -555,7 +555,7 @@ test "automations suggestions, command output and saved result details stay hone
 test "automations split menu starts an agent chat, filters duplicate suggestions and opens linked conversations" {
     // The split-button menu's Create with Agent entry starts a draft chat, not a schedule.
     let model = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     open_automation_view(mut h, automation_snapshot("", "", 0), automation_runs(""))
     let sidebar = "surface/automations/layout/left/sidebar"
@@ -576,7 +576,7 @@ test "automations split menu starts an agent chat, filters duplicate suggestions
 
     // Suggestions already present as schedules are hidden; the remaining ones open prefilled forms.
     let with_task = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
-    let th = hero.scene.Harness.open<Model, Msg>(move with_task, 1280.0, 800.0, true)
+    let th = poraui.scene.Harness.open<Model, Msg>(move with_task, 1280.0, 800.0, true)
     th.redraw()
     open_automation_view(mut th, automation_snapshot(automation_task_json(), "", 0), automation_runs(""))
     assert th.click("$sidebar/controls/row/new/action")
@@ -593,7 +593,7 @@ test "automations split menu starts an agent chat, filters duplicate suggestions
 
     // Opening a recent run's linked thread closes Automations and selects that conversation.
     let linked = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
-    let lh = hero.scene.Harness.open<Model, Msg>(move linked, 1280.0, 800.0, true)
+    let lh = poraui.scene.Harness.open<Model, Msg>(move linked, 1280.0, 800.0, true)
     lh.redraw()
     open_automation_view(mut lh, automation_snapshot(automation_task_json(), automation_run_json(), 0), automation_runs(automation_run_json()))
     let detail = "surface/automations/layout/content/page/run-detail"
@@ -617,7 +617,7 @@ test "the end date field survives an empty edit until a complete local date is e
     a_data[0].supports_options=true
     model.automations_action(.New)
     model.automations_action(.EndsOn {value:"2030-05-04"})
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,1220.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,1220.0,true)
     h.redraw()
     let path="surface/automations/layout/content/page/editor/frequency/ends/value/end-date"
     assert h.find(path).is_some()
@@ -650,7 +650,7 @@ test "execution guardrails follow mode and scope and select the newest eligible 
     draft.heartbeat_target="stale-thread"
     let a_data = model.automations.data.view_of_mut()
     a_data[0].start_new(draft,protocol.draft_key(draft))
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,2100.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,2100.0,true)
     h.redraw()
     let base="surface/automations/layout/content/page/editor/execution"
     for field in ["mode/select/action","time-limit/input/edit","missed/select/action","retry/select/action",
@@ -700,12 +700,12 @@ test "form document delivery rejects old automation editors and updates only the
         a_data[0].loading=false
         a_data[0].start_new(protocol.ScheduleDraft {action:"agent"},"initial")
         model.sync_automation_docs()
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,900.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,900.0,true)
         h.redraw()
         let id=automation_form_id(h.model,false)
         assert h.scene.rect_of(id).is_some()
         let edit=ui.FieldChange {operation:.Type,text:"multi\n🌍",basis:.Some(h.model.automations.prompt_doc.revision()),
-            selection:ui.FieldSelection {anchor:0,caret:0}}
+            selection:ui.doc.Selection {anchor:0,caret:0}}
         assert !h.model.edit_document(automation_form_id(h.model,true),edit)
         assert h.model.edit_document(id,edit)
         assert h.model.automations.data.view().draft.prompt==edit.text
@@ -722,7 +722,7 @@ test "form document delivery rejects old automation editors and updates only the
         let command=automation_form_id(h.model,true)
         assert h.model.edit_document(command,edit)
         assert h.model.automations.data.view().draft.command==edit.text && h.model.automations.data.view().draft.prompt.is_empty()
-        let later=ui.FieldChange {operation:.Type,text:"late",selection:ui.FieldSelection {anchor:0,caret:0}}
+        let later=ui.FieldChange {operation:.Type,text:"late",selection:ui.doc.Selection {anchor:0,caret:0}}
         let a_data = h.model.automations.data.view_of_mut()
         a_data[0].saving=true
         assert !h.model.edit_document(command,later)

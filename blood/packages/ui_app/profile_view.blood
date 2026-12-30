@@ -3,50 +3,50 @@ namespace ui_app
 // Profile dashboard: responsive HeroUI view with Activity/Costs tabs, device
 // and account filters, identity editing, and read-only host statistics.
 
-priv fn pv_surface(t: hero.theme.Theme, r: f32) -> ui.Style {
-    ui.Style { bg:.Some(hero.ink(t.surface)), radius:r }
+priv fn pv_surface(t: poraui.theme.Theme, r: f32) -> ui.Style {
+    ui.Style { bg:.Some(poraui.ink(t.surface)), radius:r }
 }
 
-priv fn pv_card(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, body:(mut ui.View<Msg>)->()) {
+priv fn pv_card(mut v: ui.View<Msg>, key:str, t:poraui.theme.Theme, body:(mut ui.View<Msg>)->()) {
     v.col(key, ui.Box { gap:10.0, pad:ui.Insets.all(14.0), style:v.style(pv_surface(t,10.0)) }) { mut v => body(mut v) }
 }
 
-priv fn pv_tile(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, pad:f32, gap:f32, body:(mut ui.View<Msg>)->()) {
+priv fn pv_tile(mut v: ui.View<Msg>, key:str, t:poraui.theme.Theme, pad:f32, gap:f32, body:(mut ui.View<Msg>)->()) {
     v.col(key, ui.Box { gap, pad:ui.Insets.all(pad), style:v.style(pv_surface(t,8.0)) }) { mut v => body(mut v) }
 }
 
-priv fn pv_heading(mut v: ui.View<Msg>, key:str, value:str, t:hero.theme.Theme, size:f32) {
-    hero.text(mut v, key, value, t, hero.Text { size, face:ui.FACE_SEMIBOLD, width:.Fill })
+priv fn pv_heading(mut v: ui.View<Msg>, key:str, value:str, t:poraui.theme.Theme, size:f32) {
+    poraui.text(mut v, key, value, t, poraui.Text { size, face:ui.FACE_SEMIBOLD, width:.Fill })
 }
 
-priv fn pv_muted(mut v: ui.View<Msg>, key:str, value:str, t:hero.theme.Theme, size:f32) {
-    hero.text(mut v, key, value, t, hero.Text { size, muted:true, width:.Fill })
+priv fn pv_muted(mut v: ui.View<Msg>, key:str, value:str, t:poraui.theme.Theme, size:f32) {
+    poraui.text(mut v, key, value, t, poraui.Text { size, muted:true, width:.Fill })
 }
 
 priv fn pv_spacer_h(mut v: ui.View<Msg>, key:str) {
     v.spacer(key, .Fill, .Hug)
 }
 
-priv fn pv_clear_style(t: hero.theme.Theme, r:f32) -> ui.Style {
+priv fn pv_clear_style(t: poraui.theme.Theme, r:f32) -> ui.Style {
     let clear = ui.Color.clear()
     ui.Style {
-        color:.Some(clear), bg:.Some(clear), hover_bg:.Some(hero.ink(t.default)), pressed_bg:.Some(hero.ink(t.default)), pad:ui.Insets.zero(), radius:r
+        color:.Some(clear), bg:.Some(clear), hover_bg:.Some(poraui.ink(t.default)), pressed_bg:.Some(poraui.ink(t.default)), pad:ui.Insets.zero(), radius:r
     }
 }
 
-priv fn pv_avatar_ink(color:str, fallback: hero.core.RgbaColor) -> hero.core.RgbaColor {
-    if protocol.avatar_ink(color) is .Some(ink) {return hero.core.rgba32(ink)}
+priv fn pv_avatar_ink(color:str, fallback: poraui.core.RgbaColor) -> poraui.core.RgbaColor {
+    if protocol.avatar_ink(color) is .Some(ink) {return poraui.core.rgba32(ink)}
     if protocol.hex_color(color) {rgb_color(protocol.rgb(color))} else {fallback}
 }
 
-priv fn pv_provider_ink(key:str, t:hero.theme.Theme) -> hero.core.RgbaColor {
+priv fn pv_provider_ink(key:str, t:poraui.theme.Theme) -> poraui.core.RgbaColor {
     if protocol.series_ink(state.profile_provider_color_index(key)) is .Some(ink) {
-        return hero.core.rgba32(ink)
+        return poraui.core.rgba32(ink)
     }
     t.accent
 }
 
-priv fn pv_insight_icon(kind:str) -> hero.theme.IconName {
+priv fn pv_insight_icon(kind:str) -> poraui.theme.IconName {
     match kind {
         "flame" => .Activity
         "trend" => .ChartLine
@@ -71,7 +71,7 @@ priv fn pv_insight_icon(kind:str) -> hero.theme.IconName {
     }
 }
 
-priv fn pv_tone_ink(tone:str, t:hero.theme.Theme) -> hero.core.RgbaColor {
+priv fn pv_tone_ink(tone:str, t:poraui.theme.Theme) -> poraui.core.RgbaColor {
     match tone {
         "positive" => t.success
         "negative" => t.danger
@@ -81,7 +81,7 @@ priv fn pv_tone_ink(tone:str, t:hero.theme.Theme) -> hero.core.RgbaColor {
     }
 }
 
-priv fn pv_icon_for_device(platform:str) -> hero.theme.IconName {
+priv fn pv_icon_for_device(platform:str) -> poraui.theme.IconName {
     match platform {
         "darwin" => .Laptop
         "win32" | "linux" => .Monitor
@@ -133,16 +133,16 @@ fn profile_modals(s: Model, mut v:ui.View<Msg>) {
     if !s.profile.model_key.is_empty() { pv_model_dialog(s, mut v, t) }
 }
 
-priv fn pv_toolbar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w:f32, narrow:bool) {
+priv fn pv_toolbar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, content_w:f32, narrow:bool) {
     let labels = s.catalog
-    let tab_items:Vec<hero.Item> = [
-        hero.Item { key:"activity", label:labels.text("Activity").to_owned() },
-        hero.Item { key:"costs", label:labels.text("Costs").to_owned() }
+    let tab_items:Vec<poraui.Item> = [
+        poraui.Item { key:"activity", label:labels.text("Activity").to_owned() },
+        poraui.Item { key:"costs", label:labels.text("Costs").to_owned() }
     ]
-    let win_items:Vec<hero.Item> = [
-        hero.Item { key:"7d", label:labels.text("7d").to_owned() },
-        hero.Item { key:"30d", label:labels.text("30d").to_owned() },
-        hero.Item { key:"all", label:labels.text("All").to_owned() }
+    let win_items:Vec<poraui.Item> = [
+        poraui.Item { key:"7d", label:labels.text("7d").to_owned() },
+        poraui.Item { key:"30d", label:labels.text("30d").to_owned() },
+        poraui.Item { key:"all", label:labels.text("All").to_owned() }
     ]
     let win_index = match s.profile.data.selection.window { "7d" => 0u64, "30d" => 1u64, _ => 2u64 }
     let wrap=profile_tab_extent(s,mut v,tab_items.view_of())+8.0+profile_tab_extent(s,mut v,win_items.view_of())>content_w
@@ -164,17 +164,17 @@ priv fn pv_toolbar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w
     }
 }
 
-priv fn pv_filters(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, narrow:bool) {
+priv fn pv_filters(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, narrow:bool) {
     let labels = s.catalog
     let data = s.profile.data
     let device_w = 126.75f32
     let height:f32=if compact(s.surface,v.width()) {44.0} else if v.width()<768.0 {36.0} else {32.0}
     let account_w = pv_account_width(narrow)
-    let (dev_label, dev_icon): (str, hero.theme.IconName) = if data.selection.scope == "all" {
-        (labels.text("All devices").to_owned(), hero.theme.IconName.Globe)
+    let (dev_label, dev_icon): (str, poraui.theme.IconName) = if data.selection.scope == "all" {
+        (labels.text("All devices").to_owned(), poraui.theme.IconName.Globe)
     } else {
         let mut_label = data.selection.device.clone()
-        let mut_icon = hero.theme.IconName.Monitor
+        let mut_icon = poraui.theme.IconName.Monitor
         for device in data.devices {
             if device.id == data.selection.device {
                 if !device.label.is_empty() { mut_label = device.label.clone() }
@@ -211,7 +211,7 @@ priv fn pv_filters(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, narrow:bo
     },.Profile(.OpenEdit))
 }
 
-priv fn pv_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w:f32, narrow:bool) {
+priv fn pv_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, content_w:f32, narrow:bool) {
     let tab = s.profile.tab
     let core_missing = s.profile.data.core.is_none()
     let tokens_missing = s.profile.data.tokens.is_none()
@@ -224,11 +224,11 @@ priv fn pv_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w:f3
                 if s.profile.data.token_error.is_empty() { s.profile.data.error.clone() } else { s.profile.data.token_error.clone() }
             }
             let message = pv_error_text(s, raw)
-            hero.text(mut v, "message", message, t, hero.Text {
+            poraui.text(mut v, "message", message, t, poraui.Text {
                 size:14.0, muted:true, align:.Center, width:.Fixed(std.f32.min(content_w - 48.0, 420.0))
             })
             app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
-                hero.Button { variant:.Secondary, size:.Sm }, .Profile(.Retry))
+                poraui.Button { variant:.Secondary, size:.Sm }, .Profile(.Retry))
         }
         return
     }
@@ -242,23 +242,23 @@ priv fn pv_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w:f3
     }
 }
 
-priv fn pv_identity(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width:f32, narrow:bool) {
+priv fn pv_identity(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width:f32, narrow:bool) {
     let labels = s.catalog
     let identity = s.profile.data.identity.clone()
     v.row("identity", ui.Box { w:.Fixed(width), align:.Center, gap:12.0 }) { mut v =>
         if identity is .Some(who) {
             pv_avatar_badge(mut v, "avatar", t, who.name.clone(), who.avatar_color.clone(), 40.0)
             v.col("who", ui.Box { gap:2.0 }) { mut v =>
-                hero.text(mut v,"name",who.name,t,hero.Text {size:18.0,line_height:22.5,width:.Fill,face:ui.FACE_SEMIBOLD})
+                poraui.text(mut v,"name",who.name,t,poraui.Text {size:18.0,line_height:22.5,width:.Fill,face:ui.FACE_SEMIBOLD})
                 let plan:str = if who.plan.is_empty() { labels.text("Local").to_owned() } else { who.plan.clone() }
                 let line = "@${who.handle} · $plan"
-                hero.text(mut v,"handle",line,t,hero.Text {size:12.0,line_height:16.0,width:.Fill,muted:true})
+                poraui.text(mut v,"handle",line,t,poraui.Text {size:12.0,line_height:16.0,width:.Fill,muted:true})
             }
         } else {
-            hero.skeleton(mut v, "avatar", t, 40.0, 40.0)
+            poraui.skeleton(mut v, "avatar", t, 40.0, 40.0)
             v.col("loading", ui.Box { gap:6.0 }) { mut v =>
-                hero.skeleton(mut v, "name", t, 128.0, 18.0)
-                hero.skeleton(mut v, "handle", t, 96.0, 12.0)
+                poraui.skeleton(mut v, "name", t, 128.0, 18.0)
+                poraui.skeleton(mut v, "handle", t, 96.0, 12.0)
             }
         }
         profile_share_button(s,mut v,t)

@@ -13,7 +13,7 @@ priv struct Reader {
 
 impl ui.App<Action> for Reader {
     fn draw(s:Reader,mut v:ui.View<Action>) {
-        let t=if s.dark {hero.theme.Theme.dark()} else {hero.theme.Theme.light()}
+        let t=if s.dark {poraui.theme.Theme.dark()} else {poraui.theme.Theme.light()}
         v.col("review",ui.Box {h:.Fill}) {mut v=>
             if s.conflict is .Some(merge) {
                 if merge.has_conflicts() {
@@ -28,7 +28,7 @@ impl ui.App<Action> for Reader {
             }
             code_view(mut v,"code",s.docs,frame,s.labels,t,{event=>event}) {mut v,move slot=>
                 if slot.position is .Some(at) && at.line==s.mark.line && at.side==s.mark.side && s.mark.metadata==93 {
-                    hero.text(mut v,"annotation","Review note",t,hero.Text {size:11.0,align:.Right,width:.Fill})
+                    poraui.text(mut v,"annotation","Review note",t,poraui.Text {size:11.0,align:.Right,width:.Fill})
                 }
             }
         }
@@ -51,18 +51,18 @@ impl ui.App<Action> for Reader {
     }
 }
 
-priv fn reader(dark:bool,width:f32) -> hero.scene.Harness<Reader,Action> fails {poradiff.ViewError} {
+priv fn reader(dark:bool,width:f32) -> poraui.scene.Harness<Reader,Action> fails {poradiff.ViewError} {
     let patch=poradiff.FileDiff.from_files("test.py","a\nprint('before')\nz\n","a\nprint('after')\nz\n")?
     let big=poradiff.FileDiff.code("long.txt",std.text.repeat("0123456789\n",10000))?
     let docs=poradiff.CodeView.new([
         poradiff.CodeItem {key:"one",version:1,file:move patch}
         poradiff.CodeItem {key:"two",version:1,file:move big,plain:true}
     ])?
-    hero.scene.Harness.open<Reader,Action>(Reader {docs:move docs,dark},width,400.0,dark)
+    poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs,dark},width,400.0,dark)
 }
 
 @budget(max_heap_allocs:0)
-priv fn paint(mut h:hero.scene.Harness<Reader,Action>) {h.redraw()}
+priv fn paint(mut h:poraui.scene.Harness<Reader,Action>) {h.redraw()}
 
 test "only visible code lines are mounted and fixed viewports allocate nothing after warmup" {
     for w in [390.0f32,1280.0] {
@@ -101,7 +101,7 @@ test "switch layouts without losing the selected revision or side and extend a k
     assert h.model.docs.layout==.Split
     assert h.find("review/code/#2/left/line/source").is_some()
     assert h.find("review/code/#2/right/annotation").is_some()
-    h.input(.Focus(hero.scene.id("review/code/#2/right/select")))
+    h.input(.Focus(poraui.scene.id("review/code/#2/right/select")))
     h.input(.Key {key:.Enter,mods:ui.Mods {shift:true}})
     h.redraw()
     assert h.model.docs.selection is .Some(ended) && ended.range.anchor.side==.Deletions && ended.range.focus.side==.Additions
@@ -150,7 +150,7 @@ test "the gutter fits the largest source number with three digits minimum in bot
             let item=poradiff.CodeItem {key:"example",version:1,file:file.clone()}
             let docs=poradiff.CodeView.new([move item])?
             docs.set_layout(layout)
-            let h=hero.scene.Harness.open<Reader,Action>(Reader {docs:move docs},390.0,400.0,true)
+            let h=poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs},390.0,400.0,true)
             h.redraw()
             let row=if layout==.Unified {"review/code/#6/single/line"} else {"review/code/#5/right/line"}
             let .Some(box)=h.find("$row/number") else {assert false;return}
@@ -166,7 +166,7 @@ test "the gutter fits the largest source number with three digits minimum in bot
 }
 
 test "plain rows inherit the surface and active syntax remains legible in either theme" {
-    for t in [hero.theme.Theme.dark(),hero.theme.Theme.light()] {
+    for t in [poraui.theme.Theme.dark(),poraui.theme.Theme.light()] {
         let plain=colors(t,.Context,false)
         let added=colors(t,.Add,false)
         let removed=colors(t,.Delete,false)
@@ -184,7 +184,7 @@ test "a thirty-line replacement exposes each side of line fifteen and reveals li
     let newer=source.replace("line 15\n","line fifteen\n")
     let file=poradiff.FileDiff.from_files("f.txt",source,newer)?
     let docs=poradiff.CodeView.new([poradiff.CodeItem {key:"one",version:1,file:move file}])?
-    let h=hero.scene.Harness.open<Reader,Action>(Reader {docs:move docs,labels:Labels {expand:"Expand all"}},480.0,720.0,true)
+    let h=poraui.scene.Harness.open<Reader,Action>(Reader {docs:move docs,labels:Labels {expand:"Expand all"}},480.0,720.0,true)
     h.redraw()
     assert h.find("review/code/#5/single/line/source/runs/#0/text").is_some()
     assert h.find("review/code/#6/single/line/source/runs/#0/text").is_some()

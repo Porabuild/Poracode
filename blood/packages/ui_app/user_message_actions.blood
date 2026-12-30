@@ -31,7 +31,7 @@ pub struct PromptUi {
     pub copy_serial:u64=0
     pub notice:str=""
     pub notice_detail:str=""
-    pub notice_tone:hero.core.Color=.Danger
+    pub notice_tone:poraui.core.Color=.Danger
     pub notice_serial:u64=0
     priv pressed:str=""
     priv serial:u64=0
@@ -45,7 +45,7 @@ pub struct PromptUi {
 
 pub fn PromptUi.new() -> PromptUi {PromptUi {}}
 
-fn PromptUi.say(mut p:PromptUi,title:str,detail:str,tone:hero.core.Color) {
+fn PromptUi.say(mut p:PromptUi,title:str,detail:str,tone:poraui.core.Color) {
     p.notice=title.clone()
     p.notice_detail=detail.clone()
     p.notice_tone=tone
@@ -199,6 +199,6 @@ fn prompt_toasts(s:Model,mut v:ui.View<Msg>) {
         key="copied-${s.prompts.copy_serial}"
     }
     if title.is_empty() {return}
-    let toast=hero.Toast {key:move key,title:move title,detail:s.prompts.notice_detail.clone(),color:tone}
-    hero.toast_region(mut v,"prompt-notice",[toast],t) {_key=>Msg.Prompt {action:.CloseNotice}}
+    let toast=poraui.Toast {key:move key,title:move title,detail:s.prompts.notice_detail.clone(),color:tone}
+    poraui.toast_region(mut v,"prompt-notice",[toast],t) {_key=>Msg.Prompt {action:.CloseNotice}}
 }

@@ -3,9 +3,9 @@ namespace ui_app
 priv fn quick_message(s:Model,mut v:ui.View<Msg>,message:str,empty:bool) {
     let t=page_theme(s)
     v.row("status",ui.Box {min_h:92.0,align:.Center,justify:.Center,gap:12.0,pad:ui.Insets.all(18.0)}) {mut v=>
-        hero.text(mut v,"message",s.catalog.text(message),t,hero.Text {size:14.0,muted:true,width:.Fill})
+        poraui.text(mut v,"message",s.catalog.text(message),t,poraui.Text {size:14.0,muted:true,width:.Fill})
         if empty {
-            app_button(s,mut v,"project",s.catalog.text("Add a project"),t,hero.Button {size:.Sm,variant:.Tertiary},.Quick(.AddProject))
+            app_button(s,mut v,"project",s.catalog.text("Add a project"),t,poraui.Button {size:.Sm,variant:.Tertiary},.Quick(.AddProject))
         }
     }
 }
@@ -27,8 +27,8 @@ fn quick_view(s:Model,mut v:ui.View<Msg>) {
             v.key(.Escape,ui.Mods {},.Quick(.Dismiss))
         }
         v.col("workspace",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.End,pad:ui.Insets {bottom:inset}}) {mut v=>
-            let surface=ui.Style {bg:.Some(hero.ink(t.surface)),radius:30.4,
-                border:.Some(hero.ink(surface_edge(s,t.surface,t.foreground,true))),border_w:1.0}
+            let surface=ui.Style {bg:.Some(poraui.ink(t.surface)),radius:30.4,
+                border:.Some(poraui.ink(surface_edge(s,t.surface,t.foreground,true))),border_w:1.0}
             v.stack("body",ui.Box {w:.Fixed(outer),style:v.style(surface)}) {mut v=>
                 // Native frame drag. Interactive descendants keep their
                 // own pointer and text-selection handling.
@@ -53,8 +53,8 @@ fn quick_view(s:Model,mut v:ui.View<Msg>) {
                     } else {
                         if s.quick.verify_failed {
                             v.row("verification",ui.Box {align:.Center,gap:12.0}) {mut v=>
-                                hero.field_error(mut v,"error",s.catalog.text("Connection failed."),t)
-                                app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {
+                                poraui.field_error(mut v,"error",s.catalog.text("Connection failed."),t)
+                                app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {
                                     size:.Sm,variant:.Tertiary
                                 },.Quick(.CheckLaunch))
                             }

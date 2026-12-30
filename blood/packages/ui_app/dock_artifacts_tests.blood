@@ -22,7 +22,7 @@ priv fn da_ui_model() -> Model needs { std.sys.Fs }
 test "renders Media, Files, and collapsed Artifacts with Show more toggle" {
     let model = provide { std.sys.Host } { da_ui_model()? }
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let body = "surface/workspace/thread-tool-panel/content/body"
     assert h.find("$body/images").is_some()
@@ -48,7 +48,7 @@ test "renders Media, Files, and collapsed Artifacts with Show more toggle" {
 
 test "opens Artifacts on bubble request and toggles Media collapse across updates" {
     let model = provide { std.sys.Host } { da_ui_model()? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let chips = "surface/workspace/body/stage/chips"
     assert h.speak("$chips/images/target").contains("Show media")

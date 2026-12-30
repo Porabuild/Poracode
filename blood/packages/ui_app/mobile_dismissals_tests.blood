@@ -15,7 +15,7 @@ test "browser Back respects editor tree depth and restores a dirty editor before
     assert h.model.mobile_history.canonical_depth==depth+1
     let doc=editor_id(h.model.explorer.generation)
     let change=ui.FieldChange {operation:.Type,text:"Edits ",basis:.Some(h.model.explorer.editor.revision()),
-        selection:ui.FieldSelection {anchor:0,caret:0}}
+        selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.edit_document(doc,change)
     assert h.model.explorer.dirty()
     h.model.history_writes.clear()

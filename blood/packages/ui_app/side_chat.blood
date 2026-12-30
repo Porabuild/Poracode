@@ -31,7 +31,7 @@ pub struct SideChatUi {
     pub launch: std.Box<state.SideChatLaunchState> = std.Box.new(state.SideChatLaunchState {})
     pub turn: std.Box<state.SideChatTurnContext> = std.Box.new(state.SideChatTurnContext {})
     pub transcript: std.Box<AuxTranscript> = std.Box.new(AuxTranscript {})
-    pub doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub generation: u64 = 1
     pub selection: std.Box<state.Selection> = std.Box.new(state.Selection {})
     pub menu: Menu = .Closed
@@ -229,7 +229,7 @@ priv fn Model.side_chat_sync_entry_state(mut s: Model, entry: protocol.SideChatB
         let sel_slot = s.side_chat.selection.view_of_mut()
         sel_slot[0] = move next_sel
         let initial = if entry.auto_start == .Some(true) { "" } else { entry.prompt.clone() }
-        s.side_chat.doc = hero.TextAreaState.new(initial)
+        s.side_chat.doc = poraui.TextAreaState.new(initial)
         s.side_chat.generation += 1
         let tr = s.side_chat.transcript.view_of_mut()
         if !entry.existing_thread_id.is_empty() {
@@ -246,7 +246,7 @@ priv fn Model.side_chat_sync_entry_state(mut s: Model, entry: protocol.SideChatB
         if !entry.append_text.is_empty() {
             let cur = s.side_chat.doc.value().to_owned()
             let next = if cur.trim_view().is_empty() { entry.append_text.clone() } else { "$cur\n\n${entry.append_text}" }
-            s.side_chat.doc = hero.TextAreaState.new(next)
+            s.side_chat.doc = poraui.TextAreaState.new(next)
             s.side_chat.generation += 1
         }
     }
@@ -454,7 +454,7 @@ pub fn Model.side_chat_action(mut s: Model, action: SideChatAction, mut cmds: ui
             state.side_chat_launch_cancel(mut launch[0], mut s.connection)
             let tr = s.side_chat.transcript.view_of_mut()
             tr[0].reset(mut s.connection)
-            s.side_chat.doc = hero.TextAreaState.new("")
+            s.side_chat.doc = poraui.TextAreaState.new("")
             s.side_chat.generation += 1
             s.side_chat.pending_mode = ""
             s.side_chat.pending_msg_id = ""
@@ -504,7 +504,7 @@ pub fn Model.side_chat_action(mut s: Model, action: SideChatAction, mut cmds: ui
                 if entry.existing_thread_id.is_empty() { entry.source.id.clone() } else { entry.existing_thread_id.clone() },
                 mode.clone(), segments.clone(), segments.clone(), [], config)
             let _ = state.side_chat_outbox_claim(mut comp[0].outbox, sub_id.clone())
-            s.side_chat.doc = hero.TextAreaState.new("")
+            s.side_chat.doc = poraui.TextAreaState.new("")
             s.side_chat.generation += 1
             let _ = s.side_chat_start_context_turn(mode, prompt, segments, sub_id)
             s.side_chat_focus_prompt(mut cmds)

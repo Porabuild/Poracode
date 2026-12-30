@@ -29,7 +29,7 @@ priv fn glyph_keys(mut v:ui.View<Msg>,p:state.ProjectOptions,index:u64) {
     v.on_key(.Down,ui.Mods {},glyph_focus(p,.Some(if index+columns<last {index+columns} else {last})))
 }
 
-priv fn glyph_choice(mut v:ui.View<Msg>,p:state.ProjectOptions,t:hero.theme.Theme,i:u64,
+priv fn glyph_choice(mut v:ui.View<Msg>,p:state.ProjectOptions,t:poraui.theme.Theme,i:u64,
     selected:ui.StyleId,idle:ui.StyleId) {
     let item=p.icon_matches[i]
     let pressed=item.key==p.icon_key
@@ -47,15 +47,15 @@ priv fn glyph_choice(mut v:ui.View<Msg>,p:state.ProjectOptions,t:hero.theme.Them
     }
 }
 
-fn po_icon_catalog(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn po_icon_catalog(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let p=s.project_options
     if p.icon_matches.is_empty() {
         empty_state(s,mut v,"empty",EmptyState {density:.Compact},300.0,s.catalog.text("No icons found"))
         return
     }
     let base=control_ground(mut v,t.overlay)
-    let selected=hero.ink(control_tint(base,t.accent,0.2))
-    let hover=hero.ink(css_over(base,hero.core.rgba32(s.appearance_ui.css.view().paint.row_active)))
+    let selected=poraui.ink(control_tint(base,t.accent,0.2))
+    let hover=poraui.ink(css_over(base,poraui.core.rgba32(s.appearance_ui.css.view().paint.row_active)))
     let style=ui.Style {bg:.Some(ui.Color.clear()),hover_bg:.Some(hover),color:.Some(ui.Color.clear()),
         pad:ui.Insets.zero(),radius:6.0}
     let idle=v.style(style)
@@ -65,7 +65,7 @@ fn po_icon_catalog(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         let label=p.icon_matches[first].heading
         if !label.is_empty() {
             v.row_at("category",first,ui.Box {h:.Hug,pad:ui.Insets {left:4.0,top:if first>0 {4.0} else {0.0}}}) {mut v=>
-                hero.text(mut v,"name",label,t,hero.Text {size:10.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+                poraui.text(mut v,"name",label,t,poraui.Text {size:10.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
             }
         }
         let end=first+1
@@ -77,9 +77,9 @@ fn po_icon_catalog(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     }
 }
 
-fn po_icon_search(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn po_icon_search(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let p=s.project_options
-    app_input(s,mut v,"search",s.catalog.text("Search icons"),p.icon_query,t,hero.Input {icon:.Some(.Search)}) {move value=>
+    app_input(s,mut v,"search",s.catalog.text("Search icons"),p.icon_query,t,poraui.Input {icon:.Some(.Search)}) {move value=>
         .ProjectOptions(.SearchIcons {value})
     }
     if !p.icon_matches.is_empty() {

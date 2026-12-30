@@ -16,7 +16,7 @@ priv fn dock_bubble_item(
     s: Model,
     mut v: ui.View<Msg>,
     key: str,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     name: str,
     spec: DockBubbleSpec,
     text: str,
@@ -33,7 +33,7 @@ priv fn dock_bubble_item(
             v.decorative()
             draw_mark(mut v)
             if !text.is_empty() {
-                v.text_box("value", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(12.0), color: .Some(hero.ink(t.foreground)) }))
+                v.text_box("value", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(12.0), color: .Some(poraui.ink(t.foreground)) }))
             }
         }
     }
@@ -194,14 +194,14 @@ priv fn dock_phone_chip(
     key: str,
     open: bool,
     label: str,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     text: str,
     move message: Msg,
     draw_mark: (mut ui.View<Msg>) -> (),
 ) {
     let style = ui.Style {
-        bg: .Some(hero.ink(if open { t.surface } else { t.default }))
-        border: .Some(hero.ink(t.border)), border_w: 1.0, radius: BUBBLE_SIDE * 0.5
+        bg: .Some(poraui.ink(if open { t.surface } else { t.default }))
+        border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: BUBBLE_SIDE * 0.5
     }
     v.stack(key, ui.Box { w: .Hug, h: .Fixed(BUBBLE_SIDE), style: v.style(style) }) { mut v =>
         let clear = ui.Color.clear()
@@ -212,7 +212,7 @@ priv fn dock_phone_chip(
             v.decorative()
             draw_mark(mut v)
             if !text.is_empty() {
-                v.text_box("count", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(11.0), color: .Some(hero.ink(t.foreground)) }))
+                v.text_box("count", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(11.0), color: .Some(poraui.ink(t.foreground)) }))
             }
         }
     }
@@ -271,7 +271,7 @@ pub fn dock_phone_sheet(s: Model, mut v: ui.View<Msg>, width: f32) {
     if chip.is_empty() { return }
     let t = phone_theme(s)
     let style = ui.Style {
-        bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border))
+        bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(t.border))
         border_w: 1.0, radius: 12.0, clip_children: true
     }
     v.col("chip-panel", ui.Box { w: .Fixed(width), gap: 0.0, style: v.style(style) }) { mut v =>
@@ -327,7 +327,7 @@ priv fn cr_item_title(item: state.ChildRunItem, cat: state.Catalog) -> str {
     cat.text("Subagent").to_owned()
 }
 
-priv fn cr_outcome_color(t: hero.theme.Theme, outcome: state.ChildRunOutcome) -> hero.core.RgbaColor {
+priv fn cr_outcome_color(t: poraui.theme.Theme, outcome: state.ChildRunOutcome) -> poraui.core.RgbaColor {
     match outcome {
         .Completed => t.success,
         .Failed => t.danger,
@@ -343,7 +343,7 @@ priv fn child_run_row_view(
     index: u64,
     placement: state.ChildRunPlacement,
     is_older: bool,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let cr = s.child_runs.view()
     let item_idx = cr_find_item_index(cr.items.view_of(), item_id)
@@ -382,8 +382,8 @@ priv fn child_run_row_view(
             v.describe(0u8, meta.clone())
             v.col("labels", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
                 v.decorative()
-                hero.text(mut v, "title", title, t, hero.Text { size: 12.0, line_height: 16.0, muted: is_older, width: .Fill })
-                hero.text(mut v, "meta", meta, t, hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                poraui.text(mut v, "title", title, t, poraui.Text { size: 12.0, line_height: 16.0, muted: is_older, width: .Fill })
+                poraui.text(mut v, "meta", meta, t, poraui.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
             }
         }
         dock_icon_button(mut v, "dismiss", s.catalog.text("Dismiss").to_owned(), .Builtin(.X),
@@ -416,7 +416,7 @@ priv fn child_run_dock_section_rows(
         }, { mut _v => () }, { mut v =>
             v.row("summary", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, gap: 4.0 }) { mut v =>
                 if rows.show_header_failure_whisper {
-                    hero.text(mut v, "failed", "${rows.older_failed_count}", t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Hug })
+                    poraui.text(mut v, "failed", "${rows.older_failed_count}", t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Hug })
                 }
                 dock_count_badge(mut v, "count", count_text, t)
             }
@@ -432,7 +432,7 @@ priv fn child_run_dock_section_rows(
                 }
                 if !rows.partition.hidden_item_ids.is_empty() {
                     let disc_label = s.catalog.text(if rows.partition.variant == .More { "More" } else { "Older" }).to_owned()
-                    app_button(s, mut v, "disclosure", disc_label, t, hero.Button { variant: .Ghost, size: .Sm },
+                    app_button(s, mut v, "disclosure", disc_label, t, poraui.Button { variant: .Ghost, size: .Sm },
                         .ChildRuns(.ToggleDisclosure { kind }))
                 }
             }
@@ -488,34 +488,34 @@ priv fn child_run_composer_section(s: Model, mut v: ui.View<Msg>, kind: state.Ch
     }
 }
 
-pub fn child_run_viewer_footer(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn child_run_viewer_footer(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let cr = s.child_runs.view()
     if cr.viewer_timing_label.is_empty() && cr.viewer_outcome.is_none() && !cr.viewer_group_live { return }
     v.row("footer", ui.Box { align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
         if cr.viewer_group_live { pixel_loader(s, mut v, "live", 12.0, t.muted) }
         if cr.viewer_outcome is .Some(out) {
-            hero.text(mut v, "outcome", child_run_outcome_label(s.catalog, out), t, hero.Text {
+            poraui.text(mut v, "outcome", child_run_outcome_label(s.catalog, out), t, poraui.Text {
                 size: 11.0, face: ui.FACE_MEDIUM, color: .Some(cr_outcome_color(t, out)), width: .Hug,
             })
         }
         if !cr.viewer_timing_label.is_empty() {
-            hero.text(mut v, "timing", cr.viewer_timing_label, t, hero.Text { size: 11.0, muted: true, width: .Hug })
+            poraui.text(mut v, "timing", cr.viewer_timing_label, t, poraui.Text { size: 11.0, muted: true, width: .Hug })
         }
     }
 }
 
-pub fn child_run_mobile_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn child_run_mobile_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let status = s.mobile_pages.subagent.status
     let target = if s.mobile_pages.subagent.context is .Some(ctx) {
         s.child_runs_target_state(ctx)
     } else { state.ChildRunTargetState.Missing }
     if status == .MissingContext || status == .Unavailable || status == .Exhausted ||
         !s.mobile_pages.subagent.active || target == .Missing {
-        hero.text(mut v, "message", s.catalog.text("Subagent not found."), t, hero.Text {
+        poraui.text(mut v, "message", s.catalog.text("Subagent not found."), t, poraui.Text {
             size: 13.0, muted: true, width: .Fill, align: .Center,
         })
         if s.mobile_pages.subagent.retryable {
-            app_button(s, mut v, "retry", s.catalog.text("Retry"), t, hero.Button {
+            app_button(s, mut v, "retry", s.catalog.text("Retry"), t, poraui.Button {
                 size: .Sm, variant: .Tertiary,
             }, .Mobile(.SubagentRetry))
         }
@@ -531,9 +531,9 @@ pub fn child_run_mobile_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
     }
     if s.mobile_pages.subagent.context is .Some(context) {
         v.describe(0u8, context.parent_item_id.clone())
-        hero.text(mut v, "parent", context.parent_item_id, t, hero.Text { size: 13.0, width: .Fill, align: .Center })
+        poraui.text(mut v, "parent", context.parent_item_id, t, poraui.Text { size: 13.0, width: .Fill, align: .Center })
         if !cr.last_report_error.is_empty() {
-            hero.text(mut v, "error", cr.last_report_error, t, hero.Text {
+            poraui.text(mut v, "error", cr.last_report_error, t, poraui.Text {
                 size: 12.0, color: .Some(t.danger), width: .Fill, align: .Center,
             })
         }

@@ -46,7 +46,7 @@ pub fn Model.usage_hint_action(mut s:Model,event:UsageHint,mut cmds:ui.Cmds<Msg>
 pub fn usage_hover_target(s:Model,mut v:ui.View<Msg>,index:u64) {
     let generation=s.usage_rail.generation
     let active=s.usage_hint.active && s.usage_hint.index==index && generation==s.usage_hint.generation
-    hero.hover_target(mut v,active) {event=>
+    poraui.hover_target(mut v,active) {event=>
         match event {
             .Enter(rect)=>.UsageHint(.Enter {generation,index,anchor:rect})
             .Leave=>.UsageHint(.Leave {generation,index})
@@ -68,7 +68,7 @@ pub fn usage_hover(s:Model,mut v:ui.View<Msg>) {
     let count=if overflow {rail.indices.len().saturating_sub(from)} else if s.connection.usage.find(rail.all[hint.index].id) is .Some(q) {q.windows.len()} else {0u64}
     let ideal=if overflow {24.0+count.to_f32()*24.0} else {72.0+count.to_f32()*30.0}
     let height=std.f32.min(std.f32.min(342.0,ideal),v.height()-16.0)
-    let spec=hero.Popover {anchor:hint.anchor,width,height,placement:if slide {.Right} else {.Top},offset:8.0,padding:10.0}
+    let spec=poraui.Popover {anchor:hint.anchor,width,height,placement:if slide {.Right} else {.Top},offset:8.0,padding:10.0}
     app_hover_card(s,mut v,"usage-hint",popover_theme(s,t),spec,.UsageHint(.Dismiss)) {mut v=>
         if overflow {
             v.scroll("more",ui.Box {max_h:height-20.0,gap:6.0}) {mut v=>
@@ -76,13 +76,13 @@ pub fn usage_hover(s:Model,mut v:ui.View<Msg>) {
                     let row=rail.all[rail.indices[pos]]
                     v.row_ix(pos,ui.Box {gap:8.0,align:.Center}) {mut v=>
                         agent_mark(s,mut v,"icon",row.id,12.0,t.muted)
-                        hero.text(mut v,"name",row.label,t,hero.Text {size:12.0,width:.Fill})
+                        poraui.text(mut v,"name",row.label,t,poraui.Text {size:12.0,width:.Fill})
                     }
                 }
             }
         } else if hint.index<rail.all.len() {
             let row=rail.all[hint.index]
-            hero.text(mut v,"account",row.label,t,hero.Text {size:12.0,width:.Fill,face:ui.FACE_MEDIUM})
+            poraui.text(mut v,"account",row.label,t,poraui.Text {size:12.0,width:.Fill,face:ui.FACE_MEDIUM})
             windows(s,mut v,t,row.id,width-20.0)
         }
     }

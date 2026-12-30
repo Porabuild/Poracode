@@ -295,7 +295,7 @@ pub fn Model.pr_activity_ui_action(mut s: Model, event: PrActivityUiAction) {
     }
 }
 
-priv fn pr_activity_reaction_picker_grid(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
+priv fn pr_activity_reaction_picker_grid(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme,
     small: bool, subject_id: str) {
     let p = s.pullreq.view()
     let addable = s.pr_activity.reaction_addable(p)
@@ -325,7 +325,7 @@ priv fn pr_activity_reaction_picker_grid(s: Model, mut v: ui.View<Msg>, t: hero.
     }
 }
 
-pub fn pr_activity_reactions_bar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, subject_id: str) {
+pub fn pr_activity_reactions_bar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, subject_id: str) {
     let p = s.pullreq.view()
     let chips = s.pr_activity.reaction_chips(subject_id)
     let show_add = s.pr_activity.reaction_control_visible(p)
@@ -356,7 +356,7 @@ pub fn pr_activity_reactions_bar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Th
         if picker_open && show_add {
             if small {
                 compact_layer(s, mut v, "reaction-sheet", s.catalog.text("Add reaction"), t,
-                    hero.Panel { gap: 8.0, padding: 12.0 }, true,
+                    poraui.Panel { gap: 8.0, padding: 12.0 }, true,
                     .PrFlow(.Activity { action: .CloseReactionPicker })) { mut v =>
                     pr_activity_reaction_picker_grid(s, mut v, t, true, subject_id)
                 }

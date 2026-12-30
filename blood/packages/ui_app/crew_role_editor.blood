@@ -1,12 +1,12 @@
 namespace ui_app
 
-priv fn crp_editor_tabs(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, t: hero.theme.Theme) {
+priv fn crp_editor_tabs(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, t: poraui.theme.Theme) {
     let items = [
-        hero.Item { key: "crew-only", label: s.catalog.text("Crew only").to_owned() },
-        hero.Item { key: "crew-first", label: s.catalog.text("Crew first").to_owned() }
+        poraui.Item { key: "crew-only", label: s.catalog.text("Crew only").to_owned() },
+        poraui.Item { key: "crew-first", label: s.catalog.text("Crew first").to_owned() }
     ]
     let active = if editor.draft.policy == "crew-first" { 1u64 } else { 0u64 }
-    hero.tabs(mut v, "policy", items, active, t, hero.Tabs { size: .Sm }) { nav =>
+    poraui.tabs(mut v, "policy", items, active, t, poraui.Tabs { size: .Sm }) { nav =>
         let value = if nav.index == 1u64 { "crew-first" } else { "crew-only" }
         .CrewPage(.EditorPolicy { value: value.clone() })
     }
@@ -18,18 +18,18 @@ priv fn crp_model_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, val
     let natural = v.measure_text(value, face)
     let width = std.f32.min(std.f32.max(24.0, std.f32.ceil(natural) + 9.0), 360.0)
     let clear = ui.Color.clear()
-    let hover = hero.core.mix_oklab(t.surface, t.foreground, 0.05)
+    let hover = poraui.core.mix_oklab(t.surface, t.foreground, 0.05)
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(16.0) }) { mut v =>
         let style = ui.Style {
-            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { hero.ink(hover) }),
-            pressed_bg: .Some(if disabled { clear } else { hero.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { poraui.ink(hover) }),
+            pressed_bg: .Some(if disabled { clear } else { poraui.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0
         }
         v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, value)
         v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             v.decorative()
             v.text_box("text", value, .Fill, .Fixed(16.0), v.style(ui.Style {
-                font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                font: face, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
             }))
         }
     }
@@ -41,18 +41,18 @@ priv fn crp_effort_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, va
     let natural = v.measure_text(value, face)
     let width = std.f32.ceil(natural) + 8.0
     let clear = ui.Color.clear()
-    let hover = hero.core.mix_oklab(t.surface, t.foreground, 0.05)
+    let hover = poraui.core.mix_oklab(t.surface, t.foreground, 0.05)
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(14.0) }) { mut v =>
         let style = ui.Style {
-            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { hero.ink(hover) }),
-            pressed_bg: .Some(if disabled { clear } else { hero.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { poraui.ink(hover) }),
+            pressed_bg: .Some(if disabled { clear } else { poraui.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0
         }
         v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, value)
         v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             v.decorative()
             v.text_box("text", value, .Fill, .Fixed(14.0), v.style(ui.Style {
-                font: face, color: .Some(hero.ink(t.muted)), text_trim: .Cap
+                font: face, color: .Some(poraui.ink(t.muted)), text_trim: .Cap
             }))
         }
     }
@@ -62,12 +62,12 @@ priv fn crp_fast_toggle(s: Model, mut v: ui.View<Msg>, key: str, name: str, sele
     let t = page_theme(s)
     let disabled = !available
     let tint = if selected && available { t.foreground } else { t.muted }
-    let hover = hero.core.mix_oklab(t.surface, t.foreground, 0.05)
+    let hover = poraui.core.mix_oklab(t.surface, t.foreground, 0.05)
     let clear = ui.Color.clear()
     v.stack(key, ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
         let style = ui.Style {
-            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { hero.ink(hover) }),
-            pressed_bg: .Some(if disabled { clear } else { hero.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0,
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { poraui.ink(hover) }),
+            pressed_bg: .Some(if disabled { clear } else { poraui.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0,
             opacity: if disabled { 0.5 } else { 1.0 }
         }
         v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
@@ -120,10 +120,10 @@ priv fn crp_editor_member_controls(s: Model, mut v: ui.View<Msg>, editor: state.
         let editing = editor.editing_role_id == role_id
         let hover = crp_row_hover(t)
         let clear = ui.Color.clear()
-        let tint = hero.core.mix_oklab(t.surface, t.muted, 0.7)
+        let tint = poraui.core.mix_oklab(t.surface, t.muted, 0.7)
         v.stack("details", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
             let style = ui.Style {
-                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(hover)), pressed_bg: .Some(hero.ink(hover)),
+                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(hover)), pressed_bg: .Some(poraui.ink(hover)),
                 pad: ui.Insets.zero(), radius: 4.0
             }
             let label = s.catalog.text("Role details")
@@ -186,7 +186,7 @@ priv fn crp_editor_member_row(s: Model, mut v: ui.View<Msg>, editor: state.CrewP
                         crp_effort_button(s, mut v, "reasoning", reasoning_name, reasoning_text.clone(), false, .CrewPage(.EditorRoleEffortOpen { role_id: role_id.clone() }))
                     }
                 } else if !reasoning_text.is_empty() {
-                    hero.text(mut v, "reasoning", reasoning_text.clone(), t, hero.Text { size: 11.0, line_height: 14.0, muted: true })
+                    poraui.text(mut v, "reasoning", reasoning_text.clone(), t, poraui.Text { size: 11.0, line_height: 14.0, muted: true })
                 }
                 if no_edits { crp_pencil_off(mut v, "no-edits", 12.0, t.muted) }
             }
@@ -229,8 +229,8 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
     v.col("role-details", ui.Box { pad: ui.Insets { left: 24.0, right: 4.0, top: 6.0, bottom: 8.0 }, gap: 8.0, w: .Fill }) { mut v =>
         v.row("head", ui.Box { gap: 8.0, align: .End, w: .Fill }) { mut v =>
             v.col("name-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
-                hero.text(mut v, "label", s.catalog.text("Role name"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
-                app_input(s,mut v, "role-name", s.catalog.text("Role name"), role.label.clone(), t, hero.Input { size: .Sm, secondary: true }) { move value =>
+                poraui.text(mut v, "label", s.catalog.text("Role name"), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
+                app_input(s,mut v, "role-name", s.catalog.text("Role name"), role.label.clone(), t, poraui.Input { size: .Sm, secondary: true }) { move value =>
                     .CrewPage(.EditorRoleLabel { role_id: role_id.clone(), value: move value })
                 }
             }
@@ -239,7 +239,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
             v.stack("predefined", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
                 let clear = ui.Color.clear()
                 let style = ui.Style {
-                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(crp_row_hover(t))), pressed_bg: .Some(hero.ink(crp_row_hover(t))),
+                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(crp_row_hover(t))), pressed_bg: .Some(poraui.ink(crp_row_hover(t))),
                     pad: ui.Insets.zero(), radius: 6.0, opacity: if used_count == 0 { 0.5 } else { 1.0 }
                 }
                 v.button_box("action", template_name, .Fill, .Fill, v.style(style), .CrewPage(.EditorRoleTemplateMenu { role_id: role_id.clone() }))
@@ -250,7 +250,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
                 }
             }
             v.col("at-once", ui.Box { gap: 4.0, w: .Hug }) { mut v =>
-                hero.text(mut v, "label", s.catalog.text("At once"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+                poraui.text(mut v, "label", s.catalog.text("At once"), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
                 let parallel_value = if role.parallel is .Some(value) { "$value" } else { "1" }
                 action(mut v, "parallel", s.catalog.text("At once"), parallel_value, t, ActionStyle {
                     width: 58.0, height: 28.0, size: 12.0, active: true, trailing: .Some(.ChevronDown), inset: 8.0, trailing_size: 12.0
@@ -261,8 +261,8 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
                 v.stack("remove", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
                     let clear = ui.Color.clear()
                     let style = ui.Style {
-                        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(hero.core.with_alpha(t.danger, 0.10))),
-                        pressed_bg: .Some(hero.ink(hero.core.with_alpha(t.danger, 0.10))), pad: ui.Insets.zero(), radius: 6.0
+                        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(poraui.core.with_alpha(t.danger, 0.10))),
+                        pressed_bg: .Some(poraui.ink(poraui.core.with_alpha(t.danger, 0.10))), pad: ui.Insets.zero(), radius: 6.0
                     }
                     v.button_box("action", label, .Fill, .Fill, v.style(style), .CrewPage(.EditorRoleRemove { role_id: role_id.clone() }))
                     v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -273,27 +273,27 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
             }
         }
         v.col("brief-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text("When to use"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+            poraui.text(mut v, "label", s.catalog.text("When to use"), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
             app_input(s,mut v, "role-brief", s.catalog.text("When to use"), if role.brief is .Some(value) { value.clone() } else { "" }, t,
-                hero.Input { size: .Sm, secondary: true }) { move value =>
+                poraui.Input { size: .Sm, secondary: true }) { move value =>
                 .CrewPage(.EditorRoleBrief { role_id: role_id.clone(), value: move value })
             }
         }
         v.row("read-only", ui.Box { h: .Fixed(24.0), justify: .SpaceBetween, align: .Center, w: .Fill, gap: 12.0 }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text("Read-only"), t, hero.Text { size: 12.0, line_height: 16.0 })
+            poraui.text(mut v, "label", s.catalog.text("Read-only"), t, poraui.Text { size: 12.0, line_height: 16.0 })
             let label = s.catalog.text("Read-only")
-            app_switch(s,mut v, "toggle", label, role.no_edits, t, hero.Choice { compact: true, size: .Sm },
+            app_switch(s,mut v, "toggle", label, role.no_edits, t, poraui.Choice { compact: true, size: .Sm },
                 .CrewPage(.EditorRoleNoEdits { role_id: role_id.clone(), value: !role.no_edits }))
         }
         v.col("fallbacks", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text("If this agent is unavailable, try:"), t,
-                hero.Text { size: 11.0, line_height: 16.0, muted: true })
+            poraui.text(mut v, "label", s.catalog.text("If this agent is unavailable, try:"), t,
+                poraui.Text { size: 11.0, line_height: 16.0, muted: true })
             for i in 0..role.fallbacks.len() {
                 crp_fallback_row(s, mut v, role.clone(), i, role.fallbacks[i].clone(), inner_w)
             }
             if role.fallbacks.len() < protocol.CREW_POLICY_MAX_FALLBACKS {
                 let label = s.catalog.text("Add fallback")
-                app_button(s,mut v, "add-fallback", label, t, hero.Button {
+                app_button(s,mut v, "add-fallback", label, t, poraui.Button {
                     size: .Sm, variant: .Ghost, icon: .Some(.Plus)
                 }, .CrewPage(.EditorFallbackAdd { role_id: role_id.clone() }))
             }
@@ -311,7 +311,7 @@ priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
     let panel_w = if compact_mode { v.width() } else { 512.0 }
         v.row("header", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0, w: .Fill }) { mut v =>
             if !compact_mode {
-                hero.text(mut v, "heading", title, t, hero.Text { size: 16.0, face: ui.FACE_SEMIBOLD, line_height: 24.0, width: .Fill })
+                poraui.text(mut v, "heading", title, t, poraui.Text { size: 16.0, face: ui.FACE_SEMIBOLD, line_height: 24.0, width: .Fill })
             } else {
                 v.spacer("gap", .Fill, .Hug)
             }
@@ -319,7 +319,7 @@ priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
             v.stack("info", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
                 let clear = ui.Color.clear()
                 let style = ui.Style {
-                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(crp_row_hover(t))), pressed_bg: .Some(hero.ink(crp_row_hover(t))),
+                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(crp_row_hover(t))), pressed_bg: .Some(poraui.ink(crp_row_hover(t))),
                     pad: ui.Insets.zero(), radius: 6.0
                 }
                 v.button_box("action", info_label, .Fill, .Fill, v.style(style), .CrewPage(.EditorInfoToggle))
@@ -336,30 +336,30 @@ priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
             v.col("info-panel", ui.Box {
                 w: .Fill, gap: 6.0, pad: ui.Insets.all(10.0)
                 style: v.style(ui.Style {
-                    bg: .Some(hero.ink(t.overlay)), radius: 8.0, border_w: 1.0,
-                    border: .Some(hero.ink(crp_hairline_strong(t)))
+                    bg: .Some(poraui.ink(t.overlay)), radius: 8.0, border_w: 1.0,
+                    border: .Some(poraui.ink(crp_hairline_strong(t)))
                 })
             }) { mut v =>
-                hero.text(mut v, "p1", s.catalog.text("If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."), t,
-                    hero.Text { size: 12.0, line_height: 18.0, width: .Fill })
-                hero.text(mut v, "p2", s.catalog.text("The pencil-off icon marks a role told not to edit files: an instruction in its brief, not a permission."), t,
-                    hero.Text { size: 12.0, line_height: 18.0, width: .Fill })
+                poraui.text(mut v, "p1", s.catalog.text("If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."), t,
+                    poraui.Text { size: 12.0, line_height: 18.0, width: .Fill })
+                poraui.text(mut v, "p2", s.catalog.text("The pencil-off icon marks a role told not to edit files: an instruction in its brief, not a permission."), t,
+                    poraui.Text { size: 12.0, line_height: 18.0, width: .Fill })
             }
         }
         if editor.save_failed {
-            hero.field_error(mut v, "save-error", s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
+            poraui.field_error(mut v, "save-error", s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
         }
         v.col("name-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text("Name"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+            poraui.text(mut v, "label", s.catalog.text("Name"), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true })
             app_input(s,mut v, "name", s.catalog.text("Crew name"), editor.draft.name.clone(), t,
-                hero.Input { size: .Sm, secondary: true }) { move value =>
+                poraui.Input { size: .Sm, secondary: true }) { move value =>
                 .CrewPage(.EditorName { value: move value })
             }
         }
         crp_editor_tabs(s, mut v, editor, t)
         let card = ui.Style {
-            bg: .Some(hero.ink(t.surface)), radius: 8.0, border_w: 1.0,
-            border: .Some(hero.ink(crp_hairline(t))), clip_children: true
+            bg: .Some(poraui.ink(t.surface)), radius: 8.0, border_w: 1.0,
+            border: .Some(poraui.ink(crp_hairline(t))), clip_children: true
         }
         let list_h: f32 = if compact_mode { std.f32.max(160.0, v.height() - 392.0) } else { std.f32.min(360.0, v.height() * 0.46) }
         v.col("members", ui.Box {
@@ -394,10 +394,10 @@ priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
         }
         v.row("footer", ui.Box { h: .Fixed(36.0), justify: .End, align: .Center, gap: 8.0, w: .Fill }) { mut v =>
             dialog_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
-                hero.Button { variant: .Ghost, disabled: waiting }, .CrewPage(.EditorClose))
+                poraui.Button { variant: .Ghost, disabled: waiting }, .CrewPage(.EditorClose))
             let save = s.catalog.text("Save")
             dialog_button(s, mut v, "save", save, t,
-                hero.Button { variant: .Tertiary, pending: editor.saving, disabled: !can_save || !valid },
+                poraui.Button { variant: .Tertiary, pending: editor.saving, disabled: !can_save || !valid },
                 .CrewPage(.EditorSave))
         }
 }
@@ -408,7 +408,7 @@ priv fn crp_editor_modal(s: Model, mut v: ui.View<Msg>) {
     let .Some(editor) = st.editor.clone() else { return }
     let compact_mode = compact(s.surface, v.width())
     let title = if compact_mode { s.catalog.text("Edit crew").to_owned() } else { "" }
-    modal(s, mut v, "crew-page-editor", title, t, hero.Panel {
+    modal(s, mut v, "crew-page-editor", title, t, poraui.Panel {
         width: 560.0, padding: if compact_mode { 16.0 } else { 24.0 },
         gap: if compact_mode { 12.0 } else { 14.0 }, close_button: false
     }, .CrewPage(.EditorClose)) { mut v => crp_editor_body(s, mut v, editor, compact_mode) }

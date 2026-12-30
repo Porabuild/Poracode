@@ -1,7 +1,7 @@
 namespace ui_app
 
 @budget(max_heap_allocs:0)
-priv fn redraw_summary(mut h:hero.scene.Harness<Model,Msg>) { h.redraw() }
+priv fn redraw_summary(mut h:poraui.scene.Harness<Model,Msg>) { h.redraw() }
 
 test "compact usage has an iconless ring and a separate preview for the active account" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
@@ -18,7 +18,7 @@ test "compact usage has an iconless ring and a separate preview for the active a
     model.connection.usage = state.Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"sample","fetchedAt":5,"status":"ok","windows":[{"id":"daily","label":"Daily","usedPercent":73.5}]}]}"#)?
     model.artwork = Artwork.load(r#"{"version":2,"resolution":2,"icons":[{"kind":"sample","mask":"AECA/w=="}]}"#)?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     h.redraw()
     let stage = "surface/workspace/body/stage"

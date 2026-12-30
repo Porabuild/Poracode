@@ -92,8 +92,8 @@ priv fn side_chat_history_reply(thread_id: str) -> str {
 
 test "side chat full lifecycle via + menu: model picker, launch, transcript, follow-up, stop, hide, unread bubble, reopen, delete" {
     let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
-    m.composer.current.doc = hero.TextAreaState.new("main draft stays")
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    m.composer.current.doc = poraui.TextAreaState.new("main draft stays")
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
 
     assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
@@ -212,7 +212,7 @@ test "side chat full lifecycle via + menu: model picker, launch, transcript, fol
 
 test "/btw appears in slash menu, /btw <text> opens and launches side chat, and unsupported host reports error" {
     let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let prompt = h.model.prompt_id()
     h.input(.Focus(prompt))
@@ -235,7 +235,7 @@ test "/btw appears in slash menu, /btw <text> opens and launches side chat, and 
     assert start_req.body.contains("check the reducer")
 
     let old = provide { std.sys.Host } { side_chat_test_model(.Desktop, false)? }
-    let oh = hero.scene.Harness.open<Model, Msg>(move old, 1280.0, 800.0, true)
+    let oh = poraui.scene.Harness.open<Model, Msg>(move old, 1280.0, 800.0, true)
     oh.redraw()
     oh.input(.Focus(oh.model.prompt_id()))
     oh.input(.Commit { text: "/btw quick check" })
@@ -257,7 +257,7 @@ test "side chat renders within bounds on Electron, desktop PWA (>=768px) and com
     for entry in cases {
         let (surface, width, height) = entry
         let m = provide { std.sys.Host } { side_chat_test_model(surface, true)? }
-        let h = hero.scene.Harness.open<Model, Msg>(move m, width, height, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, height, true)
         h.redraw()
         let small = surface == .Browser && width < 768.0
         let drawer = !small && width < 1370.0
@@ -310,7 +310,7 @@ priv fn side_chat_seed_main_timeline(mut m: Model) fails { std.json.Bad, protoco
     m.reconcile()
 }
 
-priv fn side_chat_launch_and_load(mut h: hero.scene.Harness<Model, Msg>, prompt: str) -> str
+priv fn side_chat_launch_and_load(mut h: poraui.scene.Harness<Model, Msg>, prompt: str) -> str
     fails { std.json.Bad } {
     assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
     h.redraw()
@@ -340,7 +340,7 @@ priv fn side_chat_launch_and_load(mut h: hero.scene.Harness<Model, Msg>, prompt:
 test "side chat transcript controls are isolated from main chat and never offer revert" {
     let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
     side_chat_seed_main_timeline(mut m)?
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let _ = side_chat_launch_and_load(mut h, "What broke here?")?
 
@@ -388,7 +388,7 @@ test "side chat transcript controls are isolated from main chat and never offer 
 
 test "side chat failed launch restores prompt and drops optimistic row while uncertain keeps it" {
     let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
     h.redraw()
@@ -435,7 +435,7 @@ test "side chat failed launch restores prompt and drops optimistic row while unc
 test "side chat launch preserves source approvalPolicy read-only and policy overrides" {
     let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
     m.connection.workspace.threads[0].config = r#"{"model":"fast-1","mode":"plan","approvalPolicy":"read-only","sandboxMode":"read-only","approvalsReviewer":"user","thinking":true,"mcpServerOverrides":{"srv":false}}"#
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     assert h.click("surface/workspace/body/stage/compose/card/tools/add-file/add/action")
     h.redraw()
@@ -461,7 +461,7 @@ test "side chat launch preserves source approvalPolicy read-only and policy over
 
 test "side chat failed delete keeps thread hidden from sidebar, surfaces error and retries" {
     let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let side_tid = side_chat_launch_and_load(mut h, "Delete failure check")?
     h.model.connection.workspace.threads.push(state.Thread {
@@ -500,7 +500,7 @@ test "side chat failed delete keeps thread hidden from sidebar, surfaces error a
 test "side chat follows second thread via thread-item-interests, streams live deltas and unfollows on hide" {
     let m = provide { std.sys.Host } { side_chat_test_model(.Desktop, true)? }
     side_chat_seed_main_timeline(mut m)?
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let side_tid = side_chat_launch_and_load(mut h, "Stream check")?
 

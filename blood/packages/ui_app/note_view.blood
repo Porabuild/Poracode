@@ -4,9 +4,9 @@ namespace ui_app
 
 priv fn note_meta(s: Model) -> f32 { std.f32.max(8.0, s.chat_size - 2.0) }
 
-priv fn note_text(mut v: ui.View<Msg>, key: str, text: str, size: f32, step: f32, face: u8, ink: hero.core.RgbaColor) {
+priv fn note_text(mut v: ui.View<Msg>, key: str, text: str, size: f32, step: f32, face: u8, ink: poraui.core.RgbaColor) {
     v.text_box(key, text, .Fill, .Hug, v.style(ui.Style {
-        font: ui.Font { size_pt: size, line_height: step, face, explicit_face: true }, color: .Some(hero.ink(ink))
+        font: ui.Font { size_pt: size, line_height: step, face, explicit_face: true }, color: .Some(poraui.ink(ink))
     }))
 }
 
@@ -14,7 +14,7 @@ priv fn note_text(mut v: ui.View<Msg>, key: str, text: str, size: f32, step: f32
 /// One quiet line that says what changed at this point.
 priv fn note_marker(s: Model, mut v: ui.View<Msg>, note: state.NoteRow) {
     let t = page_theme(s)
-    let ink = hero.core.with_alpha(t.muted, 0.8)
+    let ink = poraui.core.with_alpha(t.muted, 0.8)
     let size = note_meta(s)
     let mark: Lucide = if note.kind == .Compaction { .Builtin(.Layers) } else { .Extra(.ArrowRightLeft) }
     v.row("marker", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
@@ -34,17 +34,17 @@ priv fn note_steps(s: Model, mut v: ui.View<Msg>, note: state.NoteRow) {
                 let active = i == note.active && !done
                 let fade: f32 = if done { 0.6 } else { 1.0 }
                 let paint = v.style(ui.Style {
-                    bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, if active { 0.05 } else { 0.0 }))), radius: 4.0
+                    bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, if active { 0.05 } else { 0.0 }))), radius: 4.0
                 })
                 v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.all(4.0), style: paint }) { mut v =>
                     match step.status {
-                        .Completed => draw_icon(mut v, "state", .Check, 14.0, hero.core.with_alpha(t.muted, fade), s.catalog.text("completed"))
+                        .Completed => draw_icon(mut v, "state", .Check, 14.0, poraui.core.with_alpha(t.muted, fade), s.catalog.text("completed"))
                         .InProgress => v.row("state", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v => pixel_loader(s, mut v, "loader", 12.0, t.foreground) }
-                        .Pending => draw_lucide(mut v, "state", .Extra(.Hourglass), 14.0, hero.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
+                        .Pending => draw_lucide(mut v, "state", .Extra(.Hourglass), 14.0, poraui.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
                     }
                     v.text_box("text", step.text, .Fill, .Fixed(20.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, line_height: 20.0, face: ui.FACE_REGULAR, explicit_face: true }
-                        color: .Some(hero.ink(if done { hero.core.with_alpha(t.muted, fade) } else { t.foreground }))
+                        color: .Some(poraui.ink(if done { poraui.core.with_alpha(t.muted, fade) } else { t.foreground }))
                     }))
                 }
             }
@@ -67,16 +67,16 @@ priv fn note_proposal(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Ite
         v.row("path", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
             let font = ui.Font { size_pt: size, line_height: size * 1.375, face: ui.FACE_REGULAR, explicit_face: true }
             let lead = std.f32.min(room, advance(s, mut v, note.name, font) + 1.0)
-            v.text_box("name", note.name, .Fixed(lead), .Hug, v.style(ui.Style { font, color: .Some(hero.ink(t.foreground)) }))
+            v.text_box("name", note.name, .Fixed(lead), .Hug, v.style(ui.Style { font, color: .Some(poraui.ink(t.foreground)) }))
             if note.folder.is_empty() || room - lead < size * 2.0 { return }
             let shown = path_tail(s, mut v, note.folder, room - lead - 8.0, font)
-            v.text_box("folder", shown, .Fill, .Hug, v.style(ui.Style { font, color: .Some(hero.ink(hero.core.with_alpha(t.muted, 0.6))) }))
+            v.text_box("folder", shown, .Fill, .Hug, v.style(ui.Style { font, color: .Some(poraui.ink(poraui.core.with_alpha(t.muted, 0.6))) }))
         }
     }
 }
 
 /// Mark in front of an answer, level with its first line.
-priv fn note_answer(mut v: ui.View<Msg>, key: str, at: u64, icon: hero.theme.IconName, ink: hero.core.RgbaColor,
+priv fn note_answer(mut v: ui.View<Msg>, key: str, at: u64, icon: poraui.theme.IconName, ink: poraui.core.RgbaColor,
     body: (mut ui.View<Msg>) -> ()) {
     v.row_at(key, at, ui.Box { gap: 6.0 }) { mut v =>
         v.col("mark", ui.Box { pad: ui.Insets { top: 3.0 } }) { mut v => draw_icon(mut v, "icon", icon, 12.0, ink) }
@@ -86,7 +86,7 @@ priv fn note_answer(mut v: ui.View<Msg>, key: str, at: u64, icon: hero.theme.Ico
 
 priv fn note_answers(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, note: state.NoteRow, width: f32) {
     let t = page_theme(s)
-    let ink = hero.core.with_alpha(t.foreground, 0.7)
+    let ink = poraui.core.with_alpha(t.foreground, 0.7)
     v.row("line", ui.Box { pad: ui.Insets.xy(1.0, 2.0) }) { mut v =>
         v.stack("bubble", ui.Box { style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
             v.col("content", ui.Box { pad: ui.Insets.xy(12.0, 8.0), gap: 8.0 }) { mut v =>

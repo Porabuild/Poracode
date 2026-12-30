@@ -156,8 +156,8 @@ pub fn desktop_font_prompt_view(s: Model, mut v: ui.View<Msg>) {
                 w: .Fixed(width), gap: 12.0, pad: ui.Insets.all(16.0)
                 style: v.style(ui.Style {
                     overlay: true, blocks_input: true, radius
-                    bg: .Some(hero.ink(t.overlay))
-                    border: .Some(hero.ink(t.border)), border_w: 1.0
+                    bg: .Some(poraui.ink(t.overlay))
+                    border: .Some(poraui.ink(t.border)), border_w: 1.0
                 })
             }) { mut v =>
                 v.describe_live_polite()
@@ -171,30 +171,30 @@ pub fn desktop_font_prompt_view(s: Model, mut v: ui.View<Msg>) {
                     v.row("badge", ui.Box {
                         w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center
                         style: v.style(ui.Style {
-                            bg: .Some(hero.ink(hero.core.with_alpha(t.accent, 0.14))), radius: 18.0
+                            bg: .Some(poraui.ink(poraui.core.with_alpha(t.accent, 0.14))), radius: 18.0
                         })
                     }) { mut v =>
                         draw_icon(mut v, "icon", .Type, 18.0, t.accent, "")
                     }
                     v.col("copy", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                        hero.text(mut v, "heading", title, t, hero.Text {
+                        poraui.text(mut v, "heading", title, t, poraui.Text {
                             size: m.text_sm.size, line_height: m.text_sm.line_height
                             face: ui.FACE_MEDIUM, width: .Fill
                         })
-                        hero.text(mut v, "description", desc, t, hero.Text {
+                        poraui.text(mut v, "description", desc, t, poraui.Text {
                             size: m.text_xs.size, line_height: m.text_xs.line_height
                             muted: true, width: .Fill
                         })
                     }
-                    app_button(s, mut v, "close", close_label, t, hero.Button {
+                    app_button(s, mut v, "close", close_label, t, poraui.Button {
                         variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true
                     }, .DesktopFontPrompt(.Close))
                 }
                 v.row("actions", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
-                    app_button(s, mut v, "decline", decline_label, t, hero.Button {
+                    app_button(s, mut v, "decline", decline_label, t, poraui.Button {
                         variant: .Ghost, size: .Sm
                     }, .DesktopFontPrompt(.Decline))
-                    app_button(s, mut v, "accept", accept_label, t, hero.Button {
+                    app_button(s, mut v, "accept", accept_label, t, poraui.Button {
                         variant: .Primary, size: .Sm, pending: f.requesting, disabled: f.requesting
                     }, .DesktopFontPrompt(.Request))
                 }

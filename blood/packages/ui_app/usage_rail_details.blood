@@ -6,7 +6,7 @@ priv fn usage_card(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
     v.col_ix(index,ui.Box {gap:10.0,pad:ui.Insets.all(12.0),style:v.style(content_surface_style(s,ui.Style {}))}) {mut v=>
         v.row("identity",ui.Box {gap:8.0,align:.Center}) {mut v=>
             agent_mark(s,mut v,"icon",row.id,16.0,t.foreground)
-            hero.text(mut v,"name",row.label,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+            poraui.text(mut v,"name",row.label,t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill})
         }
         windows(s,mut v,t,row.id,std.f32.max(1.0,width-24.0))
     }
@@ -17,7 +17,7 @@ priv fn usage_accounts(s:Model,mut v:ui.View<Msg>,width:f32,height:f32) {
     let selected=s.usage_rail.selected
     v.scroll("accounts",ui.Box {h:.Fixed(height),gap:8.0}) {mut v=>
         if s.usage_rail.all.is_empty() {
-            hero.empty_state(mut v,"empty",t,hero.EmptyState {title:s.catalog.text("No data yet").to_owned()}) {mut _v=>()}
+            poraui.empty_state(mut v,"empty",t,poraui.EmptyState {title:s.catalog.text("No data yet").to_owned()}) {mut _v=>()}
             return
         }
         for i in 0..s.usage_rail.all.len() {
@@ -34,9 +34,9 @@ pub fn usage_rail_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
     v.col("usage-panel",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets.xy(12.0,8.0),gap:8.0}) {mut v=>
         v.key(.Escape,ui.Mods {},.UsageRail(.Close))
         v.row("title",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0}) {mut v=>
-            hero.text(mut v,"heading",s.catalog.text("Usage"),t,hero.Text {width:.Fill,size:14.0,face:ui.FACE_SEMIBOLD})
+            poraui.text(mut v,"heading",s.catalog.text("Usage"),t,poraui.Text {width:.Fill,size:14.0,face:ui.FACE_SEMIBOLD})
             compact_action(mut v,"refresh",s.catalog.text("Refresh"),.RefreshCw,t,28.0,.Meter(.Refresh))
-            hero.close_button(mut v,"close",s.catalog.text("Close usage details"),t,.UsageRail(.Close))
+            poraui.close_button(mut v,"close",s.catalog.text("Close usage details"),t,.UsageRail(.Close))
         }
         let height=std.f32.max(1.0,v.height()-56.0)
         usage_accounts(s,mut v,width-24.0,height)
@@ -45,8 +45,8 @@ pub fn usage_rail_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
 
 pub fn usage_rail_overlay(s:Model,mut v:ui.View<Msg>) {
     let t=s.theme
-    modal(s,mut v,"usage-accounts",s.catalog.text("Usage"),t,hero.Panel {width:420.0,padding:16.0},.UsageRail(.Close)) {mut v=>
-        app_button(s,mut v,"refresh",s.catalog.text("Refresh"),t,hero.Button {variant:.Tertiary,pending:s.connection.usage.token!=0},.Meter(.Refresh))
+    modal(s,mut v,"usage-accounts",s.catalog.text("Usage"),t,poraui.Panel {width:420.0,padding:16.0},.UsageRail(.Close)) {mut v=>
+        app_button(s,mut v,"refresh",s.catalog.text("Refresh"),t,poraui.Button {variant:.Tertiary,pending:s.connection.usage.token!=0},.Meter(.Refresh))
         let width=std.f32.min(v.width()-32.0,388.0)
         let height=std.f32.max(1.0,v.height()-200.0)
         usage_accounts(s,mut v,width,height)
@@ -55,7 +55,7 @@ pub fn usage_rail_overlay(s:Model,mut v:ui.View<Msg>) {
 
 pub fn usage_rail_host(s:Model,mut v:ui.View<Msg>) {
     let t=s.theme
-    modal(s,mut v,"usage-environment",s.catalog.text("Connections"),t,hero.Panel {width:364.0},.UsageRail(.Hosts)) {mut v=>
+    modal(s,mut v,"usage-environment",s.catalog.text("Connections"),t,poraui.Panel {width:364.0},.UsageRail(.Hosts)) {mut v=>
         let name=s.connection.label
         action(mut v,"active",name,name,t,ActionStyle {icon:.Some(.Server),trailing:.Some(.Check),height:36.0},.UsageRail(.Hosts))
     }

@@ -6,13 +6,13 @@ test "the real shortcut inbox opens a second native surface and retains the priv
     provide {std.sys.Host,Installation,ui.WindowHost} {
         provide {std.sys.Clock.Test} {
             let model=ui_app.prepared_composer_model(.Desktop,true)?
-            model.composer.current.doc=hero.TextAreaState.new("primary")
+            model.composer.current.doc=poraui.TextAreaState.new("primary")
             let main=ui.Window.open(1280.0,800.0,"Test workspace",.Dark,.Standard {start_hidden:true})
             assert main.is_open()
             defer {main.close()}
             let scene=ui.Scene.open<ui_app.Msg>(1024,1280.0,800.0)
             defer {scene.close()}
-            hero.scene.reserve_motion(mut scene)
+            poraui.scene.reserve_motion(mut scene)
             let q=quick_window()
             defer {quick_window_close(mut q)}
             let store=file_store()
@@ -40,7 +40,7 @@ test "the real shortcut inbox opens a second native surface and retains the priv
             let _=quick_window_pump(mut q,mut main,mut model,false,store,jobs)
             assert q.displayed && q.window.is_open() && model.quick.visible
             assert main.host_handle()!=q.window.host_handle()
-            assert q.scene.rect_of(hero.scene.id("surface/workspace/body/stage/compose/card/entry/#1/prompt")).is_some()
+            assert q.scene.rect_of(poraui.scene.id("surface/workspace/body/stage/compose/card/entry/#1/prompt")).is_some()
             assert !model.quick.focus
             let id=q.window.host_handle()
             let generation=model.quick.session.show_generation

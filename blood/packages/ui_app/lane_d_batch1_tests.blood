@@ -38,7 +38,7 @@ test "diff stat keeps identical +ins and -del accessible text without per-digit 
     m.git.repo.snapshot.status.unstaged[0].path = "src/example.ts"
     m.git.repo.snapshot.status.unstaged[0].counts = "+12 −5"
     m.git.repo.snapshot.status.unstaged[0].status = "M"
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let body = "surface/workspace/git/review/files/changes/#0/bar/file/content/body"
     assert file_row_text(h.scene.slab.v.decl, "$body/counts/ins/sign") == "+"
@@ -57,7 +57,7 @@ test "feedback dialog renders native fields, keeps unavailable error visible, ad
     assert effects.len() == 1
     assert m.feedback_config_reply(effects[0].request_id, 200, "{\"enabled\":false}")
 
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let panel = "surface/feedback-dialog/place/panel/body"
     assert h.find("$panel/kind/bug/action").is_some()
@@ -106,7 +106,7 @@ test "login terminal overlay mounts live surface and routes remote login shell f
     assert local_route.shell_id == "login:local" && !local_route.remote && local_route.remote_server_id.is_empty()
 
     m.login_terminal.session.active = .Some(move remote)
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert h.find("surface/login-terminal/place/panel").is_some()
     assert h.find("surface/login-terminal/place/panel/body/grid").is_some()

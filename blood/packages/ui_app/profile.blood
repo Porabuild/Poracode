@@ -49,7 +49,7 @@ pub struct Profile {
     pub info:str = ""
     pub breakdown:str = "models"
     pub dimension_open:bool=false
-    pub dimension:hero.PickerState=empty_picker()
+    pub dimension:poraui.PickerState=empty_picker()
     pub reported_currency:str = ""
     pub chart_metric:str = "cost"
     pub pricing_open:bool = false
@@ -82,9 +82,9 @@ pub fn Model.open_profile(mut s:Model) {
     s.profile.data.offset_minutes=(protocol.wall_time(s.device_zone,now)-now)/60000
     s.profile.tab=0
     s.profile.picked_metric=""
-    let options:Vec<hero.Item>=[]
+    let options:Vec<poraui.Item>=[]
     for (id,label) in [("models","Models"),("days","Daily costs"),("accounts","Accounts"),("providers","Providers")] {
-        options.push(hero.Item {key:id.clone(),label:s.catalog.text(label).to_owned()})
+        options.push(poraui.Item {key:id.clone(),label:s.catalog.text(label).to_owned()})
     }
     s.profile.dimension=make_picker(move options,s.profile.breakdown)
     s.profile.open = true
@@ -271,7 +271,7 @@ pub fn Model.profile_action(mut s:Model, event:ProfileAction) {
             if key == "models" || key == "days" || key == "accounts" || key == "providers" {
                 if s.profile.dimension_open {
                     let keys:Vec<str>=[key.clone()]
-                    s.profile.dimension.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(),.Single)
+                    s.profile.dimension.data.selected=poraui.core.SelectedKeys.from_keys(keys.view_of(),.Single)
                 }
                 s.profile.dimension_open=false
                 s.profile.breakdown=key.clone()

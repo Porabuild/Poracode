@@ -17,21 +17,21 @@ priv fn settings_row_font(phone:bool,title:bool) -> ui.Font {
 
 priv fn row_title(s:Model,mut v:ui.View<Msg>,key:str,value:str,phone:bool) {
     let font=settings_row_font(phone,true)
-    hero.text(mut v,key,value,s.theme,hero.Text {size:font.size_pt,face:font.face,width:.Fill,line_height:font.line_height})
+    poraui.text(mut v,key,value,s.theme,poraui.Text {size:font.size_pt,face:font.face,width:.Fill,line_height:font.line_height})
 }
 
 priv fn row_desc(s:Model,mut v:ui.View<Msg>,key:str,value:str,phone:bool) {
     let font=settings_row_font(phone,false)
-    hero.text(mut v,key,value,s.theme,hero.Text {size:font.size_pt,muted:true,width:.Fill,line_height:font.line_height})
+    poraui.text(mut v,key,value,s.theme,poraui.Text {size:font.size_pt,muted:true,width:.Fill,line_height:font.line_height})
 }
 
-priv fn scoped_surface(s: Model, _t: hero.theme.Theme) -> ui.Style {
+priv fn scoped_surface(s: Model, _t: poraui.theme.Theme) -> ui.Style {
     content_surface_style(s,ui.Style {})
 }
 
-priv fn scoped_hairline(s: Model, t: hero.theme.Theme, strong: bool) -> ui.Style {
+priv fn scoped_hairline(s: Model, t: poraui.theme.Theme, strong: bool) -> ui.Style {
     let parent = if strong { t.background } else { t.surface }
-    ui.Style { bg: .Some(hero.ink(surface_edge(s, parent, t.foreground, !strong))) }
+    ui.Style { bg: .Some(poraui.ink(surface_edge(s, parent, t.foreground, !strong))) }
 }
 
 priv fn scoped_badge(s: Model, mut v: ui.View<Msg>, text: str) {
@@ -41,11 +41,11 @@ priv fn scoped_badge(s: Model, mut v: ui.View<Msg>, text: str) {
     v.row("badge", ui.Box {
         w: .Fixed(w), h: .Fixed(20.0), align: .Center, justify: .Center
         pad: ui.Insets { left: 8.0, right: 8.0 }
-        style: v.style(ui.Style { bg: .Some(hero.ink(t.default)), radius: 10.0 })
+        style: v.style(ui.Style { bg: .Some(poraui.ink(t.default)), radius: 10.0 })
     }) { mut v =>
-        hero.text(mut v, "label", text, t, hero.Text {
+        poraui.text(mut v, "label", text, t, poraui.Text {
             size: 11.0, line_height: 15.0, face: ui.FACE_MEDIUM, width: .Hug
-            color: .Some(hero.core.with_alpha(t.foreground, 0.8))
+            color: .Some(poraui.core.with_alpha(t.foreground, 0.8))
         })
     }
 }
@@ -61,7 +61,7 @@ priv fn scoped_section_head(s: Model, mut v: ui.View<Msg>, key: str, scope: Sett
     let t = page_theme(s)
     v.col(key, ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
         v.row("title-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            hero.text(mut v, "title", std.text.upper(s.catalog.text(label).to_owned()), t, hero.Text {
+            poraui.text(mut v, "title", std.text.upper(s.catalog.text(label).to_owned()), t, poraui.Text {
                 size: 11.0, line_height: 16.5, face: ui.FACE_SEMIBOLD, muted: true, width: .Hug
             })
             if !badge.is_empty() { scoped_badge(s, mut v, badge) }
@@ -96,7 +96,7 @@ priv fn scoped_choice(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,dis
     width:f32,move pick:Msg) {
     let t=page_theme(s)
     let fill=settings_field_fill(t)
-    let choice=hero.theme.Theme {default:fill,..t}
+    let choice=poraui.theme.Theme {default:fill,..t}
     action(mut v,key,label,value,choice,ActionStyle {
         height:if phone {44.0} else {36.0},width,size:if phone {16.0} else {14.0}
         inset:12.0,radius:4.0,active:true,disabled,face:ui.FACE_REGULAR
@@ -119,13 +119,13 @@ pub fn settings_slider(id:u64) -> u16 {
 
 /// The fill belongs to the field's containing surface. Resolve it once
 /// for select triggers, static choices and editable family inputs.
-priv fn settings_field_fill(t:hero.theme.Theme) -> hero.core.RgbaColor {
+priv fn settings_field_fill(t:poraui.theme.Theme) -> poraui.core.RgbaColor {
     control_tint(t.surface,t.foreground,if t.is_dark() {0.065} else {0.075})
 }
 
-priv fn settings_field(t:hero.theme.Theme,phone:bool) -> hero.theme.Theme {
+priv fn settings_field(t:poraui.theme.Theme,phone:bool) -> poraui.theme.Theme {
     let fill=settings_field_fill(t)
-    hero.theme.Theme {
+    poraui.theme.Theme {
         field:fill,field_border:fill,field_border_width:0.0,field_radius:4.0
         field_foreground:t.foreground,field_placeholder:t.field_placeholder
         font_sm:if phone {16.0} else {14.0},..t
@@ -144,13 +144,13 @@ fn settings_scope_bar(mut v:ui.View<Msg>, phone:bool, control:(mut ui.View<Msg>)
 
 /// Numeric fields on settings cards share the same inset fill as the
 /// font and option selectors, plus separate stepper action names.
-fn settings_number(s: Model, mut v: ui.View<Msg>, name:str, number:hero.NumberFieldState,
-    available:f32, disabled:bool, send:(move hero.NumberEvent)->Msg) {
+fn settings_number(s: Model, mut v: ui.View<Msg>, name:str, number:poraui.NumberFieldState,
+    available:f32, disabled:bool, send:(move poraui.NumberEvent)->Msg) {
     let phone=compact(s.surface,v.width())
     let t=settings_field(page_theme(s),phone)
     let w=std.f32.min(140.0,std.f32.max(80.0,available-28.0))
     let id=v.scope_id().child("number")
-    hero.number_field(mut v,"number",name,number,t,hero.Input {width:.Fixed(w),size:.Md,disabled},send)
+    poraui.number_field(mut v,"number",name,number,t,poraui.Input {width:.Fixed(w),size:.Md,disabled},send)
     label_control(mut v,id.child("decrement").child("action"),"${s.catalog.text("Decrease")} $name")
     label_control(mut v,id.child("increment").child("action"),"${s.catalog.text("Increase")} $name")
 }

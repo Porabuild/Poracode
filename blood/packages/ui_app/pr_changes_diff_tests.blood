@@ -2,7 +2,7 @@ namespace ui_app
 
 test "PR ChangesTab renders files in tree order and toggles live Hide whitespace changes filter" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(5, "Whitespace cleanup", "fix/ws", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")

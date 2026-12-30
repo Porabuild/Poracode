@@ -93,7 +93,7 @@ pub fn Model.thread_prefs_action(mut s: Model, action: ThreadPrefsAction) {
     }
 }
 
-priv fn thread_prefs_number_action(field: str, move event: hero.NumberEvent) -> ThreadPrefsAction {
+priv fn thread_prefs_number_action(field: str, move event: poraui.NumberEvent) -> ThreadPrefsAction {
     match event {
         .Edit { text } => .NumberEdit { field: field.clone(), text: text.clone() }
         .Commit => .NumberCommit { field: field.clone() }

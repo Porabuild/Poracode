@@ -2,7 +2,7 @@ namespace ui_app
 
 /// Use the actual layout surface. A narrow Electron window keeps its
 /// desktop input rules even at the same width as the compact browser.
-priv fn input_height(s:Model,width:f32,size:hero.core.Size) -> f32 {
+priv fn input_height(s:Model,width:f32,size:poraui.core.Size) -> f32 {
     let m=control_metrics(s,width)
     match size {.Sm=>m.input_sm_height,.Md=>m.input_md_height,.Lg=>m.input_lg_height}
 }
@@ -11,13 +11,13 @@ priv fn control_height_at(mut v:ui.View<Msg>,id:ui.Id,height:f32) {
     if v.decl.find(id) is .Some(i) {v.decl.h[i.to_u64()]=.Fixed(height)}
 }
 
-priv fn field_surface(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,font:f32) -> hero.theme.Theme {
+priv fn field_surface(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,font:f32) -> poraui.theme.Theme {
     let m=s.appearance_ui.css.view().metrics
     let base=control_ground(mut v,t.background)
     let clear=t.field.a<=0.0
     let field=if clear {t.field} else {css_over(base,t.field)}
     let border_base=if clear {base} else {field}
-    hero.theme.Theme {
+    poraui.theme.Theme {
         font_sm:font,surface:base,field,field_border:css_over(border_base,t.field_border),
         field_border_width:m.input_border,..t
     }
@@ -27,7 +27,7 @@ priv fn field_surface(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,font:f32) ->
 /// A transparent rest hairline reserves the same geometry for hover and
 /// keyboard focus. Update the declaration's slot without changing peers.
 // UPSTREAM(bloodheroui/control-sizing): field_material applies measured input pitch and padding without replacing the edit owner.
-priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:hero.theme.Theme,spec:hero.Input,
+priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,spec:poraui.Input,
     inset:ui.Insets,height:f32,plain:bool=false) {
     let .Some(index)=v.decl.find(id) else {return}
     let i=index.to_u64()
@@ -44,13 +44,13 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:hero.theme.Theme,sp
         let fill=if spec.secondary {css_over(t.surface,t.fill)} else {t.field}
         let clear=fill.a<=0.0
         let edge_base=if clear {t.surface} else {fill}
-        style.bg=.Some(if clear {ui.Color.clear()} else {hero.ink(fill)})
+        style.bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
         style.hover_bg=style.bg
         style.pressed_bg=style.bg
-        let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,hero.core.rgba32(p.field_edge_hover))}
-        style.border=.Some(if clear {ui.Color.clear()} else {hero.ink(fill)})
-        style.hover_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {hero.ink(edge)})
-        style.pressed_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {hero.ink(if spec.disabled || plain {edge_base} else {css_over(edge_base,t.focus)})})
+        let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,poraui.core.rgba32(p.field_edge_hover))}
+        style.border=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
+        style.hover_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {poraui.ink(edge)})
+        style.pressed_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {poraui.ink(if spec.disabled || plain {edge_base} else {css_over(edge_base,t.focus)})})
         style.border_w=if plain {0.0} else {m.card_border}
         style.focus_for=ui.Id.none()
     }
@@ -86,12 +86,12 @@ fn composer_text(s:Model,width:f32,draft:bool) -> ComposerText {
 }
 
 fn composer_edit(s:Model,mut v:ui.View<Msg>,draft:bool,hint:view str,name:view str,
-    doc:hero.TextAreaState,height:f32,t:hero.theme.Theme,spec:hero.Input,generation:u64) {
+    doc:poraui.TextAreaState,height:f32,t:poraui.theme.Theme,spec:poraui.Input,generation:u64) {
     let look=composer_text(s,v.width(),draft)
     let font=look.font
     let inset=ui.Insets {left:look.side,right:look.side,top:look.top,bottom:std.f32.max(0.0,look.first-look.top-look.line)}
     let id=v.scope_id().child("prompt")
-    hero.text_area(mut v,"prompt",name,doc,height,t,spec) {move change=>
+    poraui.text_area(mut v,"prompt",name,doc,height,t,spec) {move change=>
         .Edit {generation,change:move change}
     }
     field_material(s,mut v,id,t,spec,inset,height,true)
@@ -99,22 +99,22 @@ fn composer_edit(s:Model,mut v:ui.View<Msg>,draft:bool,hint:view str,name:view s
         let i=index.to_u64()
         let style=v.decl.styles[v.decl.style[i].to_u64()]
         style.font=font
-        style.color=.Some(hero.ink(if doc.value().is_empty() {t.field_placeholder} else {t.field_foreground}))
+        style.color=.Some(poraui.ink(if doc.value().is_empty() {t.field_placeholder} else {t.field_foreground}))
         v.decl.font[i]=font
         v.decl.style[i]=v.decl.intern_style(index,style)
     }
     if name!=hint && doc.value().is_empty() {label_control(mut v,id,hint)}
 }
 
-pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,
-    spec:hero.Input,send:(move str)->Msg) {
+pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
+    spec:poraui.Input,send:(move str)->Msg) {
     let width=v.width()
     let m=control_metrics(s,width)
     let font=m.form_input
     let theme=field_surface(s,mut v,t,font.size)
     let h=input_height(s,width,spec.size)
     let base=v.scope_id().child(key)
-    hero.input(mut v,key,label,value,theme,spec,send)
+    poraui.input(mut v,key,label,value,theme,spec,send)
     control_height_at(mut v,base,h)
     let id=base.child("edit")
     if v.decl.find(id) is .Some(index) {
@@ -130,10 +130,10 @@ pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.t
 /// Borderless single-line input inside an existing surface (such as the find bar).
 /// Keeps the HeroUI edit owner and its `key/edit` node path intact without overriding
 /// the caller's custom height, font size, or transparent surface theme.
-pub fn app_inline_input(mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,
-    spec:hero.Input,height:f32,pad:ui.Insets,send:(move str)->Msg) {
+pub fn app_inline_input(mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
+    spec:poraui.Input,height:f32,pad:ui.Insets,send:(move str)->Msg) {
     let clear=ui.Color.clear()
-    hero.input(mut v,key,label,value,t,spec,send)
+    poraui.input(mut v,key,label,value,t,spec,send)
     let edit_id=v.scope_id().child(key).child("edit")
     if v.decl.find(edit_id) is .Some(index) {
         let i=index.to_u64()
@@ -169,10 +169,10 @@ fn SearchChange.focus(change:SearchChange,mut cmds:ui.Cmds<Msg>) {
 /// Sidebar filters focus on the whole empty row, including its magnifier.
 /// HeroUI moves padding into a leading slot when the clear action appears.
 /// A clear returns focus to the same edit leaf, including on the web.
-fn sidebar_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,
+fn sidebar_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
     send:(move SearchChange)->Msg) {
     let owner=v.scope_id().child(key).child("edit")
-    let field=hero.Input {size:.Sm,icon:.Some(.Search),clearable:true}
+    let field=poraui.Input {size:.Sm,icon:.Some(.Search),clearable:true}
     app_input(s,mut v,key,label,value,t,field) {move next=>
         let restore=if next.is_empty() {owner} else {ui.Id.none()}
         send(SearchChange {value:move next,restore})
@@ -181,8 +181,8 @@ fn sidebar_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.
 
 /// The magnifier and clear button live outside the editor hit box. Keep
 /// their slots stable when text appears, clears, or arrives from the host.
-pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,
-    spec:hero.Input,hint:str,send:(move SearchChange)->Msg) {
+pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:poraui.theme.Theme,
+    spec:poraui.Input,hint:str,send:(move SearchChange)->Msg) {
     let width=v.width()
     let m=control_metrics(s,width)
     let p=s.appearance_ui.css.view().paint
@@ -190,19 +190,19 @@ pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.
     let h=if spec.size!=.Md {input_height(s,width,spec.size)}
         else {m.search_height}
     let ft=field_surface(s,mut v,t,font.size)
-    let placeholder=css_over(ft.field,hero.core.rgba32(p.search_placeholder))
+    let placeholder=css_over(ft.field,poraui.core.rgba32(p.search_placeholder))
     let base=v.scope_id().child(key)
     let id=base.child("search-input").child("edit")
-    let root=ui.Style {bg:.Some(if ft.field.a<=0.0 {ui.Color.clear()} else {hero.ink(ft.field)}),radius:ft.field_radius}
+    let root=ui.Style {bg:.Some(if ft.field.a<=0.0 {ui.Color.clear()} else {poraui.ink(ft.field)}),radius:ft.field_radius}
     v.row(key,ui.Box {w:spec.width,h:.Fixed(h),align:.Center,style:v.style(root)}) {mut v=>
         v.row("leading",ui.Box {w:.Fixed(m.search_leading),h:.Fill,align:.Center,justify:.End,
             pad:ui.Insets {left:m.search_icon_start}}) {mut v=>
             v.decorative()
-            draw_icon(mut v,"icon",.Search,m.search_icon_side,hero.core.rgba32(p.search_glyph),"")
+            draw_icon(mut v,"icon",.Search,m.search_icon_side,poraui.core.rgba32(p.search_glyph),"")
         }
-        let editor=hero.theme.Theme {field_placeholder:placeholder,field_radius:0.0,..ft}
-        let config=hero.Input {width:.Fill,icon:.None,clearable:false,..spec}
-        hero.input(mut v,"search-input",label,value,editor,config) {move next=>send(SearchChange {value:move next})}
+        let editor=poraui.theme.Theme {field_placeholder:placeholder,field_radius:0.0,..ft}
+        let config=poraui.Input {width:.Fill,icon:.None,clearable:false,..spec}
+        poraui.input(mut v,"search-input",label,value,editor,config) {move next=>send(SearchChange {value:move next})}
         control_height_at(mut v,base.child("search-input"),h)
         // The clipped search input can extend above its 36px group when
         // narrow. Keep its painted baseline aligned with the visible hit.
@@ -262,12 +262,12 @@ priv fn resize_gesture(s:Model,id:ui.Id,ev:ui.InputEvent) -> Option<ui.DragKind>
     }
 }
 
-priv fn area_grip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn area_grip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let metric=s.appearance_ui.css.view().metrics
     let size=metric.area_grip_size
     v.row("resize",ui.Box {w:.Fill,h:.Fill,align:.End,justify:.End}) {mut v=>
         v.canvas_static("grip",ui.Size {w:size,h:size}) {mut ctx=>
-            let pen=ui.canvas.StrokeStyle {width:metric.card_border,ink:hero.ink(t.field_placeholder)}
+            let pen=ui.canvas.StrokeStyle {width:metric.card_border,ink:poraui.ink(t.field_placeholder)}
             let edge=size-2.5*metric.card_border
             for n in [2.0f32,1.0] {
                 let from=size-metric.unit*n
@@ -286,11 +286,11 @@ pub struct AreaOptions {
     pub stamp:Option<u64>=.None
     pub mono:bool=false
     pub commit_blur:bool=false
-    pub input:hero.Input=hero.Input {}
+    pub input:poraui.Input=poraui.Input {}
 }
 
-pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:hero.TextAreaState,
-    t:hero.theme.Theme,options:AreaOptions,send:(move ui.FieldChange)->Msg) {
+pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:poraui.TextAreaState,
+    t:poraui.theme.Theme,options:AreaOptions,send:(move ui.FieldChange)->Msg) {
     let m=control_metrics(s,v.width())
     let spec=options.input
     let font=if spec.size==.Sm && !s.appearance_ui.phone && v.width()>=640.0 {m.text_xs} else {m.form_area}
@@ -310,7 +310,7 @@ pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:hero.TextAreaS
     let blur=options.commit_blur && !spec.disabled && v.input_request is .Some(request) &&
         request.key==id.bits && (request.event.kind is .Blur)
     let pending:Option<ui.engine.InputRequest>=if resize.is_some() || blur {v.input_request.take()} else {.None}
-    hero.text_area(mut v,"field",label,area,h,theme,hero.Input {width:.Fill,..spec},send)
+    poraui.text_area(mut v,"field",label,area,h,theme,poraui.Input {width:.Fill,..spec},send)
     if pending.is_some() {
         v.input_request=move pending
         v.on_input {move ev=>

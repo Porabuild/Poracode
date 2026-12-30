@@ -84,7 +84,7 @@ pub fn welcome_overlay_view(s: Model, mut v: ui.View<Msg>) {
     v.stack("welcome-overlay", ui.Box {
         h: .Fill
         style: v.style(ui.Style {
-            overlay: true, blocks_input: true, bg: .Some(hero.ink(t.background))
+            overlay: true, blocks_input: true, bg: .Some(poraui.ink(t.background))
         })
     }) { mut v =>
         v.col("stage", ui.Box {
@@ -93,23 +93,23 @@ pub fn welcome_overlay_view(s: Model, mut v: ui.View<Msg>) {
         }) { mut v =>
             app_icon(mut v)
             v.col("header", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                hero.text(mut v, "brand", "Poracode", t, hero.Text {
+                poraui.text(mut v, "brand", "Poracode", t, poraui.Text {
                     size: 32.0, line_height: 40.0, face: ui.FACE_SEMIBOLD
                 })
-                hero.text(mut v, "subtitle", prompt_copy, t, hero.Text {
+                poraui.text(mut v, "subtitle", prompt_copy, t, poraui.Text {
                     size: m.text_sm.size, line_height: m.text_sm.line_height, muted: true
                 })
             }
             v.row("actions", ui.Box { w: .Fixed(440.0), gap: 12.0, justify: .Center }) { mut v =>
                 if w.local_backend {
-                    app_button(s, mut v, "ask", s.catalog.text("Ask Question"), t, hero.Button {
+                    app_button(s, mut v, "ask", s.catalog.text("Ask Question"), t, poraui.Button {
                         variant: .Tertiary, size: .Lg, icon: .Some(.MessageSquare), full_width: true
                     }, .WelcomeGate(.AskQuestion))
-                    app_button(s, mut v, "add-project", s.catalog.text("Add Project"), t, hero.Button {
+                    app_button(s, mut v, "add-project", s.catalog.text("Add Project"), t, poraui.Button {
                         variant: .Tertiary, size: .Lg, icon: .Some(.FolderPlus), full_width: true
                     }, .WelcomeGate(.AddProject))
                 } else {
-                    app_button(s, mut v, "connect-remote", s.catalog.text("Connect to a remote server"), t, hero.Button {
+                    app_button(s, mut v, "connect-remote", s.catalog.text("Connect to a remote server"), t, poraui.Button {
                         variant: .Tertiary, size: .Lg, icon: .Some(.Server), full_width: true
                     }, .WelcomeGate(.ConnectRemote))
                 }

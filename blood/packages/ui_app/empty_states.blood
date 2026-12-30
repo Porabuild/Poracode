@@ -5,14 +5,14 @@ pub enum EmptyStateDensity { Compact, Default, Spacious }
 
 @derive(Copy)
 pub struct EmptyState {
-    pub icon: Option<hero.theme.IconName> = .None
+    pub icon: Option<poraui.theme.IconName> = .None
     pub icon_size: f32 = 0.0
     pub framed: bool = false
     /// Plain children keep the body ink and weight instead of a heading.
     pub body: bool = false
     pub density: EmptyStateDensity = .Default
     /// Backdrop under the dashed framed border; defaults to the page content canvas.
-    pub ground: Option<hero.core.RgbaColor> = .None
+    pub ground: Option<poraui.core.RgbaColor> = .None
 }
 
 /// Count actual word and grapheme advances for a framed canvas. Preserve
@@ -67,7 +67,7 @@ fn wrapped_label_lines(s:Model,mut v:ui.View<Msg>,text:str,face:ui.Font,availabl
 /// extended stroke retains its start phase in both GPU and Canvas painters.
 /// Eight strokes cover a frame of any length, including at Retina scale.
 @budget(max_heap_allocs:0)
-priv fn empty_dashed_border(mut ctx:ui.canvas.Ctx,w:f32,h:f32,tint:hero.core.RgbaColor,
+priv fn empty_dashed_border(mut ctx:ui.canvas.Ctx,w:f32,h:f32,tint:poraui.core.RgbaColor,
     radius:f32,thickness:f32) {
     if !w.is_finite() || !h.is_finite() || thickness<=0.0 || w<=thickness || h<=thickness {return}
     let inset=thickness*0.5
@@ -84,7 +84,7 @@ priv fn empty_dashed_border(mut ctx:ui.canvas.Ctx,w:f32,h:f32,tint:hero.core.Rgb
     let target=5.0*thickness
     let slots=std.f32.max(1.0,std.f32.floor(perimeter/target+0.5))
     let period=std.f32.max(3.0*thickness,perimeter/slots)
-    let pen=ui.canvas.StrokeStyle {width:thickness,ink:hero.ink(tint),
+    let pen=ui.canvas.StrokeStyle {width:thickness,ink:poraui.ink(tint),
         dash_period:period,dash_duty:3.0*thickness/period,caps:ui.CAP_DASH}
     let phase=0.0f32
     let sides=[
@@ -116,7 +116,7 @@ priv fn empty_dashed_border(mut ctx:ui.canvas.Ctx,w:f32,h:f32,tint:hero.core.Rgb
     }
 }
 
-priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: hero.theme.Theme,
+priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: poraui.theme.Theme,
     inner_w: f32, desc_w: f32, title_lines: u64, desc_lines: u64, title:view str, description:view str,
     action_height:f32,actions:(mut ui.View<Msg>)->()) {
     let m=s.appearance_ui.css.view().metrics
@@ -129,7 +129,7 @@ priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: hero.the
         if title_lines > 0 || desc_lines > 0 || action_height>0.0 { v.spacer("icon-gap", .Hug, .Fixed(m.empty_icon_margin+m.empty_gap)) }
     }
     if title_lines > 0 {
-        hero.text(mut v, "title", title, t, hero.Text {
+        poraui.text(mut v, "title", title, t, poraui.Text {
             size:m.empty_title.size,line_height:m.empty_title.line_height,
             face:if spec.body {ui.FACE_REGULAR} else {ui.FACE_MEDIUM},muted:spec.body,
             width: .Fixed(inner_w), align: .Center
@@ -138,7 +138,7 @@ priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: hero.the
         if desc_lines > 0 { v.spacer("title-gap", .Hug, .Fixed(m.empty_gap)) }
     }
     if desc_lines > 0 {
-        hero.text(mut v, "description", description, t, hero.Text {
+        poraui.text(mut v, "description", description, t, poraui.Text {
             size: m.empty_description.size, line_height: m.empty_description.line_height, color: .Some(t.muted), width: .Fixed(desc_w), align: .Center
         })
     }
@@ -192,7 +192,7 @@ fn empty_with_actions(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f
     let height=pad_y*2.0+border*2.0+content_h
     if spec.framed {
         let ground = spec.ground ?? control_ground(mut v,t.background)
-        let edge = css_over(ground, hero.core.rgba32(s.appearance_ui.css.view().paint.hairline))
+        let edge = css_over(ground, poraui.core.rgba32(s.appearance_ui.css.view().paint.hairline))
         v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
             v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
                 empty_dashed_border(mut ctx,width,height,edge,m.card_radius,border)

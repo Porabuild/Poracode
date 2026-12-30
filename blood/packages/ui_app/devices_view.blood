@@ -5,21 +5,21 @@ namespace ui_app
 pub fn devices_tab(s: Model, mut v: ui.View<Msg>, side: f32) {
     let t = s.theme
     let selected = s.devices.open
-    let colors = hero.theme.Theme { default: hero.core.with_alpha(t.foreground, 0.16), ..t }
+    let colors = poraui.theme.Theme { default: poraui.core.with_alpha(t.foreground, 0.16), ..t }
     action(mut v, "devices", s.catalog.text("Devices"), "", colors, ActionStyle {
         icon: .Some(.Smartphone), width: side, height: side, glyph: 14.0, inset: 0.0, center: true,
         label: false, muted: !selected, toggle: .Some(selected), active: selected,
     }, .Devices(.Open))
 }
 
-priv fn devices_tiled_style(t: hero.theme.Theme) -> ui.Style {
+priv fn devices_tiled_style(t: poraui.theme.Theme) -> ui.Style {
     ui.Style {
-        bg: .Some(hero.ink(t.overlay)), radius: 8.0,
-        border: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.08))), border_w: 1.0,
+        bg: .Some(poraui.ink(t.overlay)), radius: 8.0,
+        border: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08))), border_w: 1.0,
     }
 }
 
-priv fn devices_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName,
+priv fn devices_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, icon: poraui.theme.IconName,
     side: f32, selected: bool, disabled: bool, move event: Msg) {
     let t = s.theme
     action(mut v, key, name, "", t, ActionStyle {
@@ -29,7 +29,7 @@ priv fn devices_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, 
     }, move event)
 }
 
-priv fn devices_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool) {
+priv fn devices_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
     let side: f32 = if phone { 40.0 } else { 28.0 }
     v.row("header", ui.Box {
         h: .Fixed(if phone { 48.0 } else { 40.0 }), align: .Center,
@@ -40,12 +40,12 @@ priv fn devices_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone
         }
         match s.devices.workspace.session {
             .Some(session) => {
-                hero.text(mut v, "title", session.device.name, t, hero.Text {
+                poraui.text(mut v, "title", session.device.name, t, poraui.Text {
                     width: .Fill, face: ui.FACE_SEMIBOLD, size: if phone { 14.0 } else { 12.0 }, line_height: 18.0,
                 })
             }
             .None => {
-                hero.text(mut v, "title", s.catalog.text("Devices"), t, hero.Text {
+                poraui.text(mut v, "title", s.catalog.text("Devices"), t, poraui.Text {
                     width: .Fill, face: ui.FACE_SEMIBOLD, size: if phone { 14.0 } else { 12.0 }, line_height: 18.0,
                 })
             }
@@ -53,18 +53,18 @@ priv fn devices_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone
         v.describe_heading()
         if s.devices.workspace.session is .Some(session) {
             let access_msgid = if session.access == "control" { "Control" } else { "View only" }
-            let access_icon: hero.theme.IconName = if session.access == "control" { .MousePointer } else { .Eye }
+            let access_icon: poraui.theme.IconName = if session.access == "control" { .MousePointer } else { .Eye }
             draw_icon(mut v, "access", access_icon, 14.0, t.muted, s.catalog.text(access_msgid))
         }
         if !s.devices.stream_label.is_empty() {
             let tint = if s.devices.stream_kind == "live" { t.success }
                 else if s.devices.stream_kind == "unavailable" { t.danger } else { t.muted }
             let style = ui.Style {
-                bg: .Some(hero.ink(hero.core.with_alpha(tint, 0.16))), radius: 4.0,
+                bg: .Some(poraui.ink(poraui.core.with_alpha(tint, 0.16))), radius: 4.0,
                 pad: ui.Insets { left: 6.0, right: 6.0, top: 2.0, bottom: 2.0 },
             }
             v.stack("stream", ui.Box { style: v.style(style) }) { mut v =>
-                hero.text(mut v, "label", s.devices.stream_label, t, hero.Text {
+                poraui.text(mut v, "label", s.devices.stream_label, t, poraui.Text {
                     size: 10.0, line_height: 12.0, face: ui.FACE_MEDIUM, color: .Some(tint),
                 })
             }
@@ -76,7 +76,7 @@ priv fn devices_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone
             if s.devices.workspace.live_available {
                 let live_on = !s.devices.workspace.snapshot_mode &&
                     state.devices_surface_workspace_live_error(s.devices.workspace) is .None
-                let live_icon: hero.theme.IconName = if live_on { .Video } else { .Camera }
+                let live_icon: poraui.theme.IconName = if live_on { .Video } else { .Camera }
                 let live_msgid = if live_on { "Use snapshots" } else { "Use live preview" }
                 action(mut v, "live", s.catalog.text(live_msgid), "", t, ActionStyle {
                     icon: .Some(live_icon), width: side, height: side, glyph: 16.0, inset: 0.0,
@@ -97,7 +97,7 @@ priv fn devices_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone
     }
 }
 
-priv fn devices_action_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool) {
+priv fn devices_action_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
     if !s.devices.menu_open { return }
     let session = match s.devices.workspace.session {
         .Some(value) => value
@@ -106,7 +106,7 @@ priv fn devices_action_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
     let busy = s.devices.workspace.busy
     let height: f32 = if phone { 44.0 } else { 32.0 }
     let size: f32 = if phone { 14.0 } else { 12.0 }
-    let danger = hero.theme.Theme { foreground: t.danger, muted: t.danger, ..t }
+    let danger = poraui.theme.Theme { foreground: t.danger, muted: t.danger, ..t }
     v.col("actions-menu", ui.Box { gap: 2.0, pad: ui.Insets.all(6.0), style: v.style(devices_tiled_style(t)) }) { mut v =>
         if s.devices.workspace.live_available && !s.devices.workspace.snapshot_mode {
             action(mut v, "reconnect", s.catalog.text("Reconnect live preview"), s.catalog.text("Reconnect live preview"), t,
@@ -136,21 +136,21 @@ priv fn devices_action_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
     }
 }
 
-priv fn devices_notice(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, notice: DevicesNoticeUi, index: u64) {
+priv fn devices_notice(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, notice: DevicesNoticeUi, index: u64) {
     v.col_ix(index, ui.Box { gap: 4.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style {
-        bg: .Some(hero.ink(t.surface)), radius: 8.0,
+        bg: .Some(poraui.ink(t.surface)), radius: 8.0,
     }) }) { mut v =>
-        hero.text(mut v, "message", notice.message, t, hero.Text { size: 12.0, width: .Fill, muted: true, line_height: 18.0 })
+        poraui.text(mut v, "message", notice.message, t, poraui.Text { size: 12.0, width: .Fill, muted: true, line_height: 18.0 })
         if !notice.detail.is_empty() {
             v.row("details", ui.Box { gap: 4.0, align: .Start }) { mut v =>
                 draw_icon(mut v, "icon", .Info, 12.0, t.muted, "")
-                hero.text(mut v, "detail", notice.detail, t, hero.Text { size: 11.0, width: .Fill, muted: true, line_height: 16.0 })
+                poraui.text(mut v, "detail", notice.detail, t, poraui.Text { size: 11.0, width: .Fill, muted: true, line_height: 16.0 })
             }
         }
     }
 }
 
-priv fn devices_create_duo(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool) {
+priv fn devices_create_duo(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
     let busy = s.devices.workspace.busy
     let height: f32 = if phone { 56.0 } else { 44.0 }
     let name = s.catalog.text("Create iPhone Duo")
@@ -161,7 +161,7 @@ priv fn devices_create_duo(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, p
             let clear = ui.Color.clear()
             let hit = ui.Style {
                 color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 8.0,
-                hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.surface_secondary)),
+                hover_bg: .Some(poraui.ink(t.default)), pressed_bg: .Some(poraui.ink(t.surface_secondary)),
             }
             v.button_box("action", aria, .Fill, .Fill, v.style(hit), .Devices(.CreateDuo))
             v.describe(if busy { ui.DISABLED } else { 0u8 }, "")
@@ -171,11 +171,11 @@ priv fn devices_create_duo(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, p
                 v.col("text", ui.Box { gap: 0.0, h: .Fill, justify: .Center, w: .Fill }) { mut v =>
                     v.text_box("name", name, .Fill, .Fixed(18.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true }
-                        color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                        color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
                     }))
                     v.text_box("meta", meta, .Fill, .Fixed(15.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 11.0, explicit_face: true }
-                        color: .Some(hero.ink(t.muted)), text_trim: .Cap
+                        color: .Some(poraui.ink(t.muted)), text_trim: .Cap
                     }))
                 }
             }
@@ -183,7 +183,7 @@ priv fn devices_create_duo(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, p
     }
 }
 
-priv fn devices_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, row: DevicesRowUi, index: u64, phone: bool) {
+priv fn devices_row(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, row: DevicesRowUi, index: u64, phone: bool) {
     let busy = s.devices.workspace.busy
     let height: f32 = if phone { 56.0 } else { 44.0 }
     let side: f32 = if phone { 40.0 } else { 28.0 }
@@ -194,7 +194,7 @@ priv fn devices_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, row: Dev
                 let clear = ui.Color.clear()
                 let hit = ui.Style {
                     color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 8.0,
-                    hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.surface_secondary)),
+                    hover_bg: .Some(poraui.ink(t.default)), pressed_bg: .Some(poraui.ink(t.surface_secondary)),
                 }
                 let aria = "${row.name} ${row.meta}"
                 v.button_box("action", aria, .Fill, .Fill, v.style(hit), .Devices(.OpenView { id: row.id.clone() }))
@@ -205,11 +205,11 @@ priv fn devices_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, row: Dev
                     v.col("text", ui.Box { gap: 0.0, h: .Fill, justify: .Center, w: .Fill }) { mut v =>
                         v.text_box("name", row.name, .Fill, .Fixed(18.0), v.style(ui.Style {
                             font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true }
-                            color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                            color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
                         }))
                         v.text_box("meta", row.meta, .Fill, .Fixed(15.0), v.style(ui.Style {
                             font: ui.Font { size_pt: 11.0, explicit_face: true }
-                            color: .Some(hero.ink(t.muted)), text_trim: .Cap
+                            color: .Some(poraui.ink(t.muted)), text_trim: .Cap
                         }))
                     }
                 }
@@ -236,10 +236,10 @@ priv fn devices_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, row: Dev
     }
 }
 
-priv fn devices_inventory(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool) {
+priv fn devices_inventory(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
     v.scroll("body", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(if phone { 11.2 } else { 8.0 }, 8.0) }) { mut v =>
-        hero.text(mut v, "intro", s.catalog.text("Simulators and emulators on this thread’s host"), t,
-            hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
+        poraui.text(mut v, "intro", s.catalog.text("Simulators and emulators on this thread’s host"), t,
+            poraui.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
         if s.devices.workspace.inventory is .Some(_) {
             for i in 0..s.devices.notices.len() {
                 devices_notice(s, mut v, t, s.devices.notices[i], i)
@@ -247,8 +247,8 @@ priv fn devices_inventory(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, ph
             let can_duo = state.devices_surface_workspace_can_create_duo(s.devices.workspace)
             if can_duo { devices_create_duo(s, mut v, t, phone) }
             if s.devices.rows.is_empty() && !can_duo && s.devices.workspace.error is .None {
-                hero.text(mut v, "empty", s.catalog.text("No simulators or emulators found."), t,
-                    hero.Text { size: 13.0, muted: true, width: .Fill, align: .Center, line_height: 20.0 })
+                poraui.text(mut v, "empty", s.catalog.text("No simulators or emulators found."), t,
+                    poraui.Text { size: 13.0, muted: true, width: .Fill, align: .Center, line_height: 20.0 })
             } else {
                 v.col("list", ui.Box { gap: 8.0 }) { mut v =>
                     for i in 0..s.devices.rows.len() {
@@ -259,14 +259,14 @@ priv fn devices_inventory(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, ph
         } else if s.devices.workspace.error is .None {
             v.row("loading", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
                 pixel_loader(s, mut v, "spinner", 14.0, t.muted)
-                hero.text(mut v, "label", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+                poraui.text(mut v, "label", s.catalog.text("Loading…"), t, poraui.Text { size: 12.0, muted: true })
             }
         }
     }
 }
 
-priv fn devices_fold_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, label: str,
-    angle: u64, icon: hero.theme.IconName, side: f32) {
+priv fn devices_fold_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, key: str, label: str,
+    angle: u64, icon: poraui.theme.IconName, side: f32) {
     let selected = s.devices.fold_angle == .Some(angle)
     action(mut v, key, s.catalog.text(label), "", t, ActionStyle {
         icon: .Some(icon), width: side, height: side, glyph: 16.0, inset: 0.0, center: true,
@@ -274,7 +274,7 @@ priv fn devices_fold_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
     }, .Devices(.FoldPreset { angle }))
 }
 
-priv fn devices_fold_controls(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool) {
+priv fn devices_fold_controls(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
     if s.devices.fold_advertised {
         let side: f32 = if phone { 36.0 } else { 28.0 }
         v.col("fold", ui.Box { gap: 4.0 }) { mut v =>
@@ -284,7 +284,7 @@ priv fn devices_fold_controls(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
                 devices_fold_button(s, mut v, t, "open", "Open", 180, .Smartphone, side)
                 v.spacer("gap", .Fill, .Hug)
                 let effective = match s.devices.fold_angle { .Some(value) => value, .None => 0 }
-                hero.slider(mut v, "hinge", s.catalog.text("Hinge angle"), effective.to_f32(), t, hero.Slider {
+                poraui.slider(mut v, "hinge", s.catalog.text("Hinge angle"), effective.to_f32(), t, poraui.Slider {
                     min: 0.0, max: 180.0, step: 1.0, width: 112.0, show_label: false,
                     disabled: !s.devices.fold_available,
                 }) { value => .Devices(.FoldAngle { value }) }
@@ -296,50 +296,50 @@ priv fn devices_fold_controls(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
             }
         }
     } else if s.devices.fold_unavailable {
-        hero.text(mut v, "fold-unavailable", s.catalog.text("Folding is unavailable on this host."), t,
-            hero.Text { size: 11.0, muted: true, width: .Fill, line_height: 16.0 })
+        poraui.text(mut v, "fold-unavailable", s.catalog.text("Folding is unavailable on this host."), t,
+            poraui.Text { size: 11.0, muted: true, width: .Fill, line_height: 16.0 })
     }
 }
 
-priv fn devices_text_input(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn devices_text_input(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let can = state.devices_surface_workspace_can_input(s.devices.workspace)
     let busy = s.devices.workspace.busy
     v.row("text", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-        app_input(s,mut v, "input", s.catalog.text("Type on device"), s.devices.workspace.text, t, hero.Input {
+        app_input(s,mut v, "input", s.catalog.text("Type on device"), s.devices.workspace.text, t, poraui.Input {
             size: .Sm, disabled: !can,
         }) { move value => .Devices(.Text { value: move value }) }
         input_enter(mut v, "input", .Devices(.SubmitText))
-        app_button(s,mut v, "send", s.catalog.text("Send"), t, hero.Button {
+        app_button(s,mut v, "send", s.catalog.text("Send"), t, poraui.Button {
             variant: .Primary, size: .Sm, icon: .Some(.ArrowUp), icon_only: true,
             disabled: !can || busy || s.devices.workspace.text.is_empty(),
         }, .Devices(.SubmitText))
     }
 }
 
-priv fn devices_inspector(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn devices_inspector(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     if s.devices.workspace.inspection is .Some(tree) {
         v.col("inspector", ui.Box {
             gap: 4.0, pad: ui.Insets.all(8.0),
-            style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }),
+            style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 8.0 }),
         }) { mut v =>
             v.row("bar", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                hero.text(mut v, "title", s.catalog.text("Accessibility inspector"), t,
-                    hero.Text { width: .Fill, size: 11.0, face: ui.FACE_MEDIUM, muted: true })
-                let copy_icon: hero.theme.IconName = if s.devices.workspace.copied_inspection { .Check } else { .Copy }
+                poraui.text(mut v, "title", s.catalog.text("Accessibility inspector"), t,
+                    poraui.Text { width: .Fill, size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                let copy_icon: poraui.theme.IconName = if s.devices.workspace.copied_inspection { .Check } else { .Copy }
                 compact_action(mut v, "copy", s.catalog.text("Copy accessibility tree"), copy_icon, t, 24.0, .Devices(.CopyInspection))
                 compact_action(mut v, "close", s.catalog.text("Close inspector"), .X, t, 24.0, .Devices(.CloseInspection))
             }
             v.scroll("tree", ui.Box { max_h: 140.0 }) { mut v =>
                 v.text_box("text", tree.text, .Fill, .Hug, v.style(ui.Style {
                     font: ui.Font { size_pt: 10.0, face: ui.FACE_MONO, explicit_face: true }
-                    color: .Some(hero.ink(t.foreground)),
+                    color: .Some(poraui.ink(t.foreground)),
                 }))
             }
         }
     }
 }
 
-priv fn devices_session_controls(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool) {
+priv fn devices_session_controls(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool) {
     let ws = s.devices.workspace
     let side: f32 = if phone { 36.0 } else { 28.0 }
     let busy = ws.busy
@@ -347,14 +347,14 @@ priv fn devices_session_controls(s: Model, mut v: ui.View<Msg>, t: hero.theme.Th
     v.col("controls", ui.Box { gap: 6.0, pad: ui.Insets.xy(if phone { 11.2 } else { 8.0 }, 0.0) }) { mut v =>
         if live_error is .Some(message) {
             let colors = dialog_theme(s, t)
-            hero.alert_with_action(mut v, "live-error", colors, hero.Alert {
+            poraui.alert_with_action(mut v, "live-error", colors, poraui.Alert {
                 title: s.catalog.text(message).to_owned(), color: .Danger, radius: .Some(8.0),
             }, .None) { mut v =>
                 v.row("buttons", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    app_button(s,mut v, "retry", s.catalog.text("Retry live"), colors, hero.Button {
+                    app_button(s,mut v, "retry", s.catalog.text("Retry live"), colors, poraui.Button {
                         variant: .Secondary, size: .Sm, disabled: busy,
                     }, .Devices(.RetryLive))
-                    app_button(s,mut v, "snapshots", s.catalog.text("Use snapshots"), colors, hero.Button {
+                    app_button(s,mut v, "snapshots", s.catalog.text("Use snapshots"), colors, poraui.Button {
                         variant: .Ghost, size: .Sm, disabled: busy,
                     }, .Devices(.UseSnapshots))
                 }
@@ -416,7 +416,7 @@ priv fn devices_session_controls(s: Model, mut v: ui.View<Msg>, t: hero.theme.Th
 
 pub fn devices_content(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
     let t = if phone { phone_theme(s) } else { s.theme }
-    let root_style = ui.Style { bg: .Some(hero.ink(t.background)) }
+    let root_style = ui.Style { bg: .Some(poraui.ink(t.background)) }
     v.col("devices", ui.Box { h: .Fill, w: .Fixed(width), style: v.style(root_style), pad: if phone {
         ui.Insets.zero()
     } else {
@@ -424,7 +424,7 @@ pub fn devices_content(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
     } }) { mut v =>
         if !phone {thread_panel_tabs(s,mut v,.Devices,width)}
         let panel_style = if phone { ui.Style {} } else { ui.Style {
-            bg: .Some(hero.ink(t.overlay)), radius: 8.0, clip_children: true,
+            bg: .Some(poraui.ink(t.overlay)), radius: 8.0, clip_children: true,
         } }
         v.col("panel", ui.Box { h: .Fill, style: v.style(panel_style), gap: 0.0 }) { mut v =>
             devices_header(s, mut v, t, phone)
@@ -451,7 +451,7 @@ pub fn devices_content(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
 
 pub fn devices_drawer(s: Model, mut v: ui.View<Msg>) {
     let width = std.f32.clamp(v.width() - 32.0, 1.0, 520.0)
-    app_drawer(s,mut v,"device-drawer",.Right,hero.Panel {
+    app_drawer(s,mut v,"device-drawer",.Right,poraui.Panel {
         width, padding: 0.0, gap: 0.0, close_button: false,
     }, Msg.Devices(.Close)) { mut v => devices_content(s, mut v, width, false) }
 }
@@ -459,7 +459,7 @@ pub fn devices_drawer(s: Model, mut v: ui.View<Msg>) {
 pub fn devices_phone_page(s: Model, mut v: ui.View<Msg>, width: f32) {
     let t = phone_theme(s)
     v.col("devices-page", ui.Box {
-        h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+        h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }),
     }) { mut v =>
         devices_content(s, mut v, width, true)
     }
@@ -469,17 +469,17 @@ priv fn devices_power_confirm(s: Model, mut v: ui.View<Msg>) {
     if !s.devices.workspace.confirm_power_off { return }
     let t = s.theme
     let busy = s.devices.workspace.busy
-    modal_tone(s, mut v, "power-off", s.catalog.text("Power off device?"), t, hero.Panel {
+    modal_tone(s, mut v, "power-off", s.catalog.text("Power off device?"), t, poraui.Panel {
         width: 448.0, gap: 14.0, padding: 16.0, header_icon: .Some(.TriangleAlert),
         close_button: !busy, dismiss_outside: !busy,
     }, .Danger, Msg.Devices(.PowerOffCancel)) { mut v =>
-        hero.text(mut v, "body", s.catalog.text("This shuts down the selected emulator and disconnects every viewer. Detach instead to leave it running."),
-            t, hero.Text { width: .Fill, size: 14.0, line_height: 20.0 })
+        poraui.text(mut v, "body", s.catalog.text("This shuts down the selected emulator and disconnects every viewer. Detach instead to leave it running."),
+            t, poraui.Text { width: .Fill, size: 14.0, line_height: 20.0 })
         v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-            dialog_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button {
+            dialog_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button {
                 variant: .Ghost, disabled: busy,
             }, Msg.Devices(.PowerOffCancel))
-            dialog_button(s, mut v, "confirm", s.catalog.text("Power off device"), t, hero.Button {
+            dialog_button(s, mut v, "confirm", s.catalog.text("Power off device"), t, poraui.Button {
                 variant: .Danger, pending: busy, disabled: busy,
             }, Msg.Devices(.PowerOffConfirm))
         }

@@ -132,9 +132,9 @@ test "prompt inline pieces and thread title chips parse skills, plugins, slash c
     })
     m.connection.timeline.revision += 1
     m.connection.timeline.structural_version += 1
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
-    let goal_open = hero.scene.id("surface/workspace/thread/body/chat/items/item/chip-item-1/body/part/#0/line/#0/chip/#0/frame/open")
+    let goal_open = poraui.scene.id("surface/workspace/thread/body/chat/items/item/chip-item-1/body/part/#0/line/#0/chip/#0/frame/open")
     assert h.scene.rect_of(goal_open).is_none()
 }
 

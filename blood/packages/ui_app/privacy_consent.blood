@@ -142,8 +142,8 @@ pub fn privacy_consent_view(s: Model, mut v: ui.View<Msg>) {
                 w: .Fixed(width), gap: 12.0, pad: ui.Insets.all(16.0)
                 style: v.style(ui.Style {
                     overlay: true, blocks_input: true, radius
-                    bg: .Some(hero.ink(t.overlay))
-                    border: .Some(hero.ink(t.border)), border_w: 1.0
+                    bg: .Some(poraui.ink(t.overlay))
+                    border: .Some(poraui.ink(t.border)), border_w: 1.0
                 })
             }) { mut v =>
                 v.describe_live_polite()
@@ -156,16 +156,16 @@ pub fn privacy_consent_view(s: Model, mut v: ui.View<Msg>) {
 
                 v.row("header", ui.Box { w: .Fill, align: .Start, gap: 12.0 }) { mut v =>
                     v.col("copy", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                        hero.text(mut v, "heading", heading, t, hero.Text {
+                        poraui.text(mut v, "heading", heading, t, poraui.Text {
                             size: m.text_sm.size, line_height: m.text_sm.line_height
                             face: ui.FACE_MEDIUM, width: .Fill
                         })
-                        hero.text(mut v, "description", subtitle, t, hero.Text {
+                        poraui.text(mut v, "description", subtitle, t, poraui.Text {
                             size: m.text_xs.size, line_height: m.text_xs.line_height
                             muted: true, width: .Fill
                         })
                     }
-                    app_button(s, mut v, "close", s.catalog.text("Close"), t, hero.Button {
+                    app_button(s, mut v, "close", s.catalog.text("Close"), t, poraui.Button {
                         variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true
                     }, .PrivacyConsent(.Close))
                 }
@@ -173,53 +173,53 @@ pub fn privacy_consent_view(s: Model, mut v: ui.View<Msg>) {
                 v.col("choices", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
                     v.row("analytics", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
                         v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                            hero.text(mut v, "title", analytics_title, t, hero.Text {
+                            poraui.text(mut v, "title", analytics_title, t, poraui.Text {
                                 size: m.text_sm.size, face: ui.FACE_MEDIUM, width: .Fill
                             })
-                            hero.text(mut v, "desc", analytics_desc, t, hero.Text {
+                            poraui.text(mut v, "desc", analytics_desc, t, poraui.Text {
                                 size: m.text_xs.size, muted: true, width: .Fill
                             })
                         }
                         app_switch(s, mut v, "toggle", analytics_title, p.draft_analytics, t,
-                            hero.Choice { compact: true }, .PrivacyConsent(.ToggleAnalytics { value: !p.draft_analytics }))
+                            poraui.Choice { compact: true }, .PrivacyConsent(.ToggleAnalytics { value: !p.draft_analytics }))
                     }
                     v.row("crash", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
                         v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                            hero.text(mut v, "title", crash_title, t, hero.Text {
+                            poraui.text(mut v, "title", crash_title, t, poraui.Text {
                                 size: m.text_sm.size, face: ui.FACE_MEDIUM, width: .Fill
                             })
-                            hero.text(mut v, "desc", crash_desc, t, hero.Text {
+                            poraui.text(mut v, "desc", crash_desc, t, poraui.Text {
                                 size: m.text_xs.size, muted: true, width: .Fill
                             })
                         }
                         app_switch(s, mut v, "toggle", crash_title, p.draft_crash, t,
-                            hero.Choice { compact: true }, .PrivacyConsent(.ToggleCrash { value: !p.draft_crash }))
+                            poraui.Choice { compact: true }, .PrivacyConsent(.ToggleCrash { value: !p.draft_crash }))
                     }
                     v.row("native-dumps", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
                         v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                            hero.text(mut v, "title", dumps_title, t, hero.Text {
+                            poraui.text(mut v, "title", dumps_title, t, poraui.Text {
                                 size: m.text_sm.size, face: ui.FACE_MEDIUM, width: .Fill
                             })
-                            hero.text(mut v, "desc", dumps_desc, t, hero.Text {
+                            poraui.text(mut v, "desc", dumps_desc, t, poraui.Text {
                                 size: m.text_xs.size, muted: true, width: .Fill
                             })
                         }
                         app_switch(s, mut v, "toggle", dumps_title, p.draft_native_dumps, t,
-                            hero.Choice { compact: true, disabled: !p.draft_crash },
+                            poraui.Choice { compact: true, disabled: !p.draft_crash },
                             .PrivacyConsent(.ToggleNativeDumps { value: !p.draft_native_dumps }))
                     }
                 }
 
                 app_button(s, mut v, "doc-link", s.catalog.text("See exactly what is collected"), t,
-                    hero.Button { variant: .Ghost, size: .Sm }, .PrivacyConsent(.OpenDoc))
+                    poraui.Button { variant: .Ghost, size: .Sm }, .PrivacyConsent(.OpenDoc))
 
                 v.row("actions", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
                     app_button(s, mut v, "decline", s.catalog.text("No thanks"), t,
-                        hero.Button { variant: .Ghost, size: .Sm }, .PrivacyConsent(.DeclineAll))
+                        poraui.Button { variant: .Ghost, size: .Sm }, .PrivacyConsent(.DeclineAll))
                     app_button(s, mut v, "save", s.catalog.text("Save choices"), t,
-                        hero.Button { variant: .Secondary, size: .Sm }, .PrivacyConsent(.SaveChoices))
+                        poraui.Button { variant: .Secondary, size: .Sm }, .PrivacyConsent(.SaveChoices))
                     app_button(s, mut v, "accept", s.catalog.text("Accept analytics and crash reports"), t,
-                        hero.Button { variant: .Primary, size: .Sm }, .PrivacyConsent(.AcceptStandard))
+                        poraui.Button { variant: .Primary, size: .Sm }, .PrivacyConsent(.AcceptStandard))
                 }
             }
         }

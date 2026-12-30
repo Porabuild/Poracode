@@ -9,7 +9,7 @@ priv struct ContextFixture {
 
 impl ui.App<Msg> for ContextFixture {
     fn draw(s: ContextFixture, mut v: ui.View<Msg>) {
-        let t = hero.theme.Theme.dark()
+        let t = poraui.theme.Theme.dark()
         v.col("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
             v.row("context", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center }) { mut v =>
                 let label=if s.open {"Hide context usage details"} else {"Show context usage details"}
@@ -56,7 +56,7 @@ test "isolated kit indicators resolve context thresholds fractions and tones" {
 }
 
 test "isolated kit indicators keep context trigger geometry labels pressed state and activation" {
-    let h = hero.scene.Harness.open<ContextFixture, Msg>(ContextFixture {}, 200.0, 120.0, true)
+    let h = poraui.scene.Harness.open<ContextFixture, Msg>(ContextFixture {}, 200.0, 120.0, true)
     h.redraw()
     let .Some(action) = h.find("preview/context/trigger/action") else { assert false; return }
     assert action.w==protocol.theme_metrics(.Electron,"comfortable").context_trigger_width && action.h==36.0

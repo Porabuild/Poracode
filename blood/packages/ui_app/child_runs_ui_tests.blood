@@ -76,7 +76,7 @@ test "phone chips render active subagent, crossagent, and workflow chips and ope
     })?
     model.update_thread_docks()
     model.reconcile_dock_items()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let chips = "surface/workspace/body/stage/chips"
     assert h.find("$chips/subagent").is_some()
@@ -115,7 +115,7 @@ test "mobile_subagent_page gates loading, reveal, timing footer, and crossagent 
     model.connection.timeline.loading = true
     model.mobile_pages.subagent.context = .Some(state.mobile_subagent_context(tid, "xa-missing"))
     model.mobile_action(.Open { page: .Subagent })
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     assert h.find("surface/workspace/body/mobile-page/subagent/spinner").is_some()
     assert h.find("surface/workspace/body/mobile-page/subagent/message").is_none()

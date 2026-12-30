@@ -67,7 +67,7 @@ test "pr_sidebar wires Create PR modal, status hover, watch controls, stack acti
 
 test "PullRequestsView desktop shows title, opens selected review, and omits compact bottom row" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(42, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.find("surface/pullreq/desktop/sidebar/list/head/title").is_some()
@@ -79,7 +79,7 @@ test "PullRequestsView desktop shows title, opens selected review, and omits com
 
 test "PullRequestsView compact drops list title and shows single bottom bar with machine picker, filter and search" {
     let model = provide { std.sys.Host } { ui_pr_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(42, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.find("surface/pullreq/compact/list/head").is_none()

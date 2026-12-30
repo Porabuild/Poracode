@@ -22,7 +22,7 @@ priv fn new_project_model(surface:Surface,managed:bool)->Model needs {std.sys.Fs
 test "managed add menu opens a new project with one location preview and the complete named target" {
     let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
     assert m.prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/projects"}}"#)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(110)
     let menu="surface/project-menu/place/panel/choices"
@@ -67,7 +67,7 @@ test "managed add menu opens a new project with one location preview and the com
 
 test "managed clone modal falls back to URL mode, keeps a chosen folder name and locks its in-flight request" {
     let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(110)
     assert h.click("surface/project-menu/place/panel/choices/clone/action")
@@ -111,7 +111,7 @@ test "managed clone modal falls back to URL mode, keeps a chosen folder name and
 test "paired add menu selects the host folder browser directly and excludes local targets at both widths" {
     for width in [390.0f32,1280.0f32] {
         let m=provide {std.sys.Host} {new_project_model(.Browser,false)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
         h.redraw()
         let _=h.settle(110)
         let root="surface/project-menu/place/panel"
@@ -137,7 +137,7 @@ test "paired add menu selects the host folder browser directly and excludes loca
 test "the only native target opens the real folder intent and a cancelled choice leaves the current draft unchanged" {
     let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
     assert m.prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/work"}}"#)
-    m.composer.current.doc=hero.TextAreaState.new("Do not drop")
+    m.composer.current.doc=poraui.TextAreaState.new("Do not drop")
     m.create_action(.Begin(.Existing))
     let .Some(request)=std.mem.replace(mut m.project_form.dialog,.None) else {assert false;return}
     assert request.initial=="/work" && request.purpose==.Existing
@@ -149,7 +149,7 @@ test "the only native target opens the real folder intent and a cancelled choice
 test "remote environments remains available when the selected owner cannot create projects" {
     let m=provide {std.sys.Host} {new_project_model(.Browser,false)?}
     m.connection.scopes=protocol.scope_bit("session:read")
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     let menu="surface/project-menu/place/panel/choices"
     assert h.find("$menu/existing/item/action").is_none()
@@ -167,12 +167,12 @@ test "Enter in an add folder dialog belongs to the focused control even with a m
         assert m.connection.accept(browse,200,listing,"")
         m.reconcile()
         m.create_action(.Path("/projects/Second"))
-        let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
         h.redraw()
         let _=h.settle(110)
         let path="surface/add-project/place/panel/body/$control"
         assert h.find(path).is_some()
-        let id=hero.scene.id(path)
+        let id=poraui.scene.id(path)
         h.input(.Focus(id))
         h.redraw()
         assert h.scene.focused()==id
@@ -195,7 +195,7 @@ test "Enter in an add folder dialog belongs to the focused control even with a m
     }
 }
 
-priv fn clone_shape(h:hero.scene.Harness<Model,Msg>) -> (f32,f32,f32,f32) {
+priv fn clone_shape(h:poraui.scene.Harness<Model,Msg>) -> (f32,f32,f32,f32) {
     let path="surface/project-dialog/place/panel"
     let .Some(box)=h.find(path) else {assert false;return (0.0,0.0,0.0,0.0)}
     let .Some(input)=h.find("$path/fields/destination/name/edit/edit") else {assert false;return (0.0,0.0,0.0,0.0)}
@@ -220,7 +220,7 @@ test "clone keeps the dialog and folder name stationary while loading, filtering
         // component test does. A paired menu cannot request a local clone.
         let small=w==390.0
         if small {m.surface=.Browser}
-        let h=hero.scene.Harness.open<Model,Msg>(move m,w,if small {780.0} else {900.0},true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,w,if small {780.0} else {900.0},true)
         h.redraw()
         let _=h.settle(110)
         let path="surface/project-dialog/place/panel"

@@ -4,7 +4,7 @@ priv const DC: str = "surface/workspace/body/stage"
 priv const DC_BRANCHES: str = r#"{"current":"feature","defaultBranch":"origin/main","branches":[{"name":"feature","current":true,"isRemote":false,"commit":"a"},{"name":"main","current":false,"isRemote":true,"remote":"origin","commit":"b"}]}"#
 
 /// A new conversation in a Git project, with or without uncommitted work.
-priv fn dc_open(dirty: bool) -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+priv fn dc_open(dirty: bool) -> poraui.scene.Harness<Model, Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model = prepared_composer_model(.Desktop, true)?
     let change = if dirty { r#"{"path":"a","status":"M","staged":false,"insertions":1,"deletions":0}"# } else { "" }
@@ -12,13 +12,13 @@ priv fn dc_open(dirty: bool) -> hero.scene.Harness<Model, Msg> needs { std.sys.F
     model.git.repo.snapshot = protocol.project_snapshot(std.json.Cursor.new("{\"status\":$status,\"branches\":$DC_BRANCHES,\"worktrees\":null,\"ghAvailable\":null}"))?
     model.git.repo.revision += 1
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     move h
 }
 
 /// The next request with this operation, or the named procedure. Others are refused.
-priv fn dc_next(mut h: hero.scene.Harness<Model, Msg>, wanted: str) -> Option<protocol.Request> {
+priv fn dc_next(mut h: poraui.scene.Harness<Model, Msg>, wanted: str) -> Option<protocol.Request> {
     for _ in 0..16 {
         let .Some(next) = h.model.connection.take() else { return .None }
         if next.operation == wanted { return .Some(move next) }
@@ -28,7 +28,7 @@ priv fn dc_next(mut h: hero.scene.Harness<Model, Msg>, wanted: str) -> Option<pr
     .None
 }
 
-priv fn dc_send(mut h: hero.scene.Harness<Model, Msg>, text: str) {
+priv fn dc_send(mut h: poraui.scene.Harness<Model, Msg>, text: str) {
     h.input(.Focus(h.model.prompt_id()))
     h.input(.Commit { text: text.clone() })
     h.redraw()

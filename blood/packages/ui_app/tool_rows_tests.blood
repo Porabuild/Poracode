@@ -1,7 +1,7 @@
 namespace ui_app
 
 @budget(max_heap_allocs: 0)
-priv fn redraw_tool(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+priv fn redraw_tool(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
 
 test "native and web timelines expand the same declared command, preserve stream replacements and redraw without allocating" {
     let source = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-transient-tool-presentations.json")? }
@@ -18,7 +18,7 @@ test "native and web timelines expand the same declared command, preserve stream
         model.connection.timeline = state.transient_transcript(schema,model.connection.tools,id,
             row.field("events")?,protocol.field_json(row, "itemPresentations")?)?
         model.connection.timeline.title_calls(model.catalog, model.call_place())
-        let h = hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h = poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         h.redraw()
         let where = "surface/workspace/body/timeline/transcript/item/#0/inside/tool"
         let second = "surface/workspace/body/timeline/transcript/item/#1/inside/tool"
@@ -31,7 +31,7 @@ test "native and web timelines expand the same declared command, preserve stream
         let removed: Vec<u64> = []
         let bytes: Vec<u8> = []
         let _ = h.scene.a11y.pack_full(mut nodes,mut removed,mut bytes)
-        let id_bits = hero.scene.id("surface/workspace/body/timeline/transcript/group/#0/trigger").bits
+        let id_bits = poraui.scene.id("surface/workspace/body/timeline/transcript/group/#0/trigger").bits
         let .Some(idx) = nodes.find_index { node => node.id == id_bits } else { assert false; return }
         let begin = nodes[idx].label_at.to_u64()
         let end = begin + nodes[idx].label_len.to_u64()

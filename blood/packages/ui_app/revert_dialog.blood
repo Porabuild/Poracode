@@ -9,10 +9,10 @@ fn revert_problem(s:Model) -> str {
     s.catalog.text("The checkpoint could not be restored.").to_owned()
 }
 
-priv fn revert_repositories(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn revert_repositories(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let rows=s.revert.repositories
-    hero.text(mut v,"scope",s.catalog.text("Files go back in these repositories. Commits stay."),t,
-        hero.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
+    poraui.text(mut v,"scope",s.catalog.text("Files go back in these repositories. Commits stay."),t,
+        poraui.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
     v.scroll("repositories",ui.Box {max_h:192.0,gap:4.0}) {mut v=>
         for i in 0..rows.len() {
             let paint=v.style(content_surface_style(s,ui.Style {}))
@@ -21,9 +21,9 @@ priv fn revert_repositories(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
                     v.decorative()
                     draw_lucide(mut v,"icon",.Extra(.FolderGit2),14.0,t.muted)
                 }
-                hero.text(mut v,"name",rows[i].name,t,hero.Text {size:12.0,width:.Fill})
+                poraui.text(mut v,"name",rows[i].name,t,poraui.Text {size:12.0,width:.Fill})
                 let count=state.profile_render(s.catalog,"{0, plural, one {# file} other {# files}}",[("0","${rows[i].files}")])
-                hero.text(mut v,"count",count,t,hero.Text {size:12.0,muted:true})
+                poraui.text(mut v,"count",count,t,poraui.Text {size:12.0,muted:true})
             }
         }
     }
@@ -32,20 +32,20 @@ priv fn revert_repositories(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 fn revert_dialog(s:Model,mut v:ui.View<Msg>) {
     let t=page_theme(s)
     let busy=s.revert.busy()
-    let panel=hero.Panel {width:416.0,gap:8.0,dismiss_outside:false,close_button:false}
+    let panel=poraui.Panel {width:416.0,gap:8.0,dismiss_outside:false,close_button:false}
     let about=s.catalog.text("This removes later messages and restores files when a checkpoint snapshot is available.")
     modal_tone_desc(s,mut v,"revert",s.catalog.text("Revert to checkpoint?"),about,t,panel,.Default,busy,Msg.Prompt {action:.Dismiss}) {mut v=>
         if s.revert.files_known && !s.revert.has_files {
             let paint=v.style(content_surface_style(s,ui.Style {}))
             v.row("no-files",ui.Box {pad:ui.Insets.xy(10.0,8.0),style:paint}) {mut v=>
-                hero.text(mut v,"text",s.catalog.text("No file checkpoint is stored for this message."),t,
-                    hero.Text {size:12.0,line_height:20.0,muted:true,width:.Fill})
+                poraui.text(mut v,"text",s.catalog.text("No file checkpoint is stored for this message."),t,
+                    poraui.Text {size:12.0,line_height:20.0,muted:true,width:.Fill})
             }
         }
         if !s.revert.repositories.is_empty() {revert_repositories(s,mut v,t)}
         if !s.revert.left_alone.is_empty() {
             let text=s.catalog.text("Added later and left as they are: {names}").to_owned().replace("{names}",s.revert.left_alone)
-            hero.text(mut v,"left-alone",text,t,hero.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
+            poraui.text(mut v,"left-alone",text,t,poraui.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
         }
         let sharing=s.revert.sharing(s.connection)
         if sharing>0 {
@@ -60,11 +60,11 @@ fn revert_dialog(s:Model,mut v:ui.View<Msg>) {
             let text=revert_problem(s)
             inline_alert(s,mut v,"problem",InlineAlert {tone:.Danger,compact:true},ui.Box {},text)
         }
-        app_checkbox(s,mut v,"skip",s.catalog.text("Don't ask again"),s.revert.skip,t,hero.Choice {disabled:busy},.Prompt(.Skip))
+        app_checkbox(s,mut v,"skip",s.catalog.text("Don't ask again"),s.revert.skip,t,poraui.Choice {disabled:busy},.Prompt(.Skip))
         v.row("buttons",ui.Box {gap:8.0,justify:.End,pad:ui.Insets {top:8.0}}) {mut v=>
-            app_button(s,mut v,"dismiss",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,disabled:busy},.Prompt(.Dismiss))
+            app_button(s,mut v,"dismiss",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost,disabled:busy},.Prompt(.Dismiss))
             let label=if busy {"Reverting…"} else {"Revert"}
-            app_button(s,mut v,"confirm",s.catalog.text(label),t,hero.Button {icon:.Some(.RotateCcw),disabled:busy,pending:busy},.Prompt(.Confirm))
+            app_button(s,mut v,"confirm",s.catalog.text(label),t,poraui.Button {icon:.Some(.RotateCcw),disabled:busy,pending:busy},.Prompt(.Confirm))
         }
     }
 }
@@ -79,7 +79,7 @@ fn prompt_sheet(s:Model,mut v:ui.View<Msg>) {
     let m=s.appearance_ui.css.view().metrics
     let rows=if s.prompts.rows.allows(index) {2.0f32} else {1.0f32}
     let height=compact_sheet_insets(m)+rows*m.sheet_row_h+(rows-1.0)*m.sheet_row_gap+m.sheet_list_after
-    compact_layer(s,mut v,"message-actions",title,t,hero.Panel {height,gap:m.sheet_row_gap},true,Msg.Prompt {action:.CloseSheet}) {mut v=>
+    compact_layer(s,mut v,"message-actions",title,t,poraui.Panel {height,gap:m.sheet_row_gap},true,Msg.Prompt {action:.CloseSheet}) {mut v=>
         let look=menu_row_style(s,true)
         let paint=menu_choice_theme(s,t,true)
         action(mut v,"copy",s.catalog.text("Copy message"),"",paint,ActionStyle {icon:.Some(.Copy),..look},.Prompt(.SheetCopy))

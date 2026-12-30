@@ -41,7 +41,7 @@ test "experiment draft dock renders picker labels, compact empty header, actions
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
     m.page = .Draft
     m.trials_draft_action(.Open)
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 900.0, true)
     h.redraw()
     let dock = "surface/workspace/body/stage/experiment-dock"
     assert h.find("$dock/header/title").is_some()

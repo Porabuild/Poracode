@@ -67,7 +67,7 @@ test "artwork opaque interiors keep their authored tint even on transparent mark
         let t=page_theme(new(.Browser,dark))
         let solid=art_coverage_table(t.foreground,t.background)
         assert solid[0]==0u8 && solid[255]==255u8
-        let tint=hero.core.with_alpha(t.foreground,0.5)
+        let tint=poraui.core.with_alpha(t.foreground,0.5)
         let half=art_coverage_table(tint,t.background)
         assert half[0]==0u8 && half[255]>0u8 && half[255]<255u8
         let composed=css_over(t.background,tint)

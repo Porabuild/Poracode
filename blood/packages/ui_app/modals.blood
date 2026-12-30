@@ -2,25 +2,25 @@ namespace ui_app
 
 /// Desktop controls retain HeroUI dialog geometry. Compact dialogs own the
 /// viewport. A picker has a dismissible 12 pt inset and a drag handle.
-pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: hero.theme.Theme,
-    spec: hero.Panel, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
+pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: poraui.theme.Theme,
+    spec: poraui.Panel, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
     modal_tone(s,mut v,key,title,t,spec,.Default,move dismiss,body)
 }
 
-fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
-    spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:poraui.theme.Theme,
+    spec:poraui.Panel,tone:poraui.core.Color,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     modal_tone_desc(s,mut v,key,title,"",t,spec,tone,false,move dismiss,body)
 }
 
-priv fn modal_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,colors:hero.theme.Theme,
-    spec:hero.Panel,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+priv fn modal_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,colors:poraui.theme.Theme,
+    spec:poraui.Panel,tone:poraui.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     if !compact(s.surface,v.width()) {
         // HeroUI owns the focus barrier, dismissal, motion, and placement.
         // Supply the same localized heading as compact web in the body slot.
-        let chrome=hero.theme.Theme {radius:s.appearance_ui.css.view().metrics.modal_radius_base/3.0,..colors}
+        let chrome=poraui.theme.Theme {radius:s.appearance_ui.css.view().metrics.modal_radius_base/3.0,..colors}
         let outer=browser_backdrop(s,mut v,key,colors,spec)
-        let panel=hero.Panel {header_icon:.None,close_button:false,dismiss_outside:!locked && outer.dismiss_outside,..outer}
-        hero.modal(mut v,key,"",chrome,panel,if locked {Msg.LockedDialog} else {dismiss.clone()}) {mut v=>
+        let panel=poraui.Panel {header_icon:.None,close_button:false,dismiss_outside:!locked && outer.dismiss_outside,..outer}
+        poraui.modal(mut v,key,"",chrome,panel,if locked {Msg.LockedDialog} else {dismiss.clone()}) {mut v=>
             surface_elevation(s,mut v,s.appearance_ui.css.view().effects.modal)
             dialog_heading(s,mut v,title,description,colors,spec,tone,dismiss.clone(),locked)
             body(mut v)
@@ -30,8 +30,8 @@ priv fn modal_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,descriptio
     compact_panel(s,mut v,key,title,description,colors,spec,false,tone,locked,move dismiss,body)
 }
 
-fn modal_tone_desc(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:hero.theme.Theme,
-    spec:hero.Panel,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+fn modal_tone_desc(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:poraui.theme.Theme,
+    spec:poraui.Panel,tone:poraui.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     modal_panel(s,mut v,key,title,description,dialog_theme(s,t),spec,tone,locked,move dismiss,body)
 }
 
@@ -44,11 +44,11 @@ fn fit_dialog_height(mut v:ui.View<Msg>,height:f32) {
 
 /// Large review and editor windows use explicit desktop cover dimensions.
 /// Compact browser dialogs continue to own the full viewport.
-fn cover_modal(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
+fn cover_modal(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:poraui.theme.Theme,
     move close:Msg,body:(mut ui.View<Msg>)->()) {
     let width=std.f32.min(1280.0,v.width()*0.96)
     let height=if v.width()<640.0 {v.height()-32.0} else {std.f32.min(v.height()*0.92,1000.0)}
-    let panel=hero.Panel {width,height,gap:4.0,padding:24.0}
+    let panel=poraui.Panel {width,height,gap:4.0,padding:24.0}
     modal_panel(s,mut v,key,title,"",dialog_theme(s,t,true),panel,.Default,false,move close) {mut v=>
         if !compact(s.surface,v.width()) {fit_dialog_height(mut v,height)}
         body(mut v)
@@ -57,13 +57,13 @@ fn cover_modal(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Th
 
 /// A modal with actions beside its localized heading uses the same
 /// panel, dismissal, focus and keyboard handling as other dialogs.
-pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
+pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:poraui.theme.Theme,
     move close:Msg,tools:(mut ui.View<Msg>)->()) {
     v.row(key,ui.Box {align:.Center,gap:8.0}) {mut v=>
-        hero.text(mut v,"heading",title,t,hero.Text {size:16.0,line_height:24.0,face:ui.FACE_MEDIUM,width:.Fill})
+        poraui.text(mut v,"heading",title,t,poraui.Text {size:16.0,line_height:24.0,face:ui.FACE_MEDIUM,width:.Fill})
         tools(mut v)
         v.row("dismiss",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0),align:.Center,justify:.Center}) {mut v=>
-            hero.close_button(mut v,"close",s.catalog.text("Close"),t,move close)
+            poraui.close_button(mut v,"close",s.catalog.text("Close"),t,move close)
         }
     }
 }

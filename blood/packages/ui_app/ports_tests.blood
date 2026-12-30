@@ -32,7 +32,7 @@ test "compact forwarding exposes bottom actions, replaces detected rows and mint
     let m=provide {std.sys.Host} {ports_fixture(.Browser,"phone")?}
     assert m.ports.open && !m.ports.local && m.ports.header.refresh.loading
     assert port_snapshot(mut m,PORT_BASIC)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
     h.redraw()
     let base="surface/ports"
     let path="$base/panel/body"
@@ -62,7 +62,7 @@ test "compact forwarding exposes bottom actions, replaces detected rows and mint
     let _=h.settle(220)
     let menu="surface/port-actions/place/panel"
     assert h.find("$menu/raw/action").is_none()
-    assert !port_menu_command(hero.scene.id("$menu/copy/action"))
+    assert !port_menu_command(poraui.scene.id("$menu/copy/action"))
     assert h.click("$menu/copy/action")
     assert h.model.ports.data.forward.copying_id=="one"
     let .Some(fresh)=h.model.connection.take() else {assert false;return}
@@ -91,7 +91,7 @@ test "compact forwarding exposes bottom actions, replaces detected rows and mint
 test "header refresh and manual forwarding stay on the paired desktop panel with validated numeric input" {
     let m=provide {std.sys.Host} {ports_fixture(.Browser,"paired")?}
     assert port_snapshot(mut m,PORT_BASIC)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
     h.redraw()
     let base="surface/workspace/ports"
     let .Some(panel)=h.find(base) else {assert false;return}
@@ -117,7 +117,7 @@ test "header refresh and manual forwarding stay on the paired desktop panel with
     h.model.port_action(.Edit("8080"))
     h.redraw()
     assert ((h.flags(submit)??255u8)&ui.DISABLED)==0
-    h.input(.Focus(hero.scene.id(input)))
+    h.input(.Focus(poraui.scene.id(input)))
     h.input(.Key {key:.Enter})
     let .Some(req)=h.model.connection.take() else {assert false;return}
     assert req.operation=="port-forward" && req.body==r#"{"targetPort":8080}"#
@@ -155,7 +155,7 @@ test "a managed listener requires confirmation with a stable identity and a fail
     assert read.kind==.List && m.ports.header.forward.is_none() && m.connection.take().is_none()
     assert m.ports.device_result(m.connection,read.id,.List,PORT_LOCAL)
     m.reconcile_ports()
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
     h.redraw()
     let base="surface/workspace/ports/panel/body/active"
     let target="surface/port-actions/place/panel/items/close/action"
@@ -163,7 +163,7 @@ test "a managed listener requires confirmation with a stable identity and a fail
     assert h.click("$base/#1/options/action")
     h.redraw()
     let _=h.settle(200)
-    assert port_menu_command(hero.scene.id(target))
+    assert port_menu_command(poraui.scene.id(target))
     assert h.model.ports.local_view.menu_items.len()==4
     assert h.model.ports.local_view.menu_items[3].disabled && h.find(target).is_some()
     assert ((h.flags(target)??0u8)&ui.DISABLED)!=0
@@ -202,7 +202,7 @@ test "a document stays in the center while opening, refreshing and hiding the Po
     assert model.connection.accept(read,200,r#"{"result":{"path":"README.md","status":"ready","content":"unsaved text","modifiedAtMs":12}}"#,"")
     model.update_editor()
     assert model.explorer.session.ready() && model.ports.open
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
     let _=h.settle(110)
     let pane="surface/workspace/ports"

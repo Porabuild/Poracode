@@ -17,7 +17,7 @@ priv fn permission_editor(surface:Surface,all:bool) -> Model needs {std.sys.Fs}
 
 test "switching Auto and Trusted from the toolbar leaves Plan in the attachment menu" {
     let model=provide {std.sys.Host} {permission_editor(.Desktop,false)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let tools="surface/workspace/body/stage/compose/card/tools"
     let control="$tools/permissions/action"
@@ -40,7 +40,7 @@ test "switching Auto and Trusted from the toolbar leaves Plan in the attachment 
 test "desktop and phone permission pickers keep native names and an exact selection under a zero allocation redraw" {
     for w in [390.0f32,1280.0f32] {
         let model=provide {std.sys.Host} {permission_editor(.Browser,true)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
         h.redraw()
         let root=if w<768.0 {"surface/workspace/body/stage/sheet"} else {"surface/workspace/body/stage"}
         let trigger="$root/compose/card/tools/permissions/action"
@@ -88,13 +88,13 @@ test "the current restricted policy keeps its label between the two shared modes
     let surface=model.connection.providers[0].surfaces[0]
     let rules=surface.permissions
     assert rules.control(surface.approvals,"read",false).visible==3
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.click("surface/workspace/body/stage/compose/card/tools/permissions/action")
     h.redraw()
     let _=h.settle(110)
     let menu="surface/picker/place/panel/choices"
-    assert h.scene.rect_of(hero.scene.id("$menu/#0/pick/action")).is_none()
+    assert h.scene.rect_of(poraui.scene.id("$menu/#0/pick/action")).is_none()
     for (i,label) in [(1u64,"Read"),(2,"Auto"),(3,"Trusted")] {
         assert h.speak("$menu/#$i/pick/action").contains(label)
     }
@@ -111,7 +111,7 @@ test "without an advertised Auto posture the active restricted name and native f
         model.connection.providers=[state.agent(std.json.Cursor.new(older))?]
         model.connection.refresh_picker()?
         model.composer.current.selection.approval="read"
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         h.redraw()
         let key="surface/workspace/body/stage/compose/card/tools/permissions/action"
         if all {
@@ -138,7 +138,7 @@ test "the focused composer handles the platform permission chord for menus and t
         for all in [true,false] {
             let model=provide {std.sys.Host} {permission_editor(.Desktop,all)?}
             model.keys=ShortcutMap.defaults(platform)
-            let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
             h.redraw()
             let chord=if platform=="darwin" {"meta+p"} else {"ctrl+p"}
             assert h.model.key_action(chord,ui.Id.none(),false) is .Some(.ToggleFiles)

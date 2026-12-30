@@ -1,11 +1,11 @@
 namespace ui_app
 
-priv fn kit_artmark_mark(s: Model, mut v: ui.View<Msg>, key: str, kind: str, side: f32, t: hero.theme.Theme) {
+priv fn kit_artmark_mark(s: Model, mut v: ui.View<Msg>, key: str, kind: str, side: f32, t: poraui.theme.Theme) {
     let brand=kind.starts_with("brand/")
     artwork_mark(s,mut v,key,kind,.Bot,side,if brand {t.foreground} else {status_ink(s,t,.Inactive)})
 }
 
-fn kit_artmarks(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn kit_artmarks(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let phone = compact(s.surface, v.width())
     let cols: u64 = if phone { 6u64 } else { 9u64 }
     let count = s.kit.kinds.len()
@@ -59,7 +59,7 @@ test "isolated kit artmarks renders every registered asset and the six canonical
     desktop.artwork = move artwork
     assert desktop.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 2.0 }, 1280.0)
     assert desktop.kit.kinds.len() == 18u64
-    let h = hero.scene.Harness.open<Model, Msg>(move desktop, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move desktop, 1280.0, 800.0, true)
     h.redraw()
     let .Some(first) = h.find("kit/artmarks/stage/grid/row/#0/cell/#0/mark") else { assert false; return }
     assert first.w == 16.0 && first.h == 16.0
@@ -76,7 +76,7 @@ test "isolated kit artmarks renders every registered asset and the six canonical
     phone.artwork = move compact_artwork
     assert phone.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 3.0 }, 390.0)
     assert phone.appearance_ui.phone && phone.kit.kinds.len() == 18u64
-    let c = hero.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    let c = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
     c.redraw()
     assert c.find("kit/artmarks/stage/grid/row/#2/cell/#5/mark").is_some()
     let .Some(narrow) = c.find("kit/artmarks/stage/grid/row/#0/cell/#0/mark") else { assert false; return }
@@ -90,7 +90,7 @@ test "isolated kit artmarks allocate nothing in steady state at canonical sizes 
     let model = new(.Desktop, true)
     model.artwork = move artwork
     assert model.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 2.0 }, 1280.0)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     h.redraw()
     let before = std.perf.heap_allocs()
@@ -101,7 +101,7 @@ test "isolated kit artmarks allocate nothing in steady state at canonical sizes 
     let phone = new(.Browser, true)
     phone.artwork = move retina_artwork
     assert phone.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 3.0 }, 390.0)
-    let p = hero.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    let p = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
     p.redraw()
     p.redraw()
     let base = std.perf.heap_allocs()
@@ -114,7 +114,7 @@ test "isolated kit artmarks falls back to the supplied glyph when the kind is ab
     let model = new(.Desktop, true)
     model.artwork = move artwork
     assert model.kit_open(KitSpec { scene: "kit-chrome",variant:"artmarks", dark: true, scale: 2.0 }, 1280.0)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     assert h.model.artwork.icon("missing").is_none()
     assert h.model.artwork.icon("mark-0:work") is .Some(mask) && mask.len() == 4u64
@@ -125,7 +125,7 @@ test "isolated kit artwork invalidates a warm drawing after display and asset ch
     let model=new(.Browser,true)
     model.artwork=move art
     assert model.kit_open(KitSpec {scene:"kit-chrome",variant:"artmarks",scale:1.0},390.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let simple=h.scene.slab.v.decl.tris.len()
     assert simple>0

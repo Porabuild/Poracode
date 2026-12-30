@@ -125,23 +125,23 @@ pub fn Model.transfer_tick(mut s:Model) {
     }
 }
 
-pub fn plus_button(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,collapsed:bool) {
+pub fn plus_button(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,collapsed:bool) {
     let disabled=s.media.transfer.busy() || s.connection.sending || s.connection.phase!=.Live
     let size=control_metrics(s,v.width()).composer_control_height
     let phone=compact(s.surface,v.width())
     v.col("add-file",ui.Box {w:.Fixed(size),h:.Fixed(size)}) {mut v=>
-        app_button(s,mut v,"add",s.catalog.text("Add attachment or capability"),t,hero.Button {
+        app_button(s,mut v,"add",s.catalog.text("Add attachment or capability"),t,poraui.Button {
             variant:.Ghost,size:.Sm,icon:.Some(.Plus),icon_only:true,disabled
             radius:if phone {.Full} else {.Lg}
         },.Media(.Show),if collapsed {.ComposerPillAdd} else {.ComposerAdd})
     }
 }
 
-priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,file:state.LocalFile,icon_size:f32) {
+priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,file:state.LocalFile,icon_size:f32) {
     let handle=file.handle
     v.row_at("file",handle.to_u64(),ui.Box {
         h:.Fixed(icon_size+8.0),gap:8.0,align:.Center,pad:ui.Insets.xy(6.0,4.0)
-        style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),radius:8.0})
     }) {mut v=>
         if file.image() {
             v.stack("thumbnail",ui.Box {w:.Fixed(icon_size),h:.Fixed(icon_size)}) {mut v=>
@@ -151,7 +151,7 @@ priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,file:state.Lo
             }
         } else {file_mark(s,mut v,"file",file.name,false,16.0,t)}
         v.text_box("name",file.name,.Fill,.Fixed(20.0),v.style(ui.Style {
-            font:ui.Font {size_pt:13.0},color:.Some(hero.ink(t.foreground)),text_trim:.Cap
+            font:ui.Font {size_pt:13.0},color:.Some(poraui.ink(t.foreground)),text_trim:.Cap
         }))
         if !s.media.transfer.busy() && !s.connection.sending {
             compact_action(mut v,"remove",s.catalog.text("Remove"),.X,t,28.0,.Media(.Remove(handle)))
@@ -160,16 +160,16 @@ priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,file:state.Lo
 }
 
 /// A file from a recalled prompt. The host has it, so there is nothing to upload.
-priv fn kept_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,index:u64) {
+priv fn kept_row(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,index:u64) {
     let files=s.composer.current.files
     let name=protocol.draft_delivery_attachment_file_name(files.kept[index].path)
     v.row_at("kept",index,ui.Box {
         h:.Fixed(44.0),gap:8.0,align:.Center,pad:ui.Insets.xy(6.0,4.0)
-        style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),radius:8.0})
     }) {mut v=>
         file_mark(s,mut v,"file",name,false,16.0,t)
         v.text_box("name",name,.Fill,.Fixed(20.0),v.style(ui.Style {
-            font:ui.Font {size_pt:13.0},color:.Some(hero.ink(t.foreground)),text_trim:.Cap
+            font:ui.Font {size_pt:13.0},color:.Some(poraui.ink(t.foreground)),text_trim:.Cap
         }))
         if !s.media.transfer.busy() && !s.connection.sending {
             compact_action(mut v,"remove",s.catalog.text("Remove"),.X,t,28.0,.Media(.DropKept {revision:files.revision,index}))
@@ -177,7 +177,7 @@ priv fn kept_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,index:u64) {
     }
 }
 
-pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) {
+pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:poraui.theme.Theme) {
     let staged=s.composer.current.files
     if staged.empty() && !staged.failed {return}
     v.col("attachments",ui.Box {w:.Fixed(width),gap:4.0}) {mut v=>
@@ -190,14 +190,14 @@ pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) 
         }
         if s.media.transfer.busy() {
             v.row("upload",ui.Box {align:.Center,gap:6.0}) {mut v=>
-                hero.text(mut v,"label",s.catalog.text("Attachments"),t,hero.Text {muted:true,size:12.0,width:.Fill})
-                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.Cancel))
+                poraui.text(mut v,"label",s.catalog.text("Attachments"),t,poraui.Text {muted:true,size:12.0,width:.Fill})
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Tertiary,size:.Sm},.Media(.Cancel))
             }
         } else if staged.failed {
             v.row("failure",ui.Box {align:.Center,gap:6.0}) {mut v=>
-                hero.text(mut v,"message",s.catalog.text("Could not read file."),t,hero.Text {size:12.0,width:.Fill,color:.Some(t.danger)})
+                poraui.text(mut v,"message",s.catalog.text("Could not read file."),t,poraui.Text {size:12.0,width:.Fill,color:.Some(t.danger)})
                 if !staged.files.is_empty() {
-                    app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.Retry))
+                    app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {variant:.Tertiary,size:.Sm},.Media(.Retry))
                 }
             }
         }

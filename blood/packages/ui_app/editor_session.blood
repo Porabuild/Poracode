@@ -22,7 +22,7 @@ pub enum EditorAction {
 }
 
 pub struct EditorSurface {
-    pub tabs:Vec<hero.Item>=[]
+    pub tabs:Vec<poraui.Item>=[]
     pub menu_path:str=""
     pub list_open:bool=false
     pub tree_toggled:bool=false
@@ -30,7 +30,7 @@ pub struct EditorSurface {
     pub selected:u64=0
     pub preview:Option<state.Markdown>=.None
     pub preview_owner:str=""
-    pub cache:std.OrderedMap<str,hero.TextAreaState>=std.OrderedMap.new<str,hero.TextAreaState>()
+    pub cache:std.OrderedMap<str,poraui.TextAreaState>=std.OrderedMap.new<str,poraui.TextAreaState>()
     pub active_instance:u64=0
 }
 
@@ -41,7 +41,7 @@ pub fn Explorer.project_edits(mut e:Explorer) {
         if e.open_path.is_empty() && e.ui.shown==0 {return}
         e.ui=EditorSurface {}
         e.generation+=1
-        e.editor=hero.TextAreaState.new("")
+        e.editor=poraui.TextAreaState.new("")
         e.open_path=""
         e.active=""
         e.lines=""
@@ -57,14 +57,14 @@ pub fn Explorer.project_edits(mut e:Explorer) {
             if row.parent_label is .Some(parent) {label.push("  $parent")}
             if row.dirty {label.push(" •")}
             if row.active {e.ui.selected=row.index}
-            e.ui.tabs.push(hero.Item {key:row.path.clone(),label:move label})
+            e.ui.tabs.push(poraui.Item {key:row.path.clone(),label:move label})
         }
     }
     if e.ui.active_instance!=0 && e.ui.shown==tabs.revision && e.ui.preview.is_some()==e.session.preview() && tabs.active is .Some(active) && active==e.open_path && tabs.buffer(active) is .Some(b) && b.instance==e.ui.active_instance {return}
     let next=if tabs.active is .Some(path) {path.clone()} else {""}
     if next!=e.open_path {
         if !e.open_path.is_empty() && tabs.tab_index(e.open_path).is_some() && e.ui.active_instance!=0 {
-            e.ui.cache.insert(e.open_path.clone(),std.mem.replace(mut e.editor,hero.TextAreaState.new("")))
+            e.ui.cache.insert(e.open_path.clone(),std.mem.replace(mut e.editor,poraui.TextAreaState.new("")))
         }
         let removed:Vec<str>=[]
         e.ui.cache.for_each {path,_doc=>if tabs.tab_index(path).is_none() {removed.push(path.clone())}}
@@ -73,7 +73,7 @@ pub fn Explorer.project_edits(mut e:Explorer) {
         e.active=protocol.file_tabs_basename(next)
         e.generation+=1
         e.ui.active_instance=0
-        e.editor=e.ui.cache.remove(next)??hero.TextAreaState.new("")
+        e.editor=e.ui.cache.remove(next)??poraui.TextAreaState.new("")
         e.lines=""
         e.ui.preview=.None
     }
@@ -81,7 +81,7 @@ pub fn Explorer.project_edits(mut e:Explorer) {
     if buffer.awaiting_owner || buffer.loading || buffer.status!="ready" {return}
     if e.ui.active_instance!=buffer.instance {
         if e.editor.value()!=buffer.text {
-            e.editor=hero.TextAreaState.new(buffer.text.clone())
+            e.editor=poraui.TextAreaState.new(buffer.text.clone())
             e.generation+=1
             e.lines=""
             e.ui.preview=.None

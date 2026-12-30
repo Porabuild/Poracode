@@ -18,8 +18,8 @@ pub fn Model.close_automations(mut s: Model) {
     let data = s.automations.data.view_of_mut()
     data[0].close(mut s.connection)
     s.automations.open = false
-    s.automations.prompt_doc = hero.TextAreaState.new("")
-    s.automations.command_doc = hero.TextAreaState.new("")
+    s.automations.prompt_doc = poraui.TextAreaState.new("")
+    s.automations.command_doc = poraui.TextAreaState.new("")
     s.automations.docs_key = ""
 }
 
@@ -34,8 +34,8 @@ priv fn present_automations(mut s:Model) {
     let results=s.catalog.text("Results").to_owned()
     if s.automations.data.view().unread>0 {results.push(" ${s.automations.data.view().unread}")}
     s.automations.tabs=[
-        hero.Item {key:"scheduled",label:s.catalog.text("Scheduled").to_owned()},
-        hero.Item {key:"results",label:move results}
+        poraui.Item {key:"scheduled",label:s.catalog.text("Scheduled").to_owned()},
+        poraui.Item {key:"results",label:move results}
     ]
     let items:Vec<ScheduleSuggestion> = []
     for preset in automation_preset_list(s) {
@@ -58,17 +58,17 @@ pub fn Model.sync_automation_docs(mut s: Model) {
     if !editing {
         if !s.automations.docs_key.is_empty() {
             s.automations.docs_key = ""
-            s.automations.prompt_doc = hero.TextAreaState.new("")
-            s.automations.command_doc = hero.TextAreaState.new("")
+            s.automations.prompt_doc = poraui.TextAreaState.new("")
+            s.automations.command_doc = poraui.TextAreaState.new("")
         }
         return
     }
     let key = "$form_id|$draft_id"
     if s.automations.docs_key != key || s.automations.prompt_doc.value() != draft_prompt {
-        s.automations.prompt_doc = hero.TextAreaState.new(draft_prompt)
+        s.automations.prompt_doc = poraui.TextAreaState.new(draft_prompt)
     }
     if s.automations.docs_key != key || s.automations.command_doc.value() != draft_command {
-        s.automations.command_doc = hero.TextAreaState.new(draft_command)
+        s.automations.command_doc = poraui.TextAreaState.new(draft_command)
     }
     s.automations.docs_key = move key
 }
@@ -83,8 +83,8 @@ pub fn Model.update_automations(mut s: Model) {
             s.automations.open = false
             let data = s.automations.data.view_of_mut()
             data[0] = state.Automations.new()
-            s.automations.prompt_doc = hero.TextAreaState.new("")
-            s.automations.command_doc = hero.TextAreaState.new("")
+            s.automations.prompt_doc = poraui.TextAreaState.new("")
+            s.automations.command_doc = poraui.TextAreaState.new("")
             s.automations.docs_key = ""
             return
         }

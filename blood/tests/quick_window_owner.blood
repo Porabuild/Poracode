@@ -17,11 +17,11 @@ test "the Quick Composer uses the paired host session and retains the actual rej
         assert m.connection.phase==.Live && m.connection.socket!=0
         let live=m.connection.socket
         let original=m.connection.timeline.thread.clone()
-        m.composer.current.doc=hero.TextAreaState.new("Keep the main draft")
+        m.composer.current.doc=poraui.TextAreaState.new("Keep the main draft")
         let buffer=ui_app.QuickBuffer {}
         buffer.show(mut m,1000)
         buffer.exchange(mut m)
-        let h=hero.scene.Harness.open<ui_app.Model,ui_app.Msg>(move m,560.0,470.0,true)
+        let h=poraui.scene.Harness.open<ui_app.Model,ui_app.Msg>(move m,560.0,470.0,true)
         h.redraw()
         let input=h.model.prompt_id()
         assert h.scene.rect_of(input).is_some()

@@ -42,10 +42,10 @@ pub fn pin_trigger(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
     let t=page_theme(s)
     let p=s.appearance_ui.css.view().paint
     let base=if grouped {t.surface} else {t.background}
-    let btn_t=hero.theme.Theme {
-        default:css_over(base,hero.core.rgba32(p.button_bg))
-        default_hover:.Some(css_over(base,hero.core.rgba32(p.button_bg_hover)))
-        surface_secondary:css_over(base,hero.core.rgba32(p.button_bg_pressed))
+    let btn_t=poraui.theme.Theme {
+        default:css_over(base,poraui.core.rgba32(p.button_bg))
+        default_hover:.Some(css_over(base,poraui.core.rgba32(p.button_bg_hover)))
+        surface_secondary:css_over(base,poraui.core.rgba32(p.button_bg_pressed))
         ..t
     }
     let phone=compact(s.surface,v.width())
@@ -60,7 +60,7 @@ pub fn pin_trigger(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
                 row_desc(s,mut v,"description",s.catalog.text("Choose which shortcuts appear in the sidebar footer."),phone)
             }
         } else {
-            hero.text(mut v,"label",title,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+            poraui.text(mut v,"label",title,t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
         }
         action(mut v,"count",title,s.links.count,btn_t,ActionStyle {
             height:32.0,width:76.0,center:true,active:true,size:12.0
@@ -68,7 +68,7 @@ pub fn pin_trigger(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
     }
 }
 
-pub fn rail_icon(d:state.Directory,mut v:ui.View<Msg>,entry:state.SidebarLink,t:hero.theme.Theme,side:f32) {
+pub fn rail_icon(d:state.Directory,mut v:ui.View<Msg>,entry:state.SidebarLink,t:poraui.theme.Theme,side:f32) {
     if entry.id=="schedules" {glyph(mut v,"mark",.CalendarClock,side,t.muted)}
     else if entry.id=="githubActions" {glyph(mut v,"mark",.Workflow,side,t.muted)}
     else if entry.id=="pullRequests" {draw_icon(mut v,"mark",.GitPullRequest,side,t.muted,"")}
@@ -100,15 +100,15 @@ priv fn pin_row(s:Model,mut v:ui.View<Msg>,i:u64) {
     let row=s.links.all[i]
     let clear=ui.Color.clear()
     let style=v.style(ui.Style {
-        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default))
-        pressed_bg:.Some(hero.ink(t.surface_secondary)),radius:6.0,pad:ui.Insets.zero()
+        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(poraui.ink(t.default))
+        pressed_bg:.Some(poraui.ink(t.surface_secondary)),radius:6.0,pad:ui.Insets.zero()
     })
     let checked=if row.shown {ui.SELECTED} else {0u8}
     let flags=if s.prefs.pending {ui.READ_ONLY} else {0u8}
     v.row_ix(row.key,ui.Box {h:.Fixed(32.0),gap:4.0,align:.Center}) {mut v=>
         v.button_box("select",row.name,.Fill,.Fill,v.style(ui.Style {
-            font:ui.Font {size_pt:13.0},color:.Some(hero.ink(t.foreground)),text_align:.Some(.Left),text_trim:.Cap,
-            bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),pressed_bg:.Some(hero.ink(t.surface_secondary)),
+            font:ui.Font {size_pt:13.0},color:.Some(poraui.ink(t.foreground)),text_align:.Some(.Left),text_trim:.Cap,
+            bg:.Some(clear),hover_bg:.Some(poraui.ink(t.default)),pressed_bg:.Some(poraui.ink(t.surface_secondary)),
             radius:6.0,pad:ui.Insets {left:52.0,right:4.0}
         }),Msg.Pins(.Change {generation:s.links.generation,action:.Toggle(i)}))
         v.describe(flags | ui.SELECTABLE | checked,"")
@@ -142,18 +142,18 @@ priv fn pin_row(s:Model,mut v:ui.View<Msg>,i:u64) {
 pub fn sidebar_selector(s:Model,mut v:ui.View<Msg>) {
     let t=page_theme(s)
     let limit=std.f32.min(384.0,v.height()*0.55)
-    app_popover(s,mut v,"sidebar-links",popover_theme(s,t),hero.Popover {
+    app_popover(s,mut v,"sidebar-links",popover_theme(s,t),poraui.Popover {
         width:288.0,height:limit+92.0,padding:6.0,anchor:s.pin_selector.anchor,placement:.BottomEnd,offset:6.0
     },Msg.Pins(.Close)) {mut v=>
         v.row("header",ui.Box {h:.Fixed(24.0),gap:6.0,align:.Center,pad:ui.Insets.xy(6.0,0.0)}) {mut v=>
-            hero.text(mut v,"count",s.links.summary,t,hero.Text {size:10.0,muted:true,width:.Fill})
-            app_button(s,mut v,"all",s.catalog.text("Show all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
+            poraui.text(mut v,"count",s.links.summary,t,poraui.Text {size:10.0,muted:true,width:.Fill})
+            app_button(s,mut v,"all",s.catalog.text("Show all"),t,poraui.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
                 .Pins(.Change {generation:s.links.generation,action:.ShowAll}))
-            app_button(s,mut v,"none",s.catalog.text("Hide all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
+            app_button(s,mut v,"none",s.catalog.text("Hide all"),t,poraui.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
                 .Pins(.Change {generation:s.links.generation,action:.HideAll}))
         }
-        hero.text(mut v,"caption",s.catalog.text("Select pages to show. Drag or use Alt + ↑ / ↓ to reorder."),t,
-            hero.Text {size:12.0,width:.Fill,muted:true})
+        poraui.text(mut v,"caption",s.catalog.text("Select pages to show. Drag or use Alt + ↑ / ↓ to reorder."),t,
+            poraui.Text {size:12.0,width:.Fill,muted:true})
         v.scroll("choices",ui.Box {max_h:limit}) {mut v=>
             for i in 0..s.links.all.len() {pin_row(s,mut v,i)}
         }

@@ -15,7 +15,7 @@ test "project memory sends the owner project on all surfaces and opens the globa
         assert std.json.Cursor.new(status.body).field("projectId")?.as_str()?=="project-fixture-001"
         assert model.connection.accept(status,200,mput_status(0,0,0,"",""),"")
         model.update_memory_page()
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         mput_draw(mut h)
         let base=if width<768.0 {"surface/project-options/compact/body/memory"}
             else {"surface/project-options/shell/content/scroll/center/inner/memory"}

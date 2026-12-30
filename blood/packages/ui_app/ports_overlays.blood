@@ -1,25 +1,25 @@
 namespace ui_app
 
-priv fn forward_form(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn forward_form(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let entry=s.ports.remote_view.manual
     let cancel=port_message(s,.Dismiss)
     let target=port_message(s,.Submit)
     let disabled=!entry.valid || s.ports.data.forward.busy_port!=0
-    hero.text(mut v,"hint",entry.hint,t,hero.Text {muted:true,size:12.0,width:.Fill,line_height:16.0})
-    app_input(s,mut v,"port",entry.port_label,entry.value,settings_field(t,false),hero.Input {}) {move value=>
+    poraui.text(mut v,"hint",entry.hint,t,poraui.Text {muted:true,size:12.0,width:.Fill,line_height:16.0})
+    app_input(s,mut v,"port",entry.port_label,entry.value,settings_field(t,false),poraui.Input {}) {move value=>
         .Ports(.Edit(move value))
     }
     input_enter(mut v,"port",target.clone())
     v.row("buttons",ui.Box {justify:.End,gap:8.0}) {mut v=>
-        dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost},cancel)
-        dialog_button(s,mut v,"submit",entry.submit_label,t,hero.Button {disabled},target)
+        dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost},cancel)
+        dialog_button(s,mut v,"submit",entry.submit_label,t,poraui.Button {disabled},target)
     }
 }
 
-priv fn port_manual(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn port_manual(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let title=s.ports.remote_view.manual.label
     let dismiss=port_message(s,.Dismiss)
-    let spec=hero.Panel {height:242.0,width:420.0,gap:12.0,padding:16.0,dismiss_outside:true}
+    let spec=poraui.Panel {height:242.0,width:420.0,gap:12.0,padding:16.0,dismiss_outside:true}
     if compact(s.surface,v.width()) {
         compact_layer(s,mut v,"forward",title,t,spec,true,dismiss) {mut v=>forward_form(s,mut v,t)}
     } else {
@@ -27,36 +27,36 @@ priv fn port_manual(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     }
 }
 
-priv fn port_confirm(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn port_confirm(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let panel=s.ports.local_view
     let busy=panel.confirm_pending
-    modal_tone(s,mut v,"close-port",panel.confirm_title,t,hero.Panel {
+    modal_tone(s,mut v,"close-port",panel.confirm_title,t,poraui.Panel {
         width:448.0,gap:14.0,padding:16.0,header_icon:.Some(.TriangleAlert),close_button:!busy,dismiss_outside:!busy
     },.Danger,port_message(s,.Dismiss)) {mut v=>
-        hero.text(mut v,"description",panel.confirm_body,t,hero.Text {width:.Fill,line_height:20.0,size:14.0})
+        poraui.text(mut v,"description",panel.confirm_body,t,poraui.Text {width:.Fill,line_height:20.0,size:14.0})
         v.row("buttons",ui.Box {justify:.End,gap:8.0}) {mut v=>
-            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {
+            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {
                 variant:.Ghost,disabled:busy
             },port_message(s,.Dismiss))
-            dialog_button(s,mut v,"confirm",panel.confirm_label,t,hero.Button {
+            dialog_button(s,mut v,"confirm",panel.confirm_label,t,poraui.Button {
                 variant:.Danger,pending:busy,disabled:busy
             },port_message(s,.Confirm))
         }
     }
 }
 
-priv fn port_options(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,items:Vec<state.PortPanelMenuItem>) {
+priv fn port_options(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,items:Vec<state.PortPanelMenuItem>) {
     let small=compact(s.surface,v.width())
     for i in 0..items.len() {
         let item=items[i]
-        let mark:Option<hero.theme.IconName> = match item.icon {
+        let mark:Option<poraui.theme.IconName> = match item.icon {
             "globe"=>.Some(.Globe)
             "external-link"=>.Some(.ExternalLink)
             "copy"=>.Some(.Copy)
             _=>.None
         }
-        let colors=if item.danger {hero.theme.Theme {foreground:t.danger,..t}}
-            else if small {hero.theme.Theme {muted:hero.core.rgba32(s.appearance_ui.css.view().paint.overlay_muted),..t}}
+        let colors=if item.danger {poraui.theme.Theme {foreground:t.danger,..t}}
+            else if small {poraui.theme.Theme {muted:poraui.core.rgba32(s.appearance_ui.css.view().paint.overlay_muted),..t}}
             else {t}
         action(mut v,item.id,item.label,item.label,colors,ActionStyle {
             icon:mark,extra:if item.icon=="unplug" {.Some(.Unplug)} else if item.icon=="network" {.Some(.Network)} else {.None},
@@ -66,7 +66,7 @@ priv fn port_options(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,items:Vec<sta
     }
 }
 
-priv fn port_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn port_menu(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let p=s.ports
     let items=if p.local {p.local_view.menu_items} else {p.remote_view.action_items}
     if items.is_empty() {return}
@@ -74,7 +74,7 @@ priv fn port_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     if compact(s.surface,v.width()) {
         let h=60.0+46.0*items.len().to_f32()
         compact_layer(s,mut v,"port-actions",p.remote_view.action_label,t,
-            hero.Panel {height:h,gap:2.0,dismiss_outside:true},true,dismiss) {mut v=>
+            poraui.Panel {height:h,gap:2.0,dismiss_outside:true},true,dismiss) {mut v=>
             port_options(s,mut v,t,items)
         }
     } else {
@@ -83,7 +83,7 @@ priv fn port_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         let anchor=ui.Rect.new(if x>0.0 {x.to_f32()} else {v.width()-20.0},
             if y>0.0 {y.to_f32()} else if p.local {139.0} else {154.0},1.0,1.0)
         let popup_width=std.f32.min(v.width()-16.0,224.0)
-        app_popover(s,mut v,"port-actions",popover_theme(s,t),hero.Popover {
+        app_popover(s,mut v,"port-actions",popover_theme(s,t),poraui.Popover {
             anchor,placement:.BottomEnd,width:popup_width,
             height:12.0+30.0*items.len().to_f32(),offset:5.0,padding:6.0
         },dismiss) {mut v=>
@@ -99,9 +99,9 @@ pub fn ports_layers(s:Model,mut v:ui.View<Msg>) {
     else if p.remote_view.manual.open {port_manual(s,mut v,t)}
     else if p.modal() {port_menu(s,mut v,t)}
     if p.toast.is_empty() {return}
-    let color:hero.core.Color=match p.severity {.Success=>.Success, .Warning=>.Warning, .Danger=>.Danger}
-    let toast=hero.Toast {key:"ports",title:p.toast.clone(),color}
-    hero.toast_region(mut v,"ports-toast",[toast],t) {_name=>Msg.Ports(.DismissToast)}
+    let color:poraui.core.Color=match p.severity {.Success=>.Success, .Warning=>.Warning, .Danger=>.Danger}
+    let toast=poraui.Toast {key:"ports",title:p.toast.clone(),color}
+    poraui.toast_region(mut v,"ports-toast",[toast],t) {_name=>Msg.Ports(.DismissToast)}
 }
 
 /// The compact sheet contains buttons. A desktop context menu uses the

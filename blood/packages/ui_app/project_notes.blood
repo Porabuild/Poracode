@@ -11,12 +11,12 @@ pub struct ProjectNotesBlock {
     pub raw: str = ""
     pub text: str = ""
     pub marker: str = ""
-    pub field: hero.TextAreaState = hero.TextAreaState.new("")
+    pub field: poraui.TextAreaState = poraui.TextAreaState.new("")
 }
 
 pub struct ProjectNotesTodoEdit {
     pub todo_id: str = ""
-    pub doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
 }
 
 pub struct ProjectNotesTodoPress {
@@ -51,7 +51,7 @@ pub struct ProjectNotesUi {
     pub synced_doc: str = ""
     pub parse_failed: bool = false
     pub raw_fallback: str = ""
-    pub todo_input: hero.TextAreaState = hero.TextAreaState.new("")
+    pub todo_input: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub todo_edit: ProjectNotesTodoEdit = ProjectNotesTodoEdit {}
     pub todo_menu: Option<ProjectNotesTodoMenu> = .None
     pub todo_press: Option<ProjectNotesTodoPress> = .None
@@ -66,7 +66,7 @@ pub struct ProjectNotesUi {
     pub split_height: f32 = 1.0
     pub prefetch_key: str = ""
     pub owner_key: str = ""
-    pub toasts: Vec<hero.Toast> = []
+    pub toasts: Vec<poraui.Toast> = []
     pub toast_seq: u64 = 0
     pub project_picker: bool = false
     pub viewport_width: f32 = 0.0
@@ -285,7 +285,7 @@ pub fn Model.reset_project_notes_editor(mut s: Model) {
     s.notes.synced_doc = ""
     s.notes.parse_failed = false
     s.notes.raw_fallback = ""
-    s.notes.todo_input = hero.TextAreaState.new("")
+    s.notes.todo_input = poraui.TextAreaState.new("")
     s.notes.todo_edit = ProjectNotesTodoEdit {}
     s.notes.todo_menu = .None
     s.notes.todo_press = .None
@@ -319,7 +319,7 @@ pub fn Model.rebuild_project_notes_blocks(mut s: Model) {
             path: block.path.clone(), style: block.style.clone(), level: block.level,
             depth: block.depth, ordinal: block.ordinal, editable: block.editable,
             node_kind: block.node_kind.clone(), raw: block.raw.clone(), text: block.text.clone(),
-            marker: marker, field: hero.TextAreaState.new(block.text.clone())
+            marker: marker, field: poraui.TextAreaState.new(block.text.clone())
         })
     }
     s.notes.blocks = move blocks
@@ -372,7 +372,7 @@ priv fn drain_project_notes_notices(mut s: Model) {
         let title = if item.message.is_empty() {
             s.catalog.text("Couldn't save project notes.").to_owned()
         } else { s.catalog.text(item.message).to_owned() }
-        s.notes.toasts.push(hero.Toast {
+        s.notes.toasts.push(poraui.Toast {
             key: "project-notes-${s.notes.toast_seq}", title, color: .Danger
         })
         while s.notes.toasts.len() > 3 { let _ = s.notes.toasts.try_remove(0) }
@@ -448,7 +448,7 @@ pub fn Model.new_thread_from_notes_text(mut s: Model, project_id: str, text: str
     if s.notes.mobile { s.close_project_notes() }
     s.selected_project = project_id.clone()
     s.draft(project_id)
-    s.composer.current.doc = hero.TextAreaState.new(trimmed)
+    s.composer.current.doc = poraui.TextAreaState.new(trimmed)
     s.composer.current.invalid = false
     s.composer.hint = ""
     s.composer.generation += 1

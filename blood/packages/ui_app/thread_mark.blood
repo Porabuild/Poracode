@@ -2,12 +2,12 @@ namespace ui_app
 
 /// Resolve the renderer's status tints once for the rail, project groups
 /// and header. Marks still come from the connected host's descriptor.
-fn status_ink(s:Model,t:hero.theme.Theme,tone:state.ThreadTone) -> hero.core.RgbaColor {
+fn status_ink(s:Model,t:poraui.theme.Theme,tone:state.ThreadTone) -> poraui.core.RgbaColor {
     let p=s.appearance_ui.css.view().paint
     match tone {
-        .Inactive=>hero.core.with_alpha(hero.core.rgba32(p.mark_inactive),s.appearance_ui.css.view().metrics.mark_opacity)
-        .Working=>hero.core.rgba32(p.mark_working)
-        .Finished=>hero.core.rgba32(p.mark_finished)
+        .Inactive=>poraui.core.with_alpha(poraui.core.rgba32(p.mark_inactive),s.appearance_ui.css.view().metrics.mark_opacity)
+        .Working=>poraui.core.rgba32(p.mark_working)
+        .Finished=>poraui.core.rgba32(p.mark_finished)
         .Error=>t.danger
         .Attention=>t.warning
         .Active=>t.foreground
@@ -15,15 +15,15 @@ fn status_ink(s:Model,t:hero.theme.Theme,tone:state.ThreadTone) -> hero.core.Rgb
     }
 }
 
-fn status_mark(s:Model,mut v:ui.View<Msg>,key:str,provider:str,tone:state.ThreadTone,side:f32,t:hero.theme.Theme) {
+fn status_mark(s:Model,mut v:ui.View<Msg>,key:str,provider:str,tone:state.ThreadTone,side:f32,t:poraui.theme.Theme) {
     let color=status_ink(s,t,tone)
     if tone!=.Done {agent_mark(s,mut v,key,provider,side,color);return}
     v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
-        agent_mark(s,mut v,"settled",provider,side,hero.core.with_alpha(color,0.4))
+        agent_mark(s,mut v,"settled",provider,side,poraui.core.with_alpha(color,0.4))
         v.canvas_static("done",ui.Size {w:side,h:side}) {mut ctx=>
             let start=side*0.15
             let k=side*0.7/24.0
-            let pen=ui.canvas.StrokeStyle {width:4.0*k,ink:hero.ink(t.success),caps:ui.CAP_ROUND}
+            let pen=ui.canvas.StrokeStyle {width:4.0*k,ink:poraui.ink(t.success),caps:ui.CAP_ROUND}
             let join=ui.canvas.Pt.new(start+9.0*k,start+17.0*k)
             ctx.line(ui.canvas.Pt.new(start+5.0*k,start+13.0*k),join,pen)
             ctx.line(join,ui.canvas.Pt.new(start+19.0*k,start+7.0*k),pen)

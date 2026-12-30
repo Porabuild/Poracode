@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn compact_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+priv fn compact_detail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
     let p = s.pullreq.view()
     compact_header(s, mut v, t, true)
     notice_area(s, mut v, t)
@@ -47,7 +47,7 @@ priv fn can_review(s: Model) -> bool {
     ready.can_approve || ready.can_request_changes || ready.can_comment_review
 }
 
-priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let p = s.pullreq.view()
     if p.details is .None && p.load_error.is_empty() {
         utility_loader(s, mut v,"loading",s.catalog.text("Loading"),t,false)
@@ -55,8 +55,8 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
     }
     if !p.load_error.is_empty() && p.details is .None {
         v.col("load-error", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
-            hero.text(mut v, "message", p.load_error, t, hero.Text { size: 12.0, color: .Some(t.danger), align: .Center })
-            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RefreshDetail))
+            poraui.text(mut v, "message", p.load_error, t, poraui.Text { size: 12.0, color: .Some(t.danger), align: .Center })
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RefreshDetail))
         }
         return
     }
@@ -65,8 +65,8 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
         v.col("title-block", ui.Box { gap: 3.0 }) { mut v =>
             if !small {
                 v.row("title-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    hero.text(mut v, "title", detail_title(s), t, hero.Text { size: 20.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-                    hero.text(mut v, "number", "#${p.detail_number}", t, hero.Text { size: 14.0, muted: true, face: ui.FACE_MONO })
+                    poraui.text(mut v, "title", detail_title(s), t, poraui.Text { size: 20.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                    poraui.text(mut v, "number", "#${p.detail_number}", t, poraui.Text { size: 14.0, muted: true, face: ui.FACE_MONO })
                     pr_guide_toggle_button(s, mut v, t)
                     if p.can_edit_pr() {
                         let edit = s.catalog.text("Edit title")
@@ -78,14 +78,14 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
             }
             review_metadata(s,mut v,details,t,small)
             if p.read_only() {
-                hero.text(mut v, "readonly", s.catalog.text(if p.loading_detail { "Loading…" } else { "Showing the last loaded version. Read-only until it refreshes." }), t,
-                    hero.Text { size: 11.0, muted: true, width: .Fill })
+                poraui.text(mut v, "readonly", s.catalog.text(if p.loading_detail { "Loading…" } else { "Showing the last loaded version. Read-only until it refreshes." }), t,
+                    poraui.Text { size: 11.0, muted: true, width: .Fill })
             }
             if p.pr is .Some(pr) && pr.state == "open" && pr.merge_state_status == "BEHIND" && !(pr.is_in_merge_queue) {
                 let ready = p.readiness()
                 v.row("behind", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    hero.text(mut v, "text", s.catalog.text("This branch is behind {baseBranch}.").to_owned().replace("{baseBranch}", details.base_branch.clone()), t,
-                        hero.Text { size: 11.5, color: .Some(t.warning) })
+                    poraui.text(mut v, "text", s.catalog.text("This branch is behind {baseBranch}.").to_owned().replace("{baseBranch}", details.base_branch.clone()), t,
+                        poraui.Text { size: 11.5, color: .Some(t.warning) })
                     if ready.can_update_branch || ready.can_rebase_branch {
                         let label = s.catalog.text("Update branch")
                         action(mut v, "update-branch", label, label, t, ActionStyle {

@@ -151,23 +151,23 @@ pub fn composer_query_id()->ui.Id {
 
 /// All compact choice lists use the same contained selection against
 /// the overlay surface, independent of the page behind the sheet.
-priv fn choice_theme(s:Model,small:bool)->hero.theme.Theme {
+priv fn choice_theme(s:Model,small:bool)->poraui.theme.Theme {
     let t=page_theme(s)
     if !small {
         let surface=popover_theme(s,t)
-        return hero.theme.Theme {default:control_tint(surface.overlay,t.foreground,0.06),..surface}
+        return poraui.theme.Theme {default:control_tint(surface.overlay,t.foreground,0.06),..surface}
     }
     let p=s.appearance_ui.css.view().paint
-    let sheet=hero.core.rgba32(p.m_sheet_surface)
-    hero.theme.Theme {default:css_over(sheet,hero.core.rgba32(p.sheet_active)),..t}
+    let sheet=poraui.core.rgba32(p.m_sheet_surface)
+    poraui.theme.Theme {default:css_over(sheet,poraui.core.rgba32(p.sheet_active)),..t}
 }
 
 /// Selected model rows use the stronger foreground wash on the parent
 /// popover. The compact sheet keeps its own selected-row token.
-priv fn selected_model_theme(t:hero.theme.Theme,small:bool) -> hero.theme.Theme {
+priv fn selected_model_theme(t:poraui.theme.Theme,small:bool) -> poraui.theme.Theme {
     if small {return t}
     let active=control_tint(t.overlay,t.foreground,if t.is_dark() {0.20} else {0.11})
-    hero.theme.Theme {default:active,..t}
+    poraui.theme.Theme {default:active,..t}
 }
 
 priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
@@ -181,13 +181,13 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
     let t=choice_theme(s,small)
     let selected_theme=selected_model_theme(t,small)
     let p=s.appearance_ui.css.view().paint
-    let sheet_fill=css_over(hero.core.rgba32(p.m_sheet_surface),hero.core.rgba32(p.field_background))
-    let field=hero.theme.Theme {
+    let sheet_fill=css_over(poraui.core.rgba32(p.m_sheet_surface),poraui.core.rgba32(p.field_background))
+    let field=poraui.theme.Theme {
         field:if small {sheet_fill} else {t.overlay},field_border_width:0.0,field_radius:8.0
-        field_placeholder:if small {hero.core.rgba32(p.overlay_muted)} else {s.theme.muted},..t
+        field_placeholder:if small {poraui.core.rgba32(p.overlay_muted)} else {s.theme.muted},..t
     }
     app_input(s,mut v, "query", s.catalog.text("Search models..."), s.composer.filter, field,
-        hero.Input { size: if small { .Lg } else { .Sm }, icon: .Some(.Search), clearable: true }) { move text => .Search(move text) }
+        poraui.Input { size: if small { .Lg } else { .Sm }, icon: .Some(.Search), clearable: true }) { move text => .Search(move text) }
     v.scroll("choices", ui.Box {h:.Fixed(std.f32.max(1.0,h-52.0)),gap:0.0,pad:ui.Insets {top:if small {4.0} else {0.0}}}) { mut v =>
         let last = c.providers.len()
         let count = 0u64
@@ -202,8 +202,8 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
                 if separate && last != item.provider {
                     v.row("provider", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
                         agent_mark(s,mut v,"icon",agent.kind,14.0,s.theme.muted)
-                        hero.text(mut v, "name", agent.name, s.theme, hero.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-                        if !surface.label.is_empty() { hero.text(mut v, "runtime", surface.label, s.theme, hero.Text { muted: true, size: 11.0 }) }
+                        poraui.text(mut v, "name", agent.name, s.theme, poraui.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                        if !surface.label.is_empty() { poraui.text(mut v, "runtime", surface.label, s.theme, poraui.Text { muted: true, size: 11.0 }) }
                     }
                 }
                 action(mut v, "option", model.label, model.label, if chosen {selected_theme} else {t}, ActionStyle {
@@ -217,7 +217,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
         }
         if count == 0 {
             let label = if c.picker.is_empty() { "No agents installed yet" } else { "No models found" }
-            hero.text(mut v, "empty", s.catalog.text(label), s.theme, hero.Text { size: 13.0, muted: true, width: .Fill, align: .Center })
+            poraui.text(mut v, "empty", s.catalog.text(label), s.theme, poraui.Text { size: 13.0, muted: true, width: .Fill, align: .Center })
         }
     }
 }
@@ -250,7 +250,7 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
             let efforts = menu == .Effort
             if efforts {
                 v.row("heading", ui.Box { h:.Fixed(if small {27.0} else {22.0}),pad:ui.Insets.xy(8.0,0.0), align: .Center }) { mut v =>
-                    hero.text(mut v,"title",s.catalog.reasoning,t,hero.Text {muted:true,size:10.0,face:ui.FACE_SEMIBOLD})
+                    poraui.text(mut v,"title",s.catalog.reasoning,t,poraui.Text {muted:true,size:10.0,face:ui.FACE_SEMIBOLD})
                 }
             }
             let count = if efforts { values.len() } else { surface.modes.len() }
@@ -314,7 +314,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
             inset+std.f32.max(css.sheet_row_h,css.sheet_row_h*rows.to_f32())+gaps+(if menu==.Effort {27.0} else {0.0})
         }
         let sheet=std.f32.min(wanted,v.height()-12.0)
-        let panel=hero.Panel {height:sheet,padding:css.sheet_px,gap,dismiss_outside:true}
+        let panel=poraui.Panel {height:sheet,padding:css.sheet_px,gap,dismiss_outside:true}
         compact_layer(s,mut v,"picker",s.catalog.text(if menu==.Models {"Select model"} else {title}),
             s.theme,panel,true,Msg.Dismiss) {mut v=>
                 choose_content(s,mut v,std.f32.max(sheet-(if menu==.Models {124.0} else {inset}),1.0))
@@ -323,7 +323,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
         let permissions=menu==.Permissions
         let wide=if permissions && selected is .Some(key) {permission_width(s,mut v,key)}
             else if menu==.Models {384.0f32} else if menu==.Project {224.0f32} else {176.0f32}
-        app_popover(s,mut v, "picker", popover_theme(s,s.theme), hero.Popover {
+        app_popover(s,mut v, "picker", popover_theme(s,s.theme), poraui.Popover {
             anchor, height, padding:if permissions {4.0} else {6.0}, offset: 8.0
             placement: if menu == .Project { .BottomEnd } else if permissions {.Top} else { .TopStart }
             width: wide

@@ -4,7 +4,7 @@ namespace ui_app
 /// folder are host-owned settings; host writes wait for settings-write
 /// receipts and folder browsing uses the selected host's browse procedure.
 pub enum TreePrefsAction {
-    Picker { event: hero.PickerEvent }
+    Picker { event: poraui.PickerEvent }
     SetMode { value: str }
     OpenBrowser { field: str }
     CloseBrowser
@@ -22,7 +22,7 @@ pub enum TreePrefsAction {
 }
 
 pub struct TreeUi {
-    pub mode_picker: hero.PickerState
+    pub mode_picker: poraui.PickerState
     pub synced_mode: str = ""
     pub synced_locale: str = ""
     pub synced: bool = false
@@ -39,8 +39,8 @@ pub struct TreeUi {
 }
 
 pub fn TreeUi.new() -> TreeUi {
-    let items: Vec<hero.Item> = []
-    TreeUi { mode_picker: hero.PickerState.new(move items) }
+    let items: Vec<poraui.Item> = []
+    TreeUi { mode_picker: poraui.PickerState.new(move items) }
 }
 
 /// Browser clients are remote views of their paired host, like attached
@@ -114,9 +114,9 @@ pub fn Model.tree_prefs_sync_picker(mut s: Model) {
         s.tree_ui.synced_locale == s.catalog.locale {
         return
     }
-    let items: Vec<hero.Item> = []
-    items.push(hero.Item { key: "global", label: s.catalog.text("Global folder").to_owned() })
-    items.push(hero.Item { key: "project-relative", label: s.catalog.text("Inside each project").to_owned() })
+    let items: Vec<poraui.Item> = []
+    items.push(poraui.Item { key: "global", label: s.catalog.text("Global folder").to_owned() })
+    items.push(poraui.Item { key: "project-relative", label: s.catalog.text("Inside each project").to_owned() })
     let mode = if view.available { view.storage_mode.clone() } else { protocol.WORKTREE_STORAGE_GLOBAL.clone() }
     s.tree_ui.mode_picker = make_picker(move items, mode)
     s.tree_ui.synced_mode = view.storage_mode.clone()

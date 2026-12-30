@@ -29,10 +29,10 @@ test "machine select uses elevated bubble on desktop and standard field treatmen
     assert machine_select_option_detail(m.catalog, machines[1]) == "Connecting…"
     assert machine_select_option_disabled(machines[2]) && !machine_select_option_disabled(machines[0])
 
-    let hd = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let hd = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     hd.redraw()
     let desktop_pill = "surface/workspace/body/overview/machine-scope"
-    let .Some(dn) = hd.scene.slab.v.decl.find(hero.scene.id(desktop_pill)) else { assert false; return }
+    let .Some(dn) = hd.scene.slab.v.decl.find(poraui.scene.id(desktop_pill)) else { assert false; return }
     let ds = hd.scene.slab.v.decl.styles[hd.scene.slab.v.decl.style[dn.to_u64()].to_u64()]
     assert ds.radius == 999.0 && ds.shadow_alpha > 0.0
     assert hd.speak("$desktop_pill/trigger").contains("Select machine: Local")
@@ -40,10 +40,10 @@ test "machine select uses elevated bubble on desktop and standard field treatmen
     let mb = provide { std.sys.Host } { ready_model(.Browser)? }
     mb.page = .Home
     mb.machine_scope_visible = true
-    let hm = hero.scene.Harness.open<Model, Msg>(move mb, 390.0, 844.0, true)
+    let hm = poraui.scene.Harness.open<Model, Msg>(move mb, 390.0, 844.0, true)
     hm.redraw()
     let mobile_pill = "surface/workspace/body/machine-scope"
-    let .Some(mn) = hm.scene.slab.v.decl.find(hero.scene.id(mobile_pill)) else { assert false; return }
+    let .Some(mn) = hm.scene.slab.v.decl.find(poraui.scene.id(mobile_pill)) else { assert false; return }
     let ms = hm.scene.slab.v.decl.styles[hm.scene.slab.v.decl.style[mn.to_u64()].to_u64()]
     assert ms.radius < 999.0 && ms.shadow_alpha == 0.0
 }
@@ -52,7 +52,7 @@ test "machine select uses elevated bubble on desktop and standard field treatmen
 test "startup recovery offers actions, installs downloaded update, and guards determinate vs 0% progress" {
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
     m.startup_recovery_action(.Show)
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let card = "surface/startup-recovery/center/card"
     assert h.click("$card/actions/check/action")
@@ -108,7 +108,7 @@ test "welcome overlay skips browser, dismisses cleanly without telemetry switche
         state.project(std.json.Cursor.new(r#"{"id":"__lightcode_home__","name":"Home","disabled":true,"location":{"kind":"posix","path":"/tmp/home"}}"#))?
     ]
     md.welcome_gate_action(.StartFirstLaunch { local_backend: true })
-    let h = hero.scene.Harness.open<Model, Msg>(move md, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move md, 1280.0, 800.0, true)
     h.redraw()
     let stage = "surface/welcome-overlay/stage"
     assert h.speak("$stage/header/subtitle").contains("Where do you want to begin?")
@@ -184,7 +184,7 @@ test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface ga
     assert m.privacy_consent_open()
 
     // #1: Non-blocking, does not steal focus, renders 3 switches + PostHog/Sentry copy.
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let card = "surface/privacy-consent-prompt/place/card"
     assert h.find(card).is_some()
@@ -192,7 +192,7 @@ test "privacy consent prompt preserves opt-in boundaries, welcome/dev/surface ga
     assert h.speak("$card/choices/analytics/text/desc").contains("PostHog")
     assert h.speak("$card/choices/crash/text/desc").contains("Sentry")
     assert h.speak("$card/choices/native-dumps/text/desc").contains("Turn on crash reports")
-    let .Some(root_n) = h.scene.slab.v.decl.find(hero.scene.id("surface/privacy-consent-prompt")) else { assert false; return }
+    let .Some(root_n) = h.scene.slab.v.decl.find(poraui.scene.id("surface/privacy-consent-prompt")) else { assert false; return }
     assert !h.scene.slab.v.decl.styles[h.scene.slab.v.decl.style[root_n.to_u64()].to_u64()].blocks_input
     assert h.model.keys.focus.is_none()
 
@@ -307,7 +307,7 @@ test "home overview renders ACP external icon, paired dedup, WSL/remote/Home tag
     m.connection.revision += 1
     m.update_workspaces()
 
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     let cols = "surface/workspace/body/overview/columns"
 

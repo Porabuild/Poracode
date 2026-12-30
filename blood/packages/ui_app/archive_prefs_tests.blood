@@ -68,30 +68,30 @@ priv fn apu_machine(s: Model, id: str, label: str, status: str, scopes: u64, gen
     }
 }
 
-priv fn apu_open(move m: Model, machines: Vec<state.ArchiveMachine>, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> {
+priv fn apu_open(move m: Model, machines: Vec<state.ArchiveMachine>, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg> {
     m.archive_machines = machines.clone()
     m.open_options("archived", true)
-    let h = hero.scene.Harness.open<Model, Msg>(move m, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, width, height, true)
     h.redraw()
     h.model.track_controls(h.scene)
     h.redraw()
     move h
 }
 
-priv fn apu_press(mut h: hero.scene.Harness<Model, Msg>, path: str) {
+priv fn apu_press(mut h: poraui.scene.Harness<Model, Msg>, path: str) {
     assert h.click(path)
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
 }
 
-priv fn apu_redraw(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn apu_redraw(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(60)
     h.redraw()
 }
 
-priv fn apu_flags(h: hero.scene.Harness<Model, Msg>, path: str) -> u8 {
+priv fn apu_flags(h: poraui.scene.Harness<Model, Msg>, path: str) -> u8 {
     let .Some(flags) = h.flags(path) else { return 0u8 }
     flags
 }

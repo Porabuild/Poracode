@@ -69,7 +69,7 @@ pub struct CrewPage {
     pub state: state.CrewPageState = state.CrewPageState.new()
     pub routing: state.CrewRoutingState = state.CrewRoutingState.new()
     pub routing_filter_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-    pub guide_doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub guide_doc: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub guide_rev: u64 = 0
     pub relaunch: state.CrewSessionRelaunchTracker = state.CrewSessionRelaunchTracker {}
     pub saved_lead: state.SavedCrewLeadTracker = state.SavedCrewLeadTracker {}
@@ -99,7 +99,7 @@ pub fn Model.sync_routing_guide(mut s: Model) {
     let rev = s.crew_page.routing.guide_revision
     if s.crew_page.guide_rev == rev { return }
     s.crew_page.guide_rev = rev
-    s.crew_page.guide_doc = hero.TextAreaState.new(s.crew_page.routing.guide.clone())
+    s.crew_page.guide_doc = poraui.TextAreaState.new(s.crew_page.routing.guide.clone())
 }
 
 pub fn Model.crew_page_enter(mut s: Model) {
@@ -130,7 +130,7 @@ pub fn Model.open_crew_page_routing(mut s: Model) {
 pub fn Model.close_crew_page_routing(mut s: Model) {
     s.crew_page.routing.deactivate(mut s.connection)
     s.crew_page.guide_rev = 0
-    s.crew_page.guide_doc = hero.TextAreaState.new("")
+    s.crew_page.guide_doc = poraui.TextAreaState.new("")
 }
 
 pub fn Model.update_crew_page_routing(mut s: Model) {

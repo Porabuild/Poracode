@@ -25,7 +25,7 @@ test "discovery settings actions are selected from the current host and never re
         s.news.present(world,s.catalog)
         let key="discover:$id"
         assert news_walk(mut s,key)
-        let model=hero.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+        let model=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
         model.redraw()
         let _=model.settle(330)
         assert model.click(NEWS_BUTTON)
@@ -51,7 +51,7 @@ test "personal activity routes to Profile while the same visit can turn off both
     let world=state.DiscoveryNewsWorld {context:state.DiscoveryContext {stats:.Some(move snapshot)}}
     m.news.present(world,m.catalog)
     assert news_walk(mut m,"insight")
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
     h.redraw()
     assert h.speak(NEWS_BUTTON).contains("View profile")
     assert h.model.news.caption.body=="6 days in a row · your best is 11"
@@ -77,7 +77,7 @@ test "news usage renders remaining capacity and opens the exact matching provide
     s.news.fresh_visit()
     s.news.present(world,s.catalog)
     assert s.news.caption.body.contains("20% left") && s.news.caption.body.contains("Weekly")
-    let h=hero.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
     h.redraw()
     assert h.speak(NEWS_BUTTON).contains("Usage")
     assert h.click(NEWS_BUTTON)
@@ -92,7 +92,7 @@ test "a keyboard tip dispatches the same command as the palette shortcut and its
     }
     s.news.present(world,s.catalog)
     assert news_walk(mut s,"tip:palette.open") && s.news.caption.spoken.contains("Ctrl+K")
-    let h=hero.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
     h.redraw()
     assert h.click(NEWS_BUTTON)
     h.redraw()
@@ -113,7 +113,7 @@ test "a promotion is consumed once by the correct shell without opening a browse
         let s=provide {std.sys.Host} {news_model(surface)?}
         assert s.sync_news(1440.0,10)
         assert news_walk(mut s,"promotion:github-star")
-        let h=hero.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move s,1440.0,900.0,true)
         h.redraw()
         assert h.speak(NEWS_BUTTON).contains("Star on GitHub")
         assert h.click(NEWS_BUTTON)

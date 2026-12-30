@@ -53,35 +53,35 @@ priv fn request_range(s:Model,start:u64,drag:ui.DragEvent) -> Option<Msg> {
     .Some(.Runtime(.Range {generation:s.requests.generation,from:start,to:target,begin:drag.kind==.Start,finish:drag.kind==.End}))
 }
 
-priv fn source_text(mut v:ui.View<Msg>,entry:protocol.RequestPlanLineView,t:hero.theme.Theme) {
-    let body=hero.Text {size:13.0,width:.Fill,line_height:20.0}
+priv fn source_text(mut v:ui.View<Msg>,entry:protocol.RequestPlanLineView,t:poraui.theme.Theme) {
+    let body=poraui.Text {size:13.0,width:.Fill,line_height:20.0}
     match entry {
         .Blank=>v.spacer("empty",.Fill,.Fixed(13.0))
         .Rule=>v.spacer("break",.Fill,.Fixed(8.0))
-        .Heading {level,text}=>hero.text(mut v,"heading",text,t,
-            hero.Text {size:if level==1 {16.0} else if level==2 {15.0} else {14.0},line_height:if level==1 {24.0} else {21.0},face:ui.FACE_SEMIBOLD,width:.Fill})
+        .Heading {level,text}=>poraui.text(mut v,"heading",text,t,
+            poraui.Text {size:if level==1 {16.0} else if level==2 {15.0} else {14.0},line_height:if level==1 {24.0} else {21.0},face:ui.FACE_SEMIBOLD,width:.Fill})
         .List {marker,indent,text}=>{
             v.row("list",ui.Box {gap:5.0,pad:ui.Insets {left:std.f32.min(36.0,indent.to_f32()*5.0)}}) {mut v=>
-                hero.text(mut v,"marker",marker,t,hero.Text {size:13.0,line_height:20.0,muted:true})
-                hero.text(mut v,"text",text,t,body)
+                poraui.text(mut v,"marker",marker,t,poraui.Text {size:13.0,line_height:20.0,muted:true})
+                poraui.text(mut v,"text",text,t,body)
             }
         }
-        .Quote(text)=>hero.text(mut v,"quote",text,t,hero.Text {muted:true,..body})
-        .Fence(text)=>hero.text(mut v,"fence",text,t,hero.Text {muted:true,face:ui.FACE_MONO,size:12.0,..body})
-        .Code(text)=>hero.text(mut v,"code",text,t,hero.Text {face:ui.FACE_MONO,size:12.0,..body})
-        .Text(text)=>hero.text(mut v,"text",text,t,body)
+        .Quote(text)=>poraui.text(mut v,"quote",text,t,poraui.Text {muted:true,..body})
+        .Fence(text)=>poraui.text(mut v,"fence",text,t,poraui.Text {muted:true,face:ui.FACE_MONO,size:12.0,..body})
+        .Code(text)=>poraui.text(mut v,"code",text,t,poraui.Text {face:ui.FACE_MONO,size:12.0,..body})
+        .Text(text)=>poraui.text(mut v,"text",text,t,body)
     }
 }
 
-priv fn review_line(s:Model,mut v:ui.View<Msg>,i:u64,t:hero.theme.Theme) {
+priv fn review_line(s:Model,mut v:ui.View<Msg>,i:u64,t:poraui.theme.Theme) {
     let line=i+1
     let generation=s.requests.generation
     let plan=s.requests.panel.plan
     let selected=plan.request_plan_is_line_selected(line)
     let noted=s.request_ui.notes.any {note=>note.start_line<=line && line<=note.end_line}
-    let shade=if selected {hero.ink(hero.core.with_alpha(t.accent,0.14))} else {ui.Color.clear()}
+    let shade=if selected {poraui.ink(poraui.core.with_alpha(t.accent,0.14))} else {ui.Color.clear()}
     let hit=ui.Style {bg:.Some(shade),color:.Some(ui.Color.clear()),pad:ui.Insets.zero(),
-        radius:8.0,hover_bg:.Some(hero.ink(t.default))}
+        radius:8.0,hover_bg:.Some(poraui.ink(t.default))}
     v.stack("line",ui.Box {min_h:24.0}) {mut v=>
         v.button_box("select",s.request_ui.line_labels[i],.Fill,.Fill,v.style(hit),request_msg(s,.Line,line))
         v.describe(ui.SELECTABLE | (if selected {ui.SELECTED} else {0u8}),plan.lines[i])
@@ -94,66 +94,66 @@ priv fn review_line(s:Model,mut v:ui.View<Msg>,i:u64,t:hero.theme.Theme) {
         v.on_drag {drag=>request_range(s,line,drag)}
         v.row("content",ui.Box {gap:12.0,pad:ui.Insets.xy(6.0,2.0)}) {mut v=>
             v.decorative()
-            hero.text(mut v,"number",s.request_ui.line_numbers[i],t,hero.Text {
+            poraui.text(mut v,"number",s.request_ui.line_numbers[i],t,poraui.Text {
                 width:.Fixed(28.0),face:ui.FACE_MONO,align:.Right,size:11.0,line_height:20.0,
-                color:.Some(if selected {t.foreground} else if noted {t.accent} else {css_over(t.overlay,hero.core.with_alpha(t.muted,0.6))})
+                color:.Some(if selected {t.foreground} else if noted {t.accent} else {css_over(t.overlay,poraui.core.with_alpha(t.muted,0.6))})
             })
             source_text(mut v,s.request_ui.lines[i],t)
         }
     }
 }
 
-priv fn plan_note(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,index:u64) {
+priv fn plan_note(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,index:u64) {
     let note=s.request_ui.notes[index]
-    let surface=ui.Style {bg:.Some(hero.ink(t.default)),radius:8.0}
+    let surface=ui.Style {bg:.Some(poraui.ink(t.default)),radius:8.0}
     v.row_at("note",index,ui.Box {style:v.style(surface),pad:ui.Insets.all(8.0),gap:4.0}) {mut v=>
         v.col("body",ui.Box {gap:2.0}) {mut v=>
             let first="${note.start_line}"
             let label=if note.start_line==note.end_line {s.catalog.text("Line {0}").to_owned().replace("{0}",first)}
                 else {s.catalog.text("Lines {0}–{1}").to_owned().replace("{0}",first).replace("{1}","${note.end_line}")}
-            hero.text(mut v,"range",label,t,hero.Text {size:11.0,muted:true})
-            hero.text(mut v,"text",note.text,t,hero.Text {size:13.0,line_height:18.0,width:.Fill})
+            poraui.text(mut v,"range",label,t,poraui.Text {size:11.0,muted:true})
+            poraui.text(mut v,"text",note.text,t,poraui.Text {size:13.0,line_height:18.0,width:.Fill})
         }
         compact_action(mut v,"edit",s.catalog.text("Edit comment"),.Pencil,t,24.0,request_msg(s,.Edit,index))
         compact_action(mut v,"remove",s.catalog.text("Remove comment"),.X,t,24.0,request_msg(s,.Delete,index))
     }
 }
 
-priv fn plan_comment(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn plan_comment(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let generation=s.requests.generation
     let plan=s.requests.panel.plan
-    let card=ui.Style {radius:12.0,bg:.Some(hero.ink(t.surface))}
+    let card=ui.Style {radius:12.0,bg:.Some(poraui.ink(t.surface))}
     v.col_at("comment",s.request_ui.comment_id,ui.Box {gap:6.0,pad:ui.Insets.all(8.0),style:v.style(card)}) {mut v=>
-        hero.text(mut v,"range",s.request_ui.label,t,hero.Text {size:11.0,muted:true})
-        hero.text_area(mut v,"input",s.catalog.text("Comment on the selected lines"),s.request_ui.comment,80.0,
-            t,hero.Input {secondary:true}) {move change=>
+        poraui.text(mut v,"range",s.request_ui.label,t,poraui.Text {size:11.0,muted:true})
+        poraui.text_area(mut v,"input",s.catalog.text("Comment on the selected lines"),s.request_ui.comment,80.0,
+            t,poraui.Input {secondary:true}) {move change=>
                 .Runtime(.Edit {generation,field:.Comment,change:move change})
         }
         v.on_key(.Escape,ui.Mods {},request_msg(s,.Cancel))
         v.on_key(.Enter,ui.Mods {ctrl:true},request_msg(s,.Save))
         v.on_key(.Enter,ui.Mods {cmd:true},request_msg(s,.Save))
         v.row("actions",ui.Box {gap:4.0,justify:.End}) {mut v=>
-            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {size:.Sm,variant:.Ghost},request_msg(s,.Cancel))
+            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {size:.Sm,variant:.Ghost},request_msg(s,.Cancel))
             app_button(s,mut v,"save",s.catalog.text(if plan.editing_id.is_empty() {"Comment"} else {"Save"}),t,
-                hero.Button {size:.Sm,variant:.Tertiary,disabled:plan.body.trim_view().is_empty()},request_msg(s,.Save))
+                poraui.Button {size:.Sm,variant:.Tertiary,disabled:plan.body.trim_view().is_empty()},request_msg(s,.Save))
         }
     }
 }
 
-priv fn plan_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,wide:bool) {
+priv fn plan_feedback(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,wide:bool) {
     let generation=s.requests.generation
     let pane=s.request_ui
     let inset=if compact(s.surface,v.width()) {20.0f32} else {4.0f32}
     let pad=if wide {ui.Insets {left:20.0,right:16.0}} else {ui.Insets {left:inset,right:inset,bottom:16.0}}
     v.col("comments",ui.Box {w:if wide {.Fixed(316.0)} else {.Fill},h:if wide {.Fill} else {.Hug},gap:8.0,pad}) {mut v=>
-        let title=hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,line_height:16.0,width:.Fill}
+        let title=poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,line_height:16.0,width:.Fill}
         v.row("heading",ui.Box {gap:8.0,align:.Center}) {mut v=>
-            hero.text(mut v,"title",s.catalog.text("Comments"),t,title)
-            hero.text(mut v,"count",pane.note_count,t,hero.Text {size:11.0,line_height:15.0,muted:true})
+            poraui.text(mut v,"title",s.catalog.text("Comments"),t,title)
+            poraui.text(mut v,"count",pane.note_count,t,poraui.Text {size:11.0,line_height:15.0,muted:true})
         }
         if pane.notes.is_empty() {
-            hero.text(mut v,"empty",s.catalog.text("Select lines in the plan to comment on them."),t,
-                hero.Text {size:12.0,width:.Fill,line_height:16.0,muted:true})
+            poraui.text(mut v,"empty",s.catalog.text("Select lines in the plan to comment on them."),t,
+                poraui.Text {size:12.0,width:.Fill,line_height:16.0,muted:true})
         } else {
             v.scroll("summary",ui.Box {max_h:if wide {v.height()*0.32} else {62.0},gap:2.0}) {mut v=>
                 for i in 0..pane.notes.len() {
@@ -167,10 +167,10 @@ priv fn plan_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,wide:bool) {
         }
         v.col_at("overall",generation,ui.Box {gap:8.0,pad:ui.Insets {top:12.0}}) {mut v=>
             let label=s.catalog.text("Overall feedback")
-            hero.text(mut v,"label",label,t,title)
-            let editor=hero.theme.Theme {field:control_tint(t.overlay,t.foreground,0.06),
+            poraui.text(mut v,"label",label,t,title)
+            let editor=poraui.theme.Theme {field:control_tint(t.overlay,t.foreground,0.06),
                 field_radius:5.0,field_border_width:0.0,font_sm:13.0,..t}
-            hero.text_area(mut v,"input",label,pane.overall,96.0,editor,hero.Input {}) {move change=>
+            poraui.text_area(mut v,"input",label,pane.overall,96.0,editor,poraui.Input {}) {move change=>
                 .Runtime(.Edit {generation,field:.Overall,change:move change})
             }
             if pane.overall.value().is_empty() {
@@ -181,7 +181,7 @@ priv fn plan_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,wide:bool) {
     }
 }
 
-priv fn review_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn review_body(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let plan=s.requests.panel.plan
     let wide=v.width()>=1024.0
     let size=std.f32.min(v.width()-32.0,std.f32.min(1280.0,v.width()*0.96))
@@ -205,11 +205,11 @@ fn plan_review(s:Model,mut v:ui.View<Msg>) {
     let p=s.requests.panel.plan
     let small=compact(s.surface,v.width())
     let wide=v.width()>=1024.0
-    let inside=hero.theme.Theme {overlay:if small {phone_theme(s).background} else {t.background},..t}
+    let inside=poraui.theme.Theme {overlay:if small {phone_theme(s).background} else {t.background},..t}
     cover_modal(s,mut v,"plan-review",s.catalog.text("Review plan"),inside,request_msg(s,.Close)) {mut v=>
         let hint=s.catalog.text("Click a line to comment on it. Drag across line numbers or Shift-click to select a range.")
         if v.height()>420.0 {
-            hero.text(mut v,"description",hint,inside,hero.Text {size:12.0,width:.Fill,line_height:16.0,muted:true})
+            poraui.text(mut v,"description",hint,inside,poraui.Text {size:12.0,width:.Fill,line_height:16.0,muted:true})
         }
         v.row("body",ui.Box {h:.Fill,pad:ui.Insets {top:if small {4.0} else {12.0}}}) {mut v=>review_body(s,mut v,inside)}
         if p.request_plan_form_open() {plan_comment(s,mut v,inside)}
@@ -218,16 +218,16 @@ fn plan_review(s:Model,mut v:ui.View<Msg>) {
             let generation=s.requests.generation
             v.col("comments",ui.Box {}) {mut v=>
                 v.col_at("overall",generation,ui.Box {}) {mut v=>
-                    hero.text_area(mut v,"input",s.catalog.text("Overall feedback"),s.request_ui.overall,48.0,inside,hero.Input {}) {move change=>
+                    poraui.text_area(mut v,"input",s.catalog.text("Overall feedback"),s.request_ui.overall,48.0,inside,poraui.Input {}) {move change=>
                         .Runtime(.Edit {generation,field:.Overall,change:move change})
                     }
                 }
             }
         }
         v.row("footer",ui.Box {gap:8.0,justify:.End,pad:ui.Insets {top:8.0}}) {mut v=>
-            dialog_button(s,mut v,"close",s.catalog.text("Close"),t,hero.Button {variant:.Ghost},request_msg(s,.Close))
+            dialog_button(s,mut v,"close",s.catalog.text("Close"),t,poraui.Button {variant:.Ghost},request_msg(s,.Close))
             dialog_button(s,mut v,"submit",s.catalog.text("Request revision"),t,
-                hero.Button {disabled:!s.request_ui.can_revise},request_msg(s,.Revise))
+                poraui.Button {disabled:!s.request_ui.can_revise},request_msg(s,.Revise))
         }
     }
 }

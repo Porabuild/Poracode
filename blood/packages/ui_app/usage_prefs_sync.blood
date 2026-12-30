@@ -24,9 +24,9 @@ pub fn Model.usage_prefs_sync_ui(mut s: Model) {
     let mode = state.usage_display_mode(s.prefs.local)
     let quota_key = "${s.catalog.locale}|$mode"
     if s.usage_prefs_ui.quota_picker_key != quota_key {
-        let items: Vec<hero.Item> = []
-        items.push(hero.Item { key: "used", label: s.catalog.text("Used").to_owned() })
-        items.push(hero.Item { key: "remaining", label: s.catalog.text("Remaining").to_owned() })
+        let items: Vec<poraui.Item> = []
+        items.push(poraui.Item { key: "used", label: s.catalog.text("Used").to_owned() })
+        items.push(poraui.Item { key: "remaining", label: s.catalog.text("Remaining").to_owned() })
         s.usage_prefs_ui.quota_picker = make_picker(move items, mode)
         s.usage_prefs_ui.quota_picker_key = quota_key
     }
@@ -40,10 +40,10 @@ pub fn Model.usage_prefs_sync_ui(mut s: Model) {
         built = "$built|${host.id}:${host.label}"
     }
     if s.usage_prefs_ui.host_picker_key != built {
-        let items: Vec<hero.Item> = []
-        items.push(hero.Item { key: state.USAGE_HOST_SENTINEL.clone(), label: s.catalog.text("This host").to_owned() })
+        let items: Vec<poraui.Item> = []
+        items.push(poraui.Item { key: state.USAGE_HOST_SENTINEL.clone(), label: s.catalog.text("This host").to_owned() })
         for host in s.usage_prefs.hosts {
-            items.push(hero.Item { key: state.usage_host_encode(.Some(host.id.clone())), label: host.label.clone() })
+            items.push(poraui.Item { key: state.usage_host_encode(.Some(host.id.clone())), label: host.label.clone() })
         }
         let picker = make_picker(move items, selected_key)
         s.usage_prefs_ui.host_picker = move picker

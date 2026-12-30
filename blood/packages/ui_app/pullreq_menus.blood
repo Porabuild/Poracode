@@ -1,23 +1,23 @@
 namespace ui_app
 
-priv fn menu_surface(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
+priv fn menu_surface(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: poraui.theme.Theme,
     small: bool, width: f32, height: f32, right: bool, body: (mut ui.View<Msg>) -> ()) {
     if small {
-        compact_layer(s, mut v, key, title, t, hero.Panel { height: height, padding: 12.0, gap: 4.0 }, true, Msg.PullRequests(.CloseMenu)) { mut v =>
+        compact_layer(s, mut v, key, title, t, poraui.Panel { height: height, padding: 12.0, gap: 4.0 }, true, Msg.PullRequests(.CloseMenu)) { mut v =>
             v.scroll("menu-scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v => body(mut v) }
         }
     } else {
-        app_popover(s,mut v, key, popover_theme(s,t), hero.Popover {
+        app_popover(s,mut v, key, popover_theme(s,t), poraui.Popover {
             anchor: menu_anchor(width, right), width: 296.0, height: height, padding: 10.0, placement: .BottomStart
         }, Msg.PullRequests(.CloseMenu)) { mut v => body(mut v) }
     }
 }
 
-priv fn menu_title(s: Model, mut v: ui.View<Msg>, text: str, t: hero.theme.Theme) {
-    hero.text(mut v, "section", s.catalog.text(text), t, hero.Text { size: 10.5, muted: true, face: ui.FACE_SEMIBOLD })
+priv fn menu_title(s: Model, mut v: ui.View<Msg>, text: str, t: poraui.theme.Theme) {
+    poraui.text(mut v, "section", s.catalog.text(text), t, poraui.Text { size: 10.5, muted: true, face: ui.FACE_SEMIBOLD })
 }
 
-priv fn menu_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme,
+priv fn menu_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: poraui.theme.Theme,
     small: bool, active: bool, disabled: bool, move msg: Msg) {
     action(mut v, key, label, label, t, ActionStyle {
         height: if small { 44.0 } else { 32.0 }, active, disabled, size: 12.5
@@ -25,7 +25,7 @@ priv fn menu_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: hero
     }, move msg)
 }
 
-priv fn filter_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+priv fn filter_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {
     let p = s.pullreq.view()
     menu_surface(s, mut v, "pullreq-filter-menu", s.catalog.text("Filter pull requests"), t, small, width, 680.0, false) { mut v =>
         menu_title(s, mut v, "State", t)
@@ -87,7 +87,7 @@ priv fn filter_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
     }
 }
 
-priv fn sort_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+priv fn sort_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {
     let p = s.pullreq.view()
     menu_surface(s, mut v, "pullreq-sort-menu", s.catalog.text("Sort pull requests"), t, small, width, 230.0, true) { mut v =>
         menu_title(s, mut v, "Sort by", t)
@@ -98,7 +98,7 @@ priv fn sort_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
     }
 }
 
-priv fn state_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+priv fn state_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {
     let items = state_items(s)
     menu_surface(s, mut v, "pullreq-state-menu", s.catalog.text("Change state"), t, small, width, 230.0, false) { mut v =>
         let p = s.pullreq.view()
@@ -121,12 +121,12 @@ priv fn state_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
             menu_choice(s, mut v, item.clone(), label.to_owned(), t, small, false, busy, msg)
         }
         if items.is_empty() {
-            hero.text(mut v, "empty", s.catalog.text("No state changes"), t, hero.Text { size: 12.0, muted: true })
+            poraui.text(mut v, "empty", s.catalog.text("No state changes"), t, poraui.Text { size: 12.0, muted: true })
         }
     }
 }
 
-priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {
     let p = s.pullreq.view()
     let availability = p.checkout_availability(s.connection)
     let busy = p.busy() || p.read_only()
@@ -140,7 +140,7 @@ priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
                 .PullRequests(.CheckoutExisting))
             menu_choice(s, mut v, "start-thread", s.catalog.text("Start a thread in this worktree"), t, small, false, busy || !availability.open_existing.enabled,
                 .PullRequests(.CheckoutStartThread))
-            if !reason.is_empty() { hero.text(mut v, "existing-reason", reason, t, hero.Text { size: 11.0, muted: true }) }
+            if !reason.is_empty() { poraui.text(mut v, "existing-reason", reason, t, poraui.Text { size: 11.0, muted: true }) }
         }
         menu_choice(s,mut v,"new",s.catalog.text("Check out in a new worktree"),t,small,false,
             busy || !availability.new_worktree.enabled || !p.checkout.repo.status.repo,.PullRequests(.CheckoutNew))
@@ -148,12 +148,12 @@ priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
         menu_choice(s, mut v, "repository", repo_label, t, small, false, busy || !availability.in_repository.enabled,
             .PullRequests(.CheckoutRepository))
         if !availability.in_repository.enabled {
-            hero.text(mut v, "repo-reason", protocol.checkout_reason_label(availability.in_repository.reason), t, hero.Text { size: 11.0, muted: true, width: .Fill })
+            poraui.text(mut v, "repo-reason", protocol.checkout_reason_label(availability.in_repository.reason), t, poraui.Text { size: 11.0, muted: true, width: .Fill })
         }
     }
 }
 
-priv fn more_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+priv fn more_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {
     let p = s.pullreq.view()
     let busy = p.busy()
     menu_surface(s, mut v, "pullreq-more-menu", s.catalog.text("More actions"), t, small, width, if small {430.0} else if width<710.0 {322.0} else {96.0}, true) { mut v =>
@@ -177,7 +177,7 @@ priv fn more_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
     }
 }
 
-priv fn merge_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+priv fn merge_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, width: f32) {
     let p = s.pullreq.view()
     let ready = p.readiness()
     let busy = p.busy() || p.read_only()

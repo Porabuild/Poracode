@@ -233,7 +233,7 @@ test "usage rail consumes device display overrides and persists provider reorder
     model.connection.usage.epoch = model.connection.epoch
     model.connection.usage.revision = 1
     model.reconcile()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let _ = h.settle(90)
     h.redraw()

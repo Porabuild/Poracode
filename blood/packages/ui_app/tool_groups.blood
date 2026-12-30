@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn category_glyph(entry: state.ActivityCount) -> hero.theme.IconName {
+priv fn category_glyph(entry: state.ActivityCount) -> poraui.theme.IconName {
     if entry.category == .View && entry.image { return .Image }
     match entry.category {
         .View => .Eye, .Search => .Search, .Edit => .Pencil, .Command => .Terminal
@@ -8,13 +8,13 @@ priv fn category_glyph(entry: state.ActivityCount) -> hero.theme.IconName {
     }
 }
 
-priv fn activity_symbol(mut v: ui.View<Msg>, entry: state.ActivityCount, color: hero.core.RgbaColor) {
+priv fn activity_symbol(mut v: ui.View<Msg>, entry: state.ActivityCount, color: poraui.core.RgbaColor) {
     if entry.category != .Mcp {
         draw_icon(mut v, "symbol", category_glyph(entry),12.0,color,"")
         return
     }
     v.canvas_static("plug",ui.Size { w: 12.0,h: 12.0 }) { mut ctx =>
-        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: hero.ink(color), caps: ui.CAP_ROUND }
+        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: poraui.ink(color), caps: ui.CAP_ROUND }
         for x in [4.5f32, 7.5] {
             ctx.line(ui.canvas.Pt.new(x,1.0),ui.canvas.Pt.new(x,4.0),pen)
         }
@@ -43,7 +43,7 @@ pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolG
     let gap: f32 = if narrow { 3.0 } else { 8.0 }
     v.stack_at("group", group.first, ui.Box { h:.Fixed(28.0), pad:ui.Insets { left:16.0 } }) { mut v =>
         let clear = ui.Color.clear()
-        let hit = ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.surface)), pad: ui.Insets.zero(), radius: 8.0 }
+        let hit = ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(t.surface)), pad: ui.Insets.zero(), radius: 8.0 }
         v.button_box("trigger", group.descriptive, .Fixed(std.f32.max(1.0,hit_width)), .Fill, v.style(hit),
             Msg.ExpandGroup { index, revision: s.connection.timeline.revision })
         v.describe(if group.open { ui.EXPANDED } else { 0u8 }, group.diff)
@@ -64,11 +64,11 @@ pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolG
                 let extent = w + extra + 16.0 + point
                 v.row_at("part", i, ui.Box { h: .Fill, w: .Fixed(extent), align: .Center, gap: 4.0 }) { mut v =>
                     if point > 0.0 {
-                        hero.text(mut v, "dot", "·", t, hero.Text { color:.Some(hero.core.with_alpha(t.muted,0.4)), size:12.0, width:.Fixed(point-4.0) })
+                        poraui.text(mut v, "dot", "·", t, poraui.Text { color:.Some(poraui.core.with_alpha(t.muted,0.4)), size:12.0, width:.Fixed(point-4.0) })
                     }
                     let color = if part.running && !group.open { t.accent } else { t.muted }
                     activity_symbol(mut v,part,color)
-                    let text = v.style(ui.Style { font:label, color:.Some(hero.ink(color)) })
+                    let text = v.style(ui.Style { font:label, color:.Some(poraui.ink(color)) })
                     v.row("count",ui.Box { w:.Fixed(w), h:.Fixed(16.0) }) { mut v =>
                         let digits = part.number.len().to_f32() * 7.21875
                         v.text_box("number",part.number,.Fixed(if narrow { w } else { digits+4.21875 }),.Fill,text)
@@ -79,12 +79,12 @@ pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolG
                     }
                     if extra > 0.0 {
                         v.text_box("stats",group.diff,.Fixed(extra-4.0),.Fixed(16.0),
-                            v.style(ui.Style { font:stats_font,color:.Some(hero.ink(t.success)) }))
+                            v.style(ui.Style { font:stats_font,color:.Some(poraui.ink(t.success)) }))
                     }
                 }
             }
             if !group.shared.is_empty() {
-                hero.text(mut v,"file",group.shared,t,hero.Text { width: .Fill, size: 12.0, muted: true })
+                poraui.text(mut v,"file",group.shared,t,poraui.Text { width: .Fill, size: 12.0, muted: true })
             }
         }
     }
@@ -96,10 +96,10 @@ priv fn railed(s: Model, mut v: ui.View<Msg>, key: str, index: u64, open: bool, 
     let t = page_theme(s)
     v.row_at(key, index, ui.Box { pad: ui.Insets { left: 22.0 } }) { mut v =>
         if open {
-            v.rect("rail", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) }) })
+            v.rect("rail", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) }) })
         } else {
             v.canvas_static("rail", ui.Size { w: 1.0, h: height }) { mut ctx =>
-                let pen = ui.canvas.StrokeStyle { width: 1.0, ink: hero.ink(t.border) }
+                let pen = ui.canvas.StrokeStyle { width: 1.0, ink: poraui.ink(t.border) }
                 let y = 0.0f32
                 while y < height {
                     ctx.line(ui.canvas.Pt.new(0.5, y), ui.canvas.Pt.new(0.5, std.f32.min(height, y + 3.0)), pen)
@@ -121,7 +121,7 @@ pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGr
     if over {
         railed(s, mut v, "more", group.first, false, 20.0) { mut v =>
             app_button(s, mut v, "toggle", s.catalog.text(if group.all { "Show less" } else { "Show all" }), t,
-                hero.Button { variant: .Ghost, size: .Sm }, Msg.AllSegments { index, revision })
+                poraui.Button { variant: .Ghost, size: .Sm }, Msg.AllSegments { index, revision })
         }
     }
     let start = if over && !group.all { group.segments.len() - 8 } else { 0u64 }

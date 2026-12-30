@@ -1,28 +1,28 @@
 namespace ui_app
 
-fn kit_inputs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn kit_inputs(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let phone=compact(s.surface,v.width())
     let w=if phone {344.0} else {416.0}
     let m=control_metrics(s,v.width())
     let disabled=s.kit.spec.disabled
     v.col("inputs",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
         v.col("form",ui.Box {w:.Fixed(w),gap:16.0}) {mut v=>
-            app_input(s,mut v,"name","Name",s.kit.name,t,hero.Input {disabled}) {move value=>.Kit(.Name {value:move value})}
-            app_search(s,mut v,"search","Search repositories",s.kit.value,t,hero.Input {disabled},"Search repositories…") {move edit=>
+            app_input(s,mut v,"name","Name",s.kit.name,t,poraui.Input {disabled}) {move value=>.Kit(.Name {value:move value})}
+            app_search(s,mut v,"search","Search repositories",s.kit.value,t,poraui.Input {disabled},"Search repositories…") {move edit=>
                 .Kit(.Type {edit:move edit})
             }
-            app_area(s,mut v,"description","Description",s.kit.area,t,AreaOptions {input:hero.Input {disabled}}) {move change=>
+            app_area(s,mut v,"description","Description",s.kit.area,t,AreaOptions {input:poraui.Input {disabled}}) {move change=>
                 .Kit(.Edit {value:move change})
             }
-            app_select(s,mut v,"branch","Branch",s.kit.picker,t,hero.Picker {width:w,rows:2,disabled}) {move event=>
+            app_select(s,mut v,"branch","Branch",s.kit.picker,t,poraui.Picker {width:w,rows:2,disabled}) {move event=>
                 .Kit(.Pick {event:move event})
             }
             v.row("alerts",ui.Box {w:.Fill,h:.Fixed(m.switch_hit_height),align:.Center,justify:.SpaceBetween}) {mut v=>
-                hero.text(mut v,"label","Enable alerts",t,hero.Text {size:m.text_sm.size,line_height:m.text_sm.line_height,width:.Hug})
-                app_switch(s,mut v,"toggle","Enable alerts",s.kit.selected,t,hero.Choice {compact:true,disabled},.Kit(.Toggle))
+                poraui.text(mut v,"label","Enable alerts",t,poraui.Text {size:m.text_sm.size,line_height:m.text_sm.line_height,width:.Hug})
+                app_switch(s,mut v,"toggle","Enable alerts",s.kit.selected,t,poraui.Choice {compact:true,disabled},.Kit(.Toggle))
             }
-            app_checkbox(s,mut v,"include","Include changes",s.kit.checked,t,hero.Choice {disabled},.Kit(.Check),true)
-            app_button(s,mut v,"choose","Choose folder",t,hero.Button {
+            app_checkbox(s,mut v,"include","Include changes",s.kit.checked,t,poraui.Choice {disabled},.Kit(.Check),true)
+            app_button(s,mut v,"choose","Choose folder",t,poraui.Button {
                 variant:.Tertiary,size:.Md,full_width:true,disabled,icon:.Some(.Folder)
             },.Kit(.Activate),.Field)
         }
@@ -32,7 +32,7 @@ fn kit_inputs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 test "isolated kit inputs keep responsive fields and a 40x20 switch pointer owner" {
     let model=new(.Desktop,true)
     assert model.kit_open(KitSpec {scene:"kit-inputs",dark:true},1280.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(80)
     h.redraw()
@@ -53,7 +53,7 @@ test "isolated kit inputs keep responsive fields and a 40x20 switch pointer owne
 
     let small=new(.Browser,true)
     assert small.kit_open(KitSpec {scene:"kit-inputs",dark:true},390.0)
-    let c=hero.scene.Harness.open<Model,Msg>(move small,390.0,844.0,true)
+    let c=poraui.scene.Harness.open<Model,Msg>(move small,390.0,844.0,true)
     c.redraw()
     let _=c.settle(80)
     c.redraw()
@@ -76,24 +76,24 @@ test "isolated kit inputs keep responsive fields and a 40x20 switch pointer owne
 test "isolated kit inputs edit, select, toggle, check, and activate live controls" {
     let model=new(.Desktop,true)
     assert model.kit_open(KitSpec {scene:"kit-inputs",dark:true},1280.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(80)
     h.redraw()
-    h.input(.Focus(hero.scene.id("kit/inputs/form/name/edit")))
+    h.input(.Focus(poraui.scene.id("kit/inputs/form/name/edit")))
     h.input(.Commit {text:"Alpha"})
     h.redraw()
     assert h.model.kit.name=="Alpha"
     let search="kit/inputs/form/search/search-input/edit"
-    h.input(.Focus(hero.scene.id(search)))
+    h.input(.Focus(poraui.scene.id(search)))
     h.input(.Commit {text:"repo"})
     h.redraw()
     assert h.model.kit.value=="repo"
     assert h.click("kit/inputs/form/search/trailing/clear/action")
     h.redraw()
-    assert h.model.kit.value.is_empty() && h.scene.focused()==hero.scene.id(search)
+    assert h.model.kit.value.is_empty() && h.scene.focused()==poraui.scene.id(search)
     let area="kit/inputs/form/description/field"
-    h.input(.Focus(hero.scene.id(area)))
+    h.input(.Focus(poraui.scene.id(area)))
     h.input(.Commit {text:"Notes"})
     h.redraw()
     assert h.model.kit.area.value()=="Notes"
@@ -124,7 +124,7 @@ test "isolated kit inputs edit, select, toggle, check, and activate live control
 test "isolated kit inputs keep disabled controls inert" {
     let model=new(.Desktop,true)
     assert model.kit_open(KitSpec {scene:"kit-inputs",dark:true,disabled:true},1280.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(80)
     h.redraw()
@@ -140,7 +140,7 @@ test "isolated kit inputs keep disabled controls inert" {
 test "isolated kit resizes the text area without changing the document or leaking a new click target" {
     let model=new(.Browser,false)
     assert model.kit_open(KitSpec {scene:"kit-inputs",dark:false},1280.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let path="kit/inputs/form/description"
     let .Some(box)=h.find("$path/resize/grip") else {assert false;return}
@@ -160,30 +160,30 @@ test "isolated kit resizes the text area without changing the document or leakin
 test "isolated kit Tab skips the resize decoration in both directions" {
     let s=new(.Desktop,true)
     assert s.kit_open(KitSpec {scene:"kit-inputs"},1280.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
     h.redraw()
     for field in ["name/edit","search/search-input/edit","description/field","branch/field/control/action",
             "alerts/toggle/action","include/action","choose/action"] {
         h.key(.Tab)
         h.redraw()
-        assert h.scene.focused()==hero.scene.id("kit/inputs/form/$field")
+        assert h.scene.focused()==poraui.scene.id("kit/inputs/form/$field")
     }
-    h.input(.Focus(hero.scene.id("kit/inputs/form/branch/field/control/action")))
+    h.input(.Focus(poraui.scene.id("kit/inputs/form/branch/field/control/action")))
     h.input(.Key {key:.Tab,mods:ui.Mods {shift:true}})
     h.redraw()
-    assert h.scene.focused()==hero.scene.id("kit/inputs/form/description/field")
+    assert h.scene.focused()==poraui.scene.id("kit/inputs/form/description/field")
 }
 
 fn Model.kit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
     if s.kit.spec.scene!="kit-inputs" || s.kit.spec.disabled ||
-        id!=hero.scene.id("kit/inputs/form/description/field") {return false}
+        id!=poraui.scene.id("kit/inputs/form/description/field") {return false}
     s.kit.area.apply(change)
 }
 
 test "isolated kit routes only current textarea revisions to its typed form owner" {
     let model=new(.Browser,true)
     assert model.kit_open(KitSpec {scene:"kit-inputs"},1280.0)
-    let id=hero.scene.id("kit/inputs/form/description/field")
+    let id=poraui.scene.id("kit/inputs/form/description/field")
     let edit=ui.FieldChange {operation:.Type,text:"Привіт 👏\nline 2",basis:.Some(model.kit.area.revision()),
         selection:ui.FieldSelection {anchor:0,caret:0}}
     assert !model.edit_document(id.child("wrong"),edit)

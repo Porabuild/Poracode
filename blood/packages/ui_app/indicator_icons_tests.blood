@@ -9,7 +9,7 @@ priv struct IndicatorFixture {
 
 impl ui.App<Msg> for IndicatorFixture {
     fn draw(s: IndicatorFixture, mut v: ui.View<Msg>) {
-        let t = hero.theme.Theme.dark()
+        let t = poraui.theme.Theme.dark()
         v.col("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
             v.row("icons", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
                 v.row("terminal", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
@@ -37,7 +37,7 @@ impl ui.App<Msg> for IndicatorFixture {
 }
 
 test "isolated kit indicators keep stable icon geometry and idle without frame requests" {
-    let h = hero.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture {}, 200.0, 160.0, true)
+    let h = poraui.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture {}, 200.0, 160.0, true)
     h.redraw()
     let .Some(terminal) = h.find("preview/icons/terminal/icon") else { assert false; return }
     let .Some(plan) = h.find("preview/icons/plan/icon") else { assert false; return }
@@ -52,7 +52,7 @@ test "isolated kit indicators keep stable icon geometry and idle without frame r
 }
 
 test "isolated kit indicators animate only active icons and never under reduced or instant motion" {
-    let h = hero.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture { busy: true, active: true }, 200.0, 160.0, true)
+    let h = poraui.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture { busy: true, active: true }, 200.0, 160.0, true)
     h.redraw()
     let .Some(terminal) = h.find("preview/icons/terminal/icon") else { assert false; return }
     let .Some(plan) = h.find("preview/icons/plan/icon") else { assert false; return }
@@ -62,7 +62,7 @@ test "isolated kit indicators animate only active icons and never under reduced 
     assert h.scene.wants_frame_now()
     assert !h.settle(12)
     for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
-        let still = hero.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture { busy: true, active: true }, 200.0, 160.0, true)
+        let still = poraui.scene.Harness.open<IndicatorFixture, Msg>(IndicatorFixture { busy: true, active: true }, 200.0, 160.0, true)
         still.scene.prefer(pref)
         still.redraw()
         assert still.find("preview/icons/terminal/icon").is_some()
@@ -100,8 +100,8 @@ test "isolated kit indicators preserve terminal and plan animation timing envelo
     assert plan_check_opacity(123, 3, false) == 0.0
 }
 
-priv fn live_alpha(h:hero.scene.Harness<IndicatorFixture,Msg>,path:str,from_end:u64) -> f32 {
-    let owner=hero.scene.id(path)
+priv fn live_alpha(h:poraui.scene.Harness<IndicatorFixture,Msg>,path:str,from_end:u64) -> f32 {
+    let owner=poraui.scene.id(path)
     for rec in h.scene.slab.shown.lives {
         if h.scene.slab.shown.id[rec.node.to_u64()]!=owner {continue}
         let at=rec.to.to_u64()-from_end
@@ -112,7 +112,7 @@ priv fn live_alpha(h:hero.scene.Harness<IndicatorFixture,Msg>,path:str,from_end:
     -1.0
 }
 
-priv fn pulse_frame(mut h:hero.scene.Harness<IndicatorFixture,Msg>,stamp:u64) {
+priv fn pulse_frame(mut h:poraui.scene.Harness<IndicatorFixture,Msg>,stamp:u64) {
     h.now_ns=1000000000u64+stamp
     h.input(.Tick(h.now_ns))
     advance_indicators(mut h.model.indicator_clock,mut h.scene)
@@ -123,13 +123,13 @@ priv fn pulse_frame(mut h:hero.scene.Harness<IndicatorFixture,Msg>,stamp:u64) {
 }
 
 test "isolated kit indicators sample phased live ink without layout, allocations or cumulative fading" {
-    let h=hero.scene.Harness.open<IndicatorFixture,Msg>(IndicatorFixture {busy:true,active:true},200.0,160.0,true)
+    let h=poraui.scene.Harness.open<IndicatorFixture,Msg>(IndicatorFixture {busy:true,active:true},200.0,160.0,true)
     h.redraw()
     let terminal="preview/icons/terminal/icon/terminal-motion"
     let plan="preview/icons/plan/icon/plan-motion"
     assert std.f32.abs(live_alpha(h,terminal,1)-0.15)<0.001
     let tree=h.scene.slab.v.decl
-    let .Some(element)=tree.find(hero.scene.id(plan)) else {assert false;return}
+    let .Some(element)=tree.find(poraui.scene.id(plan)) else {assert false;return}
     let u=element.to_u64()
     assert tree.id[u]==tree.id[tree.parent[u].to_u64()].child("plan-motion")
     let .Some(ci)=tree.canvases.find_index {rec=>rec.node==element} else {assert false;return}
@@ -172,7 +172,7 @@ priv struct TerminalMarkFixture {
 impl ui.App<Msg> for TerminalMarkFixture {
     fn draw(p:TerminalMarkFixture,mut v:ui.View<Msg>) {
         v.row("root",ui.Box {w:.Fill,h:.Fill}) {mut v=>
-            terminal_icon(mut v,"terminal",p.busy,16.0,hero.core.rgba32(0xff0000ffu32),p.clock,1.5)
+            terminal_icon(mut v,"terminal",p.busy,16.0,poraui.core.rgba32(0xff0000ffu32),p.clock,1.5)
         }
     }
     fn on(mut _p:TerminalMarkFixture,_event:Msg,mut _cmds:ui.Cmds<Msg>) {}
@@ -190,7 +190,7 @@ priv fn matching_stroke(d:ui.engine.Decl,layer:ui.canvas.Rec,x:f32,y:f32,end_x:f
 
 test "isolated kit indicators use one static terminal layer and separate the busy cursor with shared tint and weight" {
     for busy in [false,true] {
-        let h=hero.scene.Harness.open<TerminalMarkFixture,Msg>(TerminalMarkFixture {busy},64.0,64.0,true)
+        let h=poraui.scene.Harness.open<TerminalMarkFixture,Msg>(TerminalMarkFixture {busy},64.0,64.0,true)
         h.redraw()
         let .Some(box)=h.find("root/terminal") else {assert false;return}
         assert box.w==16.0 && box.h==16.0
@@ -211,7 +211,7 @@ test "isolated kit indicators use one static terminal layer and separate the bus
             assert matching_stroke(d,layer,11.0,13.0,15.0,13.0)==layer.from.to_u64()
             let .Some(overlay)=h.find("root/terminal/terminal-motion") else {assert false;return}
             assert overlay.x==box.x && overlay.y==box.y && overlay.w==box.w && overlay.h==box.h
-            assert h.scene.a11y.node(hero.scene.id("root/terminal/terminal-motion")).is_none()
+            assert h.scene.a11y.node(poraui.scene.id("root/terminal/terminal-motion")).is_none()
         } else {
             assert cursor!=std.u64.MAX && h.find("root/terminal/terminal-motion").is_none()
             assert !h.scene.wants_frame_now()

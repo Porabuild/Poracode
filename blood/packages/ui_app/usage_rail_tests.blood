@@ -9,7 +9,7 @@ test "desktop usage rail uses host inventory, reserves overflow and keeps the ac
     }
     model.reconcile()
     assert model.usage_rail.visible && !model.usage_rail.remote
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(90)
     let rail="surface/workspace/sidebar/quota-rail"
@@ -24,7 +24,7 @@ test "desktop usage rail uses host inventory, reserves overflow and keeps the ac
     assert h.model.usage_rail.all[2].open_label=="Agent 2 usage — open usage panel"
     // Access.speak flattens non-ASCII bytes for its diagnostic. Assert
     // the complete UTF-8 name that is actually handed to each platform.
-    let .Some(control)=h.scene.a11y.node(hero.scene.id("$root/account/#2/target")) else {assert false;return}
+    let .Some(control)=h.scene.a11y.node(poraui.scene.id("$root/account/#2/target")) else {assert false;return}
     assert control.role is .Button && control.flags==0
     // UPSTREAM(blood/utf8-speech): Quota rail reads the full name containing an em dash.
     let bytes=h.scene.a11y.curr.name_bytes()
@@ -77,7 +77,7 @@ test "desktop browser keeps a single selected host, its readings and local accou
     model.connection.label="Studio"
     model.usage_rail.inventory.push(state.UsageIdentity {id:"local",label:"Unrelated"})
     model.reconcile()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(90)
     let rail="surface/workspace/sidebar/quota-rail"
@@ -116,7 +116,7 @@ test "usage hover waits 150 ms, drops late timers and retires on a scope change"
     model.connection.scopes=protocol.ALL_SCOPES
     model.usage_rail.inventory=[state.UsageIdentity {id:"fixture",label:"Owner"}]
     model.reconcile()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(90)
     let target="surface/workspace/sidebar/quota-rail/strip/account/#0/target"

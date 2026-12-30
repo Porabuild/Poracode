@@ -77,7 +77,7 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
     v.stack("startup-recovery", ui.Box {
         h: .Fill
         style: v.style(ui.Style {
-            overlay: true, blocks_input: true, bg: .Some(hero.ink(t.background))
+            overlay: true, blocks_input: true, bg: .Some(poraui.ink(t.background))
         })
     }) { mut v =>
         v.col("center", ui.Box {
@@ -91,16 +91,16 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
                     v.row("badge", ui.Box {
                         w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center
                         style: v.style(ui.Style {
-                            bg: .Some(hero.ink(hero.core.with_alpha(t.warning, 0.12))), radius: 8.0
+                            bg: .Some(poraui.ink(poraui.core.with_alpha(t.warning, 0.12))), radius: 8.0
                         })
                     }) { mut v =>
                         draw_icon(mut v, "icon", .TriangleAlert, 20.0, t.warning, "")
                     }
                     v.col("copy", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-                        hero.text(mut v, "heading", title, t, hero.Text {
+                        poraui.text(mut v, "heading", title, t, poraui.Text {
                             size: 18.0, line_height: 24.0, face: ui.FACE_SEMIBOLD, width: .Fill
                         })
-                        hero.text(mut v, "detail", body, t, hero.Text {
+                        poraui.text(mut v, "detail", body, t, poraui.Text {
                             size: m.text_sm.size, line_height: 22.0, muted: true, width: .Fill
                         })
                     }
@@ -114,11 +114,11 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
                         label_control(mut v, bar_id, downloading_label)
                         v.row("meta", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
                             draw_icon(mut v, "dl", .Download, 14.0, t.muted, "")
-                            hero.text(mut v, "label", downloading_label, t, hero.Text {
+                            poraui.text(mut v, "label", downloading_label, t, poraui.Text {
                                 size: m.text_xs.size, muted: true, width: .Fill
                             })
                             if progress.determinate {
-                                hero.text(mut v, "percent", "${progress.percent}%", t, hero.Text {
+                                poraui.text(mut v, "percent", "${progress.percent}%", t, poraui.Text {
                                     size: m.text_xs.size
                                 })
                             }
@@ -126,7 +126,7 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
                         v.row("track", ui.Box {
                             w: .Fill, h: .Fixed(6.0)
                             style: v.style(ui.Style {
-                                bg: .Some(hero.ink(t.surface_secondary)), radius: 3.0
+                                bg: .Some(poraui.ink(t.surface_secondary)), radius: 3.0
                                 clip_children: true
                             })
                         }) { mut v =>
@@ -143,9 +143,9 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
                 }
                 v.row("actions", ui.Box { w: .Fill, justify: .End, align: .Center, gap: 8.0 }) { mut v =>
                     app_button(s, mut v, "keep-waiting", s.catalog.text("Keep waiting"), t,
-                        hero.Button { variant: .Ghost, size: .Sm }, .StartupRecovery(.KeepWaiting))
+                        poraui.Button { variant: .Ghost, size: .Sm }, .StartupRecovery(.KeepWaiting))
                     app_button(s, mut v, "restart", s.catalog.text("Restart Poracode"), t,
-                        hero.Button { variant: .Secondary, size: .Sm, icon: .Some(.RotateCcw) },
+                        poraui.Button { variant: .Secondary, size: .Sm, icon: .Some(.RotateCcw) },
                         .StartupRecovery(.Restart))
                     if r.phase == .Downloaded {
                         let install_label = if !r.version.is_empty() {
@@ -154,7 +154,7 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
                             s.catalog.text("Install update").to_owned()
                         }
                         app_button(s, mut v, "install", install_label, t,
-                            hero.Button { variant: .Primary, size: .Sm, icon: .Some(.RefreshCw) },
+                            poraui.Button { variant: .Primary, size: .Sm, icon: .Some(.RefreshCw) },
                             .StartupRecovery(.InstallUpdate))
                     } else {
                         let disabled = !r.can_check_updates()
@@ -164,7 +164,7 @@ pub fn startup_recovery_view(s: Model, mut v: ui.View<Msg>) {
                             s.catalog.text("Check for updates")
                         }
                         app_button(s, mut v, "check", check_label, t,
-                            hero.Button {
+                            poraui.Button {
                                 variant: .Secondary, size: .Sm, icon: .Some(.RefreshCw), disabled
                             }, .StartupRecovery(.CheckUpdates))
                     }

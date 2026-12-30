@@ -14,7 +14,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
         let rows=if targets {s.wsls.names.len()+1} else {1u64+(if folders {1u64} else {0u64})+(if folders && local {2u64} else {0u64})}
         if compact(s.surface,v.width()) {
             compact_layer(s,mut v,"project-menu",s.catalog.text("Add project options"),t,
-                hero.Panel {height:70.0+rows.to_f32()*46.0},true,.ProjectForm(.Abort)) {mut v=>
+                poraui.Panel {height:70.0+rows.to_f32()*46.0},true,.ProjectForm(.Abort)) {mut v=>
                 project_entries(s,mut v,t,true)
             }
         } else {
@@ -22,7 +22,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
                 else {ui.Rect.new(v.width()*0.5-1.0,v.height()*0.5,2.0,2.0)}
             let height=std.f32.min(30.0*rows.to_f32()+6.0,v.height()-24.0)
             let popup_width=std.f32.min(270.0,v.width()-24.0)
-            app_popover(s,mut v,"project-menu",popover_theme(s,t),hero.Popover {
+            app_popover(s,mut v,"project-menu",popover_theme(s,t),poraui.Popover {
                 anchor,width:popup_width,height,padding:4.0,offset:if s.surface==.Desktop {11.0} else {8.0},placement:.BottomStart
             },.ProjectForm(.Abort)) {mut v=>
                 v.scroll("choices",ui.Box {max_h:height-8.0,gap:2.0}) {mut v=>project_entries(s,mut v,t,false)}
@@ -41,19 +41,19 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
         else if form.page==.New {"New project"} else {"Add folder"}
     let small=compact(s.surface,v.width())
     let clone_h=std.f32.min(v.height()*0.85,640.0)
-    let panel=hero.Panel {width:560.0,gap:0.0,padding:24.0,
+    let panel=poraui.Panel {width:560.0,gap:0.0,padding:24.0,
         dismiss_outside:!busy,close_button:!busy}
     modal(s,mut v,"project-dialog",s.catalog.text(title),t,panel,.ProjectForm(.Abort)) {mut v=>
         // An asynchronous source or error may change how much content
         // scrolls. It must not move the checkout fields or footer.
         if cloning && !small {fit_dialog_height(mut v,clone_h)}
         if form.page==.Existing {
-            if form.controller.error.is_empty() {hero.description(mut v,"pending",s.catalog.text("Loading…"),t)}
-            else {hero.field_error(mut v,"error",s.catalog.text(form.controller.error),t)}
+            if form.controller.error.is_empty() {poraui.description(mut v,"pending",s.catalog.text("Loading…"),t)}
+            else {poraui.field_error(mut v,"error",s.catalog.text(form.controller.error),t)}
             v.row("actions",ui.Box {justify:.End,gap:8.0}) {mut v=>
-                dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost},.ProjectForm(.Abort))
+                dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost},.ProjectForm(.Abort))
                 if !form.controller.error.is_empty() {
-                    dialog_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {},.ProjectForm(.Submit))
+                    dialog_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {},.ProjectForm(.Submit))
                 }
             }
             return
@@ -64,10 +64,10 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             let note=s.catalog.text("Downloading into “{0}”. This can take a moment for large repositories.").to_owned().replace("{0}",form.name)
             v.col("working",ui.Box {h:.Fixed(std.f32.max(80.0,clone_h-136.0)),gap:4.0,align:.Center,justify:.Center}) {mut v=>
                 utility_loader(s, mut v,"busy",label,t,false)
-                hero.text(mut v,"target",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,align:.Center})
-                hero.text(mut v,"note",note,t,hero.Text {muted:true,size:12.0,width:.Fill,align:.Center})
+                poraui.text(mut v,"target",label,t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,align:.Center})
+                poraui.text(mut v,"note",note,t,poraui.Text {muted:true,size:12.0,width:.Fill,align:.Center})
             }
-            dialog_button(s,mut v,"progress",s.catalog.text("Cloning…"),t,hero.Button {pending:true,disabled:true},.ProjectForm(.Submit))
+            dialog_button(s,mut v,"progress",s.catalog.text("Cloning…"),t,poraui.Button {pending:true,disabled:true},.ProjectForm(.Submit))
             return
         }
         let message=if cloning {"Browse your GitHub repositories or paste a clone URL."}
@@ -79,7 +79,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
         let description=s.catalog.text(message)
         let description_w=std.f32.max(1.0,inner-(if small {44.0} else {36.0}))
         let wraps=advance(s,mut v,description,ui.Font {size_pt:12.0,face:ui.FACE_REGULAR})>description_w
-        hero.text(mut v,"description",description,colors,hero.Text {
+        poraui.text(mut v,"description",description,colors,poraui.Text {
             width:.Fixed(description_w),size:12.0,line_height:16.0,muted:true
         })
         v.spacer("after-summary",.Hug,.Fixed(19.0))
@@ -106,7 +106,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             let placeholder=s.catalog.text(if cloning {"repository"} else {"New project"})
             dialog_field(mut v,"name",name,colors) {mut v=>
                 let edit=v.scope_id().child("edit").child("edit")
-                app_input(s,mut v,"edit",name,form.name,field,hero.Input {disabled:busy}) {move value=>.ProjectForm(.Name(move value))}
+                app_input(s,mut v,"edit",name,form.name,field,poraui.Input {disabled:busy}) {move value=>.ProjectForm(.Name(move value))}
                 dialog_control_size(s,mut v,"edit","edit",.Md)
                 if form.name.is_empty() {label_control(mut v,edit,placeholder)}
                 input_enter(mut v,"edit",.ProjectForm(.Submit))
@@ -121,7 +121,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
                 for i in 0..form.members.len() {
                     v.row_at("member",i,ui.Box {gap:8.0,align:.Center}) {mut v=>
                         draw_icon(mut v,"dir",.Folder,16.0,t.muted,"")
-                        hero.text(mut v,"path",form.members[i],t,hero.Text {width:.Fill,size:12.0})
+                        poraui.text(mut v,"path",form.members[i],t,poraui.Text {width:.Fill,size:12.0})
                         let part=protocol.project_create_split_path_leaf(form.members[i])
                         let leaf:view str=if part.tail.starts_with("/") || part.tail.starts_with("\\") {part.tail[1..part.tail.len()]} else {part.tail}
                         let label=s.catalog.text("Remove {name}").to_owned().replace("{name}",leaf)
@@ -130,18 +130,18 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
                 }
             }
             if !cloning {
-                app_button(s,mut v,"more",s.catalog.text("Add folder"),dialog_theme(s,t),hero.Button {
+                app_button(s,mut v,"more",s.catalog.text("Add folder"),dialog_theme(s,t),poraui.Button {
                     variant:.Ghost,size:.Sm,icon:.Some(.Plus),disabled:busy
                 },.ProjectForm(.Browse(.Member)))
             }
             let error=view_project_error(form)
-            if !error.is_empty() {hero.field_error(mut v,"error",s.catalog.text(error),t)}
+            if !error.is_empty() {poraui.field_error(mut v,"error",s.catalog.text(error),t)}
         }
         v.spacer("before-actions",.Hug,.Fixed(23.0))
         v.row("actions",ui.Box {justify:.End,gap:8.0}) {mut v=>
-            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,disabled:busy},.ProjectForm(.Abort))
+            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost,disabled:busy},.ProjectForm(.Abort))
             dialog_button(s,mut v,"commit",s.catalog.text(if cloning {"Clone"} else {"Create project"}),t,
-                hero.Button {disabled:!form.valid || busy,pending:busy},.ProjectForm(.Submit))
+                poraui.Button {disabled:!form.valid || busy,pending:busy},.ProjectForm(.Submit))
         }
     }
 }
@@ -151,7 +151,7 @@ priv fn view_project_error(form:state.ProjectForm) -> view str from {form} {
     form.location_error
 }
 
-priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     let form=s.project_form
     let row=menu_row_style(s,small)
     if form.available(s.connection) {
@@ -160,7 +160,7 @@ priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool
             return
         }
         if form.local {
-            for (key,name,icon,page) in [("new","New project",hero.theme.IconName.FilePlus,state.ProjectFormPage.New),
+            for (key,name,icon,page) in [("new","New project",poraui.theme.IconName.FilePlus,state.ProjectFormPage.New),
                 ("clone","Clone a repository",.GitBranch,.Clone)] {
                 let label=s.catalog.text(name)
                 action(mut v,key,label,label,t,ActionStyle {icon:.Some(icon),muted_icon:true,..row},.ProjectForm(.Begin(page)))
@@ -177,20 +177,20 @@ priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool
     action(mut v,"remote",remote,remote,t,ActionStyle {icon:.Some(.Server),muted_icon:true,..row},.ProjectForm(.Environments))
 }
 
-priv fn project_parent(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
+priv fn project_parent(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     let f=s.project_form
     let path=f.preview
     let color=if f.parent.is_empty() {t.muted} else {t.foreground}
     let height=dialog_control_height(s,mut v,.Md)
     v.stack("parent",ui.Box {h:.Fixed(height)}) {mut v=>
-        let field=v.style(ui.Style {bg:.Some(hero.ink(t.field)),hover_bg:.Some(hero.ink(t.field_hover())),
+        let field=v.style(ui.Style {bg:.Some(poraui.ink(t.field)),hover_bg:.Some(poraui.ink(t.field_hover())),
             color:.Some(ui.Color.clear()),radius:t.field_radius,pad:ui.Insets.zero()})
         v.button_box("action",s.catalog.text("Browse for parent folder"),.Fill,.Fill,field,.ProjectForm(.Browse(.Parent)))
         v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
             v.decorative()
             draw_icon(mut v,"folder",.FolderOpen,16.0,t.muted,"")
             if f.parent.is_empty() {
-                hero.text(mut v,"placeholder",s.catalog.text("Choose a folder…"),t,hero.Text {muted:true,width:.Fill})
+                poraui.text(mut v,"placeholder",s.catalog.text("Choose a folder…"),t,poraui.Text {muted:true,width:.Fill})
             } else {
                 v.row("path",ui.Box {w:.Fill,align:.Center}) {mut v=>
                     let font=ui.Font {size_pt:14.0,explicit_face:true,face:ui.FACE_REGULAR}
@@ -198,16 +198,16 @@ priv fn project_parent(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) 
                     let leaf=tree_fit_head(mut v,path.tail,font,space)
                     let remaining=space-advance(s,mut v,leaf,font)
                     let head=tree_fit_tail(mut v,path.head,font,remaining)
-                    let spec=hero.Text {size:14.0,line_height:20.0,color:.Some(color)}
-                    if !head.is_empty() {hero.text(mut v,"head",head,t,spec)}
-                    hero.text(mut v,"leaf",leaf,t,spec)
+                    let spec=poraui.Text {size:14.0,line_height:20.0,color:.Some(color)}
+                    if !head.is_empty() {poraui.text(mut v,"head",head,t,spec)}
+                    poraui.text(mut v,"leaf",leaf,t,spec)
                 }
             }
         }
     }
 }
 
-priv fn runtime_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn runtime_entries(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let n=if s.wsls.live_for(s.connection) {s.wsls.names.len()} else {0u64}
     for i in 0..(n+1) {
         let label:view str=if i==0 {s.catalog.text("Local")} else {s.wsls.names[i-1]}
@@ -217,11 +217,11 @@ priv fn runtime_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     }
 }
 
-priv fn project_runtime(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn project_runtime(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let choice=s.project_form.runtime
     let current:view str=if choice.kind=="wsl" {choice.distro} else {s.catalog.text("Local")}
     let title=s.catalog.text("Runtime")
-    hero.field(mut v,"runtime",title,false,t) {mut v=>
+    poraui.field(mut v,"runtime",title,false,t) {mut v=>
         action(mut v,"choose",title,current,t,ActionStyle {height:40.0,icon:.Some(.Monitor),trailing:.Some(.ChevronDown),
             active:true,expanded:s.project_form.selecting_runtime},.ProjectForm(.SwitchRuntime))
         if s.project_form.selecting_runtime {runtime_entries(s,mut v,t)}

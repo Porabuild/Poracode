@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn list_head(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, show_title: bool) {
+priv fn list_head(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool, show_title: bool) {
     let p = s.pullreq.view()
     if show_title && !small {
         let title=std.text.upper(s.catalog.text("Pull requests").to_owned())
@@ -8,7 +8,7 @@ priv fn list_head(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
         v.row("head",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad:ui.Insets {
             left:if s.surface==.Desktop {86.0} else {8.0},top:if s.surface==.Desktop {6.0} else {0.0}
         }}) {mut v=>
-            hero.text(mut v,"title",title,t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fixed(title_w),muted:true})
+            poraui.text(mut v,"title",title,t,poraui.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fixed(title_w),muted:true})
             let control=ActionStyle {width:24.0,height:24.0,center:true,label:false,glyph:14.0,inset:0.0,muted:true}
             action(mut v,"sort",s.catalog.text("Sort pull requests"),"",t,ActionStyle {icon:.Some(.ArrowUpDown),..control},
                 .PullRequests(.OpenMenu {menu:"sort"}))
@@ -42,30 +42,30 @@ priv fn list_head(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
         }
     }
     if p.reference_miss {
-        hero.text(mut v, "miss", s.catalog.text("That pull request is not in this list. Try another state filter."), t,
-            hero.Text { size: 11.0, muted: true, width: .Fill })
+        poraui.text(mut v, "miss", s.catalog.text("That pull request is not in this list. Try another state filter."), t,
+            poraui.Text { size: 11.0, muted: true, width: .Fill })
     }
 }
 
-priv fn search_box(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn search_box(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let _ = small
     let label = s.catalog.text("Search or paste a pull request link")
     let hint = s.catalog.text("Search or paste a PR link")
-    app_search(s,mut v,"search",label,s.pullreq.view().query,t,hero.Input {size:.Sm},hint) {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
+    app_search(s,mut v,"search",label,s.pullreq.view().query,t,poraui.Input {size:.Sm},hint) {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
     let search_id = v.scope_id().child("search")
     if t.field_border_width > 0.0 && v.decl.find(search_id) is .Some(index) {
         let i = index.to_u64()
         let base = control_ground(mut v, t.background)
         let field = css_over(base, t.field)
         let style = v.decl.styles[v.decl.style[i].to_u64()]
-        style.border = .Some(hero.ink(css_over(field, t.field_border)))
+        style.border = .Some(poraui.ink(css_over(field, t.field_border)))
         style.border_w = t.field_border_width
         v.decl.style[i] = v.decl.intern_style(index, style)
     }
     v.key(.Enter,ui.Mods {},.PullRequests(.SubmitSearch))
 }
 
-priv fn list_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn list_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let p = s.pullreq.view()
     let visible = protocol.filter_sort_entries(p.entries, p.query, p.filters, p.sort)
     let stacks = protocol.stack_positions(p.entries)
@@ -80,8 +80,8 @@ priv fn list_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
             let item = p.failures[i]
             v.col_at("failure", i, ui.Box { gap: 1.0, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
                 let text = s.catalog.text("Could not load pull requests for {project}.").to_owned().replace("{project}", item.project_name)
-                hero.text(mut v, "title", text, t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
-                hero.text(mut v, "message", item.message, t, hero.Text { size: 10.5, muted: true, width: .Fill })
+                poraui.text(mut v, "title", text, t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                poraui.text(mut v, "message", item.message, t, poraui.Text { size: 10.5, muted: true, width: .Fill })
             }
         }
         let sections = [("authored", "Authored by me", groups.authored), ("reviewing", "Needs my review", groups.reviewing), ("others", "Others", groups.others)]
@@ -110,8 +110,8 @@ priv fn list_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
         }
         if section_index == 0 {
             if p.loading && p.loading_rows {
-                hero.text(mut v, "loading", s.catalog.text("Loading pull requests"), t,
-                    hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+                poraui.text(mut v, "loading", s.catalog.text("Loading pull requests"), t,
+                    poraui.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
             } else {
                 let has_projects = s.connection.workspace.projects.any { project => project.id != "__lightcode_home__" && !protocol.parse_project_disabled(project.raw) }
                 let message = if p.projects.is_empty() {
@@ -121,12 +121,12 @@ priv fn list_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
                 else { "No matching pull requests." }
                 v.col("empty", ui.Box { align:.Center,gap:13.0,pad:ui.Insets {top:if small {40.0} else {38.0}} }) { mut v =>
                     draw_icon(mut v, "icon", .GitPullRequest, 24.0, t.muted, "")
-                    hero.text(mut v, "text", s.catalog.text(message), t, hero.Text { size:12.0,face:ui.FACE_MEDIUM,line_height:16.0,width:.Fill,align:.Center })
+                    poraui.text(mut v, "text", s.catalog.text(message), t, poraui.Text { size:12.0,face:ui.FACE_MEDIUM,line_height:16.0,width:.Fill,align:.Center })
                 }
             }
         } else if p.loading && p.loading_rows && visible.len() > 0 {
-            hero.text(mut v, "more-loading", s.catalog.text("Loading pull requests"), t,
-                hero.Text { size: 11.0, muted: true, width: .Fill, align: .Center })
+            poraui.text(mut v, "more-loading", s.catalog.text("Loading pull requests"), t,
+                poraui.Text { size: 11.0, muted: true, width: .Fill, align: .Center })
         }
     }
 }

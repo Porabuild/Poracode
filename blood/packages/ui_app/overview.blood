@@ -2,7 +2,7 @@ namespace ui_app
 
 priv fn overview_heading(s:Model,mut v:ui.View<Msg>,value:str) {
     let font=ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD,explicit_face:true,letter_spacing:1.44,line_height:16.0}
-    v.text_box("heading",value,.Fill,.Fixed(16.0),v.style(ui.Style {font,color:.Some(hero.ink(s.theme.muted))}))
+    v.text_box("heading",value,.Fill,.Fixed(16.0),v.style(ui.Style {font,color:.Some(poraui.ink(s.theme.muted))}))
     v.describe_heading()
 }
 
@@ -33,9 +33,9 @@ priv fn overview_project(s:Model,mut v:ui.View<Msg>,entry:state.OverviewEntry,gr
                 v.key(.Escape,ui.Mods {},.OverviewDetail {id:""})
             }
         } else if !entry.env_tag.is_empty() {
-            hero.text(mut v,"env-tag",entry.env_tag,t,hero.Text {size:11.0,muted:true})
+            poraui.text(mut v,"env-tag",entry.env_tag,t,poraui.Text {size:11.0,muted:true})
         } else if width>=285.0 {host_badge(s,mut v)}
-        let ink=if show_new {t} else {hero.theme.Theme {muted:hero.core.with_alpha(t.muted,0.0),..t}}
+        let ink=if show_new {t} else {poraui.theme.Theme {muted:poraui.core.with_alpha(t.muted,0.0),..t}}
         compact_action(mut v,"new",entry.draft_label,.Plus,ink,24.0,.Overview {generation,group,row:at,draft:true})
     }
     if !entry.machines.is_empty() && s.overview.detail_row==entry.id {
@@ -43,17 +43,17 @@ priv fn overview_project(s:Model,mut v:ui.View<Msg>,entry:state.OverviewEntry,gr
         v.col_at("detail-tooltip",at,ui.Box {
             w:.Fill,gap:4.0,pad:ui.Insets.all(8.0)
             style:v.style(ui.Style {
-                bg:.Some(hero.ink(pop.overlay))
-                border:.Some(hero.ink(pop.border)),border_w:1.0,radius:pop.radius
+                bg:.Some(poraui.ink(pop.overlay))
+                border:.Some(poraui.ink(pop.border)),border_w:1.0,radius:pop.radius
             })
         }) {mut v=>
             v.key(.Escape,ui.Mods {},.OverviewDetail {id:""})
             for i in 0..entry.details.len() {
                 let detail=entry.details[i]
                 v.row_at("item",i,ui.Box {w:.Fill,gap:8.0,align:.Center}) {mut v=>
-                    hero.text(mut v,"machine",detail.label,pop,hero.Text {size:11.0,face:ui.FACE_MEDIUM})
+                    poraui.text(mut v,"machine",detail.label,pop,poraui.Text {size:11.0,face:ui.FACE_MEDIUM})
                     if !detail.path.is_empty() {
-                        hero.text(mut v,"path",detail.path,pop,hero.Text {size:11.0,muted:true,width:.Fill})
+                        poraui.text(mut v,"path",detail.path,pop,poraui.Text {size:11.0,muted:true,width:.Fill})
                     }
                 }
             }
@@ -72,7 +72,7 @@ priv fn overview_projects(s:Model,mut v:ui.View<Msg>,width:f32) {
                     if !group.label.is_empty() {
                         v.row("title",ui.Box {h:.Fixed(20.0),pad:ui.Insets.xy(8.0,0.0),align:.Center,gap:6.0}) {mut v=>
                             if !group.icon.is_empty() {workspace_icon(mut v,"icon",group.icon,12.0,t.muted)}
-                            hero.text(mut v,"name",group.label,t,hero.Text {size:11.0,face:ui.FACE_MEDIUM,muted:true,width:.Fill})
+                            poraui.text(mut v,"name",group.label,t,poraui.Text {size:11.0,face:ui.FACE_MEDIUM,muted:true,width:.Fill})
                             v.describe_heading()
                         }
                     }
@@ -89,7 +89,7 @@ priv fn overview_recents(s:Model,mut v:ui.View<Msg>,width:f32) {
         overview_heading(s,mut v,s.overview.threads_title)
         v.scroll("items",ui.Box {h:.Fill}) {mut v=>
             if s.overview.recent.is_empty() {
-                hero.text(mut v,"empty",s.catalog.text("No threads yet."),t,hero.Text {size:13.0,muted:true})
+                poraui.text(mut v,"empty",s.catalog.text("No threads yet."),t,poraui.Text {size:13.0,muted:true})
             }
             for i in s.overview.recent {
                 if i>=s.connection.workspace.threads.len() {continue}
@@ -107,15 +107,15 @@ priv fn overview_recents(s:Model,mut v:ui.View<Msg>,width:f32) {
                         }
                     }
                     if !tag.is_empty() {
-                        hero.text(mut v,"env-tag",tag,t,hero.Text {size:11.0,muted:true})
+                        poraui.text(mut v,"env-tag",tag,t,poraui.Text {size:11.0,muted:true})
                     }
                     if s.overview.filter.is_empty() && width>340.0 && !item.project_name.is_empty() {
-                        hero.text(mut v,"project",item.project_name,t,hero.Text {
+                        poraui.text(mut v,"project",item.project_name,t,poraui.Text {
                             size:12.0,muted:true,width:.Fixed(std.f32.min(140.0,width*0.19)),align:.Right
                         })
                         if width>=485.0 {host_badge(s,mut v)}
                     }
-                    hero.text(mut v,"age",item.age,t,hero.Text {width:.Fixed(45.0),size:11.0,muted:true,align:.Right})
+                    poraui.text(mut v,"age",item.age,t,poraui.Text {width:.Fixed(45.0),size:11.0,muted:true,align:.Right})
                 }
             }
         }

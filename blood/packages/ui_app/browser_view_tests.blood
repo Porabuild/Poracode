@@ -32,7 +32,7 @@ test "desktop browsers and native desktop attach the selected browser to the fin
         let m=provide {std.sys.Host} {browser_sheet_client(surface)?}
         m.git.visible=true
         m.git.files=true
-        let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
         h.redraw()
         let root="surface/workspace"
         let header="$root/sidebar/actions"
@@ -57,7 +57,7 @@ test "desktop browsers and native desktop attach the selected browser to the fin
 test "resizing an attached browser preserves a single subscription across the two PWA layouts" {
     let m=provide {std.sys.Host} {browser_sheet_client(.Browser)?}
     m.mobile_history_activate(false)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/actions/browser/action")
     provide {std.sys.Host} {browser_sheet_watch(mut h.model)?}
@@ -81,7 +81,7 @@ test "resizing an attached browser preserves a single subscription across the tw
 test "Enter belongs to the browser address edit and opens only the typed address on the negotiated host" {
     for surface in [Surface.Browser,Surface.Desktop] {
         let m=provide {std.sys.Host} {browser_sheet_client(surface)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
         h.redraw()
         assert h.click("surface/workspace/sidebar/actions/browser/action")
         let .Some(watch)=h.model.connection.take() else {assert false;return}
@@ -96,7 +96,7 @@ test "Enter belongs to the browser address edit and opens only the typed address
         assert h.find(path).is_some()
         assert h.speak("$root/viewport/status").contains("No browser tab open")
         assert (h.flags("$root/viewport")??0u8)&ui.READ_ONLY!=0
-        h.input(.Focus(hero.scene.id(path)))
+        h.input(.Focus(poraui.scene.id(path)))
         h.input(.Commit {text:"http://127.0.0.1:8080/fixture"})
         h.redraw()
         assert h.model.browser.address=="http://127.0.0.1:8080/fixture"

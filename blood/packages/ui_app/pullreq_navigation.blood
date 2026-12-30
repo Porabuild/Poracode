@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn compact_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32, height: f32) {
+priv fn compact_surface(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32, height: f32) {
     let p = s.pullreq.view()
     let _ = height
     v.col("compact", ui.Box { h: .Fill, w: .Fill }) { mut v =>
@@ -16,7 +16,7 @@ priv fn compact_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, widt
     }
 }
 
-priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, detail: bool) {
+priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, detail: bool) {
     if !detail {
         let title=s.catalog.text("Pull requests")
         let width=std.f32.min(v.width()-70.0,50.0+advance(s,mut v,title,ui.Font {size_pt:14.0,face:ui.FACE_SEMIBOLD}))
@@ -27,7 +27,7 @@ priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, detai
                 v.describe(0,title)
                 v.row("content",ui.Box {h:.Fill,gap:8.0,align:.Center,pad:ui.Insets {left:12.0,top:2.0}}) {mut v=>
                     draw_icon(mut v,"chevron",.ChevronLeft,20.0,t.foreground,"")
-                    hero.text(mut v,"title",title,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+                    poraui.text(mut v,"title",title,t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
                 }
             }
             v.spacer("grow",.Fill,.Hug)
@@ -46,16 +46,16 @@ priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, detai
             icon:.Some(.ChevronLeft),width:44.0,height:44.0,glyph:20.0, label: false, center: true
         }, .PullRequests(.Back))
         v.col("heading", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
-            hero.text(mut v, "title", title, t, hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+            poraui.text(mut v, "title", title, t, poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
             let subtitle = if repo.is_empty() { "#${p.detail_number}" } else { "$repo #${p.detail_number}" }
             v.row("status",ui.Box {h:.Fixed(14.0),align:.Center,gap:6.0}) {mut v=>
                 if p.pr is .Some(pr) {
                     let tone=protocol.pr_status_tone(protocol.merge_facts(pr),pr.is_in_merge_queue && pr.state=="open")
                     v.col("dot",ui.Box {h:.Fixed(6.0),w:.Fixed(6.0),style:v.style(ui.Style {
-                        radius:3.0,bg:.Some(hero.ink(pr_mark_tint(s,t,pr_neutral_tone(tone,.Success))))
+                        radius:3.0,bg:.Some(poraui.ink(pr_mark_tint(s,t,pr_neutral_tone(tone,.Success))))
                     })}) {mut _v=>}
                 }
-                hero.text(mut v,"subtitle",subtitle,t,hero.Text {size:10.0,muted:true,width:.Fill,line_height:14.0})
+                poraui.text(mut v,"subtitle",subtitle,t,poraui.Text {size:10.0,muted:true,width:.Fill,line_height:14.0})
             }
         }
         let more = s.catalog.text("More actions")
@@ -65,7 +65,7 @@ priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, detai
     }
 }
 
-priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, width: f32) {
     let p = s.pullreq.view()
     let ready = p.readiness()
     let pr_state = if p.pr is .Some(pr) { pr.state.clone() } else { "" }
@@ -88,13 +88,13 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width:
     v.row("header",ui.Box {h:.Fixed(36.0),align:.Center,gap:6.0,
         pad:ui.Insets {left:if tight {6.0} else {14.0},right:8.0}}) {mut v=>
         let tone=if p.pr is .Some(value) {protocol.pr_status_tone(protocol.merge_facts(value),ready.is_in_merge_queue)} else {"draft"}
-        let paint=hero.theme.Theme {foreground:pr_mark_tint(s,t,pr_neutral_tone(tone,.Success)),..t}
+        let paint=poraui.theme.Theme {foreground:pr_mark_tint(s,t,pr_neutral_tone(tone,.Success)),..t}
         action_with_leading(mut v,"state",s.catalog.text("Change state"),label,paint,ActionStyle {
             height:32.0,width:state_width,glyph:14.0,center:true,label:!tight,size:12.0
             trailing:if tight || state_items(s).is_empty() {.None} else {.Some(.ChevronDown)}
         },.PullRequests(.OpenMenu("state"))) {mut v=>pr_state_icon(s,mut v,"icon",t,pr_state,status,tone)}
         if !tight {
-            hero.text(mut v,"where",where_text,t,hero.Text {size:12.0,muted:true,width:.Fixed(std.f32.min(location,room-540.0))})
+            poraui.text(mut v,"where",where_text,t,poraui.Text {size:12.0,muted:true,width:.Fixed(std.f32.min(location,room-540.0))})
         }
         if p.loading_detail && p.details.is_none() {
             pixel_loader(s, mut v, "loading-label", 16.0, t.muted, s.catalog.text("Loading"))

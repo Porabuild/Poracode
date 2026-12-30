@@ -12,14 +12,14 @@ priv fn presentation_test_model(surface:Surface,modes:str) -> Model needs {std.s
     m.connection.refresh_picker()?
     let .Some(choice)=m.connection.selection(m.connection.picker[0]) else {fail .Invalid}
     m.composer.current.selection=move choice
-    m.composer.current.doc=hero.TextAreaState.new("Keep my unsent draft")
+    m.composer.current.doc=poraui.TextAreaState.new("Keep my unsent draft")
     m.page=.Draft
     move m
 }
 
 test "the compact thread mode button names the current mode and switches once without opening a menu" {
     let model=provide {std.sys.Host} {presentation_test_model(.Browser,r#"["gui","terminal"]"#)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let path="surface/workspace/body/stage/sheet/compose"
     let mode="$path/target/surface/action"
@@ -43,7 +43,7 @@ test "the compact thread mode button names the current mode and switches once wi
 test "a phone with only one supported presentation has a disabled current-mode button" {
     for (mode,label) in [("gui","Chat"),("terminal","CLI")] {
         let model=provide {std.sys.Host} {presentation_test_model(.Browser,"[\"$mode\"]")?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
         h.redraw()
         let key="surface/workspace/body/stage/sheet/compose/target/surface/action"
         assert h.speak(key).contains("Thread mode: $label") && (h.flags(key)??0u8)&ui.DISABLED!=0
@@ -55,7 +55,7 @@ test "a phone with only one supported presentation has a disabled current-mode b
 test "wide browsers and even narrow native windows expose two ordered presentation tabs" {
     for (surface,width) in [(Surface.Browser,768.0f32),(Surface.Desktop,390.0),(Surface.Desktop,1440.0)] {
         let m=provide {std.sys.Host} {presentation_test_model(surface,r#"["gui","terminal"]"#)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
         h.redraw()
         let path="surface/workspace/body/stage/compose/target"
         let chat="$path/chat/action"
@@ -69,7 +69,7 @@ test "wide browsers and even narrow native windows expose two ordered presentati
         h.redraw()
         assert ((h.flags(chat)??0u8)&ui.SELECTED)==0 && ((h.flags(cli)??0u8)&ui.SELECTED)!=0
         assert h.model.composer.current.selection.presentation=="terminal"
-        h.input(.Focus(hero.scene.id(cli)))
+        h.input(.Focus(poraui.scene.id(cli)))
         h.input(.Key {key:.Left,mods:ui.Mods {}})
         h.redraw()
         assert h.model.composer.current.selection.presentation=="gui"

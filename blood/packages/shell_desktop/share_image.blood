@@ -13,7 +13,7 @@ fn share_card_pixels(model:ui_app.Model) -> Option<image.Image> needs {ui.Window
     scene.prefer(.Instant)
     scene.set_pixel_scale(2.0)
     let frame=scene.step_host_with(model,mut sh) {state,mut v=>
-        v.col("summary",ui.Box {h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(state.theme.surface))})}) {mut v=>
+        v.col("summary",ui.Box {h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(state.theme.surface))})}) {mut v=>
             ui_app.profile_share_card(state,mut v,600.0)
         }
     }
@@ -28,7 +28,7 @@ fn share_card_pixels(model:ui_app.Model) -> Option<image.Image> needs {ui.Window
     if sh.read_pixels(mut pixels.slice_mut(0,count))!=count {return .None}
     let length=rows*1200*4
     pixels.truncate(length)
-    hero.capture.swizzle(mut pixels.slice_mut(0,length))
+    poraui.capture.swizzle(mut pixels.slice_mut(0,length))
     .Some(image.Image {w:1200,h:rows.to_u32(),pixels:move pixels})
 }
 

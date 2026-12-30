@@ -6,14 +6,14 @@ namespace ui_app
 pub enum NotificationPrefsAction {
     SetEnabled { value: bool }
     SetSound { value: bool }
-    Filter { event: hero.PickerEvent }
+    Filter { event: poraui.PickerEvent }
     ToggleStatus { key: str, value: bool }
     SetL2Cli { value: bool }
     AllowPermission
 }
 
 pub struct NotificationPrefsUi {
-    pub filter_picker: hero.PickerState
+    pub filter_picker: poraui.PickerState
     pub filter_key: str = ""
     pub statuses_title: str = "NOTIFY ME ABOUT"
     pub title_locale: str = ""
@@ -40,9 +40,9 @@ pub fn Model.notification_prefs_sync(mut s: Model) {
     let key = "${s.catalog.locale}|${view.filter}"
     let selected = s.notification_prefs_ui.filter_picker.data.selected.contains(view.filter)
     if s.notification_prefs_ui.filter_key != key || (!s.prefs.pending && !selected) {
-        let items: Vec<hero.Item> = []
-        items.push(hero.Item { key: "unfocused", label: s.catalog.text("Only when unfocused").to_owned() })
-        items.push(hero.Item { key: "all", label: s.catalog.text("Always").to_owned() })
+        let items: Vec<poraui.Item> = []
+        items.push(poraui.Item { key: "unfocused", label: s.catalog.text("Only when unfocused").to_owned() })
+        items.push(poraui.Item { key: "all", label: s.catalog.text("Always").to_owned() })
         s.notification_prefs_ui.filter_picker = make_picker(move items, view.filter)
         s.notification_prefs_ui.filter_key = move key
     }
@@ -113,13 +113,13 @@ pub fn Model.notification_prefs_action(mut s: Model, action: NotificationPrefsAc
 
 /// Browser-only inline info callout matching the renderer InlineAlert tone
 /// without adding an icon the reference does not show.
-priv fn np_info_alert(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, text: str) {
+priv fn np_info_alert(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, text: str) {
     inline_alert(s,mut v,"unsupported-alert",InlineAlert {
         tone:.Info,ground:.Some(t.background)
     },ui.Box {w:.Fill},text)
 }
 
-priv fn np_permission_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool,
+priv fn np_permission_group(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, phone: bool,
     description: str, allow: bool) {
     v.col("permission-group", ui.Box {
         gap: 1.0, style: v.style(scoped_surface(s, t))
@@ -128,7 +128,7 @@ priv fn np_permission_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
         scoped_setting_row(s, mut v, "system-notifications", title, s.catalog.text(description), phone, false) { mut v =>
             if allow {
                 app_button(s,mut v, "allow", s.catalog.text("Allow"), t,
-                    hero.Button { size: .Sm, variant: .Secondary }, .NotificationPrefs(.AllowPermission))
+                    poraui.Button { size: .Sm, variant: .Secondary }, .NotificationPrefs(.AllowPermission))
             }
         }
     }
@@ -146,7 +146,7 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
     v.col("notifications", ui.Box { gap: 0.0 }) { mut v =>
         if !phone {
             v.col("header", ui.Box { pad: ui.Insets { bottom: 24.0 } }) { mut v =>
-                hero.text(mut v, "title", s.catalog.text("Notifications"), t, hero.Text {
+                poraui.text(mut v, "title", s.catalog.text("Notifications"), t, poraui.Text {
                     size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
                 })
             }
@@ -169,7 +169,7 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                 scoped_setting_row(s, mut v, "enable", s.catalog.text("Enable notifications"),
                     s.catalog.text("Alert when a thread status changes."), phone, false) { mut v =>
                     app_switch(s, mut v, "toggle", s.catalog.text("Enable notifications"), view.enabled, t,
-                        hero.Choice { compact: true }, .NotificationPrefs(.SetEnabled { value: !view.enabled }))
+                        poraui.Choice { compact: true }, .NotificationPrefs(.SetEnabled { value: !view.enabled }))
                 }
                 v.col("sound-row", ui.Box {
                     style: v.style(ui.Style { opacity: if dimmed { 0.45 } else { 1.0 } })
@@ -177,7 +177,7 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                     scoped_setting_row(s, mut v, "sound", s.catalog.text("Play notification sound"),
                         s.catalog.text("Play a chime with notifications."), phone, false) { mut v =>
                         app_switch(s, mut v, "toggle", s.catalog.text("Play notification sound"), view.sound, t,
-                            hero.Choice { compact: true, disabled: dimmed },
+                            poraui.Choice { compact: true, disabled: dimmed },
                             .NotificationPrefs(.SetSound { value: !view.sound }))
                     }
                 }
@@ -189,7 +189,7 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                         phone || settings_stack(s, width, 180.0, phone)) { mut v =>
                         settings_select(s, mut v, "select", s.catalog.text("Show notifications"),
                             s.notification_prefs_ui.filter_picker,
-                            hero.Picker { width: 180.0, rows: 2, disabled: dimmed }) { move event =>
+                            poraui.Picker { width: 180.0, rows: 2, disabled: dimmed }) { move event =>
                             .NotificationPrefs(.Filter { event: move event })
                         }
                     }
@@ -201,7 +201,7 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                 v.col("section-head", ui.Box { pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
                     v.text_box("title", s.notification_prefs_ui.statuses_title, .Fill, .Fixed(16.5),
                         v.style(ui.Style {
-                            color: .Some(hero.ink(t.muted))
+                            color: .Some(poraui.ink(t.muted))
                             font: ui.Font {
                                 size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true
                                 line_height: 16.5, trim_line_height: false, letter_spacing: 0.275
@@ -214,26 +214,26 @@ pub fn notification_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                     scoped_setting_row(s, mut v, "done", s.catalog.text("Done"),
                         s.catalog.text("Thread finished or waiting for your input."), phone, false) { mut v =>
                         app_switch(s, mut v, "toggle", s.catalog.text("Done"), view.statuses.done, t,
-                            hero.Choice { compact: true, disabled: dimmed },
+                            poraui.Choice { compact: true, disabled: dimmed },
                             .NotificationPrefs(.ToggleStatus { key: "done", value: !view.statuses.done }))
                     }
                     scoped_setting_row(s, mut v, "needs-attention", s.catalog.text("Needs Attention"),
                         s.catalog.text("Approval or reply required from you."), phone, false) { mut v =>
                         app_switch(s, mut v, "toggle", s.catalog.text("Needs Attention"), view.statuses.needs_attention, t,
-                            hero.Choice { compact: true, disabled: dimmed },
+                            poraui.Choice { compact: true, disabled: dimmed },
                             .NotificationPrefs(.ToggleStatus { key: "needsAttention", value: !view.statuses.needs_attention }))
                     }
                     scoped_setting_row(s, mut v, "error", s.catalog.text("Error"),
                         s.catalog.text("Agent encountered an error."), phone, false) { mut v =>
                         app_switch(s, mut v, "toggle", s.catalog.text("Error"), view.statuses.error, t,
-                            hero.Choice { compact: true, disabled: dimmed },
+                            poraui.Choice { compact: true, disabled: dimmed },
                             .NotificationPrefs(.ToggleStatus { key: "error", value: !view.statuses.error }))
                     }
                     scoped_setting_row(s, mut v, "l2-cli", s.catalog.text("Notify for L2 CLI threads"),
                         s.catalog.text("Notify from terminal OSC fallback when no CLI hook plugin is installed."),
                         phone, false) { mut v =>
                         app_switch(s, mut v, "toggle", s.catalog.text("Notify for L2 CLI threads"), view.notify_l2_cli, t,
-                            hero.Choice { compact: true, disabled: dimmed },
+                            poraui.Choice { compact: true, disabled: dimmed },
                             .NotificationPrefs(.SetL2Cli { value: !view.notify_l2_cli }))
                     }
                 }

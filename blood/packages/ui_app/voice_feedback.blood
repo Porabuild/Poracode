@@ -12,7 +12,7 @@ pub fn Model.take_mic_settings(mut s:Model) -> bool {
         (s.platform=="darwin" || s.platform=="win32")
 }
 
-fn mic_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn mic_control(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let active=s.voice.active()
     let starting=s.voice.stage==.Starting
     let busy=s.voice.stage==.Transcribing
@@ -23,12 +23,12 @@ fn mic_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         else if cancel {"Cancel transcription"} else if busy {"Transcribing voice"}
         else if active {"Stop voice input"} else {"Start voice input"}
     let disabled=!failure && !s.voice_can_toggle()
-    let theme=if failure {hero.theme.Theme {foreground:t.danger,..t}} else {t}
-    let icon:hero.theme.IconName=if failure {.CircleAlert} else if cancel {.X} else if active {.Square} else {.Mic}
+    let theme=if failure {poraui.theme.Theme {foreground:t.danger,..t}} else {t}
+    let icon:poraui.theme.IconName=if failure {.CircleAlert} else if cancel {.X} else if active {.Square} else {.Mic}
     let size=control_metrics(s,v.width()).composer_control_height
     let compact=compact(s.surface,v.width())
     if compact && s.page==.Conversation && !s.composer.expanded && !active && !failure && !busy {
-        app_button(s,mut v,"voice",s.catalog.text(label),theme,hero.Button {
+        app_button(s,mut v,"voice",s.catalog.text(label),theme,poraui.Button {
             icon:.Some(icon),variant:.Ghost,icon_only:true,disabled,size:.Sm,radius:.Full
         },.Voice(.Toggle),.ComposerMic)
         return
@@ -54,7 +54,7 @@ pub fn Model.microphone_layout(s:Model,width:f32) -> MicrophoneLayout {
 
 /// A non-blocking status lives above the actual microphone in either
 /// composer. It must not move Send or trap focus while audio is flowing.
-fn voice_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn voice_feedback(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     if !s.voice.enabled || (s.voice.failure.is_empty() && !s.voice.active()) {return}
     if s.composer.microphone_layout!=s.microphone_layout(v.width()) {return}
     let anchor=s.composer.microphone_anchor
@@ -67,36 +67,36 @@ fn voice_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let near=recording && s.voice.active_options.transcriptionBackend=="hex" && s.voice.elapsed>=285
     let width=if near || !s.voice.preview.is_empty() {300.0f32} else {198.0f32}
     let popup_width=std.f32.min(width,v.width()-16.0)
-    app_hover_card(s,mut v,"voice-status",popover_theme(s,t),hero.Popover {
+    app_hover_card(s,mut v,"voice-status",popover_theme(s,t),poraui.Popover {
         anchor,placement:.TopEnd,width:popup_width,height:if near {100.0} else {54.0},
         padding:8.0,offset:6.0
     },.Voice(.Discard)) {mut v=>
         v.row("line",ui.Box {h:.Fixed(28.0),gap:6.0,align:.Center}) {mut v=>
-            let text=hero.Text {size:12.0,width:.Fill,line_height:16.0}
+            let text=poraui.Text {size:12.0,width:.Fill,line_height:16.0}
             if recording {
                 v.rect("indicator",ui.Box {w:.Fixed(6.0),h:.Fixed(6.0),
-                    style:v.style(ui.Style {bg:.Some(hero.ink(t.danger)),corners:.Circle})})
-                hero.text(mut v,"record",s.catalog.text("Recording"),t,text)
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(t.danger)),corners:.Circle})})
+                poraui.text(mut v,"record",s.catalog.text("Recording"),t,text)
                 let seconds=s.voice.elapsed%60
                 let value="${s.voice.elapsed/60}:${if seconds<10 {"0"} else {""}}$seconds"
-                hero.text(mut v,"elapsed",value,t,hero.Text {size:12.0,face:ui.FACE_MEDIUM,
+                poraui.text(mut v,"elapsed",value,t,poraui.Text {size:12.0,face:ui.FACE_MEDIUM,
                     color:if near {.Some(t.danger)} else {.None}})
             } else {
                 pixel_loader(s, mut v, "busy", 14.0, t.muted)
                 let prompt=if s.voice.stage==.Starting {"Starting voice input"} else {"Transcribing voice"}
                 let value:view str=if !s.voice.preview.is_empty() {s.voice.preview} else {s.catalog.text(prompt)}
-                hero.text(mut v,"status",value,t,text)
+                poraui.text(mut v,"status",value,t,text)
             }
             compact_action(mut v,"cancel",s.catalog.text("Discard recording"),.X,t,28.0,.Voice(.Discard))
         }
         if near {
-            hero.text(mut v,"limit",s.catalog.text("Recording will stop in less than fifteen seconds."),t,
-                hero.Text {width:.Fill,size:11.0,line_height:15.0,color:.Some(t.danger)})
+            poraui.text(mut v,"limit",s.catalog.text("Recording will stop in less than fifteen seconds."),t,
+                poraui.Text {width:.Fill,size:11.0,line_height:15.0,color:.Some(t.danger)})
         }
     }
 }
 
-priv fn voice_failure(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,anchor:ui.Rect) {
+priv fn voice_failure(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,anchor:ui.Rect) {
     let system=s.can_open_mic_settings()
     let browser=s.surface!=.Desktop && s.voice.failure=="Microphone permission was denied."
     let title=if system {"Microphone access is off."} else if browser {"Microphone permission was denied."}
@@ -105,23 +105,23 @@ priv fn voice_failure(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,anchor:ui.Re
         else if browser {"Allow microphone access in your browser's site settings, then try again."}
         else {s.voice.failure}
     let popup_width=std.f32.min(320.0,v.width()-32.0)
-    app_popover(s,mut v,"voice-error",popover_theme(s,t),hero.Popover {
+    app_popover(s,mut v,"voice-error",popover_theme(s,t),poraui.Popover {
         anchor,placement:.TopEnd,width:popup_width,height:208.0,padding:12.0
     },.Voice(.Discard)) {mut v=>
-        hero.text(mut v,"title",s.catalog.text(title),t,hero.Text {size:14.0,line_height:20.0,face:ui.FACE_MEDIUM,width:.Fill})
+        poraui.text(mut v,"title",s.catalog.text(title),t,poraui.Text {size:14.0,line_height:20.0,face:ui.FACE_MEDIUM,width:.Fill})
         v.describe_heading()
-        hero.text(mut v,"failure",s.catalog.text(detail),t,hero.Text {width:.Fill,size:12.0,line_height:16.0,muted:true})
-        v.describe(hero.INVALID,s.catalog.text(detail))
+        poraui.text(mut v,"failure",s.catalog.text(detail),t,poraui.Text {width:.Fill,size:12.0,line_height:16.0,muted:true})
+        v.describe(poraui.INVALID,s.catalog.text(detail))
         v.row("actions",ui.Box {gap:8.0,justify:.End}) {mut v=>
             if system {
-                dialog_button(s,mut v,"settings",s.catalog.text("Open Settings"),t,hero.Button {size:.Sm},.Voice(.OpenSettings))
+                dialog_button(s,mut v,"settings",s.catalog.text("Open Settings"),t,poraui.Button {size:.Sm},.Voice(.OpenSettings))
             } else if s.audio.transcriptionBackend=="hex" && !browser && s.voice.failure!="No microphone found." {
-                dialog_button(s,mut v,"setup",s.catalog.text("Hex setup"),t,hero.Button {variant:.Tertiary,size:.Sm},.SpeechSetup(.OpenFromMic))
+                dialog_button(s,mut v,"setup",s.catalog.text("Hex setup"),t,poraui.Button {variant:.Tertiary,size:.Sm},.SpeechSetup(.OpenFromMic))
                 if s.surface!=.ChatSidebar {
-                    dialog_button(s,mut v,"audio-settings",s.catalog.text("Audio settings"),t,hero.Button {variant:.Ghost,size:.Sm},.SpeechSetup(.OpenAudioSettings))
+                    dialog_button(s,mut v,"audio-settings",s.catalog.text("Audio settings"),t,poraui.Button {variant:.Ghost,size:.Sm},.SpeechSetup(.OpenAudioSettings))
                 }
             }
-            dialog_button(s,mut v,"cancel",s.catalog.text("Dismiss"),t,hero.Button {variant:.Ghost,size:.Sm},.Voice(.Discard))
+            dialog_button(s,mut v,"cancel",s.catalog.text("Dismiss"),t,poraui.Button {variant:.Ghost,size:.Sm},.Voice(.Discard))
         }
     }
 }

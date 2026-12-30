@@ -54,29 +54,29 @@ priv fn terminal_shell_label(s:Model,kind:str,version:str,recommended:bool) -> s
     }
 }
 
-priv fn terminal_picker_items(s:Model,kind:str) -> Vec<hero.Item> {
-    let items:Vec<hero.Item>=[]
+priv fn terminal_picker_items(s:Model,kind:str) -> Vec<poraui.Item> {
+    let items:Vec<poraui.Item>=[]
     if kind=="position" {
-        items.push(hero.Item {key:"right",label:s.catalog.text("Right").to_owned()})
-        items.push(hero.Item {key:"bottom",label:s.catalog.text("Bottom").to_owned()})
+        items.push(poraui.Item {key:"right",label:s.catalog.text("Right").to_owned()})
+        items.push(poraui.Item {key:"bottom",label:s.catalog.text("Bottom").to_owned()})
     } else if kind=="cli" {
-        items.push(hero.Item {key:"ask",label:s.catalog.text("Ask each time").to_owned()})
-        items.push(hero.Item {key:"terminal",label:s.catalog.text("Terminal input").to_owned()})
-        items.push(hero.Item {key:"composer",label:s.catalog.text("Composer").to_owned()})
+        items.push(poraui.Item {key:"ask",label:s.catalog.text("Ask each time").to_owned()})
+        items.push(poraui.Item {key:"terminal",label:s.catalog.text("Terminal input").to_owned()})
+        items.push(poraui.Item {key:"composer",label:s.catalog.text("Composer").to_owned()})
     } else if kind=="agent_size" || kind=="panel_size" {
         for n in protocol.TERMINAL_FONT_SIZE_MIN..=protocol.TERMINAL_FONT_SIZE_MAX {
-            items.push(hero.Item {key:"$n",label:"${n}px"})
+            items.push(poraui.Item {key:"$n",label:"${n}px"})
         }
     } else if kind=="scroll" {
         for n in protocol.TERMINAL_SCROLL_SPEED_MIN..=protocol.TERMINAL_SCROLL_SPEED_MAX {
-            items.push(hero.Item {key:"$n",label:"${n}x"})
+            items.push(poraui.Item {key:"$n",label:"${n}x"})
         }
     } else if kind=="shell" || kind=="internal_shell" {
         let target=if kind=="internal_shell" {"internal"} else {"panel"}
         let control=s.terminal_prefs.shell_control(target)
         for choice in control.choices {
             let label=terminal_shell_label(s,choice.kind,choice.version,choice.recommended)
-            items.push(hero.Item {key:choice.id.clone(),label:label,detail:choice.detail.clone()})
+            items.push(poraui.Item {key:choice.id.clone(),label:label,detail:choice.detail.clone()})
         }
     }
     move items

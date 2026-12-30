@@ -6,7 +6,7 @@ test "scan and install remain primary on compact touch and fine pointers only" {
             let model=new(.Browser,true)
             model.coarse_pointer=pointer
             model.pairing.install_available=true
-            let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
             h.redraw()
             let small=width<768.0
             assert h.find("page/pair/scan/open").is_some()==small
@@ -21,7 +21,7 @@ test "scan and install remain primary on compact touch and fine pointers only" {
 }
 
 test "camera permission failures expose fallback actions, drawer tokens stay masked, and resize releases ownership" {
-    let h=hero.scene.Harness.open<Model,Msg>(new(.Browser,false),390.0,844.0,false)
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,false),390.0,844.0,false)
     h.redraw()
     assert h.click("page/pair/scan/open")
     assert h.model.pairing.take()==.Start
@@ -43,7 +43,7 @@ test "camera permission failures expose fallback actions, drawer tokens stay mas
     let _=h.settle(200)
     let token=pair_token_id()
     assert h.scene.rect_of(token).is_some()
-    let commit=ui.FieldChange {operation:.Type,selection:ui.FieldSelection {},text:"abc🌱"}
+    let commit=ui.FieldChange {operation:.Type,selection:ui.doc.Selection {},text:"abc🌱"}
     assert h.model.edit_document(token,commit)
     assert h.model.pairing.token==commit.text && h.model.pair_token.value()=="••••"
     assert h.model.pair_width(768.0) && h.model.pairing.token.is_empty() && h.model.pair_token.value().is_empty()
@@ -52,7 +52,7 @@ test "camera permission failures expose fallback actions, drawer tokens stay mas
 }
 
 test "only the first valid QR frame starts the normal pairing flow and handshake" {
-    let h=hero.scene.Harness.open<Model,Msg>(new(.Browser,true),390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,true),390.0,844.0,true)
     h.redraw()
     assert h.click("page/pair/scan/open")
     let serial=h.model.pairing.generation
@@ -71,7 +71,7 @@ test "only the first valid QR frame starts the normal pairing flow and handshake
 }
 
 test "the pointer light is decorative and never a full screen button or a source of idle frames" {
-    let h=hero.scene.Harness.open<Model,Msg>(new(.Browser,true),1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,true),1280.0,800.0,true)
     h.redraw()
     let _=h.settle(200)
     assert h.flags("page").is_none() || !h.speak("page").contains("button")
@@ -87,7 +87,7 @@ test "the pointer light is decorative and never a full screen button or a source
 test "Safari installation recipe gives way to the browser prompt and never auto opens a drawer" {
     let model=new(.Browser,true)
     model.pairing.safari_recipe=true
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let prefix="page/pair/install"
     assert h.speak("$prefix/recipe").contains("In Safari, tap Share, then Add to Home Screen.")
@@ -101,7 +101,7 @@ test "Safari installation recipe gives way to the browser prompt and never auto 
 }
 
 test "desktop link handoff shows pairing progress in the icon slot and disables repeat submission" {
-    let h=hero.scene.Harness.open<Model,Msg>(new(.Browser,false),1280.0,800.0,false)
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,false),1280.0,800.0,false)
     h.model.link="https://example.test/relay/#token=sample"
     h.redraw()
     assert h.find("page/pair/icon").is_some()
@@ -110,7 +110,7 @@ test "desktop link handoff shows pairing progress in the icon slot and disables 
     h.redraw()
     assert h.find("page/pair/icon").is_none() && h.find("page/pair/progress").is_some()
     let _=h.settle(200)
-    let .Some(node)=h.scene.a11y.node(hero.scene.id(send)) else {assert false;return}
+    let .Some(node)=h.scene.a11y.node(poraui.scene.id(send)) else {assert false;return}
     // UPSTREAM(blood/utf8-speech): Desktop link handoff checks the actual UTF-8 label and the spoken state separately.
     let bytes=h.scene.a11y.curr.name_bytes()
     let at=node.label_at.to_u64()

@@ -9,7 +9,7 @@ pub enum UsagePrefsAction {
     RefreshProvider { id: str }
     ToggleShowSidebar { value: bool }
     ToggleEstimatedCost { value: bool }
-    QuotaPicker { event: hero.PickerEvent }
+    QuotaPicker { event: poraui.PickerEvent }
     VisibilityOpen
     VisibilityClose
     VisibilitySearch { value: str }
@@ -26,16 +26,16 @@ pub enum UsagePrefsAction {
     AboutFocus
     AboutToggle
     AboutClose
-    AutoRefresh { event: hero.NumberEvent }
+    AutoRefresh { event: poraui.NumberEvent }
     CadenceEdit { id: str, value: str }
     CadenceCommit { id: str }
     CadenceCancel
-    HostPicker { event: hero.PickerEvent }
+    HostPicker { event: poraui.PickerEvent }
 }
 
 pub struct UsagePrefsUi {
-    pub quota_picker: hero.PickerState
-    pub host_picker: hero.PickerState
+    pub quota_picker: poraui.PickerState
+    pub host_picker: poraui.PickerState
     pub quota_picker_key: str = ""
     pub host_picker_key: str = ""
     pub visibility_open: bool = false
@@ -159,7 +159,7 @@ pub fn usage_ui_label_with(s: Model, key: str, field: str, value: str) -> str {
 }
 
 pub fn usage_ui_section_heading(s: Model, mut v: ui.View<Msg>, key: str, label: str, fill: bool = true) {
-    hero.text(mut v, key, std.text.upper(s.catalog.text(label).to_owned()), s.theme, hero.Text {
+    poraui.text(mut v, key, std.text.upper(s.catalog.text(label).to_owned()), s.theme, poraui.Text {
         size: 11.0, line_height: 16.5, face: ui.FACE_SEMIBOLD, muted: true
         width: if fill { .Fill } else { .Hug }
     })
@@ -173,10 +173,10 @@ pub fn usage_ui_count_badge(s: Model, mut v: ui.View<Msg>, key: str, text: str) 
         w: .Fixed(width), h: .Fixed(20.0), align: .Center, justify: .Center
         pad: ui.Insets { left: 6.0, right: 6.0 }
         style: v.style(ui.Style {
-            bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.04))), border: .Some(hero.ink(t.divider(false))), border_w: 1.0, radius: 4.0
+            bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.04))), border: .Some(poraui.ink(t.divider(false))), border_w: 1.0, radius: 4.0
         })
     }) { mut v =>
-        hero.text(mut v, "text", text, t, hero.Text {
+        poraui.text(mut v, "text", text, t, poraui.Text {
             size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM, muted: true, width: .Hug
         })
     }
@@ -190,15 +190,15 @@ pub fn usage_ui_search_field(s: Model, mut v: ui.View<Msg>, key: str, label: str
     let size: f32 = if phone { 15.0 } else { 13.0 }
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
         let style = ui.Style {
-            color: .Some(if value.is_empty() { ui.Color.clear() } else { hero.ink(t.foreground) })
-            caret_ink: .Some(hero.ink(t.accent)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+            color: .Some(if value.is_empty() { ui.Color.clear() } else { poraui.ink(t.foreground) })
+            caret_ink: .Some(poraui.ink(t.accent)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero()
             font: ui.Font { size_pt: size, face: ui.FACE_REGULAR }
         }
         v.field("edit", label, value, ui.FieldSpec { w: .Fill, h: .Fill, style: v.style(style) }, send)
         if value.is_empty() {
             v.row("placeholder", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 4.0 } }) { mut v =>
                 v.decorative()
-                hero.text(mut v, "text", s.catalog.text("Search providers…"), t, hero.Text { size: size, muted: true, width: .Fill })
+                poraui.text(mut v, "text", s.catalog.text("Search providers…"), t, poraui.Text { size: size, muted: true, width: .Fill })
             }
         }
     }

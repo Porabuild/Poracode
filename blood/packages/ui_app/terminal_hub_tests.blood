@@ -26,11 +26,11 @@ priv fn th_model(surface: Surface) -> Model needs { std.sys.Fs }
     move m
 }
 
-priv fn th_open(surface: Surface, width: f32, height: f32) -> hero.scene.Harness<Model, Msg>
+priv fn th_open(surface: Surface, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model = th_model(surface)?
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
     h.redraw()
     h.model.track_controls(h.scene)
     h.redraw()
@@ -39,20 +39,20 @@ priv fn th_open(surface: Surface, width: f32, height: f32) -> hero.scene.Harness
     move h
 }
 
-priv fn th_tab_id(h: hero.scene.Harness<Model, Msg>) -> str {
+priv fn th_tab_id(h: poraui.scene.Harness<Model, Msg>) -> str {
     let dev = h.model.terminal_hub.tabs.dev
     if dev.tabs.is_empty() { return "" }
     dev.tabs[0].id.clone()
 }
 
-priv fn th_attach(mut h: hero.scene.Harness<Model, Msg>, id: str, data: str) {
+priv fn th_attach(mut h: poraui.scene.Harness<Model, Msg>, id: str, data: str) {
     h.model.connection.terminals.push(th_tape(id, data, true))
     h.model.terminal_hub_refresh()
     h.redraw()
 }
 
-priv fn th_style(h: hero.scene.Harness<Model, Msg>, path: str) -> ui.Style {
-    let target = hero.scene.id(path)
+priv fn th_style(h: poraui.scene.Harness<Model, Msg>, path: str) -> ui.Style {
+    let target = poraui.scene.id(path)
     for i in 0..h.scene.slab.v.decl.len() {
         if h.scene.slab.v.decl.id[i] == target { return h.scene.slab.v.decl.style_of(i) }
     }
@@ -104,7 +104,7 @@ test "terminal feed status card hides connecting states through grace, shows exa
     let style = th_style(h, "$base/status-layer/status")
     let content=content_surface_style(h.model,ui.Style {})
     assert style.bg==content.bg && style.border==content.border
-    assert style.bg==.Some(hero.ink(content_fill(h.model))) && style.border_w==1.0 && style.radius==8.0
+    assert style.bg==.Some(poraui.ink(content_fill(h.model))) && style.border_w==1.0 && style.radius==8.0
     assert grid_box.x + grid_box.w - (status_box.x + status_box.w) <= 9.0
     assert grid_box.x + grid_box.w - (status_box.x + status_box.w) >= 7.0
     assert grid_box.y + grid_box.h - (status_box.y + status_box.h) <= 9.0
@@ -161,7 +161,7 @@ test "terminal thread notices stay hidden until an explicit notice warning, dism
     m.page = .Conversation
     m.connection.workspace.threads[0].presentation="terminal"
     m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert h.find("surface/workspace/body/terminal-thread/terminal-notices").is_none()
     h.model.connection.timeline.apply(protocol.RuntimeEvent {
@@ -195,7 +195,7 @@ test "terminal pane opacity follows inactive, launching and reset states and lau
         if row.id == "thread-fixture-001" { row.presentation = "terminal" }
     }
     m.connection.terminals.push(th_tape("thread-fixture-001", "ready\r\n", true))
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     let base = "surface/workspace/body/terminal-thread"
     let pane = "$base/stage/pane"
     h.model.connection.workspace.threads[0].status = "inactive"
@@ -257,7 +257,7 @@ test "terminal hub bottom layout renders scope, tabs, add/select/close, opaque c
     assert !h.speak("$root/sidebar").contains("Close terminal")
     assert h.find("$root/sidebar/header/close").is_none()
     let sidebar_style = th_style(h, "$root/sidebar")
-    assert sidebar_style.bg == .Some(hero.ink(content_fill(h.model)))
+    assert sidebar_style.bg == .Some(poraui.ink(content_fill(h.model)))
     assert sidebar_style.border_w == h.model.appearance_ui.css.view().metrics.card_border
     assert h.speak("$root/sidebar/tabs/row/#0/select/action").contains("Fixture Project")
     assert h.speak("$root/sidebar/tabs/add/action").contains("New terminal")
@@ -278,37 +278,37 @@ test "terminal hub bottom layout renders scope, tabs, add/select/close, opaque c
     assert th_style(h, "$root/surfaces/frame/single/surface/#1").opacity == 0.0
     let row0 = "$root/sidebar/tabs/row/#0/select/action"
     let row1 = "$root/sidebar/tabs/row/#1/select/action"
-    h.input(.Focus(hero.scene.id(row0)))
+    h.input(.Focus(poraui.scene.id(row0)))
     h.key(.Down)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(second.clone())
-    assert h.scene.focused() == hero.scene.id(row1)
+    assert h.scene.focused() == poraui.scene.id(row1)
     h.key(.Down)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
-    assert h.scene.focused() == hero.scene.id(row0)
+    assert h.scene.focused() == poraui.scene.id(row0)
     h.key(.Up)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(second.clone())
-    assert h.scene.focused() == hero.scene.id(row1)
+    assert h.scene.focused() == poraui.scene.id(row1)
     h.key(.Up)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
-    assert h.scene.focused() == hero.scene.id(row0)
+    assert h.scene.focused() == poraui.scene.id(row0)
     assert h.click("$root/sidebar/tabs/row/#1/close/action")
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
     let collapse = "$root/surfaces/overlay/collapse/action"
     let collapse_style = th_style(h, collapse)
-    assert collapse_style.bg == .Some(hero.ink(content_fill(h.model)))
-    assert collapse_style.hover_bg == .Some(hero.ink(control_tint(content_fill(h.model), h.model.theme.foreground, 0.10)))
+    assert collapse_style.bg == .Some(poraui.ink(content_fill(h.model)))
+    assert collapse_style.hover_bg == .Some(poraui.ink(control_tint(content_fill(h.model), h.model.theme.foreground, 0.10)))
     assert h.speak(collapse).contains("Collapse terminal")
     assert !h.speak(collapse).contains("Close terminal")
     let sep = "$root/separator/handle"
     h.click(sep)
     h.model.terminal_hub.set_sidebar_width(140)
     h.redraw()
-    h.input(.Focus(hero.scene.id(sep)))
+    h.input(.Focus(poraui.scene.id(sep)))
     h.key(.Right)
     h.redraw()
     assert h.model.terminal_hub.sidebar_width == 164
@@ -331,7 +331,7 @@ test "terminal hub bottom split opens from the context menu, fills on main exit 
     let id = th_tab_id(h)
     th_attach(mut h, id, "main\r\n")
     let root = "surface/workspace/body/terminal-hub/bottom"
-    h.input(.Focus(hero.scene.id("$root/sidebar/tabs/row/#0/select/action")))
+    h.input(.Focus(poraui.scene.id("$root/sidebar/tabs/row/#0/select/action")))
     h.key(.F { n: 10 })
     h.redraw()
     let _ = h.settle(120)
@@ -348,7 +348,7 @@ test "terminal hub bottom split opens from the context menu, fills on main exit 
     assert h.find(split_divider).is_some()
     assert th_style(h, "$root/surfaces/frame/split/main/stack/surface/#0").opacity == 1.0
     assert th_style(h, "$root/surfaces/frame/split/split/stack/surface/#1").opacity == 1.0
-    h.input(.Focus(hero.scene.id(split_divider)))
+    h.input(.Focus(poraui.scene.id(split_divider)))
     h.key(.Right)
     h.redraw()
     assert h.model.terminal_hub.split_percent == 52.0
@@ -511,12 +511,12 @@ test "terminal hub mobile layout exposes accessory keys, modifier chords, missin
     let grid = "$root/surfaces/frame/single/surface/#0/grid"
     let keyboard = "$accessory/keyboard/action"
     h.model.track_controls(h.scene)
-    assert h.scene.focused() != hero.scene.id(grid)
+    assert h.scene.focused() != poraui.scene.id(grid)
     assert h.speak(keyboard).contains("Show keyboard")
     assert h.click(keyboard)
     h.redraw()
     assert h.model.terminal_hub.accessory.keyboard_open
-    assert h.scene.focused() == hero.scene.id(grid)
+    assert h.scene.focused() == poraui.scene.id(grid)
     assert h.speak(keyboard).contains("Hide keyboard")
     assert h.click(keyboard)
     h.redraw()
@@ -532,8 +532,8 @@ test "terminal hub mobile layout exposes accessory keys, modifier chords, missin
     h.model.track_controls(h.scene)
     assert h.click(keyboard)
     h.redraw()
-    assert h.scene.focused() == hero.scene.id(grid1)
-    assert h.scene.focused() != hero.scene.id(grid)
+    assert h.scene.focused() == poraui.scene.id(grid1)
+    assert h.scene.focused() != poraui.scene.id(grid)
     assert h.click(keyboard)
     h.redraw()
     assert h.scene.focused() == ui.Id.none()
@@ -542,8 +542,8 @@ test "terminal hub mobile layout exposes accessory keys, modifier chords, missin
     assert h.model.terminal_hub.accessory.terminal_id == id
     assert h.click(keyboard)
     h.redraw()
-    assert h.scene.focused() == hero.scene.id(grid)
-    assert h.scene.focused() != hero.scene.id(grid1)
+    assert h.scene.focused() == poraui.scene.id(grid)
+    assert h.scene.focused() != poraui.scene.id(grid1)
     assert h.click(keyboard)
     h.redraw()
     assert h.scene.focused() == ui.Id.none()
@@ -564,26 +564,26 @@ test "terminal hub mobile pill tabs add/select/close and roving ArrowLeft/Right/
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
     assert ((h.flags(row0) ?? 0u8) & ui.SELECTED) != 0
-    h.input(.Focus(hero.scene.id(row0)))
+    h.input(.Focus(poraui.scene.id(row0)))
     h.key(.Right)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(h.model.terminal_hub.tabs.dev.tabs[1].id.clone())
-    assert h.scene.focused() == hero.scene.id(row1)
+    assert h.scene.focused() == poraui.scene.id(row1)
     h.key(.End)
     h.redraw()
-    assert h.scene.focused() == hero.scene.id(row1)
+    assert h.scene.focused() == poraui.scene.id(row1)
     h.key(.Home)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
-    assert h.scene.focused() == hero.scene.id(row0)
+    assert h.scene.focused() == poraui.scene.id(row0)
     h.key(.Up)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(id.clone())
-    assert h.scene.focused() == hero.scene.id(row0)
+    assert h.scene.focused() == poraui.scene.id(row0)
     h.key(.Left)
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(h.model.terminal_hub.tabs.dev.tabs[1].id.clone())
-    assert h.scene.focused() == hero.scene.id(row1)
+    assert h.scene.focused() == poraui.scene.id(row1)
     assert h.click("$root/dock/tabbar/tabs/list/row/#0/close/action")
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
@@ -597,7 +597,7 @@ test "terminal hub keeps desktop layouts on native narrow windows and uses compa
         (Surface.Browser, 767.0f32, "mobile", true)
     ] {
         let model = provide { std.sys.Host } { th_model(surface)? }
-        let h = hero.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
         h.redraw()
         h.model.track_controls(h.scene)
         h.redraw()
@@ -676,7 +676,7 @@ test "terminal hub input is scoped per terminal, respects terminal-write permiss
 
 test "terminal hub deferred remote shell start reports failure, allows retry and settles success" {
     let model = provide { std.sys.Host } { th_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     h.model.track_controls(h.scene)
     h.redraw()

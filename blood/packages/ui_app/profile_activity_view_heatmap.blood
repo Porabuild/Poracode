@@ -1,15 +1,15 @@
 namespace ui_app
 
-priv fn pv_activity_heatmap(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+priv fn pv_activity_heatmap(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
     tokens:Option<protocol.ProfileTokenStats>, metric:str, tokens_available:bool, core_pending:bool, tokens_pending:bool, width:f32) {
     let labels = s.catalog
     let show_tokens = metric == "tokens" && tokens_available
     let active_index = if show_tokens { 1u64 } else { 0u64 }
     v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
         v.col("titles", ui.Box { gap:2.0 }) { mut v =>
-            hero.text(mut v, "title", labels.text("Activity"), t, hero.Text {size:14.0,line_height:20.0,face:ui.FACE_SEMIBOLD})
-            hero.text(mut v, "caption", labels.text(if show_tokens { "Tokens" } else { "Prompts" }), t,
-                hero.Text {size:11.0,muted:true,line_height:16.0})
+            poraui.text(mut v, "title", labels.text("Activity"), t, poraui.Text {size:14.0,line_height:20.0,face:ui.FACE_SEMIBOLD})
+            poraui.text(mut v, "caption", labels.text(if show_tokens { "Tokens" } else { "Prompts" }), t,
+                poraui.Text {size:11.0,muted:true,line_height:16.0})
         }
         pv_metric_tab(s, mut v, t, tokens_available, active_index)
     }
@@ -26,32 +26,32 @@ priv fn pv_activity_heatmap(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
     }
 }
 
-priv fn pv_heatmap_skeleton(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, width:f32) {
+priv fn pv_heatmap_skeleton(mut v: ui.View<Msg>, key:str, t:poraui.theme.Theme, width:f32) {
     v.col(key, ui.Box { gap:8.0 }) { mut v =>
-        hero.skeleton(mut v, "grid", t, std.f32.min(width, 620.0), 76.0)
+        poraui.skeleton(mut v, "grid", t, std.f32.min(width, 620.0), 76.0)
         v.row("legend", ui.Box { h:.Fixed(12.0), gap:4.0, align:.Center, justify:.End }) { mut v =>
-            hero.skeleton(mut v, "less", t, 26.0, 8.0)
-            hero.skeleton(mut v, "bar", t, 84.0, 8.0)
-            hero.skeleton(mut v, "more", t, 30.0, 8.0)
+            poraui.skeleton(mut v, "less", t, 26.0, 8.0)
+            poraui.skeleton(mut v, "bar", t, 84.0, 8.0)
+            poraui.skeleton(mut v, "more", t, 30.0, 8.0)
         }
     }
 }
 
-priv fn pv_heat_color(t:hero.theme.Theme, intensity:u64) -> ui.Color {
+priv fn pv_heat_color(t:poraui.theme.Theme, intensity:u64) -> ui.Color {
     let alpha:f32 = match intensity { 1u64 => 0.32, 2u64 => 0.55, 3u64 => 0.78, 4u64 => 1.0, _ => 0.08 }
-    hero.ink(hero.core.mix(t.surface,t.foreground,alpha))
+    poraui.ink(poraui.core.mix(t.surface,t.foreground,alpha))
 }
 
-priv fn pv_heat_legend(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
+priv fn pv_heat_legend(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme) {
     let labels = s.catalog
     v.row("legend", ui.Box { h:.Fixed(19.0), gap:6.0, align:.Center, justify:.End }) { mut v =>
-        hero.text(mut v, "less", labels.text("Less"), t, hero.Text { size:10.0, muted:true })
+        poraui.text(mut v, "less", labels.text("Less"), t, poraui.Text { size:10.0, muted:true })
         for i in 0u64..5u64 {
             v.stack_at("step", i, ui.Box { w:.Fixed(10.0), h:.Fixed(10.0), style:v.style(ui.Style {
                 bg:.Some(pv_heat_color(t, i)), radius:2.0
             }) }) { mut _v => }
         }
-        hero.text(mut v, "more", labels.text("More"), t, hero.Text { size:10.0, muted:true })
+        poraui.text(mut v, "more", labels.text("More"), t, poraui.Text { size:10.0, muted:true })
     }
 }
 
@@ -71,7 +71,7 @@ priv fn pv_month_index(day:str) -> u64 {
     std.text.parse_u64(rest[0..second]) ?? 1u64
 }
 
-priv fn pv_heatmap(s: Model, mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, heatmap:protocol.ProfileHeatmap, width:f32) {
+priv fn pv_heatmap(s: Model, mut v: ui.View<Msg>, key:str, t:poraui.theme.Theme, heatmap:protocol.ProfileHeatmap, width:f32) {
     v.col(key, ui.Box { gap:6.0 }) { mut v =>
         let cells = heatmap.cells
         if heatmap.window_days <= 30u64 || cells.len() <= 30u64 {
@@ -117,7 +117,7 @@ priv fn pv_heatmap(s: Model, mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, h
                     let w=std.f32.min(width-x,std.f32.max(19.0,(col_w+gap)*2.8))
                     if x<painted || w<16.0 {continue}
                     v.row_at("month",col,ui.Box {w:.Fixed(x-painted+w),pad:ui.Insets {left:x-painted}}) {mut v=>
-                        hero.text(mut v,"text",state.profile_month_name(month),t,hero.Text {size:10.0,muted:true,line_height:10.0,width:.Fill})
+                        poraui.text(mut v,"text",state.profile_month_name(month),t,poraui.Text {size:10.0,muted:true,line_height:10.0,width:.Fill})
                     }
                     last=col
                     painted=x+w

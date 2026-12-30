@@ -113,7 +113,7 @@ priv fn cput_work_crew() -> str {
     cput_crew("crew-work", "Work", "crew-only", "alpha", "alpha-model", roles)
 }
 
-priv fn cput_draw(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn cput_draw(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
@@ -125,22 +125,22 @@ priv fn cput_one_agent_vec(agent: str) -> Vec<str> {
     move out
 }
 
-priv fn cput_open_crews(surface: Surface, remote: bool, width: f32, crews_json: str, hidden_json: str, extra: str, agents: Vec<str>) -> hero.scene.Harness<Model, Msg>
+priv fn cput_open_crews(surface: Surface, remote: bool, width: f32, crews_json: str, hidden_json: str, extra: str, agents: Vec<str>) -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     let model = cput_model(surface, remote, crews_json, hidden_json, extra, agents)?
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, 1000.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 1000.0, true)
     h.model.open_options("crews", true)
     cput_draw(mut h)
     move h
 }
 
-priv fn cput_click(mut h: hero.scene.Harness<Model, Msg>, path: str) {
+priv fn cput_click(mut h: poraui.scene.Harness<Model, Msg>, path: str) {
     assert h.click(path)
     cput_draw(mut h)
 }
 
-priv fn cput_type(mut h: hero.scene.Harness<Model, Msg>, path: str, text: str) {
-    h.input(.Focus(hero.scene.id(path)))
+priv fn cput_type(mut h: poraui.scene.Harness<Model, Msg>, path: str, text: str) {
+    h.input(.Focus(poraui.scene.id(path)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     if text.is_empty() {
         h.input(.Key { key: .Backspace })
@@ -166,7 +166,7 @@ priv fn cput_extract_field(body: str, key: str) -> str fails { std.json.Bad } {
     std.text.from_utf8_slice(bytes) ?? ""
 }
 
-priv fn cput_accept_save(mut h: hero.scene.Harness<Model, Msg>, crews_json: str, hidden_json: str, extra: str)
+priv fn cput_accept_save(mut h: poraui.scene.Harness<Model, Msg>, crews_json: str, hidden_json: str, extra: str)
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some(req) = h.model.connection.take() else { assert false; return }
     assert req.operation == "settings-write"
@@ -176,7 +176,7 @@ priv fn cput_accept_save(mut h: hero.scene.Harness<Model, Msg>, crews_json: str,
     cput_draw(mut h)
 }
 
-priv fn cput_save_and_accept(mut h: hero.scene.Harness<Model, Msg>, hidden_json: str, extra: str)
+priv fn cput_save_and_accept(mut h: poraui.scene.Harness<Model, Msg>, hidden_json: str, extra: str)
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     cput_click(mut h, "surface/crew-page-editor/place/panel/footer/save/action")
     let .Some(req) = h.model.connection.take() else { assert false; return }
@@ -388,7 +388,7 @@ test "crew page keeps local text edits validates and disables save" {
     let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
     assert ed.draft.name == "WorCrew 1"
     assert h.model.connection.take().is_none()
-    assert h.scene.focused() == hero.scene.id(name_input)
+    assert h.scene.focused() == poraui.scene.id(name_input)
     cput_type(mut h, name_input, "")
     let .Some(ed) = h.model.crew_page.state.editor.clone() else { assert false; return }
     assert ed.draft.name == ""
@@ -668,7 +668,7 @@ test "crew page keeps desktop rails and compact layout geometry across breakpoin
 test "crew page compact browser navigates to crews from paired desktop settings" {
     let h = provide { std.sys.Host } {
         let model = cput_model(.Browser, false, "[]", "{}", "", cput_alpha_agents())?
-        let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
         h.model.open_options("crews", false)
         cput_draw(mut h)
         move h
@@ -705,7 +705,7 @@ priv fn cput_routing_settings(guide: str, overrides: str, usage: str) -> str {
     "{\"crossagentRoutingGuide\":${std.json.encode(guide)},\"crossagentRoutingOverrides\":$overrides,\"crossagentSelectionUsage\":$usage,\"agentSelectionUsage\":[],\"favoriteModels\":[]}"
 }
 
-priv fn cput_open_routing(mut h: hero.scene.Harness<Model, Msg>, settings_reply: str, snapshot_reply: str) {
+priv fn cput_open_routing(mut h: poraui.scene.Harness<Model, Msg>, settings_reply: str, snapshot_reply: str) {
     h.model.crew_page_action(.OpenRouting)
     h.model.reconcile()
     let .Some(settings_req) = h.model.crew_page.routing.take_local_request() else { assert false; return }
@@ -719,10 +719,10 @@ priv fn cput_open_routing(mut h: hero.scene.Harness<Model, Msg>, settings_reply:
     cput_draw(mut h)
 }
 
-priv fn cput_routing_base() -> hero.scene.Harness<Model, Msg>
+priv fn cput_routing_base() -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     let model = cput_model(.Desktop, false, "[]", "{}", "", cput_routing_agents())?
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 1000.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 1000.0, true)
     h.model.open_options("crews", true)
     cput_draw(mut h)
     move h
@@ -904,7 +904,7 @@ test "crew routing shows a fully filtered provider unchecked" {
     let model = provide { std.sys.Host } {
         cput_model(.Desktop, false, "[]", "{}", "\"crossagentHiddenModels\":{\"epsilon\":[\"eps-3\"]}", cput_routing_agents())?
     }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 1000.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 1000.0, true)
     h.model.open_options("crews", true)
     cput_draw(mut h)
     cput_open_routing(mut h, cput_routing_settings("", "[]", "[]"), cput_snapshot(true, false))

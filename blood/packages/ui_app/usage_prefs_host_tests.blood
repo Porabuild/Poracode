@@ -129,7 +129,7 @@ test "selected host retries empty offline and error hosts only on explicit refre
     }
 }
 
-priv fn up_selected_on(model: Model, host: state.UsageHost, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> {
+priv fn up_selected_on(model: Model, host: state.UsageHost, width: f32, height: f32) -> poraui.scene.Harness<Model, Msg> {
     let local = model.clone()
     local.usage_prefs_set_scope(.Some(host.id.clone()))
     let hosts: Vec<state.UsageHost> = [host.clone()]

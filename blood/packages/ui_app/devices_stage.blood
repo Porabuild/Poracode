@@ -1,13 +1,13 @@
 namespace ui_app
 
-priv fn devices_live_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn devices_live_stage(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let control = state.devices_surface_workspace_can_input(s.devices.workspace)
     let framed = s.devices.workspace.framed || s.devices.workspace.depth
     let style = ui.Style {
-        bg: .Some(hero.ink(preview_ground(s))),
+        bg: .Some(poraui.ink(preview_ground(s))),
         radius: if framed { 18.0 } else { 8.0 },
         border_w: if framed { 2.0 } else { 0.0 },
-        border: .Some(hero.ink(preview_ink(s,0.15))),
+        border: .Some(poraui.ink(preview_ink(s,0.15))),
         scale: if s.devices.workspace.depth { 0.9 } else { 1.0 },
         shadow_alpha: if s.devices.workspace.depth { 0.35 } else { 0.0 },
         shadow_blur: if s.devices.workspace.depth { 6.0 } else { 0.0 },
@@ -25,14 +25,14 @@ priv fn devices_live_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 else if status == "reconnecting" { "Reconnecting to the device…" }
                 else if status == "connecting" { "Connecting to the device…" }
                 else { "Waiting for the device…" }
-            hero.text(mut v, "status", s.catalog.text(msgid), t, hero.Text {
+            poraui.text(mut v, "status", s.catalog.text(msgid), t, poraui.Text {
                 size: 12.0, color: .Some(preview_ink(s,0.8)), align: .Center, width: .Fill, line_height: 18.0,
             })
         }
     }
 }
 
-priv fn devices_snapshot_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, frame: protocol.DeviceFrame) {
+priv fn devices_snapshot_stage(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, frame: protocol.DeviceFrame) {
     let control = state.devices_surface_workspace_can_input(s.devices.workspace)
     let depth = s.devices.workspace.depth
     let framed = s.devices.workspace.framed || depth
@@ -41,8 +41,8 @@ priv fn devices_snapshot_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
     let room = ui.Size { w: std.f32.max(0.0, s.devices.stage.w - inset), h: std.f32.max(0.0, s.devices.stage.h - inset) }
     let picture = fit_picture(frame.width.to_f32(), frame.height.to_f32(), room)
     let style = if framed { ui.Style {
-        clip_children: true, bg: .Some(hero.ink(preview_ground(s))), radius: 18.0,
-        border_w: 2.0, border: .Some(hero.ink(preview_ink(s,0.15))),
+        clip_children: true, bg: .Some(poraui.ink(preview_ground(s))), radius: 18.0,
+        border_w: 2.0, border: .Some(poraui.ink(preview_ink(s,0.15))),
         scale: if depth { 0.88 } else { 1.0 },
         shadow_alpha: if depth { 0.35 } else { 0.0 },
         shadow_blur: if depth { 6.0 } else { 0.0 },
@@ -78,7 +78,7 @@ priv fn devices_snapshot_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
     }
 }
 
-priv fn devices_orbit_overlay(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn devices_orbit_overlay(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     if !s.devices.workspace.depth { return }
     let label = s.catalog.text("3D preview, view only. Drag or use arrow keys to rotate; Home resets.")
     v.stack("orbit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -100,11 +100,11 @@ priv fn devices_orbit_overlay(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
         v.row("badge", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(8.0) }) { mut v =>
             v.decorative()
             let pill = ui.Style {
-                bg: .Some(hero.ink(hero.core.with_alpha(preview_ground(s),0.8))), radius: 4.0,
+                bg: .Some(poraui.ink(poraui.core.with_alpha(preview_ground(s),0.8))), radius: 4.0,
                 pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0, bottom: 4.0 },
             }
             v.stack("pill", ui.Box { style: v.style(pill) }) { mut v =>
-                hero.text(mut v, "text", s.catalog.text("3D preview · View only"), t, hero.Text {
+                poraui.text(mut v, "text", s.catalog.text("3D preview · View only"), t, poraui.Text {
                     size: 11.0, color: .Some(preview_ink(s,0.93)),
                 })
             }
@@ -112,21 +112,21 @@ priv fn devices_orbit_overlay(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
     }
 }
 
-priv fn devices_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn devices_stage(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let wants_live = state.devices_surface_workspace_wants_live(s.devices.workspace)
     let live_state = state.devices_surface_workspace_live_state(s.devices.workspace)
     let frame = s.devices.workspace.frame
     v.stack("stage", ui.Box {
         h: .Fill, min_h: 140.0, pad: ui.Insets.all(8.0), align: .Center, justify: .Center,
-        style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }),
+        style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 8.0 }),
     }) { mut v =>
         if wants_live {
             match live_state {
                 .Some(_) => devices_live_stage(s, mut v, t)
                 .None => {
                     v.col("connecting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        hero.text(mut v, "text", s.catalog.text("Connecting to the device…"), t,
-                            hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
+                        poraui.text(mut v, "text", s.catalog.text("Connecting to the device…"), t,
+                            poraui.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
                     }
                 }
             }
@@ -134,8 +134,8 @@ priv fn devices_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             devices_snapshot_stage(s, mut v, t, current)
         } else {
             v.col("waiting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                hero.text(mut v, "text", s.catalog.text("Waiting for the device…"), t,
-                    hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
+                poraui.text(mut v, "text", s.catalog.text("Waiting for the device…"), t,
+                    poraui.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
             }
         }
         devices_orbit_overlay(s, mut v, t)

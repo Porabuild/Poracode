@@ -12,7 +12,7 @@ impl ui.App<Msg> for IconPanel {
         v.row("icons",ui.Box {w:.Fill,align:.Center,gap:12.0}) {mut v=>
             icon_button(s,mut v,"normal","Refresh",.RefreshCw,t,.Home)
             icon_button(s,mut v,"dense","Dense",.Search,t,.Home,IconOptions {size:.Xs,tone:.Muted})
-            let warning=hero.theme.Theme {foreground:t.warning,..t}
+            let warning=poraui.theme.Theme {foreground:t.warning,..t}
             icon_button(s,mut v,"warn","Warn",.Plus,warning,.Home,IconOptions {
                 size:.Md,tone:.Inherit,hover_wash:false
             })
@@ -27,16 +27,16 @@ impl ui.App<Msg> for IconPanel {
     }
 }
 
-priv fn icon_panel(dark:bool) -> hero.scene.Harness<IconPanel,Msg> {
+priv fn icon_panel(dark:bool) -> poraui.scene.Harness<IconPanel,Msg> {
     let model=new(.Desktop,dark)
-    let h=hero.scene.Harness.open<IconPanel,Msg>(IconPanel {model:move model},480.0,170.0,true)
+    let h=poraui.scene.Harness.open<IconPanel,Msg>(IconPanel {model:move model},480.0,170.0,true)
     h.redraw()
     move h
 }
 
-priv fn icon_style(h:hero.scene.Harness<IconPanel,Msg>,path:str) -> ui.Style {
+priv fn icon_style(h:poraui.scene.Harness<IconPanel,Msg>,path:str) -> ui.Style {
     let d=h.scene.slab.v.decl
-    let .Some(index)=d.find(hero.scene.id(path)) else {return ui.Style.plain()}
+    let .Some(index)=d.find(poraui.scene.id(path)) else {return ui.Style.plain()}
     d.styles[d.style[index.to_u64()].to_u64()]
 }
 
@@ -51,10 +51,10 @@ test "icon control default is a 24px rounded ghost with one row wash and subtle 
         assert h.speak("icons/normal/action").contains("Refresh")
         let style=icon_style(h,"icons/normal/action")
         assert style.radius==6.0 && item.radius==6.0
-        assert style.bg==.Some(hero.ink(t.background))
-        let wash=hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover)
+        assert style.bg==.Some(poraui.ink(t.background))
+        let wash=poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover)
         assert item.hover==.Some(wash)
-        assert style.hover_bg==.Some(hero.ink(css_over(t.background,wash)))
+        assert style.hover_bg==.Some(poraui.ink(css_over(t.background,wash)))
         assert (item.ink.a-0.60).abs()<0.01
         assert packed_channels(item.ink)==packed_channels(t.muted)
         assert h.click("icons/normal/action")
@@ -80,7 +80,7 @@ test "icon control supports compact targets, inherited warnings, muted dense and
         assert dense.ink==t.muted
         let clear=icon_style(h,"icons/warn/action")
         assert clear.bg==clear.hover_bg && clear.bg==clear.pressed_bg
-        let warning=hero.theme.Theme {foreground:t.warning,..t}
+        let warning=poraui.theme.Theme {foreground:t.warning,..t}
         let warn=icon_material(s,warning,IconOptions {size:.Md,tone:.Inherit,hover_wash:false},false)
         assert warn.ink==t.warning && warn.hover.is_none() && warn.pressed.is_none()
         let tertiary=icon_style(h,"icons/solid/action")
@@ -95,7 +95,7 @@ test "raw icon material shares the regular 24px geometry and removes hover when 
     let standard=raw_icon_material(s,t)
     let dense=raw_icon_material(s,t,IconOptions {size:.Xs,hover_wash:false})
     assert standard.side==24.0 && standard.radius==6.0
-    assert standard.hover==.Some(hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
+    assert standard.hover==.Some(poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
     assert standard.ink==t.muted
     assert dense.side==20.0 && dense.hover.is_none()
 }

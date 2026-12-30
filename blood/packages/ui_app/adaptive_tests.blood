@@ -2,7 +2,7 @@ namespace ui_app
 
 test "desktop web starts at the project overview and mobile web keeps the thread list and bottom composer after live resize" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     assert h.find("surface/workspace/body/overview/columns").is_some()
     assert h.find("surface/workspace/sidebar/actions/brand").is_some()
@@ -20,7 +20,7 @@ test "desktop web starts at the project overview and mobile web keeps the thread
 test "an Electron-sized native window narrows its rail independently and the sidebar client never enters phone mode" {
     for surface in [Surface.Desktop, Surface.ChatSidebar] {
         let model = provide { std.sys.Host } { ready_model(surface)? }
-        let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
         h.redraw()
         for width in [1440.0f32, 890.0, 889.0, 768.0, 767.0, 390.0, 1280.0] {
             h.input(.Resize { width, height: 844.0 })
@@ -36,7 +36,7 @@ test "an Electron-sized native window narrows its rail independently and the sid
 test "only a compact web Git route has phone navigation, even after resizing the same session through both breakpoints" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
     model.git.visible = true
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     for width in [390.0f32,767.0,768.0,1280.0,1440.0,390.0] {
         h.input(.Resize { width, height: 844.0 })
         h.redraw()

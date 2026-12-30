@@ -65,16 +65,16 @@ priv fn hmu_model(surface: Surface, overlay: str, windows_agents: str, wsl_agent
     move m
 }
 
-priv fn hmu_draw(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn hmu_draw(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(90)
 }
 
 priv fn hmu_open_ai(surface: Surface, width: f32, height: f32, overlay: str,
-    windows_agents: str, wsl_agents: str) -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+    windows_agents: str, wsl_agents: str) -> poraui.scene.Harness<Model, Msg> needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     let model = hmu_model(surface, overlay, windows_agents, wsl_agents)?
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
     h.model.open_options("ai", true)
     h.model.update_helper_models()
     hmu_draw(mut h)
@@ -210,8 +210,8 @@ test "AI Helpers end and home move focus across the title radios and publish onl
     let initial=r#"{"titleGenProvider":"auto"}"#
     let h=provide {std.sys.Host} {hmu_open_ai(.Desktop,1280.0,920.0,initial,"[$agent]","[]")?}
     let path="surface/settings/detail/page/ai/titleGen/header/controls/mode"
-    let auto=hero.scene.id("$path/auto/action")
-    let disabled=hero.scene.id("$path/disabled/action")
+    let auto=poraui.scene.id("$path/auto/action")
+    let disabled=poraui.scene.id("$path/disabled/action")
     assert helper_group(auto.bits)==1 && helper_group(disabled.bits)==1
     assert (h.flags("$path/auto/action")??0u8)&ui.SELECTED!=0
     h.input(.Focus(auto))

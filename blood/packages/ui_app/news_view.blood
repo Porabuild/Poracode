@@ -28,8 +28,8 @@ fn Model.news_focus(mut s:Model,scene:ui.Scene<Msg>) {
     s.news.focus(news_control(scene.focused()))
 }
 
-priv fn news_icon(item:view state.DiscoveryNewsItem) -> hero.theme.IconName {
-    if hero.theme.IconName.parse(item.icon) is .Some(named) {return named}
+priv fn news_icon(item:view state.DiscoveryNewsItem) -> poraui.theme.IconName {
+    if poraui.theme.IconName.parse(item.icon) is .Some(named) {return named}
     match item.icon {
         "calendar-clock"=>.Calendar, "network"=>.Share2, "app-window"=>.Globe,
         "monitor-cog"=>.Monitor, "plug"=>.Server, "import"=>.Download,
@@ -37,21 +37,21 @@ priv fn news_icon(item:view state.DiscoveryNewsItem) -> hero.theme.IconName {
     }
 }
 
-priv fn news_tone(item:view state.DiscoveryNewsItem,t:hero.theme.Theme) -> hero.core.RgbaColor {
+priv fn news_tone(item:view state.DiscoveryNewsItem,t:poraui.theme.Theme) -> poraui.core.RgbaColor {
     match item.tone {
         "foreground"=>t.foreground,"success"=>t.success,_=>pv_tone_ink(item.tone,t)
     }
 }
 
-priv fn news_chip(s:Model,mut v:ui.View<Msg>,value:view str,cap:f32,t:hero.theme.Theme) {
+priv fn news_chip(s:Model,mut v:ui.View<Msg>,value:view str,cap:f32,t:poraui.theme.Theme) {
     let width=std.f32.min(cap,std.f32.ceil(advance(s,mut v,value,ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM}))+10.0)
     v.row("tag",ui.Box {w:.Fixed(width),h:.Fixed(19.0),align:.Center,pad:ui.Insets.xy(5.0,0.0),
-        style:v.style(ui.Style {bg:.Some(hero.ink(t.default)),radius:5.0,clip_children:true})}) {mut v=>
-        hero.text(mut v,"label",value,t,hero.Text {size:11.0,face:ui.FACE_MEDIUM,width:.Fill})
+        style:v.style(ui.Style {bg:.Some(poraui.ink(t.default)),radius:5.0,clip_children:true})}) {mut v=>
+        poraui.text(mut v,"label",value,t,poraui.Text {size:11.0,face:ui.FACE_MEDIUM,width:.Fill})
     }
 }
 
-priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem,width:f32,t:hero.theme.Theme) {
+priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem,width:f32,t:poraui.theme.Theme) {
     let caption=s.news.caption
     let has_action=!caption.action.is_empty()
     let content=ui.Font {size_pt:12.5,face:ui.FACE_REGULAR,explicit_face:true}
@@ -61,7 +61,7 @@ priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem
     let tint=control_tint(t.background,t.foreground,0.06)
     let hovering=s.news.state.pointer_inside || s.news.state.focus_inside
     v.row("banner",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0),
-        style:v.style(ui.Style {radius:16.0,clip_children:true,bg:if hovering {.Some(hero.ink(tint))} else {.None}})}) {mut v=>
+        style:v.style(ui.Style {radius:16.0,clip_children:true,bg:if hovering {.Some(poraui.ink(tint))} else {.None}})}) {mut v=>
         let entering=s.news.entrance
         let motion_style=ui.Style {
             fade_enter:entering,enter_dy:if entering {6.0} else {0.0},
@@ -72,7 +72,7 @@ priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem
             let remaining=std.f32.max(1.0,width-54.0-action_space)
             if !caption.prefix.is_empty() && remaining>=190.0 {
                 let used=std.f32.min(remaining*0.38,advance(s,mut v,caption.prefix,content)+1.0)
-                hero.text(mut v,"prefix",caption.prefix,t,hero.Text {size:12.5,width:.Fixed(used),muted:true})
+                poraui.text(mut v,"prefix",caption.prefix,t,poraui.Text {size:12.5,width:.Fixed(used),muted:true})
                 remaining=remaining-used-8.0
             }
             let chip:view str=if !item.label.is_empty() {item.label} else if !item.badge.is_empty() {item.badge} else {item.tip_keys}
@@ -85,7 +85,7 @@ priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem
             }
             let length=std.f32.max(1.0,std.f32.min(remaining,std.f32.ceil(advance(s,mut v,caption.body,content))+1.0))
             v.text_box("body",caption.body,.Fixed(length),.Fixed(18.0),v.style(ui.Style {
-                font:content,color:.Some(hero.ink(t.muted)),text_trim:.Cap
+                font:content,color:.Some(poraui.ink(t.muted)),text_trim:.Cap
             }))
             if s.news.view.paused {v.describe_live_polite()}
             if trailing>0.0 {news_chip(s,mut v,chip,trailing,t)}
@@ -94,9 +94,9 @@ priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem
             let open_hovered=v.is_hovered(v.scope_id().child("open").child("action"))
             let fg=if go.emphasis || open_hovered {t.foreground} else {
                 let ground=if hovering {tint} else {control_ground(mut v,t.background)}
-                grouped_ink(hero.core.with_alpha(t.foreground,0.85),ground)
+                grouped_ink(poraui.core.with_alpha(t.foreground,0.85),ground)
             }
-            let button=hero.theme.Theme {default:if go.emphasis {t.surface_secondary} else {tint},foreground:fg,..t}
+            let button=poraui.theme.Theme {default:if go.emphasis {t.surface_secondary} else {tint},foreground:fg,..t}
             action(mut v,"open",caption.action,caption.action,button,ActionStyle {
                 width:action_space,height:23.0,inset:9.0,gap:4.0,radius:12.0,active:go.emphasis,
                 icon:if go.leading_icon=="star" {.Some(.Star)} else {.None},glyph:12.0,
@@ -108,18 +108,18 @@ priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem
 }
 
 priv fn news_hover_target(s:Model,mut v:ui.View<Msg>) {
-    hero.hover_target(mut v,s.news.state.pointer_inside) {event=>match event {
+    poraui.hover_target(mut v,s.news.state.pointer_inside) {event=>match event {
         .Enter {..}=>.News(.Hover {inside:true}),.Leave=>.News(.Hover {inside:false})
     }}
 }
 
-priv fn news_buttons(s:Model,mut v:ui.View<Msg>,theme:hero.theme.Theme) {
+priv fn news_buttons(s:Model,mut v:ui.View<Msg>,theme:poraui.theme.Theme) {
     let page=s.news.view
     let show=s.news.state.pointer_inside || s.news.state.focus_inside
     // Keep an accessible focus target even before the pointer arrives.
     // Hiding the entire subtree also removes it from the web control tree.
-    let clear=hero.core.with_alpha(theme.muted,0.0)
-    let t=if show {theme} else {hero.theme.Theme {muted:clear,default:clear,default_hover:.Some(clear),surface_secondary:clear,..theme}}
+    let clear=poraui.core.with_alpha(theme.muted,0.0)
+    let t=if show {theme} else {poraui.theme.Theme {muted:clear,default:clear,default_hover:.Some(clear),surface_secondary:clear,..theme}}
     let style=ActionStyle {label:false,width:22.0,height:22.0,glyph:14.0,center:true,inset:0.0,muted:true,radius:11.0}
     v.row("controls",ui.Box {w:.Fill,h:.Fixed(22.0),align:.Center,justify:.Center}) {mut v=>
         if page.show_controls {
@@ -127,9 +127,9 @@ priv fn news_buttons(s:Model,mut v:ui.View<Msg>,theme:hero.theme.Theme) {
                 v.decorative()
                 for i in 0..page.dot_count {
                     let current=i==page.position
-                    let ink=if current || !show {t.muted} else {hero.core.with_alpha(t.muted,0.35)}
+                    let ink=if current || !show {t.muted} else {poraui.core.with_alpha(t.muted,0.35)}
                     v.row_ix(i,ui.Box {w:.Fixed(if current {12.0} else {4.0}),h:.Fixed(4.0),
-                        style:v.style(ui.Style {radius:2.0,bg:.Some(hero.ink(ink))})}) {mut _v=>()}
+                        style:v.style(ui.Style {radius:2.0,bg:.Some(poraui.ink(ink))})}) {mut _v=>()}
                 }
             }
             action(mut v,"previous",s.catalog.text(page.previous_label_key),"",t,
@@ -175,27 +175,27 @@ priv fn news_note(s:Model,mut v:ui.View<Msg>,width:f32) {
     v.scroll("note",ui.Box {max_h:std.f32.max(70.0,v.height()*0.5-168.0),pad:ui.Insets {top:4.0}}) {mut v=>
         v.col("card",ui.Box {pad:ui.Insets.xy(14.0,12.0),gap:7.0,style:v.style(scoped_surface(s,t))}) {mut v=>
             v.row("heading",ui.Box {align:.Center,gap:8.0}) {mut v=>
-                let kind:hero.theme.IconName=match card.kind {"added"=>.Plus,"fixed"=>.Wrench,_=>.ArrowUp}
+                let kind:poraui.theme.IconName=match card.kind {"added"=>.Plus,"fixed"=>.Wrench,_=>.ArrowUp}
                 draw_icon(mut v,"kind",kind,14.0,t.muted,"")
-                hero.text(mut v,"type",s.news.caption.point,t,hero.Text {size:11.0,muted:true,face:ui.FACE_MEDIUM})
-                hero.text(mut v,"label",card.label,t,hero.Text {width:.Fill,size:12.5,face:ui.FACE_MEDIUM})
+                poraui.text(mut v,"type",s.news.caption.point,t,poraui.Text {size:11.0,muted:true,face:ui.FACE_MEDIUM})
+                poraui.text(mut v,"label",card.label,t,poraui.Text {width:.Fill,size:12.5,face:ui.FACE_MEDIUM})
                 compact_action(mut v,"close",s.catalog.text(card.close_key),.X,t,20.0,news_intent(s,.CloseNote))
             }
-            hero.text(mut v,"point",card.text,t,hero.Text {size:12.5,width:.Fill,line_height:20.3,muted:true})
+            poraui.text(mut v,"point",card.text,t,poraui.Text {size:12.5,width:.Fill,line_height:20.3,muted:true})
             if width<490.0 {
-                hero.text(mut v,"position",s.news.caption.position,t,hero.Text {size:11.0,muted:true,width:.Fill})
+                poraui.text(mut v,"position",s.news.caption.position,t,poraui.Text {size:11.0,muted:true,width:.Fill})
             }
             v.row("footer",ui.Box {align:.Center,gap:6.0}) {mut v=>
                 if width>=490.0 {
-                    hero.text(mut v,"position",s.news.caption.position,t,hero.Text {size:11.0,muted:true,width:.Fill})
+                    poraui.text(mut v,"position",s.news.caption.position,t,poraui.Text {size:11.0,muted:true,width:.Fill})
                 }
-                app_button(s,mut v,"history",s.catalog.text(card.all_notes_key),t,hero.Button {size:.Sm,variant:.Ghost},news_intent(s,.AllNotes))
+                app_button(s,mut v,"history",s.catalog.text(card.all_notes_key),t,poraui.Button {size:.Sm,variant:.Ghost},news_intent(s,.AllNotes))
                 if card.has_next {
-                    app_button(s,mut v,"next",s.catalog.text(card.next_point_key),t,hero.Button {size:.Sm,variant:.Tertiary,icon:.Some(.ChevronRight)},news_intent(s,.NextNote))
+                    app_button(s,mut v,"next",s.catalog.text(card.next_point_key),t,poraui.Button {size:.Sm,variant:.Tertiary,icon:.Some(.ChevronRight)},news_intent(s,.NextNote))
                 }
             }
             if !card.feature_action_key.is_empty() {
-                app_button(s,mut v,"feature",s.catalog.text(card.feature_action_key),t,hero.Button {size:.Sm,variant:.Secondary},news_intent(s,.Feature))
+                app_button(s,mut v,"feature",s.catalog.text(card.feature_action_key),t,poraui.Button {size:.Sm,variant:.Secondary},news_intent(s,.Feature))
             }
         }
     }

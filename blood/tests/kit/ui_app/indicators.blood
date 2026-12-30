@@ -2,7 +2,7 @@ namespace ui_app
 
 priv const KIT_INDICATOR_GAP: f32 = 12.0
 
-fn kit_indicators(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn kit_indicators(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let phone = compact(s.surface, v.width())
     let panel: f32 = if phone { 344.0 } else { 520.0 }
     let gap = KIT_INDICATOR_GAP

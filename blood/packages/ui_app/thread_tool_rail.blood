@@ -15,7 +15,7 @@ priv fn td_tool_label(s: Model, tool: state.ThreadTool) -> view str from { s } {
     }
 }
 
-priv fn td_tool_icon(tool: state.ThreadTool) -> hero.theme.IconName {
+priv fn td_tool_icon(tool: state.ThreadTool) -> poraui.theme.IconName {
     match tool {
         .Git => .GitBranch
         .Files => .FolderOpen
@@ -84,18 +84,18 @@ pub fn thread_header_tools_button(s: Model, mut v: ui.View<Msg>, side: f32) {
     v.stack("tools", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
         let clear=ui.Color.clear()
         v.button_box("action",s.catalog.text("Show thread tools"),.Fill,.Fill,v.style(ui.Style {
-            bg:.Some(clear),color:.Some(clear),hover_bg:.Some(hero.ink(t.default)),pressed_bg:.Some(hero.ink(t.default)),
+            bg:.Some(clear),color:.Some(clear),hover_bg:.Some(poraui.ink(t.default)),pressed_bg:.Some(poraui.ink(t.default)),
             pad:ui.Insets.zero(),radius:s.appearance_ui.css.view().metrics.button_radius
         }),.ToolRail(.ToggleMenu))
         v.describe(if s.thread_docks.tool_menu { ui.EXPANDED } else { 0u8 }, "")
-        hero.hover_target(mut v, s.thread_docks.tool_menu) { event =>
+        poraui.hover_target(mut v, s.thread_docks.tool_menu) { event =>
             match event {
                 .Enter(_) => .ToolRail(.MenuHoverEnter)
                 .Leave => .ToolRail(.MenuHoverLeave)
             }
         }
         let ground=control_ground(mut v,t.background)
-        let rest=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
+        let rest=grouped_ink(poraui.core.with_alpha(t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
         let hovered=v.is_hovered(v.scope_id().child("action"))
         v.col("face",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center}) {mut v=>
             v.decorative()
@@ -115,7 +115,7 @@ pub fn thread_status_button(s: Model, mut v: ui.View<Msg>, side: f32) {
         else { t.muted }
     let clear = ui.Color.clear()
     let plain = ui.Style {
-        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.default))
+        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(poraui.ink(t.default)), pressed_bg: .Some(poraui.ink(t.default))
         radius: 12.0, pad: ui.Insets.zero()
     }
     let provider = s.selected_provider_view()
@@ -141,11 +141,11 @@ pub fn thread_status_popover(s: Model, mut v: ui.View<Msg>) {
     if !s.thread_docks.status_open || s.status_label.is_empty() { return }
     let t = s.theme
     let anchor = if s.status_anchor.w > 0.0 { s.status_anchor } else { ui.Rect.new(v.width() - 290.0, 40.0, 24.0, 24.0) }
-    let spec = hero.Popover { anchor, width: 280.0, height: 96.0, placement: .BottomEnd, offset: 6.0, padding: 12.0 }
+    let spec = poraui.Popover { anchor, width: 280.0, height: 96.0, placement: .BottomEnd, offset: 6.0, padding: 12.0 }
     app_popover(s,mut v, "thread-status", t, spec, .Docks(.ToggleStatusDetail)) { mut v =>
-        hero.text(mut v, "status", s.catalog.text("Status: {status}").to_owned().replace("{status}", s.status_label.clone()), t,
-            hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
-        hero.text(mut v, "detail", s.status_detail.clone(), t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        poraui.text(mut v, "status", s.catalog.text("Status: {status}").to_owned().replace("{status}", s.status_label.clone()), t,
+            poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+        poraui.text(mut v, "detail", s.status_detail.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
     }
 }
 
@@ -153,10 +153,10 @@ priv fn td_rail_button(s: Model, mut v: ui.View<Msg>, ix: u64, tool: state.Threa
     active: bool, disabled: bool, max_y: f64) {
     let t = s.theme
     let label = td_tool_label(s, tool)
-    let ink = if disabled { hero.core.with_alpha(t.muted, 0.45) }
+    let ink = if disabled { poraui.core.with_alpha(t.muted, 0.45) }
         else if active { t.foreground } else { t.muted }
-    let bg = if active && !disabled { hero.ink(t.default) } else { ui.Color.clear() }
-    let hover = if disabled { bg } else { hero.ink(t.default) }
+    let bg = if active && !disabled { poraui.ink(t.default) } else { ui.Color.clear() }
+    let hover = if disabled { bg } else { poraui.ink(t.default) }
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover)
         radius: 14.0, pad: ui.Insets.zero()
@@ -169,7 +169,7 @@ priv fn td_rail_button(s: Model, mut v: ui.View<Msg>, ix: u64, tool: state.Threa
         v.button_box("action", label, .Fill, .Fill, v.style(style), .ToolRail(.Activate { tool }))
         v.describe(flags, if disabled { s.catalog.text("Creating worktree…").to_owned() } else { "" })
         v.on_drag { event => .Some(.ToolRail(.Rail { tool, max_y, event })) }
-        hero.hover_target(mut v, hover_active) { event =>
+        poraui.hover_target(mut v, hover_active) { event =>
             match event {
                 .Enter(rect) => .ToolRail(.HoverEnter { tool, generation, x: rect.x, y: rect.y, w: rect.w, h: rect.h })
                 .Leave => .ToolRail(.HoverLeave { tool })
@@ -193,19 +193,19 @@ pub fn thread_tool_rail(s: Model, mut v: ui.View<Msg>) {
     let offset = std.f32.clamp(s.thread_docks.rail_offset.to_f32(), 8.0, max_y)
     let pending = s.dock_worktree_pending()
     let pt = page_theme(s)
-    let rail_base = hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_background)
+    let rail_base = poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_background)
     let dark = t.is_dark()
     let rail_tint = if s.platform == "darwin" || s.platform == "win32" {
-        let mixed = if dark { hero.core.mix_oklab(rail_base, t.foreground, 0.09) } else { rail_base }
+        let mixed = if dark { poraui.core.mix_oklab(rail_base, t.foreground, 0.09) } else { rail_base }
         let alpha: f32 = if s.platform == "darwin" { if dark { 0.78 } else { 0.80 } } else { if dark { 0.84 } else { 0.86 } }
-        hero.core.with_alpha(mixed, alpha)
+        poraui.core.with_alpha(mixed, alpha)
     } else {
-        hero.core.with_alpha(rail_base, 0.90)
+        poraui.core.with_alpha(rail_base, 0.90)
     }
     let rail_bg = css_over(pt.background, rail_tint)
     let shell = ui.Style {
-        bg: .Some(hero.ink(rail_bg)), radius: 20.0
-        border: .Some(hero.ink(surface_edge(s, rail_bg, t.foreground, true))), border_w: 1.0
+        bg: .Some(poraui.ink(rail_bg)), radius: 20.0
+        border: .Some(poraui.ink(surface_edge(s, rail_bg, t.foreground, true))), border_w: 1.0
         pad: ui.Insets.all(4.0)
     }
     let hit_style = ui.Style { blocks_input: false }
@@ -242,7 +242,7 @@ pub fn thread_tool_menu(s: Model, mut v: ui.View<Msg>) {
     let height = rows * 36.0 + 16.0 + 8.0
     let fallback = ui.Rect.new(std.f32.max(8.0, v.width() - 244.0), 44.0, 32.0, 28.0)
     let anchor = if s.tool_menu_anchor.w > 0.0 { s.tool_menu_anchor } else { fallback }
-    let spec = hero.Popover { anchor, width: 224.0, height, placement: .BottomEnd, offset: 6.0, padding: 6.0 }
+    let spec = poraui.Popover { anchor, width: 224.0, height, placement: .BottomEnd, offset: 6.0, padding: 6.0 }
     app_popover(s,mut v, "thread-tools", t, spec, .ToolRail(.CloseMenu)) { mut v =>
         for i in 0..items.len() {
             let item = items[i]
@@ -250,13 +250,13 @@ pub fn thread_tool_menu(s: Model, mut v: ui.View<Msg>) {
             let active = item.active
             let has_reason = disabled && !item.disabled_reason.is_empty()
             let row_h: f32 = if has_reason { 44.0 } else { 32.0 }
-            let bg = if active && !disabled { hero.ink(t.default) } else { ui.Color.clear() }
-            let hover = if disabled { bg } else { hero.ink(t.default) }
+            let bg = if active && !disabled { poraui.ink(t.default) } else { ui.Color.clear() }
+            let hover = if disabled { bg } else { poraui.ink(t.default) }
             let style = ui.Style {
                 color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover)
                 radius: 10.0, pad: ui.Insets.zero()
             }
-            let ink = if disabled { hero.core.with_alpha(t.muted, 0.45) } else if active { t.foreground } else { t.foreground }
+            let ink = if disabled { poraui.core.with_alpha(t.muted, 0.45) } else if active { t.foreground } else { t.foreground }
             let flags = (if disabled { ui.DISABLED } else { 0u8 }) | (if active { ui.SELECTED | ui.SELECTABLE } else { 0u8 })
             let tool = item.tool
             v.stack_at("item", i, ui.Box { w: .Fill, h: .Fixed(row_h) }) { mut v =>
@@ -265,7 +265,7 @@ pub fn thread_tool_menu(s: Model, mut v: ui.View<Msg>) {
                 if tool == .ThreadInfo && !disabled {
                     let generation = s.thread_docks.hover_generation
                     let hover_active = s.thread_docks.tool_hover_active && s.thread_docks.tool_hover == "thread-info"
-                    hero.hover_target(mut v, hover_active) { event =>
+                    poraui.hover_target(mut v, hover_active) { event =>
                         match event {
                             .Enter(rect) => .ToolRail(.HoverEnter { tool, generation, x: rect.x, y: rect.y, w: rect.w, h: rect.h })
                             .Leave => .ToolRail(.HoverLeave { tool })
@@ -279,13 +279,13 @@ pub fn thread_tool_menu(s: Model, mut v: ui.View<Msg>) {
                     v.decorative()
                     draw_icon(mut v, "icon", td_tool_icon(tool), 16.0, ink, "")
                     v.col("text", ui.Box { gap: 0.0, h: .Hug, w: .Fill }) { mut v =>
-                        hero.text(mut v, "label", item.label.clone(), t, hero.Text {
+                        poraui.text(mut v, "label", item.label.clone(), t, poraui.Text {
                             size: 12.0, line_height: 16.0, width: .Fill,
                             face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },
                             color: .Some(ink)
                         })
                         if has_reason {
-                            hero.text(mut v, "reason", item.disabled_reason.clone(), t, hero.Text {
+                            poraui.text(mut v, "reason", item.disabled_reason.clone(), t, poraui.Text {
                                 size: 11.0, line_height: 14.0, muted: true, width: .Fill
                             })
                         }
@@ -293,7 +293,7 @@ pub fn thread_tool_menu(s: Model, mut v: ui.View<Msg>) {
                     if active && !disabled {
                         v.row("dot", ui.Box {
                             w: .Fixed(6.0), h: .Fixed(6.0), align: .Center, justify: .Center
-                            style: v.style(ui.Style { bg: .Some(hero.ink(t.accent)), radius: 3.0 })
+                            style: v.style(ui.Style { bg: .Some(poraui.ink(t.accent)), radius: 3.0 })
                         }) { mut _v => () }
                     }
                 }
@@ -310,9 +310,9 @@ pub fn thread_tool_preview_card(s: Model, mut v: ui.View<Msg>) {
     let width = std.f32.min(v.width() - 16.0, 264.0)
     let height = std.f32.min(v.height() - 16.0, 216.0)
     let anchor = ui.Rect.new(s.thread_docks.hover_x, s.thread_docks.hover_y, s.thread_docks.hover_w, s.thread_docks.hover_h)
-    let placement: hero.core.Placement = if s.thread_docks.tool_menu || s.tool_rail_visible(v.width(), ToolRailContext { small: compact(s.surface, v.width()), editing: s.explorer.session.active() }) { .Left }
+    let placement: poraui.core.Placement = if s.thread_docks.tool_menu || s.tool_rail_visible(v.width(), ToolRailContext { small: compact(s.surface, v.width()), editing: s.explorer.session.active() }) { .Left }
         else { .BottomEnd }
-    let spec = hero.Popover { anchor, width, height, placement, offset: 8.0, padding: 10.0 }
+    let spec = poraui.Popover { anchor, width, height, placement, offset: 8.0, padding: 10.0 }
     app_hover_card(s,mut v, "thread-tool-preview", t, spec, .ToolRail(.HoverDismiss)) { mut v =>
         tool_preview_body(s, mut v, s.thread_docks.tool_hover.clone(), width - 20.0)
     }

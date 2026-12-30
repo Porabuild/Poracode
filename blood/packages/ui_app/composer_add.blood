@@ -8,12 +8,12 @@ pub fn Model.refresh_additions(mut s:Model) {
     s.additions.project_servers(s.servers,s.connection)
 }
 
-priv fn with_hint(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:str,hint:str,
+priv fn with_hint(mut v:ui.View<Msg>,key:str,name:str,t:poraui.theme.Theme,label:str,hint:str,
     style:ActionStyle,move event:MediaAction) {
     hinted_action(mut v,key,name,t,label,hint,style,false,.Media(move event))
 }
 
-priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     let menu=s.additions
     let row=menu_row_style(s,small)
     if menu.available {
@@ -58,21 +58,21 @@ priv fn submenu_back(s:Model,mut v:ui.View<Msg>,title:str,small:bool) {
         ActionStyle {icon:.Some(.ChevronLeft),face:ui.FACE_MEDIUM,..menu_row_style(s,small)},.Media(.Pane(.Root)))
 }
 
-priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,row:ActionStyle,on:bool,move event:MediaAction) {
+priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:poraui.theme.Theme,row:ActionStyle,on:bool,move event:MediaAction) {
     v.stack(key,ui.Box {h:.Fixed(row.height)}) {mut v=>
         // The entire row owns one native switch hit target, including
         // the name and the empty space before its visual indicator.
         v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(row.inset,0.0)}) {mut v=>
             v.decorative()
             if row.icon is .Some(icon) {draw_icon(mut v,"icon",icon,row.glyph,t.muted,"")}
-            hero.text(mut v,"title",title,t,hero.Text {size:row.size,width:.Fill,face:row.face})
-            app_switch(s, mut v,"switch",title,on,t,hero.Choice {
+            poraui.text(mut v,"title",title,t,poraui.Text {size:row.size,width:.Fill,face:row.face})
+            app_switch(s, mut v,"switch",title,on,t,poraui.Choice {
                 size:.Sm,color:.Success,compact:true,disabled:row.disabled
             },.Media(event))
         }
         v.stack("flag",ui.Box {h:.Fill}) {mut v=>
             let clear=ui.Color.clear()
-            let hover=if row.disabled {clear} else {hero.ink(hero.core.with_alpha(t.foreground,0.05))}
+            let hover=if row.disabled {clear} else {poraui.ink(poraui.core.with_alpha(t.foreground,0.05))}
             v.button_box("action",title,.Fill,.Fill,v.style(ui.Style {
                 color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hover),pressed_bg:.Some(hover),radius:6.0
                 pad:ui.Insets.zero()
@@ -88,19 +88,19 @@ priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.The
     }
 }
 
-priv fn menu_note(mut v:ui.View<Msg>,key:str,value:str,t:hero.theme.Theme) {
+priv fn menu_note(mut v:ui.View<Msg>,key:str,value:str,t:poraui.theme.Theme) {
     v.col(key,ui.Box {pad:ui.Insets.xy(12.0,6.0)}) {mut v=>
-        hero.text(mut v,"value",value,t,hero.Text {size:12.0,muted:true,width:.Fill})
+        poraui.text(mut v,"value",value,t,poraui.Text {size:12.0,muted:true,width:.Fill})
     }
 }
 
-priv fn manage_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,title:str,small:bool) {
+priv fn manage_tools(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,title:str,small:bool) {
     if s.surface==.ChatSidebar {return}
     let label=s.catalog.text(title)
     action(mut v,"manage",label,label,t,ActionStyle {icon:.Some(.SlidersHorizontal),..menu_row_style(s,small)},.Media(.Manage))
 }
 
-priv fn learning_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn learning_actions(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     let m=s.additions.learning
     let row=menu_row_style(s,small)
     submenu_back(s,mut v,"Memory",small)
@@ -116,7 +116,7 @@ priv fn learning_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:boo
     if m.failed || s.prefs.failed {
         let label=if m.failed {"Couldn't update memory mode for this thread."}
             else {"Couldn't save this change on the host. Check your connection and permissions, then try again."}
-        hero.field_error(mut v,"error",s.catalog.text(label),t)
+        poraui.field_error(mut v,"error",s.catalog.text(label),t)
     }
     manage_tools(s,mut v,t,"Memory settings",small)
 }
@@ -126,7 +126,7 @@ priv fn visible_tools(menu:state.ToolMenu) -> view Vec<state.ComposerTool> from 
     menu.servers
 }
 
-priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayout) {
+priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,layout:ToolLayout) {
     let small=layout==.Phone
     let m=s.additions
     let plugins=m.pane==.Plugins
@@ -145,8 +145,8 @@ priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayou
         }
     }
     if !plugins && !m.active && s.servers.failed {
-        hero.field_error(mut v,"error",s.catalog.text("Couldn't load this project's MCP server settings, so the change was not saved."),t)
-        app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.ReloadServers))
+        poraui.field_error(mut v,"error",s.catalog.text("Couldn't load this project's MCP server settings, so the change was not saved."),t)
+        app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {variant:.Tertiary,size:.Sm},.Media(.ReloadServers))
     } else if !plugins && !m.active && s.servers.busy() && items.is_empty() {
         menu_note(mut v,"loading",s.catalog.text("Loading…"),t)
     } else if items.is_empty() {
@@ -161,16 +161,16 @@ priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayou
     }
     if !plugins && s.surface!=.ChatSidebar {
         if small {
-            v.rect("manage-divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+            v.rect("manage-divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})})
         } else {
             v.col("manage-divider",ui.Box {w:.Fill,h:.Fixed(5.0),justify:.Center}) {mut v=>
-                v.rect("line",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+                v.rect("line",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})})
             }
         }
         manage_tools(s,mut v,t,"Manage MCP servers",small)
     }
     v.col("caption",ui.Box {pad:ui.Insets {left:8.0,right:8.0,top:if small {2.0} else {6.0}}}) {mut v=>
-        hero.text(mut v,"value",s.catalog.text(hint),t,hero.Text {size:11.0,line_height:15.0,muted:true,width:.Fill})
+        poraui.text(mut v,"value",s.catalog.text(hint),t,poraui.Text {size:11.0,line_height:15.0,muted:true,width:.Fill})
     }
 }
 
@@ -216,7 +216,7 @@ priv fn tool_height(s:Model,layout:ToolLayout,pane:state.AddPane) -> f32 {
     14.0+rows.to_f32()*30.0+notes
 }
 
-priv fn add_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayout,height:f32) {
+priv fn add_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,layout:ToolLayout,height:f32) {
     let small=layout==.Phone
     v.scroll("list",ui.Box {max_h:height,gap:2.0}) {mut v=>
         match s.additions.pane {
@@ -232,7 +232,7 @@ pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
     let t=page_theme(s)
     let pane=s.additions.pane
     let viewport=ui.Size {w:v.width(),h:v.height()}
-    let root=hero.Popover {
+    let root=poraui.Popover {
         width:228.0,height:tool_height(s,.Panel,.Root),padding:8.0,
         anchor:s.composer.attachment_anchor,placement:.TopStart,offset:3.0
     }
@@ -245,7 +245,7 @@ pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
     if small {
         let (inset,gap)=composer_sheet_insets(s.appearance_ui.css.view().metrics)
         compact_layer(s,mut v,"add-menu",s.catalog.text("Add to composer"),t,
-            hero.Panel {width:320.0,height:h,gap,dismiss_outside:true},true,.Media(.Close)) {mut v=>
+            poraui.Panel {width:320.0,height:h,gap,dismiss_outside:true},true,.Media(.Close)) {mut v=>
             add_content(s,mut v,t,layout,std.f32.max(1.0,h-inset))
         }
     } else if flyout {
@@ -257,14 +257,14 @@ pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
         }
         let width=std.f32.min(side-8.0,if s.additions.active {408.0f32} else {261.0f32})
         let row=ui.Rect.new(menu.x,menu.y+menu.h-32.0,menu.w,28.0)
-        app_popover(s,mut v,"add-menu",popover_theme(s,t),hero.Popover {
+        app_popover(s,mut v,"add-menu",popover_theme(s,t),poraui.Popover {
             width,height:h,padding:8.0,anchor:row,placement:.EndTop,offset:0.0,dismiss_outside:false
         },Msg.Media(.Pane(.Root))) {mut v=>
             v.key(.Left,ui.Mods {},Msg.Media(.Pane(.Root)))
             add_content(s,mut v,t,layout,h-16.0)
         }
     } else {
-        app_popover(s,mut v,"add-menu",popover_theme(s,t),hero.Popover {
+        app_popover(s,mut v,"add-menu",popover_theme(s,t),poraui.Popover {
             width:if s.additions.pane==.Root {228.0} else {280.0},height:h,padding:8.0,
             anchor:s.composer.attachment_anchor,placement:.TopStart,offset:3.0
         },Msg.Media(.Close)) {mut v=>add_content(s,mut v,t,layout,h-16.0)}

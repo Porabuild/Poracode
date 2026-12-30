@@ -3,7 +3,7 @@ namespace ui_app
 test "native chords honor platform selection, command focus and open overlays" {
     let model = provide { std.sys.Host } { ready_model(.Desktop)? }
     model.keys = ShortcutMap.defaults("darwin")
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     assert h.model.sidebar
     h.input(.Key { key: .Char(98), mods: ui.Mods { cmd: true } })
@@ -15,7 +15,7 @@ test "native chords honor platform selection, command focus and open overlays" {
     h.input(.Key { key: .Char(98), mods: ui.Mods { cmd: true } })
     h.redraw()
     assert h.model.sidebar
-    let edit = hero.scene.id("surface/workspace/body/stage/compose/card/entry/#1/prompt")
+    let edit = poraui.scene.id("surface/workspace/body/stage/compose/card/entry/#1/prompt")
     h.input(.Focus(edit))
     h.redraw()
     h.model.track_controls(h.scene)
@@ -37,7 +37,7 @@ test "Search owns both Control Tab directions during capture and releases the ac
     m.conversation(0)
     let rows = protocol.shortcuts("{\"keybindings\":[{\"command\":\"thread.recent.next\",\"key\":\"Ctrl+Tab\",\"when\":\"hasThread\"},{\"command\":\"thread.recent.previous\",\"key\":\"Ctrl+Shift+Tab\",\"when\":\"hasThread\"}]}")?
     m.keys = ShortcutMap.compile("linux", move rows)
-    let query = hero.scene.id("surface/navigate/place/panel/query/edit")
+    let query = poraui.scene.id("surface/navigate/place/panel/query/edit")
     m.navigation.menu = .Search
     assert m.key_action("ctrl+tab", query, true).is_none()
     assert m.key_action("ctrl+shift+tab", query, true).is_none()
@@ -125,7 +125,7 @@ test "tab.next and tab.previous chords cycle project, worktree and global termin
     m.connection.scopes = protocol.ALL_SCOPES
     m.keys = ShortcutMap.defaults("darwin")
     m.selected_project = "project-fixture-001"
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     h.model.terminal_hub.bind(h.model.connection)
 

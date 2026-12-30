@@ -10,7 +10,7 @@ priv fn strip_symbol(row:u64,column:u64) -> Option<Lucide> {
     }
 }
 
-fn kit_chrome(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn kit_chrome(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     match s.kit.spec.variant {
         "main"=>kit_chrome_main(s,mut v,t)
         "indicators"=>kit_indicators(s,mut v,t)
@@ -22,7 +22,7 @@ fn kit_chrome(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     }
 }
 
-fn kit_icon_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn kit_icon_strip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let p=s.appearance_ui.css.view().paint
     let m=s.appearance_ui.css.view().metrics
     let step=m.unit*10.0
@@ -30,7 +30,7 @@ fn kit_icon_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let weight=[1.5f32,1.75,2.0,2.5,3.0,4.0,1.75,2.0]
     v.col("icons",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
         for row in 0..5u64 {
-            let ink=if row==1 {hero.core.with_alpha(t.muted,hero.core.rgba32(p.icon_button_subtle).a)}
+            let ink=if row==1 {poraui.core.with_alpha(t.muted,poraui.core.rgba32(p.icon_button_subtle).a)}
                 else if row==4 {t.muted} else {t.foreground}
             v.row_ix(row,ui.Box {w:.Hug,h:.Fixed(step),align:.Center}) {mut v=>
                 for column in 0..8u64 {
@@ -47,7 +47,7 @@ fn kit_icon_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 test "isolated kit draws every icon slot on a fixed grid and keeps the crossing and stroke controls distinct" {
     let model=new(.Browser,true)
     assert model.kit_open(KitSpec {scene:"kit-chrome",variant:"icons"},390.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let decl=h.scene.slab.v.decl
     assert decl.canvases.len()==40

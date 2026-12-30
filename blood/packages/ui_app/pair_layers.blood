@@ -1,19 +1,19 @@
 namespace ui_app
 
-fn pair_manual(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool) {
-    let drawer=hero.Panel {height:std.f32.min(v.height()*0.8,if s.invalid {520.0} else {480.0}),gap:8.0,backdrop:.Blur}
+fn pair_manual(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
+    let drawer=poraui.Panel {height:std.f32.min(v.height()*0.8,if s.invalid {520.0} else {480.0}),gap:8.0,backdrop:.Blur}
     let tone=dialog_theme(s,t)
     let p=s.appearance_ui.css.view().paint
-    let layer=hero.theme.Theme {overlay:if t.is_dark() {tone.overlay} else {t.default},
-        backdrop:hero.core.rgba32(p.backdrop_scrim),..tone}
+    let layer=poraui.theme.Theme {overlay:if t.is_dark() {tone.overlay} else {t.default},
+        backdrop:poraui.core.rgba32(p.backdrop_scrim),..tone}
     let close=Msg.PairScreen(.Close)
     compact_layer(s,mut v,"manual",s.catalog.text("Other ways to connect"),layer,drawer,true,close) {mut v=>
         let field=pair_field_theme(layer,layer.overlay)
         v.scroll("body",ui.Box {h:.Fill,pad:ui.Insets.xy(9.0,15.0),gap:8.0}) {mut v=>
             v.row("link-label",ui.Box {h:.Fixed(44.0),align:.Center,gap:8.0}) {mut v=>
                 draw_icon(mut v,"icon",.Link2,16.0,t.muted,"")
-                hero.text(mut v,"label",s.catalog.text("Pairing link"),t,
-                    hero.Text {width:.Fill,size:12.0,face:ui.FACE_MEDIUM})
+                poraui.text(mut v,"label",s.catalog.text("Pairing link"),t,
+                    poraui.Text {width:.Fill,size:12.0,face:ui.FACE_MEDIUM})
                 action(mut v,"paste",s.catalog.text("Paste"),"",t,ActionStyle {
                     width:44.0,height:44.0,extra:.Some(.ClipboardPaste),glyph:14.0,inset:0.0,center:true,label:false,
                     disabled:busy || !s.pairing.paste_available || s.pairing.pasting
@@ -21,29 +21,29 @@ fn pair_manual(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool) {
             }
             v.row("link",ui.Box {h:.Fixed(48.0),align:.Center}) {mut v=>pair_link(s,mut v,field,true)}
             v.row("or",ui.Box {gap:12.0,align:.Center,h:.Fixed(32.0)}) {mut v=>
-                let line=ui.Box {h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})}
+                let line=ui.Box {h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})}
                 v.row("left",line) {mut _v=>()}
-                hero.text(mut v,"label",s.catalog.text("or"),t,hero.Text {size:12.0,muted:true,line_height:16.0})
+                poraui.text(mut v,"label",s.catalog.text("or"),t,poraui.Text {size:12.0,muted:true,line_height:16.0})
                 v.row("right",line) {mut _v=>()}
             }
             v.row("manual-label",ui.Box {gap:8.0,align:.Center,h:.Fixed(16.0)}) {mut v=>
                 draw_icon(mut v,"icon",.SlidersHorizontal,16.0,t.muted,"")
-                hero.text(mut v,"label",s.catalog.text("Manual connection"),t,hero.Text {size:12.0,face:ui.FACE_MEDIUM})
+                poraui.text(mut v,"label",s.catalog.text("Manual connection"),t,poraui.Text {size:12.0,face:ui.FACE_MEDIUM})
             }
             app_input(s,mut v,"server",s.catalog.text("Server base URL"),s.pairing.endpoint,field,
-                hero.Input {size:.Lg,secondary:true,disabled:busy}) {move value=>.PairScreen(.Address(move value))}
+                poraui.Input {size:.Lg,secondary:true,disabled:busy}) {move value=>.PairScreen(.Address(move value))}
             control_height(mut v,"server","edit",48.0)
             input_enter(mut v,"server",Msg.Connect)
-            hero.text_area(mut v,"token",s.catalog.text("One-time pairing token"),s.pair_token,48.0,field,
-                hero.Input {size:.Lg,secondary:true,disabled:busy}) {move change=>.PairScreen(.Token(move change))}
+            poraui.text_area(mut v,"token",s.catalog.text("One-time pairing token"),s.pair_token,48.0,field,
+                poraui.Input {size:.Lg,secondary:true,disabled:busy}) {move change=>.PairScreen(.Token(move change))}
             v.on_key(.Enter,ui.Mods {},Msg.Connect)
             pair_status(s,mut v,t)
         }
         v.col("footer",ui.Box {gap:12.0,pad:ui.Insets {bottom:16.0}}) {mut v=>
-            v.rect("divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+            v.rect("divider",ui.Box {w:.Fill,h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})})
             v.row("controls",ui.Box {pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
                 dialog_button(s,mut v,"connect",s.catalog.text(if busy {"Pairing…"} else {"Connect"}),t,
-                    hero.Button {size:.Lg,pending:busy,disabled:busy || !s.pairing.available(s.link),full_width:true},Msg.Connect)
+                    poraui.Button {size:.Lg,pending:busy,disabled:busy || !s.pairing.available(s.link),full_width:true},Msg.Connect)
                 control_height(mut v,"connect","action",48.0)
             }
         }
@@ -68,7 +68,7 @@ priv fn camera_message(camera:state.CameraStatus) -> str {
     }
 }
 
-priv fn camera_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,preview:bool) {
+priv fn camera_tools(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,preview:bool) {
     let choose=s.catalog.text("Choose a photo")
     let paste=s.catalog.text(if preview {"Paste link"} else {"Paste pairing link"})
     let size=if preview {44.0f32} else {48.0f32}
@@ -90,37 +90,37 @@ priv fn camera_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,pre
 
 fn pair_scanner(s:Model,mut v:ui.View<Msg>) {
     let dark_paint=default_paint(true)
-    let t=hero.theme.Theme {overlay:hero.core.rgba32(dark_paint.black),foreground:hero.core.rgba32(dark_paint.white),
-        muted:hero.core.rgba32(dark_paint.overlay_muted),default:hero.core.rgba32(dark_paint.surface_secondary),..palette(true)}
+    let t=poraui.theme.Theme {overlay:poraui.core.rgba32(dark_paint.black),foreground:poraui.core.rgba32(dark_paint.white),
+        muted:poraui.core.rgba32(dark_paint.overlay_muted),default:poraui.core.rgba32(dark_paint.surface_secondary),..palette(true)}
     let p=s.pairing
     let preview=p.camera==.Starting || p.camera==.Running
     media_layer(s,mut v,"scanner",s.catalog.text("Scan pairing QR code"),t,Msg.PairScreen(.Close)) {mut v=>
         let width=std.f32.clamp(v.width()-64.0,1.0,320.0)
-        let note=hero.Text {size:14.0,line_height:24.0,width:.Fixed(width),align:.Center,muted:true}
+        let note=poraui.Text {size:14.0,line_height:24.0,width:.Fixed(width),align:.Center,muted:true}
         let inset=if v.height()<440.0 {56.0f32} else {0.0f32}
         v.col("body",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:16.0,pad:ui.Insets {top:inset}}) {mut v=>
             if preview {
                 let edge=std.f32.clamp(v.width()*0.7,1.0,std.f32.max(1.0,std.f32.min(280.0,v.height()-238.0)))
-                let style=ui.Style {radius:24.0,border_w:3.0,border:.Some(hero.ink(t.accent)),bg:.Some(hero.ink(t.surface))}
+                let style=ui.Style {radius:24.0,border_w:3.0,border:.Some(poraui.ink(t.accent)),bg:.Some(poraui.ink(t.surface))}
                 v.col("video",ui.Box {w:.Fixed(edge),h:.Fixed(edge),style:v.style(style),align:.Center,justify:.Center}) {mut v=>
-                    if p.camera==.Starting {hero.spinner(mut v,"camera",s.catalog.text("Starting camera…"),t,.Accent,24.0)}
+                    if p.camera==.Starting {poraui.spinner(mut v,"camera",s.catalog.text("Starting camera…"),t,.Accent,24.0)}
                 }
                 let cue=if p.camera==.Starting {"Starting camera…"} else {"Point at the QR code in Settings → Remote Access"}
                 v.col("instruction",ui.Box {align:.Center,pad:ui.Insets {top:16.0}}) {mut v=>
-                    hero.text(mut v,"cue",s.catalog.text(cue),t,note)
+                    poraui.text(mut v,"cue",s.catalog.text(cue),t,note)
                 }
                 pair_status(s,mut v,t)
             } else {
                 if v.height()>=440.0 {
-                    let disk=ui.Style {corners:.Circle,bg:.Some(hero.ink(hero.core.rgba32(dark_paint.surface_secondary)))}
+                    let disk=ui.Style {corners:.Circle,bg:.Some(poraui.ink(poraui.core.rgba32(dark_paint.surface_secondary)))}
                     v.col("icon",ui.Box {w:.Fixed(64.0),h:.Fixed(64.0),align:.Center,justify:.Center,style:v.style(disk)}) {mut v=>
                         glyph(mut v,"camera",.CameraOff,28.0,t.foreground)
                     }
                 }
-                hero.text(mut v,"error",s.catalog.text(camera_title(p.camera)),t,
-                    hero.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD,width:.Fixed(width),align:.Center})
+                poraui.text(mut v,"error",s.catalog.text(camera_title(p.camera)),t,
+                    poraui.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD,width:.Fixed(width),align:.Center})
                 v.scroll("hint-scroll",ui.Box {w:.Fixed(width),max_h:std.f32.max(24.0,v.height()-inset-252.0),align:.Center}) {mut v=>
-                    hero.text(mut v,"hint",s.catalog.text(camera_message(p.camera)),t,note)
+                    poraui.text(mut v,"hint",s.catalog.text(camera_message(p.camera)),t,note)
                 }
                 camera_tools(s,mut v,t,width,false)
             }

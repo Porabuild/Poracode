@@ -3,7 +3,7 @@ namespace ui_app
 test "crew hub compact device settings index routes Audio and keeps Shortcuts on the device page" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
     model.open_options("general", false)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let prefix = "surface/settings/sidebar"
     assert h.speak("$prefix/device/option/#2/open/action").contains("Audio")
@@ -22,7 +22,7 @@ test "crew hub compact device settings index routes Audio and keeps Shortcuts on
 test "crew hub compact desktop settings list routes Crews and the host-backed rows" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
     model.open_options("general", false)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let prefix = "surface/settings/sidebar"
     assert h.click("$prefix/device/option/#6/open/action")
@@ -53,7 +53,7 @@ test "crew hub compact desktop settings list routes Crews and the host-backed ro
 test "crew hub remote browser settings keep host-backed destinations and hide machine-only pages" {
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
     model.open_options("general", false)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
     h.redraw()
     assert h.model.directory.index("crews").is_some()
     assert h.model.directory.index("browser").is_none()
@@ -84,7 +84,7 @@ test "crew hub Crossagents modal embeds routing settings and switches to Crews" 
     model.server_page.epoch = model.connection.epoch
     model.server_page.crossagent_modal = true
     model.open_crew_page_routing()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     let dialog = "surface/server-page-crossagent/place/panel"
     assert h.find(dialog).is_some()
@@ -96,7 +96,7 @@ test "crew hub Crossagents modal embeds routing settings and switches to Crews" 
 }
 
 @budget(max_heap_allocs:0)
-priv fn crew_hub_redraw(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+priv fn crew_hub_redraw(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
 
 test "crew hub Crews page steady frames do not allocate" {
     for (surface, width) in [
@@ -104,7 +104,7 @@ test "crew hub Crews page steady frames do not allocate" {
     ] {
         let model = provide { std.sys.Host } { ready_model(surface)? }
         model.open_options("crews", false)
-        let h = hero.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
         h.redraw()
         let before = std.perf.heap_allocs()
         crew_hub_redraw(mut h)

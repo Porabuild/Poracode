@@ -5,20 +5,20 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
     let dialog = s.git.dialog
     if dialog == .RevertFile || dialog == .RevertGroup {
         let title = s.catalog.text(if dialog == .RevertFile { "Revert changes" } else { "Revert all changes" })
-        modal(s, mut v, "revert", title, t, hero.Panel { header_icon: .Some(.RotateCcw) }, Msg.Dismiss) { mut v =>
+        modal(s, mut v, "revert", title, t, poraui.Panel { header_icon: .Some(.RotateCcw) }, Msg.Dismiss) { mut v =>
             if dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) {
-                hero.text(mut v, "path", file.path, t, hero.Text { width: .Fill })
+                poraui.text(mut v, "path", file.path, t, poraui.Text { width: .Fill })
             }
             v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
-                dialog_button(s,mut v, "revert", s.catalog.text("Revert"), t, hero.Button { variant: .Danger }, .Git(.ConfirmRevert))
+                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Dismiss)
+                dialog_button(s,mut v, "revert", s.catalog.text("Revert"), t, poraui.Button { variant: .Danger }, .Git(.ConfirmRevert))
             }
         }
         return
     }
     let group = dialog == .GroupActions
     let staged = if group { s.git.group_staged } else if s.git.subject is .Some(slot) { slot.staged } else { return }
-    let panel = hero.Panel { height: if group || staged { 206.0 } else { 256.0 }, padding: 14.0, gap: 5.0 }
+    let panel = poraui.Panel { height: if group || staged { 206.0 } else { 256.0 }, padding: 14.0, gap: 5.0 }
     compact_layer(s, mut v, "sheet", s.catalog.text(if staged { "Staged" } else { "Changes" }), t, panel, true, Msg.Dismiss) { mut v =>
         let entry = ActionStyle { height: 44.0, size: 14.0 }
         if !group {

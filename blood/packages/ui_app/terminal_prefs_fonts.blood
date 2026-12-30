@@ -5,8 +5,8 @@ priv fn terminal_reset_button(s:Model,mut v:ui.View<Msg>,key:str,name:str,text:s
     let face=ui.Font {size_pt:t.font_xs,face:ui.FACE_MEDIUM,explicit_face:true}
     let w=std.f32.ceil(advance(s,mut v,text,face))+24.0
     let style=ui.Style {
-        font:face,color:.Some(hero.ink(if t.is_dark() {t.default_foreground} else {t.foreground}))
-        bg:.Some(ui.Color.clear()),hover_bg:.Some(hero.ink(t.default)),pressed_bg:.Some(hero.ink(t.pressed(.Default)))
+        font:face,color:.Some(poraui.ink(if t.is_dark() {t.default_foreground} else {t.foreground}))
+        bg:.Some(ui.Color.clear()),hover_bg:.Some(poraui.ink(t.default)),pressed_bg:.Some(poraui.ink(t.pressed(.Default)))
         radius:16.0,pad:ui.Insets.xy(12.0,0.0),text_align:.Some(.Center),text_trim:.Cap
         opacity:if disabled {t.disabled_opacity} else {1.0},transition:.Curve(motion.SNAP.enter)
     }
@@ -15,19 +15,19 @@ priv fn terminal_reset_button(s:Model,mut v:ui.View<Msg>,key:str,name:str,text:s
         v.describe(if disabled {ui.DISABLED} else {0u8},"")
         v.row("label-row",ui.Box {h:.Fill,align:.Center,justify:.Center}) { mut v =>
             v.decorative()
-            v.text_box("label",text,.Hug,.Fixed(18.0),v.style(ui.Style {font:face,color:.Some(hero.ink(if t.is_dark() {t.default_foreground} else {t.foreground}))}))
+            v.text_box("label",text,.Hug,.Fixed(18.0),v.style(ui.Style {font:face,color:.Some(poraui.ink(if t.is_dark() {t.default_foreground} else {t.foreground}))}))
         }
     }
 }
 
-priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool) {
+priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool) {
     let phone=compact(s.surface,v.width())
     let height:f32=if phone {44.0} else {36.0}
     let picker=s.terminal_prefs.picker
     let label=s.catalog.text("Terminal font face")
     let placeholder=s.catalog.text("Default")
     v.stack("field",ui.Box {w:.Fixed(width),h:.Fixed(height),style:v.style(ui.Style {
-        bg:.Some(hero.ink(t.field)),border:.Some(hero.ink(t.field_border)),border_w:t.field_border_width,
+        bg:.Some(poraui.ink(t.field)),border:.Some(poraui.ink(t.field_border)),border_w:t.field_border_width,
         radius:t.field_radius,opacity:if disabled {t.disabled_opacity} else {1.0}
     })}) { mut v =>
         let show_text=!picker.draft.is_empty()
@@ -37,13 +37,13 @@ priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:
                 v.decorative()
                 v.text_box("text",placeholder,.Fill,.Hug,v.style(ui.Style {
                     font:ui.Font {size_pt:t.font_sm,face:ui.FACE_REGULAR,explicit_face:true},
-                    color:.Some(hero.ink(t.field_placeholder)),text_trim:.Cap
+                    color:.Some(poraui.ink(t.field_placeholder)),text_trim:.Cap
                 }))
             }
         }
         let field_style=ui.Style {
-            color:.Some(if show_text {hero.ink(t.field_foreground)} else {ui.Color.clear()})
-            caret_ink:.Some(hero.ink(t.accent)),bg:.Some(ui.Color.clear()),text_trim:.Cap
+            color:.Some(if show_text {poraui.ink(t.field_foreground)} else {ui.Color.clear()})
+            caret_ink:.Some(poraui.ink(t.accent)),bg:.Some(ui.Color.clear()),text_trim:.Cap
             font:ui.Font {size_pt:t.font_sm,face:ui.FACE_REGULAR,explicit_face:true}
             pad:ui.Insets {left:12.0,right:4.0,top:0.0,bottom:0.0}
         }
@@ -71,15 +71,15 @@ priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:
             }
         }
         let flags=ui.SELECTABLE | (if picker.open {ui.EXPANDED} else {0u8}) |
-            (if picker.invalid {hero.INVALID} else {0u8}) | (if disabled {ui.DISABLED} else {0u8})
+            (if picker.invalid {poraui.INVALID} else {0u8}) | (if disabled {ui.DISABLED} else {0u8})
         v.describe(flags,"")
         v.row("icon",ui.Box {h:.Fill,justify:.End,align:.Center,pad:ui.Insets {right:4.0}}) { mut v =>
             v.stack("mark",ui.Box {w:.Fixed(24.0),h:.Fill}) { mut v =>
                 if !disabled {
                     let toggle_style=ui.Style {
                         corners:.Capsule,pad:ui.Insets.all(0.0),bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear())
-                        hover_bg:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.08)))
-                        pressed_bg:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.14)))
+                        hover_bg:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.08)))
+                        pressed_bg:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.14)))
                         transition:.Curve(motion.SNAP.enter)
                     }
                     v.button_box("toggle",s.catalog.text("Show font suggestions"),.Fill,.Fill,v.style(toggle_style),.TerminalPrefs(.FontToggle))
@@ -108,8 +108,8 @@ priv fn terminal_font_row(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
                 if picker.invalid {
                     field_alert(mut v,"invalid",s.catalog.text("Enter a font family of up to 256 characters without control characters."),t)
                 } else if !disabled && picker.hint_visible() {
-                    hero.text(mut v,"hint",s.catalog.text("Press Enter to apply."),t,
-                        hero.Text {size:12.0,muted:true,width:.Fixed(picker_w),align:.Right,line_height:16.0})
+                    poraui.text(mut v,"hint",s.catalog.text("Press Enter to apply."),t,
+                        poraui.Text {size:12.0,muted:true,width:.Fixed(picker_w),align:.Right,line_height:16.0})
                 }
                 if !prefs.values.font_family.is_empty() || !picker.draft.is_empty() {
                     terminal_reset_button(s,mut v,"default",s.catalog.text("Use default font"),s.catalog.text("Default"),disabled,
@@ -122,16 +122,16 @@ priv fn terminal_font_row(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
                 if phone {
                     action(mut v,"load",text,text,t,ActionStyle {height:44.0,size:12.0,width:135.0,center:true,disabled:loading},.TerminalPrefs(.FontLoad))
                 } else {
-                    app_button(s,mut v,"load",text,t,hero.Button {variant:.Ghost,size:.Sm,disabled:loading},.TerminalPrefs(.FontLoad))
+                    app_button(s,mut v,"load",text,t,poraui.Button {variant:.Ghost,size:.Sm,disabled:loading},.TerminalPrefs(.FontLoad))
                 }
             }
             if !families.capabilities.supported {
-                hero.text(mut v,"unsupported",s.catalog.text("Installed-font selection is unavailable in this client."),t,
-                    hero.Text {size:12.0,muted:true,width:.Fixed(picker_w),line_height:16.0})
+                poraui.text(mut v,"unsupported",s.catalog.text("Installed-font selection is unavailable in this client."),t,
+                    poraui.Text {size:12.0,muted:true,width:.Fixed(picker_w),line_height:16.0})
             }
             if families.status==.Failed {
-                hero.text(mut v,"failed",s.catalog.text("Could not access installed fonts. You can keep the saved font or use Default."),t,
-                    hero.Text {size:12.0,muted:true,width:.Fixed(picker_w),line_height:16.0})
+                poraui.text(mut v,"failed",s.catalog.text("Could not access installed fonts. You can keep the saved font or use Default."),t,
+                    poraui.Text {size:12.0,muted:true,width:.Fixed(picker_w),line_height:16.0})
             }
         }
     }
@@ -153,7 +153,7 @@ pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
     let count=if options.is_empty() {1u64} else {options.len()}
     let popup_h=std.f32.min(248.0,8.0+std.f32.min(240.0,count.to_f32()*row_h))
     let selected_id=if family.is_empty() {"default"} else {"font:$family"}
-    app_popover(s,mut v,"terminal-font-menu",popover_theme(s,t),hero.Popover {
+    app_popover(s,mut v,"terminal-font-menu",popover_theme(s,t),poraui.Popover {
         anchor:anchor,width:popup_w,height:popup_h,padding:4.0,offset:6.0,placement:.BottomEnd,dismiss_outside:false
     },.TerminalPrefs(.FontBlur)) { mut v =>
         let height=popup_h-8.0
@@ -167,7 +167,7 @@ pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
         v.list("options",ui.Box {h:.Fixed(height),style:v.style(ui.Style {clip_children:true,snap_children:true})},at) { mut v =>
             if options.is_empty() {
                 v.row("empty",ui.Box {h:.Fixed(40.0),align:.Center,pad:ui.Insets.xy(10.0,0.0)}) { mut v =>
-                    hero.text(mut v,"label",s.catalog.text("No results"),t,hero.Text {muted:true,size:13.0})
+                    poraui.text(mut v,"label",s.catalog.text("No results"),t,poraui.Text {muted:true,size:13.0})
                 }
             } else {
                 for i in at.first..at.end {
@@ -183,9 +183,9 @@ pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
                     let pick_id=option.id.clone()
                     v.col_ix(i,ui.Box {h:.Fixed(row_h)}) { mut v =>
                         v.stack("option",ui.Box {h:.Fixed(row_h)}) { mut v =>
-                            let bg=if active {hero.ink(t.default)} else {ui.Color.clear()}
+                            let bg=if active {poraui.ink(t.default)} else {ui.Color.clear()}
                             let row_style=ui.Style {
-                                bg:.Some(bg),hover_bg:.Some(hero.ink(t.default)),pressed_bg:.Some(hero.ink(t.hover(.Default)))
+                                bg:.Some(bg),hover_bg:.Some(poraui.ink(t.default)),pressed_bg:.Some(poraui.ink(t.hover(.Default)))
                                 color:.Some(ui.Color.clear()),pad:ui.Insets.zero(),radius:7.5
                             }
                             v.button_box("action",label,.Fill,.Fill,v.style(row_style),.TerminalPrefs(.FontPick {id:move pick_id}))
@@ -203,11 +203,11 @@ pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
                                 v.col("text",ui.Box {gap:2.0,w:.Fill}) { mut v =>
                                     let label_style=v.style(ui.Style {
                                         font:ui.Font {size_pt:t.font_sm,face:ui.FACE_REGULAR,explicit_face:true},
-                                        color:.Some(hero.ink(t.foreground)),text_trim:.Cap
+                                        color:.Some(poraui.ink(t.foreground)),text_trim:.Cap
                                     })
                                     v.text_box("label",label,.Fill,.Fixed(if detail.is_empty() {20.0} else {18.0}),label_style)
                                     if !detail.is_empty() {
-                                        hero.text(mut v,"detail",detail,t,hero.Text {size:11.0,muted:true,width:.Fill,line_height:14.0})
+                                        poraui.text(mut v,"detail",detail,t,poraui.Text {size:11.0,muted:true,width:.Fill,line_height:14.0})
                                     }
                                 }
                                 if selected {draw_icon(mut v,"check",.Check,16.0,t.accent,"")}

@@ -57,7 +57,7 @@ priv fn twu_model(surface: Surface, settings: str) -> Model needs { std.sys.Fs }
 }
 
 priv fn twu_open(surface: Surface, width: f32, height: f32, remote: bool, mode: str, base: str, wsl: str)
-    -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+    -> poraui.scene.Harness<Model, Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model = twu_model(surface, twu_settings(mode, base, wsl)?)?
     model.remote_session = remote
@@ -69,14 +69,14 @@ priv fn twu_open(surface: Surface, width: f32, height: f32, remote: bool, mode: 
         model.update_tree_prefs()
         assert !model.tree_prefs.read_active && !model.tree_prefs.read_failed
     }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
     h.redraw()
     move h
 }
 
 // UPSTREAM(blood/utf8-speech): twu_label and twu_value decode the real localized names and values.
-priv fn twu_label(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
-    let .Some(node) = h.scene.a11y.node(hero.scene.id(path)) else { return "" }
+priv fn twu_label(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
+    let .Some(node) = h.scene.a11y.node(poraui.scene.id(path)) else { return "" }
     let bytes = h.scene.a11y.curr.name_bytes()
     let at = node.label_at.to_u64()
     let end = at + node.label_len.to_u64()
@@ -84,8 +84,8 @@ priv fn twu_label(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
     std.text.from_utf8_slice(bytes[at..end]) ?? ""
 }
 
-priv fn twu_value(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
-    let .Some(node) = h.scene.a11y.node(hero.scene.id(path)) else { return "" }
+priv fn twu_value(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
+    let .Some(node) = h.scene.a11y.node(poraui.scene.id(path)) else { return "" }
     let bytes = h.scene.a11y.curr.name_bytes()
     let at = node.value_at.to_u64()
     let end = at + node.value_len.to_u64()
@@ -93,13 +93,13 @@ priv fn twu_value(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
     std.text.from_utf8_slice(bytes[at..end]) ?? ""
 }
 
-priv fn twu_settle(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn twu_settle(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
 }
 
-priv fn twu_choose(mut h: hero.scene.Harness<Model, Msg>, trigger: str, downs: u64) {
+priv fn twu_choose(mut h: poraui.scene.Harness<Model, Msg>, trigger: str, downs: u64) {
     assert h.click(trigger)
     h.redraw()
     let _ = h.settle(80)
@@ -303,7 +303,7 @@ test "worktree base folder picker is disabled in a browser without a host" {
     assert read.operation == "settings-read"
     assert model.connection.accept(read, 200, response, "")
     model.update_tree_prefs()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let page = "surface/settings/detail/page/worktrees"
     let choose = "$page/group/base-folder/control/choose/action"
@@ -358,7 +358,7 @@ test "worktree base folder picker browses a host's folders in a browser" {
     h.redraw()
     assert twu_label(h, "$modal/body/nav/path/label").contains("/Users/zoë/项目")
     assert h.speak("$modal/body/results/list/dir/#0/item/action").contains("src")
-    h.input(.Focus(hero.scene.id("$modal/body/search-row/search/input/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/body/search-row/search/input/edit")))
     h.input(.Commit { text: "zzz" })
     h.redraw()
     assert h.speak("$modal/body/results/empty/message").contains("No matches.")
@@ -366,10 +366,10 @@ test "worktree base folder picker browses a host's folders in a browser" {
     assert h.click("$modal/body/search-row/clear/action")
     h.redraw()
     assert h.find("$modal/body/results/list/dir/#0/item/action").is_some()
-    h.input(.Focus(hero.scene.id("$modal/body/search-row/search/input/edit")))
+    h.input(.Focus(poraui.scene.id("$modal/body/search-row/search/input/edit")))
     h.input(.Commit { text: "s" })
     h.redraw()
-    let search_edit = hero.scene.id("$modal/body/search-row/search/input/edit")
+    let search_edit = poraui.scene.id("$modal/body/search-row/search/input/edit")
     assert h.model.tree_prefs.browser.query == "s"
     assert h.scene.focused() == search_edit
     assert h.speak("$modal/body/results/list/dir/#0/item/action").contains("src")
@@ -423,7 +423,7 @@ test "worktree WSL base folder field trims on blur, restores defaults and waits 
         raw: "{\"id\":\"wsl-proj\",\"disabled\":false}"
     })
     model.open_options("worktrees", true)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let page = "surface/settings/detail/page/worktrees"
     assert h.speak("$page/group/wsl-folder/text/title").contains("WSL base folder")
@@ -432,12 +432,12 @@ test "worktree WSL base folder field trims on blur, restores defaults and waits 
     let wsl_restore = "$page/group/wsl-folder/control/restore/action"
     assert h.find("$page/group/wsl-folder/control/input/placeholder/text").is_some()
     assert (h.flags(wsl_restore) ?? 0u8) & ui.DISABLED != 0u8
-    h.input(.Focus(hero.scene.id(input)))
+    h.input(.Focus(poraui.scene.id(input)))
     h.input(.Commit { text: "  /home/me/worktrees  " })
     h.redraw()
     assert h.model.tree_prefs.wsl_draft == "  /home/me/worktrees  " && h.model.tree_prefs.wsl_dirty
     assert h.model.connection.take().is_none()
-    h.input(.Focus(hero.scene.id("$page/group/storage/select/field/control/action")))
+    h.input(.Focus(poraui.scene.id("$page/group/storage/select/field/control/action")))
     h.redraw()
     assert h.model.prefs.pending && h.model.prefs.key == "wslWorktreeBasePath"
     assert h.model.prefs.value == "\"/home/me/worktrees\""
@@ -451,9 +451,9 @@ test "worktree WSL base folder field trims on blur, restores defaults and waits 
     assert h.model.tree_prefs.view().wsl_base_path.is_empty()
     assert h.find("surface/settings/detail/page/problem").is_some()
     assert (h.flags(wsl_restore) ?? 0u8) & ui.DISABLED == 0u8
-    h.input(.Focus(hero.scene.id(input)))
+    h.input(.Focus(poraui.scene.id(input)))
     h.redraw()
-    h.input(.Focus(hero.scene.id("$page/group/storage/select/field/control/action")))
+    h.input(.Focus(poraui.scene.id("$page/group/storage/select/field/control/action")))
     h.redraw()
     assert h.model.prefs.pending && !h.model.prefs.failed
     let .Some(retry) = h.model.connection.take() else { assert false; return }
@@ -496,7 +496,7 @@ test "worktree settings unavailable state retries remote refresh and recovers" {
     assert read.operation == "settings-read"
     assert model.connection.accept(read, 500, "{\"error\":{\"code\":\"settings_conflict\",\"message\":\"Conflict\"}}", "")
     model.update_tree_prefs()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let page = "surface/settings/detail/page/worktrees"
     assert h.speak("$page/unavailable/status").contains("Settings unavailable")

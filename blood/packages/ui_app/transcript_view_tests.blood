@@ -27,7 +27,7 @@ priv fn tv_model(surface: Surface, rows: u64) -> Model
 }
 
 /// One frame the way both hosts run it. True when the host is asked for another.
-priv fn tv_frame(mut h: hero.scene.Harness<Model, Msg>, delta: u64) -> bool {
+priv fn tv_frame(mut h: poraui.scene.Harness<Model, Msg>, delta: u64) -> bool {
     prepare_frame(mut h.model, mut h.scene)
     let _ = h.frame(delta)
     let again = h.model.track_transcript(h.scene)
@@ -36,16 +36,16 @@ priv fn tv_frame(mut h: hero.scene.Harness<Model, Msg>, delta: u64) -> bool {
 }
 
 /// Frames until nothing changes, and how many that took.
-priv fn tv_rest(mut h: hero.scene.Harness<Model, Msg>) -> u64 {
+priv fn tv_rest(mut h: poraui.scene.Harness<Model, Msg>) -> u64 {
     for n in 0..60u64 {
         if !tv_frame(mut h, 8333333) && n > 1 { return n }
     }
     60
 }
 
-priv fn tv_open(surface: Surface, rows: u64, width: f32) -> hero.scene.Harness<Model, Msg>
+priv fn tv_open(surface: Surface, rows: u64, width: f32) -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs } fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
-    let h = hero.scene.Harness.open<Model, Msg>(tv_model(surface, rows)?, width, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(tv_model(surface, rows)?, width, 844.0, true)
     let _ = tv_rest(mut h)
     move h
 }
@@ -56,18 +56,18 @@ priv fn tv_id(path: str) -> ui.Id {
     id
 }
 
-priv fn tv_scroll(mut h: hero.scene.Harness<Model, Msg>, by: f32) {
+priv fn tv_scroll(mut h: poraui.scene.Harness<Model, Msg>, by: f32) {
     let _ = h.scene.eph.scroll_by(tv_id(TV_VIEW), by, h.model.transcript.most, h.scene.now_ns)
     let _ = tv_rest(mut h)
 }
 
-priv fn tv_row(h: hero.scene.Harness<Model, Msg>, id: str) -> Option<ui.Rect> {
+priv fn tv_row(h: poraui.scene.Harness<Model, Msg>, id: str) -> Option<ui.Rect> {
     let index = h.model.connection.timeline.index(id)?
     h.find("$TV_VIEW/transcript/item/#$index")
 }
 
 /// Distance between the last row and the bottom of the view.
-priv fn tv_gap(h: hero.scene.Harness<Model, Msg>) -> f32 {
+priv fn tv_gap(h: poraui.scene.Harness<Model, Msg>) -> f32 {
     let .Some(view) = h.find(TV_VIEW) else { return -1.0 }
     let .Some(body) = h.find("$TV_VIEW/transcript") else { return -1.0 }
     view.y + view.h - body.y - body.h

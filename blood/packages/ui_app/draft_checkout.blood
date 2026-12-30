@@ -194,8 +194,8 @@ fn checkout_row(s: Model, mut v: ui.View<Msg>, width: f32) {
             trailing: if shown.many { .Some(.ChevronDown) } else { .None }
             toggle: if shown.many { .None } else { .Some(worktree) }, expanded: shown.many && s.checkout.menu, ..entry
         }, .Checkout(if shown.many { .Menu(!s.checkout.menu) } else { .Toggle }))
-        if worktree && !shown.existing { hero.text(mut v, "from", from, t, hero.Text { size: 12.0, muted: true }) }
-        let trailing: Option<hero.theme.IconName> = if shown.existing { .None } else { .Some(.ChevronDown) }
+        if worktree && !shown.existing { poraui.text(mut v, "from", from, t, poraui.Text { size: 12.0, muted: true }) }
+        let trailing: Option<poraui.theme.IconName> = if shown.existing { .None } else { .Some(.ChevronDown) }
         action(mut v, "select", s.catalog.text("Select branch"), shown.target, t, ActionStyle {
             width: std.f32.clamp(natural, 48.0, std.f32.max(48.0, std.f32.min(192.0, width - mode_width - from_width - diff_room - 20.0)))
             trailing, disabled: shown.existing, ..entry
@@ -208,12 +208,12 @@ fn checkout_row(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 /// One mode with its short description, and a check on the current one.
-priv fn checkout_option(mut v: ui.View<Msg>, item: state.CheckoutMode, label: str, note: str, t: hero.theme.Theme, small: bool, chosen: bool) {
+priv fn checkout_option(mut v: ui.View<Msg>, item: state.CheckoutMode, label: str, note: str, t: poraui.theme.Theme, small: bool, chosen: bool) {
     let clear = ui.Color.clear()
     v.stack("pick", ui.Box { h: .Fixed(if small { 52.0 } else { 44.0 }) }) { mut v =>
         v.button_box("action", label, .Fill, .Fill, v.style(ui.Style {
             color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 8.0
-            hover_bg: .Some(hero.ink(t.default_hover ?? t.default)), pressed_bg: .Some(hero.ink(t.surface_secondary))
+            hover_bg: .Some(poraui.ink(t.default_hover ?? t.default)), pressed_bg: .Some(poraui.ink(t.surface_secondary))
         }), .Checkout(.Mode(item)))
         v.describe(ui.SELECTABLE | (if chosen { ui.SELECTED } else { 0u8 }), note)
         v.row("content", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(if small { 12.0 } else { 8.0 }, 0.0), align: .Center }) { mut v =>
@@ -221,15 +221,15 @@ priv fn checkout_option(mut v: ui.View<Msg>, item: state.CheckoutMode, label: st
             if item == .Branch { draw_icon(mut v, "icon", .GitBranch, 14.0, t.muted, "") }
             else { draw_lucide(mut v, "icon", .Extra(.GitFork), 14.0, t.muted) }
             v.col("text", ui.Box { gap: 1.0 }) { mut v =>
-                hero.text(mut v, "label", label, t, hero.Text { size: if small { 14.0 } else { 12.0 }, face: ui.FACE_MEDIUM, width: .Fill })
-                hero.text(mut v, "note", note, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                poraui.text(mut v, "label", label, t, poraui.Text { size: if small { 14.0 } else { 12.0 }, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "note", note, t, poraui.Text { size: 12.0, muted: true, width: .Fill })
             }
             if chosen { draw_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
         }
     }
 }
 
-priv fn checkout_modes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn checkout_modes(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let mode = s.checkout_mode()
     let rows = [
         (state.CheckoutMode.Branch, "Work in the current checkout"),
@@ -253,13 +253,13 @@ pub fn checkout_mode_menu(s: Model, mut v: ui.View<Msg>) {
     let t = popover_theme(s, page_theme(s))
     if small {
         let css = s.appearance_ui.css.view()
-        let panel = hero.Panel { height: compact_sheet_insets(css.metrics) + 3.0 * 52.0 + 4.0, padding: css.metrics.sheet_px, gap: 8.0, dismiss_outside: true }
+        let panel = poraui.Panel { height: compact_sheet_insets(css.metrics) + 3.0 * 52.0 + 4.0, padding: css.metrics.sheet_px, gap: 8.0, dismiss_outside: true }
         compact_layer(s, mut v, "checkout-menu", s.catalog.text("Worktree mode"), page_theme(s), panel, true, .Checkout(.Menu(false))) { mut v =>
             checkout_modes(s, mut v, page_theme(s), true)
         }
         return
     }
-    app_popover(s, mut v, "checkout-menu", t, hero.Popover {
+    app_popover(s, mut v, "checkout-menu", t, poraui.Popover {
         anchor: s.checkout.anchor, height: 3.0 * 44.0 + 4.0 + 12.0, padding: 6.0, offset: 8.0, placement: .TopStart, width: 384.0
     }, .Checkout(.Menu(false))) { mut v => checkout_modes(s, mut v, t, false) }
 }

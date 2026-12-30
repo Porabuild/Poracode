@@ -4,7 +4,7 @@ test "Files command retains the focused editor, its unsaved text and the previou
     let model=provide {std.sys.Host} {ready_model(.Desktop)?}
     model.connection.scopes=protocol.ALL_SCOPES
     model.keys=ShortcutMap.compile("linux",protocol.shortcuts(r#"{"keybindings":[{"command":"files.open","key":"Ctrl+P","when":"hasProject"}]}"#)?)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
     assert h.model.project_index().is_some()
     assert !h.model.git.visible
@@ -29,7 +29,7 @@ test "Files command retains the focused editor, its unsaved text and the previou
     assert h.model.explorer.session.tabs.tabs==["one.txt","linked.txt"]
     assert h.model.explorer.session.tabs.preview==.Some("one.txt")
     let id=inline_editor_id(h.model.explorer.generation)
-    let change=ui.FieldChange {operation:.Type,text:"Draft ",selection:ui.FieldSelection {anchor:0,caret:0}}
+    let change=ui.FieldChange {operation:.Type,text:"Draft ",selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.edit_document(id,change)
     h.input(.Focus(id))
     h.redraw()
@@ -62,7 +62,7 @@ test "remote lists and file reads share the selected project location while comp
         let root=r#"{"result":{"directoryPath":"","entries":[{"name":"README.md","path":"README.md","type":"file"}]}}"#
         assert model.connection.accept(list,200,root,"")
         model.update_editor()
-        let h=hero.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
         let page="surface/workspace-page"
         let tree="$page/columns/tree"
         let source="$page/columns/source"

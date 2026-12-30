@@ -6,13 +6,13 @@ pub fn can_commit(s: Model) -> bool {
         (!s.git.commit_doc.value().trim_view().is_empty() || s.can_generate_commit()) && s.connection.can_call("gitCommit")
 }
 
-priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: protocol.FileChange, slot: FileSlot) {
+priv fn change_card(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, file: protocol.FileChange, slot: FileSlot) {
     let patch = s.git.repo.patch
     let open = patch.staged == file.staged && patch.path == file.path
     let bg = if open {
         content_surface_style(s, ui.Style { clip_children: true })
     } else {
-        content_surface_style(s, ui.Style { bg: .Some(hero.ink(t.surface)), clip_children: true })
+        content_surface_style(s, ui.Style { bg: .Some(poraui.ink(t.surface)), clip_children: true })
     }
     v.col_at("file", slot.index, ui.Box { style: v.style(bg) }) { mut v =>
         v.stack("row", ui.Box { h: .Fixed(44.0) }) { mut v =>
@@ -25,8 +25,8 @@ priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: pr
                 v.decorative()
                 file_mark(s,mut v,"icon",file.path,false,16.0,t)
                 let font = ui.Font { size_pt: 14.0, face: ui.FACE_MEDIUM, explicit_face: true }
-                v.text_box("path", file.path, .Fill, .Fixed(20.0), v.style(ui.Style { color: .Some(hero.ink(t.foreground)), font }))
-                hero.text(mut v, "stats", file.counts, t, hero.Text {
+                v.text_box("path", file.path, .Fill, .Fixed(20.0), v.style(ui.Style { color: .Some(poraui.ink(t.foreground)), font }))
+                poraui.text(mut v, "stats", file.counts, t, poraui.Text {
                     face: ui.FACE_MEDIUM, size: 11.0, width: .Fixed(64.0), align: .Right
                     color: .Some(if file.deletions > 0 { t.danger } else { t.success })
                 })
@@ -39,7 +39,7 @@ priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: pr
     }
 }
 
-priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, staged: bool, files: Vec<protocol.FileChange>) {
+priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, staged: bool, files: Vec<protocol.FileChange>) {
     if files.is_empty() { return }
     let status = s.git.repo.snapshot.status
     let collapsed = if staged { s.git.staged_closed } else { s.git.unstaged_closed }
@@ -55,18 +55,18 @@ priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, staged:
             v.row("text", ui.Box { h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
                 v.decorative()
                 draw_icon(mut v, "fold", if collapsed { .ChevronRight } else { .ChevronDown }, 12.0, t.muted, "")
-                hero.text(mut v, "label", title, t, hero.Text { size: 12.0, width: .Fixed(std.f32.max(51.0, title.len().to_f32() * 7.5)), face: ui.FACE_MEDIUM, muted: true })
+                poraui.text(mut v, "label", title, t, poraui.Text { size: 12.0, width: .Fixed(std.f32.max(51.0, title.len().to_f32() * 7.5)), face: ui.FACE_MEDIUM, muted: true })
                 let has_label = !(if staged { status.staged_label } else { status.unstaged_label }).is_empty()
                 if has_label {
-                    hero.text(mut v, "count", if staged { status.staged_label } else { status.unstaged_label }, t,
-                        hero.Text { size: 12.0, width: .Hug, muted: true })
+                    poraui.text(mut v, "count", if staged { status.staged_label } else { status.unstaged_label }, t,
+                        poraui.Text { size: 12.0, width: .Hug, muted: true })
                 } else {
-                    hero.text(mut v, "count", "${files.len()}", t,
-                        hero.Text { size: 12.0, width: .Hug, muted: true })
+                    poraui.text(mut v, "count", "${files.len()}", t,
+                        poraui.Text { size: 12.0, width: .Hug, muted: true })
                 }
                 v.spacer("space", .Fill, .Hug)
-                hero.text(mut v, "stats", if staged { status.staged_total } else { status.unstaged_total }, t,
-                    hero.Text { width: .Fixed(84.0), align: .Right, size: 12.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
+                poraui.text(mut v, "stats", if staged { status.staged_total } else { status.unstaged_total }, t,
+                    poraui.Text { width: .Fixed(84.0), align: .Right, size: 12.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
             }
         }
         if !collapsed {
@@ -79,20 +79,20 @@ priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, staged:
     }
 }
 
-pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let repo = s.git.repo
     let status = repo.snapshot.status
     v.col("changes", ui.Box {
         h: .Fill, pad: ui.Insets { top: 4.0, left: 8.0, right: 8.0, bottom: 6.0 }
     }) { mut v =>
         if !repo.failure.is_empty() || s.git.invalid {
-            hero.field_error(mut v, "failure", s.catalog.text("Failed to load"), t)
+            poraui.field_error(mut v, "failure", s.catalog.text("Failed to load"), t)
         }
         if !status.repo {
-            if repo.loading { hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true }) }
+            if repo.loading { poraui.text(mut v, "loading", s.catalog.text("Loading…"), t, poraui.Text { muted: true }) }
             else if !repo.location.is_empty() && s.connection.can_call("gitInit") && repo.failure.is_empty() {
                 app_button(s,mut v, "init", s.catalog.text("Initialize Repository"), t,
-                    hero.Button { full_width: true, variant: .Tertiary }, .Git(.Sync(4)))
+                    poraui.Button { full_width: true, variant: .Tertiary }, .Git(.Sync(4)))
             }
             return
         }
@@ -104,7 +104,7 @@ pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             mobile_group(s, mut v, t, true, status.staged)
             mobile_group(s, mut v, t, false, status.unstaged)
             if status.staged.is_empty() && status.unstaged.is_empty() {
-                hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { size: 13.0, width: .Fill, align: .Center, muted: true })
+                poraui.text(mut v, "empty", s.catalog.text("No changes"), t, poraui.Text { size: 13.0, width: .Fill, align: .Center, muted: true })
             }
         }
         commit_panel(s,mut v,t,true)

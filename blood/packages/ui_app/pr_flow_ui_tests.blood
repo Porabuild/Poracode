@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn pr_flow_test_open_detail(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn pr_flow_test_open_detail(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")]))
     assert h.click("surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open")
@@ -42,7 +42,7 @@ test "pr_flow Link PR dialog selects filtered visible item and closes on receipt
         move m
     }
     let thread_id = model.connection.workspace.threads[0].id.clone()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_flow_test_open_detail(mut h)
     let cmds = ui.Cmds.new<Msg>()
     h.model.pr_flow_action(.OpenLink { thread_id }, mut cmds)
@@ -67,7 +67,7 @@ test "pr_flow Link PR dialog selects filtered visible item and closes on receipt
 
 test "pr_flow checks ETA syncs with JSON location, backs off on error and renders estimate" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_flow_test_open_detail(mut h)
     let now = protocol.timestamp_ms("2026-07-13T12:01:00Z")
     h.model.connection.wall_ms = now
@@ -115,7 +115,7 @@ test "pr_flow checks ETA syncs with JSON location, backs off on error and render
 
 test "pr_flow PrGuide configures, toggles, detects stale diff via doc.source and disposes" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_flow_test_open_detail(mut h)
     let cmds = ui.Cmds.new<Msg>()
     h.model.pr_flow_action(.ToggleGuide, mut cmds)
@@ -143,7 +143,7 @@ test "pr_flow PrGuide configures, toggles, detects stale diff via doc.source and
 
 test "pr_flow PrReviewTextDrafts preserves comment and review drafts across tabs and clears on submit" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_flow_test_open_detail(mut h)
     h.model.pullreq_action(.CommentDraft { value: "Keep me" })
     h.model.pullreq_action(.SetReviewBody { value: "Review summary" })
@@ -172,7 +172,7 @@ test "pr_flow PrReviewTextDrafts preserves comment and review drafts across tabs
 
 test "pr_flow PrViewedSync marks and clears device-local file viewed state" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_flow_test_open_detail(mut h)
     h.model.pullreq_action(.Tab { tab: .Changes })
     let cmds = ui.Cmds.new<Msg>()
@@ -186,7 +186,7 @@ test "pr_flow PrViewedSync marks and clears device-local file viewed state" {
 
 test "pr_flow PrReviewDrafts places local line drafts and leaves request_review authoritative" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_flow_test_open_detail(mut h)
     h.model.pullreq_action(.Tab { tab: .Changes })
     let cmds = ui.Cmds.new<Msg>()
@@ -218,7 +218,7 @@ test "pr_flow update_pr_flow allocates zero bytes on heap when idle" {
 
 test "pr_flow same-host epoch bump clears guide_pending and viewed_pending" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_flow_test_open_detail(mut h)
     let cmds = ui.Cmds.new<Msg>()
     h.model.pr_flow_action(.ToggleGuide, mut cmds)
@@ -231,7 +231,7 @@ test "pr_flow same-host epoch bump clears guide_pending and viewed_pending" {
 
 test "pr_flow isolates comments per file in multi-file diff and focused file view" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_flow_test_open_detail(mut h)
     let diff_two = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n keep1\n+added-a\n keep2\ndiff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,2 +1,3 @@\n keep1\n+added-b\n keep2\n"
     let diff_a = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n keep1\n+added-a\n keep2\n"
@@ -287,7 +287,7 @@ test "pr_flow isolates comments per file in multi-file diff and focused file vie
 
 test "pr_flow isolates review_body across PRs, guards mid-submit switch and clears on Back" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([
         ui_pr_summary(1, "First PR", "fix/one", "2026-07-13T11:00:00.000Z", ""),
@@ -358,7 +358,7 @@ test "pr_flow Link PR dialog locks Escape and CloseLink while submitting" {
         move m
     }
     let thread_id = model.connection.workspace.threads[0].id.clone()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_flow_test_open_detail(mut h)
     let cmds = ui.Cmds.new<Msg>()
     h.model.pr_flow_action(.OpenLink { thread_id }, mut cmds)

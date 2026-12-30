@@ -32,7 +32,7 @@ test "thread info and context window cards expand independently and copy metadat
     model.connection.timeline.context = "{\"usedTokens\":20000,\"maxTokens\":100000,\"breakdown\":[{\"id\":\"messages\",\"label\":\"Messages\",\"tokens\":15000},{\"id\":\"tools\",\"label\":\"Tools\",\"tokens\":5000}]}"
     model.update_thread_docks()
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(90)
     let panel = "surface/workspace/thread-tool-panel/content/body"
@@ -129,7 +129,7 @@ test "context and usage summary states reflect reported zeros, hidden estimates 
     model.update_thread_docks()
     let configured = model.dock_context_summary(state.thread(std.json.Cursor.new(tdt_raw_thread()))?)
     assert configured.detail == "25K / 250K tokens" && configured.percent == .Some(10u64)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.model.open_thread_info_panel()
     h.redraw()
     let _ = h.settle(90)
@@ -172,7 +172,7 @@ test "context and usage summary states reflect reported zeros, hidden estimates 
 
 test "tool launcher opens the right-panel tools, routes notes and devices, and preserves git context" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let _ = h.settle(90)
     let tools = "surface/workspace/body/top/tools/action"
@@ -225,7 +225,7 @@ test "tool launcher opens the right-panel tools, routes notes and devices, and p
 
 test "right-panel tabs route existing entry points and stale menu hover timers stay cancelled" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let _ = h.settle(90)
     let tools = "surface/workspace/body/top/tools/action"
@@ -275,7 +275,7 @@ test "right-panel tabs route existing entry points and stale menu hover timers s
 
 test "wide desktop draws the draggable side rail and compact layouts keep the header menu" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(90)
     let rail = "surface/thread-tool-rail-host/thread-tool-rail"
@@ -308,7 +308,7 @@ test "wide desktop draws the draggable side rail and compact layouts keep the he
     // Compact web matches the React phone header: no header tools launcher,
     // thread actions live behind the header Ellipsis sheet, and the panel opens full-width.
     let compact_model = provide { std.sys.Host } { tdt_model(.Browser)? }
-    let c = hero.scene.Harness.open<Model, Msg>(move compact_model, 390.0, 844.0, true)
+    let c = poraui.scene.Harness.open<Model, Msg>(move compact_model, 390.0, 844.0, true)
     c.redraw()
     let _ = c.settle(90)
     assert c.find("surface/workspace/body/top/tools/action").is_none()
@@ -329,7 +329,7 @@ test "wide desktop draws the draggable side rail and compact layouts keep the he
 test "thread dock headers drag to reorder visible sections and persist order" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(90)
     let info_header = "surface/workspace/thread-tool-panel/content/body/info/header/toggle/action"
@@ -359,7 +359,7 @@ test "thread dock headers drag to reorder visible sections and persist order" {
 
 test "conversation header status reflects idle, working, waiting and opens status details" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let status = "surface/workspace/body/top/status/action"
     assert h.find(status).is_some()
@@ -392,7 +392,7 @@ test "conversation header status reflects idle, working, waiting and opens statu
 
 test "warm conversation redraw with header controls stays allocation free" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     h.redraw()
     let before = std.perf.heap_allocs()
@@ -403,7 +403,7 @@ test "warm conversation redraw with header controls stays allocation free" {
 test "collapsible dock headers share a fixed centered icon slot and a missing thread leaves no cards" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(90)
     let body = "surface/workspace/thread-tool-panel/content/body"
@@ -438,7 +438,7 @@ test "hovering the collapsed usage summary reveals the detailed card until expan
     let hover_agent = state.Agent { kind: "sample", name: "Sample", installed: true, auth: "authenticated", environment: "windows", presentation: "gui", capabilities: "{}", raw: "{}" }
     model.connection.providers.push(hover_agent)
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(90)
     let usage_header = "surface/workspace/thread-tool-panel/content/body/usage/header/toggle/action"
@@ -481,7 +481,7 @@ test "hovering the collapsed usage summary reveals the detailed card until expan
 
 test "rail tool hover waits 150 ms, shows the preview card and drops late timers on authority change" {
     let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(90)
     let button = "surface/thread-tool-rail-host/thread-tool-rail/tool/#5/action"
@@ -518,12 +518,12 @@ test "rail tool hover waits 150 ms, shows the preview card and drops late timers
     assert !h.model.thread_docks.tool_hover_visible
 }
 
-priv fn has_mounted_notes(h:hero.scene.Harness<Model,Msg>)->bool {
+priv fn has_mounted_notes(h:poraui.scene.Harness<Model,Msg>)->bool {
     h.find("surface/workspace/notes-panel/sheet").is_some() ||
         h.find("surface/notes-overlay/place/panel/notes-panel/sheet").is_some()
 }
 
-priv fn close_mounted_notes(mut h:hero.scene.Harness<Model,Msg>)->bool {
+priv fn close_mounted_notes(mut h:poraui.scene.Harness<Model,Msg>)->bool {
     let path=if h.find("surface/workspace/notes-panel").is_some() {"surface/workspace/notes-panel"}
         else {"surface/notes-overlay/place/panel/notes-panel"}
     let _=h.settle(300)
@@ -547,7 +547,7 @@ priv fn tdt_watched(surface:Surface)->Model needs {std.sys.Fs}
 test "Mark Done waits for acknowledgement before unloading and restores the active thread on a rejected write" {
     for surface in [Surface.Desktop,Surface.Browser] {
         let model=provide {std.sys.Host} {tdt_watched(surface)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         h.redraw()
         let button="surface/workspace/body/top/done/action"
         assert h.speak(button).contains("Mark Done")
@@ -592,7 +592,7 @@ test "a pending mark never steals an explicit return home on rejection or closes
     model.toggle_done(epoch+1,model.thread_docks.panel_generation,false)
     model.toggle_done(epoch,model.thread_docks.panel_generation,true)
     assert !model.connection.workspace.threads[0].done && model.connection.take().is_none()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     assert h.click("surface/workspace/body/top/done/action")
     h.redraw()
@@ -616,7 +616,7 @@ test "the mounted header protects experiment candidates during load and after ho
     model.reconcile_candidates()
     let .Some(req)=model.connection.take() else {assert false;return}
     assert req.operation=="experiment-state"
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let path="surface/workspace/body/top/done/action"
     assert (h.flags(path)??0u8)&ui.DISABLED!=0
@@ -643,7 +643,7 @@ test "unopened thread exposes Thread info tab from Files and activates Thread in
     model.connection.timeline.items = []
     model.connection.timeline.loading = false
     model.open_dock_tool("files")
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let _ = h.settle(300)
     assert h.model.thread_docks.panel == "files"
@@ -682,7 +682,7 @@ test "thread docks panel includes backgroundTasks and plan docks in default orde
     let info_ix = ordered.find_index { k => k == "info" } ?? 0u64
     assert plan_ix < bg_ix && bg_ix < info_ix
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(90)
     assert h.find("surface/workspace/thread-tool-panel/content/body/plan").is_some()

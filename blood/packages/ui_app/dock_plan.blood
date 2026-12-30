@@ -4,13 +4,13 @@ namespace ui_app
 // `s.docks_ui.plan_dock` and renders identical chrome across right panel,
 // composer placement, and phone chip sheets.
 
-priv fn dock_plan_step_icon(s: Model, mut v: ui.View<Msg>, status: state.ContextRowsTodoStatus, t: hero.theme.Theme) {
+priv fn dock_plan_step_icon(s: Model, mut v: ui.View<Msg>, status: state.ContextRowsTodoStatus, t: poraui.theme.Theme) {
     match status {
         .Completed => draw_lucide(mut v, "state", .Builtin(.Check), 14.0, t.muted, s.catalog.text("completed"))
         .InProgress => v.row("state", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
             pixel_loader(s, mut v, "loader", 12.0, t.foreground)
         }
-        .Pending => draw_lucide(mut v, "state", .Extra(.Hourglass), 14.0, hero.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
+        .Pending => draw_lucide(mut v, "state", .Extra(.Hourglass), 14.0, poraui.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
     }
 }
 
@@ -20,14 +20,14 @@ priv fn dock_plan_draw_rows(
     dock: state.ContextRowsTodoDockState,
     indices: [u64],
     right_card: bool,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     for pos in 0..indices.len() {
         let idx = indices[pos]
         let step = dock.steps[idx]
         let is_active = idx == dock.active_index
         let is_done = step.status == .Completed
-        let bg = if is_active && !is_done { hero.ink(hero.core.with_alpha(t.accent, 0.10)) } else { ui.Color.clear() }
+        let bg = if is_active && !is_done { poraui.ink(poraui.core.with_alpha(t.accent, 0.10)) } else { ui.Color.clear() }
         let row_style = ui.Style {
             bg: .Some(bg), radius: 12.0
             opacity: if is_done { 0.6 } else { 1.0 }
@@ -35,7 +35,7 @@ priv fn dock_plan_draw_rows(
         let row_pad = if right_card { ui.Insets.xy(6.0, 6.0) } else { ui.Insets.xy(8.0, 4.0) }
         v.row_at("row", idx, ui.Box { min_h: 24.0, align: .Center, gap: 8.0, pad: row_pad, style: v.style(row_style) }) { mut v =>
             dock_plan_step_icon(s, mut v, step.status, t)
-            hero.text(mut v, "text", step.text, t, hero.Text {
+            poraui.text(mut v, "text", step.text, t, poraui.Text {
                 size: 12.0, line_height: 20.0, muted: is_done, width: .Fill
             })
         }
@@ -48,7 +48,7 @@ priv fn dock_plan_rows(
     dock: state.ContextRowsTodoDockState,
     collapsed: bool,
     right_card: bool,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let indices = state.plan_dock_displayed_indices(dock, collapsed)
     if indices.is_empty() { return }
@@ -86,7 +86,7 @@ pub fn dock_plan_section(s: Model, mut v: ui.View<Msg>, from: u64) {
             v.row("summary", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
                 v.decorative()
                 dock_progress_ring(mut v, "ring", pct.to_f32(), 15.0, 5.5, 1.65, t, ring_tone)
-                hero.text(mut v, "count", count_label.clone(), t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+                poraui.text(mut v, "count", count_label.clone(), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
             }
         }, { mut v =>
             dock_icon_button(mut v, "close", s.catalog.text("Close plan").to_owned(), .Builtin(.X),
@@ -110,7 +110,7 @@ priv fn dock_plan_composer(s: Model, mut v: ui.View<Msg>, show_placement: bool, 
             kind: "plan", title, icon: .Builtin(.ListChecks),
             expanded: !collapsed, can_collapse: false, right_card: false,
         }, { mut _v => () }, { mut v =>
-            hero.text(mut v, "count", count_label, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            poraui.text(mut v, "count", count_label, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
         }, { mut v =>
             if show_placement { dock_placement_toggle(s, mut v, true, t) }
             dock_collapse_button(mut v, "collapse", collapsed, collapse_label, t, .DockItem(.PlanToggleCollapse))

@@ -93,12 +93,12 @@ pub struct RailTrigger {
 /// stack would create a second focusable control with no accessible name.
 fn rail_trigger(mut v:ui.View<Msg>,target:RailTrigger) {
     let owner=v.scope_id().child("action")
-    hero.hover_target(mut v,target.active) {event=>match event {
+    poraui.hover_target(mut v,target.active) {event=>match event {
         .Enter(rect)=>.RailHint(.Enter {owner,item:target.item,anchor:rect})
         .Leave=>.RailHint(.Leave {owner})
     }}
 }
-fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:hero.theme.Theme,
+fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:poraui.theme.Theme,
     move msg:Msg,visual:RailAppearance=RailAppearance {}) {
     let m=s.appearance_ui.css.view().metrics
     let active=visual.active
@@ -117,7 +117,7 @@ fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:hero.theme.The
     },true,move msg)
 }
 
-fn rail_tooltip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn rail_tooltip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let hint=s.rail_caption
     if !hint.visible || s.appearance_ui.phone || v.decl.find(hint.owner).is_none() {return}
     let name=rail_caption(hint.item)

@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn speech_setup_tone_color(tone: state.SpeechSetupTone, t: hero.theme.Theme) -> hero.core.RgbaColor {
+priv fn speech_setup_tone_color(tone: state.SpeechSetupTone, t: poraui.theme.Theme) -> poraui.core.RgbaColor {
     match tone {
         .Danger => t.danger
         .Success => t.success
@@ -31,17 +31,17 @@ priv fn speech_setup_button_label(s: Model, btn: state.SpeechSetupButton) -> str
     s.catalog.text(btn.label).to_owned()
 }
 
-priv fn speech_setup_step_badge(mut v: ui.View<Msg>, number: u64, complete: bool, t: hero.theme.Theme) {
-    let border = if complete { hero.core.with_alpha(t.success, 0.35) } else { t.border }
+priv fn speech_setup_step_badge(mut v: ui.View<Msg>, number: u64, complete: bool, t: poraui.theme.Theme) {
+    let border = if complete { poraui.core.with_alpha(t.success, 0.35) } else { t.border }
     v.row("badge", ui.Box {
         w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center
-        style: v.style(ui.Style { border_w: 1.0, border: .Some(hero.ink(border)), corners: .Circle })
+        style: v.style(ui.Style { border_w: 1.0, border: .Some(poraui.ink(border)), corners: .Circle })
     }) { mut v =>
         v.decorative()
         if complete {
             draw_icon(mut v, "done", .Check, 14.0, t.success, "")
         } else {
-            hero.text(mut v, "num", "$number", t, hero.Text {
+            poraui.text(mut v, "num", "$number", t, poraui.Text {
                 size: 12.0, line_height: 16.0, muted: true
             })
         }
@@ -49,8 +49,8 @@ priv fn speech_setup_step_badge(mut v: ui.View<Msg>, number: u64, complete: bool
 }
 
 priv fn speech_setup_progress_track(s: Model, mut v: ui.View<Msg>, track: state.SpeechSetupProgressTrack,
-    t: hero.theme.Theme) {
-    let bg = if track.active { hero.ink(t.default) } else { ui.Color.clear() }
+    t: poraui.theme.Theme) {
+    let bg = if track.active { poraui.ink(t.default) } else { ui.Color.clear() }
     v.row("progress", ui.Box {
         w: .Fill, h: .Fixed(4.0), pad: ui.Insets { left: 36.0 }
     }) { mut v =>
@@ -75,7 +75,7 @@ priv fn speech_setup_progress_track(s: Model, mut v: ui.View<Msg>, track: state.
                 let fill_w = std.f32.max(4.0, std.f32.min(340.0, 340.0 * pct))
                 v.rect("fill", ui.Box {
                     w: .Fixed(fill_w), h: .Fill
-                    style: v.style(ui.Style { bg: .Some(hero.ink(t.foreground)), radius: 2.0 })
+                    style: v.style(ui.Style { bg: .Some(poraui.ink(t.foreground)), radius: 2.0 })
                 })
             }
         }
@@ -83,12 +83,12 @@ priv fn speech_setup_progress_track(s: Model, mut v: ui.View<Msg>, track: state.
 }
 
 priv fn speech_setup_step_card(s: Model, mut v: ui.View<Msg>, key: str, sec: state.SpeechSetupSectionView,
-    t: hero.theme.Theme, extra: (mut ui.View<Msg>) -> ()) {
+    t: poraui.theme.Theme, extra: (mut ui.View<Msg>) -> ()) {
     content_panel(s, mut v, key, ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
         v.describe(0, s.catalog.text(sec.title))
         v.row("head", ui.Box { w: .Fill, min_h: 32.0, align: .Center, gap: 12.0 }) { mut v =>
             speech_setup_step_badge(mut v, sec.number, sec.complete, t)
-            hero.text(mut v, "title", s.catalog.text(sec.title), t, hero.Text {
+            poraui.text(mut v, "title", s.catalog.text(sec.title), t, poraui.Text {
                 size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill
             })
             if !sec.buttons.is_empty() {
@@ -97,11 +97,11 @@ priv fn speech_setup_step_card(s: Model, mut v: ui.View<Msg>, key: str, sec: sta
                         let btn = sec.buttons[i]
                         let .Some(act) = speech_setup_action_msg(btn.action) else { continue }
                         let ghost = btn.action == "cancel_install" || btn.action == "remove" || btn.action == "cancel_preparation"
-                        let icon: Option<hero.theme.IconName> = if btn.action == "install" && btn.label != "Update" {
+                        let icon: Option<poraui.theme.IconName> = if btn.action == "install" && btn.label != "Update" {
                             .Some(.Download)
                         } else { .None }
                         let label = speech_setup_button_label(s, btn)
-                        app_button(s, mut v, btn.action, label, t, hero.Button {
+                        app_button(s, mut v, btn.action, label, t, poraui.Button {
                             size: .Sm
                             variant: if ghost { .Ghost } else { .Tertiary }
                             icon
@@ -114,10 +114,10 @@ priv fn speech_setup_step_card(s: Model, mut v: ui.View<Msg>, key: str, sec: sta
         extra(mut v)
         let color = speech_setup_tone_color(sec.tone, t)
         v.col("detail-wrap", ui.Box { w: .Fill, min_h: 32.0, pad: ui.Insets { left: 36.0 } }) { mut v =>
-            hero.text(mut v, "detail", s.catalog.text(sec.detail), t, hero.Text {
+            poraui.text(mut v, "detail", s.catalog.text(sec.detail), t, poraui.Text {
                 size: 12.0, line_height: 16.0, color: .Some(color), width: .Fill
             })
-            if sec.tone == .Danger { v.describe(hero.INVALID, s.catalog.text(sec.detail)) }
+            if sec.tone == .Danger { v.describe(poraui.INVALID, s.catalog.text(sec.detail)) }
         }
         speech_setup_progress_track(s, mut v, sec.progress, t)
     }
@@ -139,13 +139,13 @@ pub fn speech_setup_audio_content(s: Model, mut v: ui.View<Msg>, width: f32) {
             }
             v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 row_title(s, mut v, "title", s.catalog.text("Hex setup"), phone)
-                hero.text(mut v, "status", s.catalog.text(view.status_text), t, hero.Text {
+                poraui.text(mut v, "status", s.catalog.text(view.status_text), t, poraui.Text {
                     size: 12.0, line_height: 16.0, color: .Some(status_color), width: .Fill
                 })
                 v.describe_live_polite()
             }
             app_button(s, mut v, "open", s.catalog.text(view.row_button_label), t,
-                hero.Button { variant: .Secondary, size: .Sm }, .SpeechSetup(.OpenDialog))
+                poraui.Button { variant: .Secondary, size: .Sm }, .SpeechSetup(.OpenDialog))
             v.end(open)
         }
     }
@@ -157,27 +157,27 @@ pub fn speech_setup_modals(s: Model, mut v: ui.View<Msg>) {
     let phone = compact(s.surface, v.width())
     let view = speech_setup_view_state(s)
     if s.speech_setup.dialog_open {
-        let panel = hero.Panel { width: 448.0, gap: 12.0, padding: 20.0 }
+        let panel = poraui.Panel { width: 448.0, gap: 12.0, padding: 20.0 }
         modal(s, mut v, "speech-setup", s.catalog.text("Hex setup"), t, panel, .SpeechSetup(.CloseDialog)) { mut v =>
             let body_max = std.f32.max(180.0, v.height() - 180.0)
             v.scroll("body", ui.Box { w: .Fill, max_h: body_max, gap: 12.0 }) { mut v =>
                 v.col("host-info", ui.Box { w: .Fill, min_h: 32.0, gap: 2.0 }) { mut v =>
                     if view.connection_error is .Some(err) {
                         v.row("connection-error", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-                            hero.text(mut v, "message", s.catalog.text(err), t, hero.Text {
+                            poraui.text(mut v, "message", s.catalog.text(err), t, poraui.Text {
                                 size: 12.0, line_height: 16.0, color: .Some(t.danger), width: .Fill
                             })
-                            v.describe(hero.INVALID, s.catalog.text(err))
+                            v.describe(poraui.INVALID, s.catalog.text(err))
                             app_button(s, mut v, "retry", s.catalog.text("Retry"), t,
-                                hero.Button { variant: .Tertiary, size: .Sm, disabled: s.speech_setup.busy },
+                                poraui.Button { variant: .Tertiary, size: .Sm, disabled: s.speech_setup.busy },
                                 .SpeechSetup(.Refresh))
                         }
                     } else {
-                        hero.text(mut v, "location", s.catalog.text(view.processing_location), t, hero.Text {
+                        poraui.text(mut v, "location", s.catalog.text(view.processing_location), t, poraui.Text {
                             size: 12.0, line_height: 16.0, muted: true, width: .Fill
                         })
                         let host = if view.host_line_present { view.host_line } else { " " }
-                        hero.text(mut v, "host", host, t, hero.Text {
+                        poraui.text(mut v, "host", host, t, poraui.Text {
                             size: 12.0, line_height: 16.0, muted: true, width: .Fill
                         })
                     }
@@ -186,7 +186,7 @@ pub fn speech_setup_modals(s: Model, mut v: ui.View<Msg>) {
                 speech_setup_step_card(s, mut v, "model", view.model_section, t) { mut v =>
                     let select_w = std.f32.max(160.0, (if phone { v.width() - 88.0 } else { 336.0 }))
                     v.col("picker-wrap", ui.Box { w: .Fill, pad: ui.Insets { left: 36.0 } }) { mut v =>
-                        let spec = hero.Picker {
+                        let spec = poraui.Picker {
                             width: select_w, rows: 6
                             disabled: view.model_select_disabled
                         }
@@ -201,16 +201,16 @@ pub fn speech_setup_modals(s: Model, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-                hero.text(mut v, "privacy",
+                poraui.text(mut v, "privacy",
                     s.catalog.text("Audio is sent only to your selected host, not to a cloud transcription service. Recordings are limited to five minutes. Models have separate licenses; download size is not memory usage."),
-                    t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                    t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
             }
             v.row("footer", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                 dialog_button(s, mut v, "docs", s.catalog.text("Documentation and licenses"), t,
-                    hero.Button { variant: .Ghost, icon: .Some(.ExternalLink) }, .SpeechSetup(.OpenDocs))
+                    poraui.Button { variant: .Ghost, icon: .Some(.ExternalLink) }, .SpeechSetup(.OpenDocs))
                 v.spacer("space", .Fill, .Hug)
                 dialog_button(s, mut v, "close", s.catalog.text("Close"), t,
-                    hero.Button { variant: .Ghost }, .SpeechSetup(.CloseDialog))
+                    poraui.Button { variant: .Ghost }, .SpeechSetup(.CloseDialog))
             }
         }
     }
@@ -220,16 +220,16 @@ pub fn speech_setup_modals(s: Model, mut v: ui.View<Msg>) {
         }
     }
     if view.confirm_open {
-        let confirm_panel = hero.Panel { width: 400.0, gap: 14.0, padding: 20.0 }
+        let confirm_panel = poraui.Panel { width: 400.0, gap: 14.0, padding: 20.0 }
         modal_tone_desc(s, mut v, "speech-setup-remove", s.catalog.text(view.confirm_title),
             s.catalog.text(view.confirm_body), t, confirm_panel, .Danger, view.confirm_pending,
             .SpeechSetup(.CancelRemove)) { mut v =>
             v.row("footer", ui.Box { w: .Fill, gap: 8.0, justify: .End, align: .Center }) { mut v =>
                 dialog_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
-                    hero.Button { variant: .Ghost, disabled: view.confirm_pending },
+                    poraui.Button { variant: .Ghost, disabled: view.confirm_pending },
                     .SpeechSetup(.CancelRemove))
                 dialog_button(s, mut v, "confirm", s.catalog.text(view.confirm_label), t,
-                    hero.Button { variant: .Danger, pending: view.confirm_pending, disabled: view.confirm_pending },
+                    poraui.Button { variant: .Danger, pending: view.confirm_pending, disabled: view.confirm_pending },
                     .SpeechSetup(.ConfirmRemove))
             }
         }

@@ -15,11 +15,11 @@ priv fn commented_patch(surface:Surface,staged:bool)->Model needs {std.sys.Fs}
     move model
 }
 
-priv fn fill_comment(mut h:hero.scene.Harness<Model,Msg>,root:str,text:str) {
+priv fn fill_comment(mut h:poraui.scene.Harness<Model,Msg>,root:str,text:str) {
     let doc="$root/field/comment"
     assert h.speak(doc).contains("Review comment")
-    assert h.model.git.is_note_field(hero.scene.id(doc))
-    h.input(.Focus(hero.scene.id(doc)))
+    assert h.model.git.is_note_field(poraui.scene.id(doc))
+    h.input(.Focus(poraui.scene.id(doc)))
     h.input(.Commit {text:text.clone()})
     h.redraw()
     assert h.model.git.note.doc.value()==text
@@ -27,7 +27,7 @@ priv fn fill_comment(mut h:hero.scene.Harness<Model,Msg>,root:str,text:str) {
 
 test "commenting on line forty-two queues an exact unstaged segment in the draft and closes the editor once" {
     let model=provide {std.sys.Host} {commented_patch(.Desktop,false)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
     let patch="surface/workspace/git/review/files/changes/#0/patch"
     let add="$patch/#4/notes/new/action"
@@ -57,7 +57,7 @@ test "commenting on line forty-two queues an exact unstaged segment in the draft
 test "the staged addition opens the real row control and sends a chip to its draft without launching" {
     for w in [390.0f32,1440.0] {
         let model=provide {std.sys.Host} {commented_patch(.Browser,true)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
         h.redraw()
         let root=if w<768.0 {"surface/workspace-page/changes/content/staged/file/#0"} else {"surface/workspace/git/review/files/staged/#0/patch"}
         assert h.click("$root/#5/notes/new/action")
@@ -75,7 +75,7 @@ test "the staged addition opens the real row control and sends a chip to its dra
 
 test "old and new split targets preserve the side across toggle and ignore a cancelled editor generation" {
     let model=provide {std.sys.Host} {commented_patch(.Desktop,false)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
     let root="surface/workspace/git/review"
     let patch="$root/files/changes/#0/patch"

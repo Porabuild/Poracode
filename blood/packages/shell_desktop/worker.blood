@@ -8,7 +8,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
     defer scene.close()
     scene.escape_keeps_pointer_focus=true
-    hero.scene.reserve_motion(mut scene)
+    poraui.scene.reserve_motion(mut scene)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     model.native_material=supports_native_window_material(model.platform,"")
     let style=WindowStyle {}

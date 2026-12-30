@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn editor_demo(surface:Surface,width:f32) -> hero.scene.Harness<Model,Msg> needs {std.sys.Fs}
+priv fn editor_demo(surface:Surface,width:f32) -> poraui.scene.Harness<Model,Msg> needs {std.sys.Fs}
     fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
     let model=ready_model(surface)?
     model.connection.scopes=protocol.ALL_SCOPES
@@ -13,14 +13,14 @@ priv fn editor_demo(surface:Surface,width:f32) -> hero.scene.Harness<Model,Msg> 
     assert model.connection.accept(list,200,root,"")
     model.update_editor()
     assert model.explorer.session.rows.len()==2 && model.connection.take().is_none()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
     h.redraw()
     let _=h.settle(100)
     h.redraw()
     move h
 }
 
-priv fn editor_reply(mut h:hero.scene.Harness<Model,Msg>,path:str,content:str)
+priv fn editor_reply(mut h:poraui.scene.Harness<Model,Msg>,path:str,content:str)
     fails {std.json.Bad,protocol.Rejection} {
     let .Some(read)=h.model.connection.take() else {fail .Invalid}
     assert protocol.call_name(read.body)?=="readProjectFile"
@@ -52,7 +52,7 @@ test "compact editor tree, preview, source, conditional Save and Back use one do
     assert hit.y<48.0 && hit.w==44.0 && hit.x==335.0
     let .Some(bottom)=h.find(preview) else {assert false;return}
     assert bottom.x<40.0 && bottom.y>760.0 && bottom.h==44.0
-    let .Some(control)=h.scene.a11y.node(hero.scene.id(save)) else {assert false;return}
+    let .Some(control)=h.scene.a11y.node(poraui.scene.id(save)) else {assert false;return}
     assert control.flags & ui.DISABLED != 0
     assert h.speak(preview).contains("Show preview")
     assert h.click(preview)
@@ -69,7 +69,7 @@ test "compact editor tree, preview, source, conditional Save and Back use one do
     h.redraw()
     let id=editor_id(h.model.explorer.generation)
     let change=ui.FieldChange {operation:.Type,text:"Updated ",basis:.Some(h.model.explorer.editor.revision()),
-        selection:ui.FieldSelection {anchor:0,caret:0}}
+        selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.edit_document(id,change)
     assert h.model.composer.current.doc.value().is_empty()
     h.redraw()
@@ -97,7 +97,7 @@ test "desktop tab selection preserves independent drafts and close checks the ba
         assert h.click("$tree/rows/#0/select/action")
         editor_reply(mut h,"README.md","# A")?
         let first=editor_id(h.model.explorer.generation)
-        let change=ui.FieldChange {operation:.Type,text:"Edit ",selection:ui.FieldSelection {anchor:0,caret:0}}
+        let change=ui.FieldChange {operation:.Type,text:"Edit ",selection:ui.doc.Selection {anchor:0,caret:0}}
         assert h.model.edit_document(first,change)
         h.redraw()
         assert h.click("$tree/rows/#1/select/action")

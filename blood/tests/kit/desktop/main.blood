@@ -12,14 +12,14 @@ priv struct KitCapture {
 }
 
 // UPSTREAM(bloodheroui/capture-fonts): Register the same bundled faces before measuring a kit or host-backed capture.
-fn capture_faces(root:str) -> Vec<hero.capture.Face> {
-    let faces:Vec<hero.capture.Face>=[]
+fn capture_faces(root:str) -> Vec<poraui.capture.Face> {
+    let faces:Vec<poraui.capture.Face>=[]
     for i in 0..7u64 {
         let face=i.to_u8()
-        faces.push(hero.capture.Face {slot:ui.FACE_USER+face,spec:bundled_face(root,face)})
+        faces.push(poraui.capture.Face {slot:ui.FACE_USER+face,spec:bundled_face(root,face)})
         let digits=bundled_figures(root,face)
         if !digits.is_empty() {
-            faces.push(hero.capture.Face {slot:ui.FACE_USER+face+ui_app.TABULAR_OFFSET,spec:digits})
+            faces.push(poraui.capture.Face {slot:ui.FACE_USER+face+ui_app.TABULAR_OFFSET,spec:digits})
         }
     }
     move faces
@@ -35,7 +35,7 @@ priv fn kit_batch() -> u8
     let root=install_dir()?
     let platform=match std.os.target() {.MacOs=>"darwin",.Windows=>"win32",_=>"linux"}
     for shot in shots {
-        let size=hero.capture.Size {width:shot.width,height:shot.height}
+        let size=poraui.capture.Size {width:shot.width,height:shot.height}
         let dark=shot.spec.dark
         let model=ui_app.for_platform(.Desktop,dark,platform)
         let chrome = shot.spec.scene=="kit-chrome" && shot.spec.variant=="main"
@@ -52,12 +52,12 @@ priv fn kit_batch() -> u8
         if !model.kit_open(shot.spec.clone(),shot.width.to_f32()) {fail .Install}
         let faces=capture_faces(root)
         model.appearance_ui.faces=BUNDLED_FACES
-        let options=hero.capture.Options {
+        let options=poraui.capture.Options {
             faces:move faces
             scene:shot.spec.scene.clone(),size:.Some(size),dark,scale:2,motion:.Instant
             snap:shot.file.clone(),script:shot.script.clone(),frames:if shot.script.is_empty() {2} else if shot.frames>0 {shot.frames} else {10}
     }
-        let status=hero.capture.run<ui_app.Model,ui_app.Msg>("UI kit",size,options,mut model)
+        let status=poraui.capture.run<ui_app.Model,ui_app.Msg>("UI kit",size,options,mut model)
         if status!=0 {return status}
         write_controls(mut model,size,shot.tree)?
     }

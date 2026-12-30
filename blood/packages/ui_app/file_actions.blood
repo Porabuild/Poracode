@@ -22,7 +22,7 @@ pub enum FileMessage {
 
 pub struct Explorer {
     pub data: state.Files = state.Files.new()
-    pub editor: hero.TextAreaState = hero.TextAreaState.new("")
+    pub editor: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub session:state.ProjectEditor=state.ProjectEditor.new()
     pub abs_read:state.AbsoluteFileRead=state.AbsoluteFileRead.new()
     pub ui:EditorSurface=EditorSurface {}

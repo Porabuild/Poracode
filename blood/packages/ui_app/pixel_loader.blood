@@ -82,7 +82,7 @@ const PIXEL_STROKES: u64 = 28
 priv fn pixel_glow(layer: u64) -> f32 { if layer == 0 { 0.08 } else if layer == 1 { 0.2 } else { 1.0 } }
 
 @budget(max_heap_allocs: 0)
-priv fn paint_pixels(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor, moving: bool) {
+priv fn paint_pixels(mut ctx: ui.canvas.Ctx, side: f32, tint: poraui.core.RgbaColor, moving: bool) {
     let cell = side * 0.266667
     let step = side * 0.366667
     let drift: ui.canvas.Drift = if moving { .Breathe { period_ns: 1000000000, low: 1.0 } } else { .Still }
@@ -90,14 +90,14 @@ priv fn paint_pixels(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColo
     // cell that faded out completely can light up again.
     if moving {
         ctx.line(ui.canvas.Pt.new(side * 0.5, side * 0.5), ui.canvas.Pt.new(side * 0.5 + 0.05, side * 0.5),
-            ui.canvas.StrokeStyle { width: 0.02, ink: hero.ink(tint) })
+            ui.canvas.StrokeStyle { width: 0.02, ink: poraui.ink(tint) })
     }
     for i in 0..9u64 {
         let x = (i % 3).to_f32() * step
         let y = (i / 3).to_f32() * step + cell * 0.5
         let level: f32 = if moving || i == 4 { 1.0 } else { 0.45 }
         for layer in 0..PIXEL_LAYERS {
-            let ink = hero.ink(hero.core.with_alpha(tint, tint.a * level * pixel_glow(layer)))
+            let ink = poraui.ink(poraui.core.with_alpha(tint, tint.a * level * pixel_glow(layer)))
             if layer == 2 {
                 ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + cell, y), ui.canvas.StrokeStyle { width: cell, ink, drift })
             } else {
@@ -121,11 +121,11 @@ fn refresh_pixels(mut d: ui.engine.Decl, from: u64, pattern: u64, ns: u64) {
 }
 
 /// A label makes it a named status. Without one, nearby text says it.
-fn pixel_loader(s: Model, mut v: ui.View<Msg>, key: str, side: f32, tint: hero.core.RgbaColor, label: str = "") {
+fn pixel_loader(s: Model, mut v: ui.View<Msg>, key: str, side: f32, tint: poraui.core.RgbaColor, label: str = "") {
     pixel_mark(mut v, s.indicator_clock, key, side, tint, label)
 }
 
-fn pixel_mark(mut v: ui.View<Msg>, clock: IndicatorClock, key: str, side: f32, tint: hero.core.RgbaColor, label: str = "") {
+fn pixel_mark(mut v: ui.View<Msg>, clock: IndicatorClock, key: str, side: f32, tint: poraui.core.RgbaColor, label: str = "") {
     v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
         if indicator_continuous(v) {
             v.canvas("pixel-motion", ui.Size { w: side, h: side }) { mut ctx, _ => paint_pixels(mut ctx, side, tint, true) }

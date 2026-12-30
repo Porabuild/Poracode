@@ -28,7 +28,7 @@ fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_wid
     let left: f32 = if item.parent.is_empty() { inset } else { inset + 22.0 }
     let paint = if !answer {
         v.style(ui.Style {
-            bg: .Some(hero.ink(t.surface)), radius: 8.0
+            bg: .Some(poraui.ink(t.surface)), radius: 8.0
         })
     } else { v.style(ui.Style {}) }
     let width: ui.Sizing = .Fill
@@ -46,7 +46,7 @@ fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_wid
                 let name = item_name(s, item)
                 v.row("summary", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     draw_icon(mut v, "kind", .Terminal, 14.0, t.muted, "")
-                    hero.text(mut v, "name", name, t, hero.Text { face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, size: 12.0 })
+                    poraui.text(mut v, "name", name, t, poraui.Text { face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, size: 12.0 })
                 }
             }
             if item.rich is .Some(doc) && !doc.blocks.is_empty() {
@@ -57,7 +57,7 @@ fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_wid
                 let doc=transcript_parse_prose_markdown(source)
                 let _=render_markdown(s,mut v,doc,position,std.f32.max(1.0,max_width - left - 24.0))
             } else if !item.body().is_empty() {
-                hero.text(mut v, "text", item.body(), t, hero.Text {
+                poraui.text(mut v, "text", item.body(), t, poraui.Text {
                     size: if answer { s.chat_size } else { std.f32.max(8.0,s.chat_size - 1.0) }, width, line_height: s.chat_size * 1.375
                     face: if item.kind == "command_execution" { ui.FACE_MONO } else { ui.FACE_REGULAR }
                 })
@@ -67,8 +67,8 @@ fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_wid
                 if part.kind == "text" || (part.kind == "image" && item.pictured) { continue }
                 v.row_at("part", i, ui.Box { align: .Center, gap: 4.0 }) { mut v =>
                     draw_icon(mut v, "icon", .Paperclip, 14.0, t.muted, "")
-                    hero.text(mut v, "name", if part.text.is_empty() { part.kind } else { part.text }, t,
-                        hero.Text { size: 12.0, width: .Fill, muted: true })
+                    poraui.text(mut v, "name", if part.text.is_empty() { part.kind } else { part.text }, t,
+                        poraui.Text { size: 12.0, width: .Fill, muted: true })
                 }
             }
             transcript_item_images(s, mut v, item, std.f32.max(1.0, max_width - left - 24.0))
@@ -83,7 +83,7 @@ priv fn transcript_row(s: Model, mut v: ui.View<Msg>, t: state.Timeline, i: u64,
     let item = t.items[i]
     v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, feed + i, item, width, context) }
     if (item.kind == "assistant_message" || item.kind == "user_message") && (s.surface == .Desktop || s.hover_capable) {
-        hero.hover_target(mut v, s.hovered_answer == id) { event => match event {
+        poraui.hover_target(mut v, s.hovered_answer == id) { event => match event {
             .Enter { .. } => .AnswerHover { target: id, enter: true }
             .Leave => .AnswerHover { target: id, enter: false }
         }}
@@ -147,21 +147,21 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
     v.scroll("timeline", ui.Box { h: .Fill, pad: ui.Insets { left: inset, top: if small { 4.0 } else { 6.0 }, bottom: foot }, style: v.style(ui.Style { opacity: s.prompt_rail_transcript_opacity() }) }) { mut v =>
         v.col("transcript", ui.Box { w: .Fixed(width), gap: 2.0 }) { mut v =>
             if data.loading && data.items.is_empty() {
-                hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true })
+                poraui.text(mut v, "loading", s.catalog.text("Loading…"), t, poraui.Text { muted: true })
             }
             transcript_rows(s, mut v, data, true, FEED_MAIN, plan, width, context)
             if s.connection.sending && s.connection.sending_to == data.thread {
-                hero.text(mut v, "pending", s.connection.pending_prompt, t,
-                    hero.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
+                poraui.text(mut v, "pending", s.connection.pending_prompt, t,
+                    poraui.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
             }
             let queued = s.checkout_prompt(data.thread)
             if !queued.is_empty() {
-                hero.text(mut v, "pending", queued, t, hero.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
+                poraui.text(mut v, "pending", queued, t, poraui.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
             }
             if plan.reserve > 0.0 { v.spacer("reserve", .Fill, .Fixed(plan.reserve)) }
             if data.last_error == "history" {
-                hero.field_error(mut v, "error", failure_label(s), t)
-                app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry)
+                poraui.field_error(mut v, "error", failure_label(s), t)
+                app_button(s,mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { variant: .Tertiary }, .Retry)
             }
         }
         transcript_measure(s, mut v, data, true, FEED_MAIN, plan, width, context)

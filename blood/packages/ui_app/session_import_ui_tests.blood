@@ -84,7 +84,7 @@ test "entering import settings scans, filters, selects, clears, and renders rows
     let s2 = si_ui_session_json("sample:two", "sample", "two", "/s/two.jsonl", "/repo/beta", true, "Rename button", "sample-model")
     assert si_ui_accept_list(mut model, scan, si_ui_listing("$s1,$s2", "\"sample\"", "\"/repo/alpha\",\"/repo/beta\"", false))
     model.update_session_import()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     let root = "surface/settings/detail/page/session-import"
     assert h.find("$root/rows/row/#0").is_some()

@@ -50,7 +50,7 @@ priv fn profile_cost_tokens() -> str {
 
 test "profile harness desktop: skeletons, progressive tokens, navigation, device switch and edit rollback" {
     let model = provide { std.sys.Host } { profile_ready(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     let devices_json = provide { std.sys.Host } { profile_fixture_field("profileDevices")? ?? "" }
     let core_json = provide { std.sys.Host } { profile_fixture_field("profileCoreStats")? ?? "" }
     let rich_tokens = profile_rich_tokens()
@@ -118,7 +118,7 @@ test "profile harness desktop: skeletons, progressive tokens, navigation, device
     let _ = h.settle(90)
     assert h.model.profile.edit_open
     assert h.find("surface/profile-edit/place/panel").is_some()
-    h.input(.Focus(hero.scene.id("surface/profile-edit/place/panel/name-field/name/edit")))
+    h.input(.Focus(poraui.scene.id("surface/profile-edit/place/panel/name-field/name/edit")))
     for _ in 0..12u64 {
         h.input(.Key { key:.Backspace, mods: ui.Mods {} })
         h.redraw()
@@ -160,7 +160,7 @@ test "profile harness compact phone and narrow desktop retain bounds, error retr
     for surface in [Surface.Browser, Surface.Desktop] {
         for width in [390.0f32, 768.0f32] {
             let model = provide { std.sys.Host } { profile_ready(surface)? }
-            let h = hero.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
+            let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
             let devices_json = provide { std.sys.Host } { profile_fixture_field("profileDevices")? ?? "" }
             let core_json = provide { std.sys.Host } { profile_fixture_field("profileCoreStats")? ?? "" }
             let rich_tokens = profile_rich_tokens()
@@ -219,7 +219,7 @@ test "profile harness compact phone and narrow desktop retain bounds, error retr
 test "profile harness costs tab: totals, categories, breakdown, model dialog, info and pricing" {
     let model = provide { std.sys.Host } { profile_ready(.Desktop)? }
     model.connection.providers = [state.agent(std.json.Cursor.new(r#"{"kind":"alpha","installed":true,"label":"Alpha","capabilities":{"presentationMode":"gui","models":[{"id":"mdl-priced-6","label":"Declared Model 6"}]}}"#))?]
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     let devices_json = provide { std.sys.Host } { profile_fixture_field("profileDevices")? ?? "" }
     let core_json = provide { std.sys.Host } { profile_fixture_field("profileCoreStats")? ?? "" }
     let cost_tokens = profile_cost_tokens()

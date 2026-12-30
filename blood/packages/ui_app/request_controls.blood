@@ -63,7 +63,7 @@ fn bind_request_hint(s:Model,mut v:ui.View<Msg>,index:u64,extent:f32,available:f
     if !gate.is_open && !hovered {return}
     let overflow=gate.label_overflows
     let generation=s.requests.generation
-    hero.hover_target(mut v,hovered) {evt=>match evt {
+    poraui.hover_target(mut v,hovered) {evt=>match evt {
         .Enter(box)=>.Runtime(.Hint {generation,index,enter:true,box,overflow})
         .Leave=>.Runtime(.Hint {generation,index,enter:false,box:ui.Rect.new(0.0,0.0,0.0,0.0),overflow:false})
     }}
@@ -94,9 +94,9 @@ fn Model.request_hint(mut s:Model,index:u64,hover:RequestHover,mut cmds:ui.Cmds<
     cmds.after(std.time.Duration {ns:delay.to_i64()},.Runtime(.HintOpen {generation:s.requests.generation,serial}))
 }
 
-fn request_tooltip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn request_tooltip(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let tip=s.request_ui.tip
     let .Some(index)=tip.item else {return}
-    hero.tooltip(mut v,"request-tooltip",tip.message,t,hero.Popover {anchor:tip.anchor,placement:.TopStart},
+    poraui.tooltip(mut v,"request-tooltip",tip.message,t,poraui.Popover {anchor:tip.anchor,placement:.TopStart},
         Msg.Runtime(.Hint {generation:s.requests.generation,index,enter:false,box:tip.anchor,overflow:false}))
 }

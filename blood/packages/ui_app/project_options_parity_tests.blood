@@ -15,7 +15,7 @@ test "ProjectSettingsOverlay worktrees picker chooses branch and clears back to 
     assert model.connection.accept(branch_req, 200, branches, "")
     model.project_options.reconcile(mut model.connection)
     assert model.project_options.copy_draft == ".env\n.env.*"
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 1400.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 1400.0, true)
     h.redraw()
 
     let base_btn = "surface/project-options/shell/content/scroll/center/inner/groups/shared/base-branch/value/action"
@@ -49,7 +49,7 @@ test "ProjectSettingsOverlay repositories show loading, error retry, states, roo
     let model = provide { std.sys.Host } { po_model(.Desktop)? }
     model.open_project_options()
     model.update_project_options(.Section(.Repositories))
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 1400.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 1400.0, true)
     h.redraw()
     let inner = "surface/project-options/shell/content/scroll/center/inner"
     assert h.find("$inner/loading/status").is_some()
@@ -144,7 +144,7 @@ test "ProjectSettingsOverlay multi-machine scope headings render on desktop and 
         let .Some(list_req) = model.connection.take() else { assert false; return }
         assert model.connection.accept(list_req, 200, po_repos_answer(), "")
         model.project_options.reconcile(mut model.connection)
-        let h = hero.scene.Harness.open<Model, Msg>(move model, if is_compact { 390.0 } else { 1280.0 }, 844.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, if is_compact { 390.0 } else { 1280.0 }, 844.0, true)
         h.redraw()
         let panel = if is_compact { "surface/project-options/compact/body" } else { "surface/project-options/shell/content/scroll/center/inner" }
         assert h.find("$panel/rows/machines/machine/#0/action").is_some()
@@ -170,7 +170,7 @@ test "ProjectSettingsOverlay multi-machine scope headings render on desktop and 
     let .Some(hlist) = home_model.connection.take() else { assert false; return }
     assert home_model.connection.accept(hlist, 200, "{\"result\":{\"projectId\":\"__lightcode_home__\",\"layout\":\"single\",\"repositories\":[]}}", "")
     home_model.project_options.reconcile(mut home_model.connection)
-    let hh = hero.scene.Harness.open<Model, Msg>(move home_model, 1280.0, 844.0, true)
+    let hh = poraui.scene.Harness.open<Model, Msg>(move home_model, 1280.0, 844.0, true)
     hh.redraw()
     let inner = "surface/project-options/shell/content/scroll/center/inner"
     assert hh.model.project_options.environments.is_empty()

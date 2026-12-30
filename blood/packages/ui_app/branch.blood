@@ -11,7 +11,7 @@ priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
     let start = if base { s.checkout_choice().start(s.checkout.refs) } else { "" }
     let t = page_theme(s)
     let can = !repo.loading && s.connection.can_call("gitSwitchBranch")
-    app_button(s,mut v, "new", s.catalog.text("Create new branch"), t, hero.Button {
+    app_button(s,mut v, "new", s.catalog.text("Create new branch"), t, poraui.Button {
         variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true, disabled: !can
     }, .Git(.Show(.CreateBranch)))
     v.scroll("branches", ui.Box { gap: 2.0, max_h: v.height() * 0.52 }) { mut v =>
@@ -39,7 +39,7 @@ priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
 priv fn tree_list(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let repo = s.git.repo
-    app_button(s,mut v, "new", s.catalog.text("New worktree"), t, hero.Button {
+    app_button(s,mut v, "new", s.catalog.text("New worktree"), t, poraui.Button {
         variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true
         disabled: repo.loading || !s.connection.can_call("gitAddWorktree")
     }, .Git(.Show(.CreateWorktree)))
@@ -49,8 +49,8 @@ priv fn tree_list(s: Model, mut v: ui.View<Msg>) {
             v.row_ix(i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 draw_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "")
                 v.col("name", ui.Box { gap: 2.0 }) { mut v =>
-                    hero.text(mut v, "branch", item.name, t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM, width: .Fill })
-                    hero.text(mut v, "path", item.path, t, hero.Text { size: 11.0, muted: true, width: .Fill })
+                    poraui.text(mut v, "branch", item.name, t, poraui.Text { size: 13.0, face: ui.FACE_MEDIUM, width: .Fill })
+                    poraui.text(mut v, "path", item.path, t, poraui.Text { size: 11.0, muted: true, width: .Fill })
                 }
                 if !item.main && item.path != repo.worktree && s.connection.can_call("gitRemoveWorktree") {
                     compact_action(mut v, "remove", s.catalog.text("Delete Worktree"), .Trash2, t, 28.0,
@@ -93,28 +93,28 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
         .RemoveWorktree => "Remove worktree?"
         _ => return
     }
-    modal(s, mut v, "git-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.GitBranch) }, Msg.Dismiss) { mut v =>
+    modal(s, mut v, "git-dialog", s.catalog.text(title), t, poraui.Panel { header_icon: .Some(.GitBranch) }, Msg.Dismiss) { mut v =>
         match s.git.dialog {
             .Branch => branch_list(s, mut v)
             .Worktrees => tree_list(s, mut v)
             .Options => sync_options(s, mut v)
             .CreateBranch | .CreateWorktree => {
                 app_input(s,mut v, "name", s.catalog.text("Branch"), s.git.names, t,
-                    hero.Input { invalid: s.git.invalid }) { move name => .Git(.Name(move name)) }
+                    poraui.Input { invalid: s.git.invalid }) { move name => .Git(.Name(move name)) }
                 v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
-                    app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
+                    app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Dismiss)
                     app_button(s,mut v, "confirm", s.catalog.text("Create"), t,
-                        hero.Button { disabled: s.git.names.trim_view().is_empty() || s.git.repo.loading }, .Git(.Create))
+                        poraui.Button { disabled: s.git.names.trim_view().is_empty() || s.git.repo.loading }, .Git(.Create))
                 }
             }
             .RemoveWorktree => {
                 if s.git.removal is .Some(tree) {
-                    hero.text(mut v, "branch", tree.name, t, hero.Text { width: .Fill, face: ui.FACE_MEDIUM })
-                    hero.text(mut v, "path", tree.path, t, hero.Text { width: .Fill, muted: true, size: 12.0 })
+                    poraui.text(mut v, "branch", tree.name, t, poraui.Text { width: .Fill, face: ui.FACE_MEDIUM })
+                    poraui.text(mut v, "path", tree.path, t, poraui.Text { width: .Fill, muted: true, size: 12.0 })
                     v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
-                        app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
+                        app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Dismiss)
                         app_button(s,mut v, "confirm", s.catalog.text("Remove"), t,
-                            hero.Button { variant: .Danger, disabled: s.git.repo.loading }, .Git(.ConfirmRemoval))
+                            poraui.Button { variant: .Danger, disabled: s.git.repo.loading }, .Git(.ConfirmRemoval))
                     }
                 }
             }

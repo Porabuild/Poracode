@@ -4,15 +4,15 @@ fn request_msg(s:Model,kind:state.PromptAction,index:u64=0) -> Msg {
     .Runtime(.Action {generation:s.requests.generation,action:kind,index})
 }
 
-fn prompt_marker(mut v:ui.View<Msg>,t:hero.theme.Theme,index:u64,active:bool) {
-    let edge=if active {t.accent} else {hero.core.with_alpha(t.foreground,0.15)}
-    let marker=ui.Style {radius:5.0,border_w:1.0,border:.Some(hero.ink(edge)),
-        bg:if active {.Some(hero.ink(edge))} else {.None}}
+fn prompt_marker(mut v:ui.View<Msg>,t:poraui.theme.Theme,index:u64,active:bool) {
+    let edge=if active {t.accent} else {poraui.core.with_alpha(t.foreground,0.15)}
+    let marker=ui.Style {radius:5.0,border_w:1.0,border:.Some(poraui.ink(edge)),
+        bg:if active {.Some(poraui.ink(edge))} else {.None}}
     v.col("marker",ui.Box {w:.Fixed(16.0),h:.Fixed(16.0),style:v.style(marker),align:.Center,justify:.Center}) {mut v=>
         if active {draw_icon(mut v,"check",.Check,10.0,t.accent_foreground,"",3.0)}
         else {
             let digit="${index+1}"
-            hero.text(mut v,"number",digit,t,hero.Text {size:10.0,line_height:13.0,face:ui.FACE_MEDIUM,muted:true})
+            poraui.text(mut v,"number",digit,t,poraui.Text {size:10.0,line_height:13.0,face:ui.FACE_MEDIUM,muted:true})
         }
     }
 }
@@ -23,33 +23,33 @@ fn request_shortcuts(s:Model,mut v:ui.View<Msg>,count:u64) {
     }
 }
 
-priv fn approval_details(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
+priv fn approval_details(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     let p=s.requests.panel
     let a=p.approval
-    let label=hero.Text {size:11.0,line_height:15.0,width:.Fill,muted:true,face:ui.FACE_MONO}
+    let label=poraui.Text {size:11.0,line_height:15.0,width:.Fill,muted:true,face:ui.FACE_MONO}
     if a.long_summary {
-        hero.text(mut v,"summary",p.summary,t,hero.Text {size:12.0,line_height:16.5,width:.Fill,face:ui.FACE_SEMIBOLD})
+        poraui.text(mut v,"summary",p.summary,t,poraui.Text {size:12.0,line_height:16.5,width:.Fill,face:ui.FACE_SEMIBOLD})
     }
     if s.request_ui.source is .Some(doc) {let _=render_markdown(s,mut v,doc,REQUEST_MARKDOWN,std.f32.max(1.0,width-44.0))}
-    if !a.detail.is_empty() {hero.text(mut v,"detail",a.detail,t,label)}
+    if !a.detail.is_empty() {poraui.text(mut v,"detail",a.detail,t,label)}
     for i in 0..a.patterns.len() {
         v.col_at("pattern",i,ui.Box {}) {mut v=>
-            hero.text(mut v,"value",a.patterns[i],t,hero.Text {face:ui.FACE_MONO,..label})
+            poraui.text(mut v,"value",a.patterns[i],t,poraui.Text {face:ui.FACE_MONO,..label})
         }
     }
     for i in 0..a.fields.len() {
         v.row_at("entry",i,ui.Box {gap:4.0}) {mut v=>
             let (field,value)=a.fields[i]
-            hero.text(mut v,"name",field,t,hero.Text {size:11.0,line_height:15.0,face:ui.FACE_MEDIUM,width:.Fill})
-            hero.text(mut v,"value",value,t,label)
+            poraui.text(mut v,"name",field,t,poraui.Text {size:11.0,line_height:15.0,face:ui.FACE_MEDIUM,width:.Fill})
+            poraui.text(mut v,"value",value,t,label)
         }
     }
-    if !a.warning.is_empty() {hero.text(mut v,"reason",a.warning,t,hero.Text {size:11.0,line_height:15.0,width:.Fill})}
-    if !a.blocked.is_empty() {hero.text(mut v,"blocked",a.blocked,t,hero.Text {face:ui.FACE_MONO,..label})}
-    if !a.plan_path.is_empty() {hero.text(mut v,"path",a.plan_path,t,hero.Text {face:ui.FACE_MONO,..label})}
+    if !a.warning.is_empty() {poraui.text(mut v,"reason",a.warning,t,poraui.Text {size:11.0,line_height:15.0,width:.Fill})}
+    if !a.blocked.is_empty() {poraui.text(mut v,"blocked",a.blocked,t,poraui.Text {face:ui.FACE_MONO,..label})}
+    if !a.plan_path.is_empty() {poraui.text(mut v,"path",a.plan_path,t,poraui.Text {face:ui.FACE_MONO,..label})}
 }
 
-priv fn approval_leading(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,stacked:bool,disabled:bool) {
+priv fn approval_leading(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,stacked:bool,disabled:bool) {
     let p=s.requests.panel
     if p.kind!=.Plan {return}
     let height=dialog_control_height(s,mut v,.Sm)
@@ -61,7 +61,7 @@ priv fn approval_leading(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,stacked:b
             center:true,extra:.Some(.MessageSquarePlus),glyph:14.0,gap:8.0,disabled
         },request_msg(s,.Review))
         if !s.request_ui.count.is_empty() {
-            hero.text(mut v,"count",s.request_ui.count,t,hero.Text {size:11.0,muted:true})
+            poraui.text(mut v,"count",s.request_ui.count,t,poraui.Text {size:11.0,muted:true})
         }
     }
     if !p.approval.plan_path.is_empty() {
@@ -81,15 +81,15 @@ fn approval_label(s:Model,i:u64) -> view str from {s} {
     a.options[i].label
 }
 
-priv fn approval_choice(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,i:u64,width:f32,full:bool,disabled:bool) {
+priv fn approval_choice(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,i:u64,width:f32,full:bool,disabled:bool) {
     let a=s.requests.panel.approval
     let row=a.options[i]
     let name=approval_label(s,i)
     let numbered=a.repository.is_empty()
     let height=dialog_control_height(s,mut v,.Sm)
     let style=ui.Style {color:.Some(ui.Color.clear()),radius:6.0,pad:ui.Insets.zero(),
-        bg:.Some(if row.negative {ui.Color.clear()} else {hero.ink(t.default)}),
-        hover_bg:.Some(hero.ink(t.hover(.Default))),pressed_bg:.Some(hero.ink(t.pressed(.Default)))}
+        bg:.Some(if row.negative {ui.Color.clear()} else {poraui.ink(t.default)}),
+        hover_bg:.Some(poraui.ink(t.hover(.Default))),pressed_bg:.Some(poraui.ink(t.pressed(.Default)))}
     let count=a.options.len()
     let gen=s.requests.generation
     v.stack("choice",ui.Box {w:if full {.Fill} else {.Fixed(width)},h:.Fixed(height)}) {mut v=>
@@ -113,7 +113,7 @@ priv fn approval_choice(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,i:u64,widt
             v.decorative()
             if numbered {prompt_marker(mut v,t,i,false)}
             v.text_box("label",name,if full && (advance(s,mut v,name,ui.Font {size_pt:12.0})>width-46.0) {.Fill} else {.Hug},.Fixed(18.0),v.style(ui.Style {
-                color:.Some(hero.ink(if disabled || row.negative {t.muted} else {t.foreground})),
+                color:.Some(poraui.ink(if disabled || row.negative {t.muted} else {t.foreground})),
                 font:ui.Font {size_pt:12.0,line_height:18.0,face:ui.FACE_MEDIUM,explicit_face:true},
                 text_align:.Some(.Center),clip_children:true
             }))
@@ -141,7 +141,7 @@ priv fn tray_width(s:Model,mut v:ui.View<Msg>) -> f32 {
     std.f32.max(1.0,size-4.0)
 }
 
-priv fn approval_tray(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool,beside:f32) {
+priv fn approval_tray(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool,beside:f32) {
     let p=s.requests.panel
     let options=p.approval.options
     let phone=compact(s.surface,v.width())
@@ -153,8 +153,8 @@ priv fn approval_tray(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
     let stacked=is_plan && (width<704.0 || needed>available)
     let wrapped=!is_plan && needed+8.0>available
     let cap=if is_plan {std.f32.min(v.height()*0.32,252.0)} else {std.f32.min(v.height()*0.25,144.0)}
-    let group=ui.Style {radius:8.0,bg:.Some(hero.ink(t.surface)),border_w:if is_plan {0.0} else {1.0},
-        border:.Some(hero.ink(t.border))}
+    let group=ui.Style {radius:8.0,bg:.Some(poraui.ink(t.surface)),border_w:if is_plan {0.0} else {1.0},
+        border:.Some(poraui.ink(t.border))}
     let bounds=ui.Box {w:if beside>0.0 {.Fixed(beside)} else {.Fill},justify:.End,
         pad:ui.Insets {left:inset,right,top:if is_plan {0.0} else {3.0}}}
     v.row("actions",bounds) {mut v=>
@@ -201,7 +201,7 @@ priv fn approval_tray(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
     }
 }
 
-priv fn approval_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool,beside:f32) {
+priv fn approval_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,disabled:bool,beside:f32) {
     let p=s.requests.panel
     let a=p.approval
     let wrap=p.kind==.Plan && width<424.0
@@ -213,7 +213,7 @@ priv fn approval_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,d
     v.col("text",ui.Box {gap:2.0}) {mut v=>
         let summary=if a.repository.is_empty() {p.summary} else {s.request_ui.repository_title}
         if !a.long_summary && !summary.is_empty() {
-            hero.text(mut v,"summary",summary,t,hero.Text {size:12.0,line_height:16.5,width:.Fill,face:ui.FACE_SEMIBOLD})
+            poraui.text(mut v,"summary",summary,t,poraui.Text {size:12.0,line_height:16.5,width:.Fill,face:ui.FACE_SEMIBOLD})
         }
         if a.long_summary || !a.detail.is_empty() || !a.warning.is_empty() || !a.blocked.is_empty() ||
             !a.plan_path.is_empty() || !p.plan.plan.is_empty() || !a.patterns.is_empty() || !a.fields.is_empty() {
@@ -233,7 +233,7 @@ fn runtime_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
     let base=if phone {phone_theme(s)} else {page_theme(s)}
     let fill=if phone {base.default} else {base.surface}
     let control=control_tint(fill,base.foreground,0.11)
-    let t=hero.theme.Theme {surface:fill,default:control,default_foreground:base.foreground,..base}
+    let t=poraui.theme.Theme {surface:fill,default:control,default_foreground:base.foreground,..base}
     if s.requests.notice!=.None && s.requests.notice_thread==s.connection.timeline.thread {
         let message=match s.requests.notice {
             .Draft=>"Feedback could not be sent. Your draft is kept."
@@ -241,14 +241,14 @@ fn runtime_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
             _=>state.TREE_PREFS_SAVE_ERROR
         }
         v.row("request-error",ui.Box {w:.Fixed(width),gap:8.0,align:.Center}) {mut v=>
-            hero.text(mut v,"message",s.catalog.text(message),t,hero.Text {size:12.0,color:.Some(t.danger),width:.Fill})
+            poraui.text(mut v,"message",s.catalog.text(message),t,poraui.Text {size:12.0,color:.Some(t.danger),width:.Fill})
             compact_action(mut v,"dismiss",s.catalog.text("Dismiss"),.X,t,28.0,.Runtime(.Notice(generation)))
         }
     }
     if !p.visible() || p.thread!=s.connection.timeline.thread || s.page!=.Conversation {return}
     let disabled=!s.can_answer(generation)
-    let card=ui.Style {bg:.Some(hero.ink(t.surface)),radius:if phone {16.0} else {0.0},clip_children:true,
-        border_w:if phone {1.0} else {0.0},border:if phone {.Some(hero.ink(t.border))} else {.None}}
+    let card=ui.Style {bg:.Some(poraui.ink(t.surface)),radius:if phone {16.0} else {0.0},clip_children:true,
+        border_w:if phone {1.0} else {0.0},border:if phone {.Some(poraui.ink(t.border))} else {.None}}
     // Match flex-wrap's 24rem minimum text basis and 44rem action
     // breakpoint. Keep key paths stable when a live resize moves the tray.
     let beside=0.0f32
@@ -259,11 +259,11 @@ fn runtime_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
     let spec=ui.Box {w:.Fixed(width),pad:ui.Insets.xy(if phone {9.0} else {2.0},if phone {10.0} else {6.0}),
         gap:5.0,style:v.style(card),align:if beside>0.0 {.End} else {.Start}}
     let root=if beside>0.0 {v.open_row_at("request",generation,spec)} else {v.open_col_at("request",generation,spec)}
-    if p.failed && s.requests.notice==.None {hero.field_error(mut v,"error",s.catalog.text(state.TREE_PREFS_SAVE_ERROR),t)}
+    if p.failed && s.requests.notice==.None {poraui.field_error(mut v,"error",s.catalog.text(state.TREE_PREFS_SAVE_ERROR),t)}
     match p.kind {
         .Approval | .Plan=>approval_panel(s,mut v,t,width,disabled,beside)
         .Questions | .Rows | .Elicitation=>question_panel(s,mut v,t,width,disabled)
-        .Unsupported=>hero.field_error(mut v,"unsupported",s.catalog.text("Unsupported"),t)
+        .Unsupported=>poraui.field_error(mut v,"unsupported",s.catalog.text("Unsupported"),t)
         .Closed=>()
     }
     v.end(move root)

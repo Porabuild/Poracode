@@ -31,7 +31,7 @@ test "remaining discovery settings destinations open their exact live sections a
         s.news.present(world, s.catalog)
         let key = "discover:$id"
         assert disc_ui_walk(mut s, key)
-        let h = hero.scene.Harness.open<Model, Msg>(move s, 1440.0, 900.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move s, 1440.0, 900.0, true)
         h.redraw()
         let _ = h.settle(330)
         assert h.click(DISC_UI_NEWS_BUTTON)
@@ -79,7 +79,7 @@ test "browser discovery destination toggles the live browser panel through the c
     s.news.present(world, s.catalog)
     let key = "discover:browser"
     assert disc_ui_walk(mut s, key)
-    let h = hero.scene.Harness.open<Model, Msg>(move s, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move s, 1440.0, 900.0, true)
     h.redraw()
     let _ = h.settle(330)
     assert h.click(DISC_UI_NEWS_BUTTON)

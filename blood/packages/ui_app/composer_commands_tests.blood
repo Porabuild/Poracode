@@ -3,7 +3,7 @@ namespace ui_app
 priv const COMMAND_PATH:str="surface/workspace/body/stage/compose/card"
 
 /// A draft whose provider registers local commands, on any surface.
-priv fn command_harness(surface:Surface,width:f32,height:f32) -> hero.scene.Harness<Model,Msg> needs { std.sys.Fs }
+priv fn command_harness(surface:Surface,width:f32,height:f32) -> poraui.scene.Harness<Model,Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let m=ready_model(surface)?
     m.connection.providers.clear()
@@ -15,19 +15,19 @@ priv fn command_harness(surface:Surface,width:f32,height:f32) -> hero.scene.Harn
     })
     m.composer.current.selection=state.Selection {provider:"sample",presentation:"gui",model:"basic",mode:"agent"}
     m.reconcile()
-    let h=hero.scene.Harness.open<Model,Msg>(move m,width,height,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,width,height,true)
     h.redraw()
     move h
 }
 
-priv fn command_prompt(h:hero.scene.Harness<Model,Msg>) -> str {
+priv fn command_prompt(h:poraui.scene.Harness<Model,Msg>) -> str {
     "$COMMAND_PATH/entry/#${h.model.composer.generation}/prompt"
 }
 
 test "slash opens the command list above the prompt and the keyboard runs it" {
     let h=provide {std.sys.Host} {command_harness(.Desktop,1440.0,900.0)?}
     let edit=command_prompt(h)
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     assert h.find("$COMMAND_PATH/commands").is_none()
     h.input(.Commit {text:"/"})
     h.redraw()
@@ -57,7 +57,7 @@ test "slash opens the command list above the prompt and the keyboard runs it" {
 test "Escape hides the list, Tab and a pointer accept, and Shift Enter still adds a line" {
     let h=provide {std.sys.Host} {command_harness(.Desktop,1440.0,900.0)?}
     let edit=command_prompt(h)
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit {text:"/mo"})
     h.redraw()
     h.key(.Escape)
@@ -68,10 +68,10 @@ test "Escape hides the list, Tab and a pointer accept, and Shift Enter still add
     h.key(.Tab)
     h.redraw()
     assert h.model.composer.current.doc.value()=="/model "
-    h.model.composer.current.doc=hero.TextAreaState.new("")
+    h.model.composer.current.doc=poraui.TextAreaState.new("")
     h.model.reconcile()
     h.redraw()
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit {text:"/fa"})
     h.redraw()
     assert h.click("$COMMAND_PATH/commands/list/row/#0/option")
@@ -84,7 +84,7 @@ test "Escape hides the list, Tab and a pointer accept, and Shift Enter still add
 
 test "opening a control clears the command and shows the picker" {
     let h=provide {std.sys.Host} {command_harness(.Desktop,1440.0,900.0)?}
-    h.input(.Focus(hero.scene.id(command_prompt(h))))
+    h.input(.Focus(poraui.scene.id(command_prompt(h))))
     h.input(.Commit {text:"/effort"})
     h.redraw()
     h.key(.Space)
@@ -97,11 +97,11 @@ test "opening a control clears the command and shows the picker" {
 
 test "keyboard movement scrolls the active command into a short window" {
     let h=provide {std.sys.Host} {command_harness(.Desktop,1024.0,320.0)?}
-    h.input(.Focus(hero.scene.id(command_prompt(h))))
+    h.input(.Focus(poraui.scene.id(command_prompt(h))))
     h.input(.Commit {text:"/"})
     h.model.reveal_palette(mut h.scene)
     h.redraw()
-    let list=hero.scene.id("$COMMAND_PATH/commands/list")
+    let list=poraui.scene.id("$COMMAND_PATH/commands/list")
     assert h.scene.eph.scroll_of(list)==0.0
     h.key(.Up)
     h.model.reveal_palette(mut h.scene)
@@ -119,7 +119,7 @@ test "a phone draft shows the same list inside its sheet" {
     h.redraw()
     let card="surface/workspace/body/stage/sheet/compose/card"
     h.model.composer.current.selection=state.Selection {provider:"sample",presentation:"gui",model:"basic",mode:"agent"}
-    h.input(.Focus(hero.scene.id("$card/entry/#${h.model.composer.generation}/prompt")))
+    h.input(.Focus(poraui.scene.id("$card/entry/#${h.model.composer.generation}/prompt")))
     h.input(.Commit {text:"/"})
     h.redraw()
     let .Some(panel)=h.find("$card/commands") else {assert false;return}

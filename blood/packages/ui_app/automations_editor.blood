@@ -1,6 +1,6 @@
 namespace ui_app
 
-fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+fn automation_editor(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let data = s.automations.data.view()
     let draft = data.draft
     let shell = draft.action == "shell"
@@ -12,43 +12,43 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
     v.col("editor", ui.Box { gap: 12.0 }) { mut v =>
         let header=if small {v.open_col("header",ui.Box {gap:12.0})}
             else {v.open_row("header",ui.Box {gap:16.0,align:.Start})}
-        hero.text(mut v,"title",s.catalog.text(if draft.id.is_empty() {"New automation"} else {"Edit automation"}),t,
-            hero.Text {size:20.0,line_height:27.5,face:ui.FACE_SEMIBOLD,width:.Fill})
+        poraui.text(mut v,"title",s.catalog.text(if draft.id.is_empty() {"New automation"} else {"Edit automation"}),t,
+            poraui.Text {size:20.0,line_height:27.5,face:ui.FACE_SEMIBOLD,width:.Fill})
         v.row("actions",ui.Box {gap:8.0,align:.Center,w:if small {.Fill} else {.Hug}}) {mut v=>
             app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,
-                hero.Button {size:.Sm,variant:.Ghost,disabled:data.saving},.Automations(.Cancel))
+                poraui.Button {size:.Sm,variant:.Ghost,disabled:data.saving},.Automations(.Cancel))
             app_button(s,mut v,"save",s.catalog.text(if draft.id.is_empty() {"Create automation"} else {"Save changes"}),t,
-                hero.Button {size:.Sm,variant:.Tertiary,disabled:!can_save,pending:data.saving},.Automations(.Save))
+                poraui.Button {size:.Sm,variant:.Tertiary,disabled:!can_save,pending:data.saving},.Automations(.Save))
         }
         v.end(header)
         v.col("name", ui.Box { gap: 4.0 }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text("Name"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
-            app_input(s,mut v, "input", s.catalog.text("Daily brief"), draft.name, t, hero.Input { disabled: data.saving }) { move value =>
+            poraui.text(mut v, "label", s.catalog.text("Name"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
+            app_input(s,mut v, "input", s.catalog.text("Daily brief"), draft.name, t, poraui.Input { disabled: data.saving }) { move value =>
                 .Automations(.Name { value: move value })
             }
         }
         if data.supports_options {
             v.row("actions", ui.Box { gap: 4.0 }) { mut v =>
                 app_button(s,mut v, "agent", s.catalog.text("Agent"), t,
-                    hero.Button { full_width:true,size: .Sm, variant: if !shell { .Secondary } else { .Tertiary } }, .Automations(.Action { action: "agent" }))
+                    poraui.Button { full_width:true,size: .Sm, variant: if !shell { .Secondary } else { .Tertiary } }, .Automations(.Action { action: "agent" }))
                 app_button(s,mut v, "shell", s.catalog.text("Shell command"), t,
-                    hero.Button { full_width:true,size: .Sm, variant: if shell { .Secondary } else { .Tertiary } }, .Automations(.Action { action: "shell" }))
+                    poraui.Button { full_width:true,size: .Sm, variant: if shell { .Secondary } else { .Tertiary } }, .Automations(.Action { action: "shell" }))
             }
         }
         if shell {
             v.col("command", ui.Box { gap: 4.0 }) { mut v =>
-                hero.text(mut v, "label", s.catalog.text("Command"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
+                poraui.text(mut v, "label", s.catalog.text("Command"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
                 app_area(s,mut v,"input","bun run test",s.automations.command_doc,t,AreaOptions {
-                    rows:8,mono:true,stamp:.Some(data.form_id),input:hero.Input {disabled:data.saving}
+                    rows:8,mono:true,stamp:.Some(data.form_id),input:poraui.Input {disabled:data.saving}
                 }) { move change => .Automations(.Command { change: move change }) }
-                hero.text(mut v, "hint", s.catalog.text("Runs in the project folder without asking for approval."), t,
-                    hero.Text { size: 11.0, muted: true, width: .Fill })
+                poraui.text(mut v, "hint", s.catalog.text("Runs in the project folder without asking for approval."), t,
+                    poraui.Text { size: 11.0, muted: true, width: .Fill })
             }
         } else {
             v.col("instructions", ui.Box { gap: 4.0 }) { mut v =>
-                hero.text(mut v, "label", s.catalog.text("Instructions"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
+                poraui.text(mut v, "label", s.catalog.text("Instructions"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
                 app_area(s,mut v,"input",s.catalog.text("Describe what the agent should do"),s.automations.prompt_doc,t,AreaOptions {
-                    rows:8,stamp:.Some(data.form_id),input:hero.Input {disabled:data.saving}
+                    rows:8,stamp:.Some(data.form_id),input:poraui.Input {disabled:data.saving}
                 }) { move change => .Automations(.Prompt { change: move change }) }
             }
             let blank = draft.id.is_empty() && draft.name.is_empty() && draft.prompt.is_empty() && !agents.is_empty()
@@ -56,7 +56,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         }
         automation_row(mut v, s, "enabled", s.catalog.text("Active"), s.catalog.text("Run automatically at the times below."), t) { mut v =>
             let checked = draft.enabled
-            app_switch(s, mut v, "toggle", s.catalog.text("Active"), checked, t, hero.Choice { compact: true }, .Automations(.Enabled { value: !checked }))
+            app_switch(s, mut v, "toggle", s.catalog.text("Active"), checked, t, poraui.Choice { compact: true }, .Automations(.Enabled { value: !checked }))
         }
         automation_row(mut v, s, "project", s.catalog.text("Project"),
             if shell { "" } else { s.catalog.text("Where the run's conversation is created.").to_owned() }, t) { mut v =>
@@ -64,7 +64,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         }
         if !shell {
             v.col("agent", ui.Box { gap: 4.0 }) { mut v =>
-                hero.text(mut v, "label", s.catalog.text("Agent"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "label", s.catalog.text("Agent"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
                 automation_dropdown(mut v, s, "select", "agent", t)
                 let show_effort = false
                 let fast = false
@@ -79,20 +79,20 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                 }
                 if show_effort {
                     v.row("effort", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        hero.text(mut v, "label", s.catalog.text("Reasoning"), t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                        poraui.text(mut v, "label", s.catalog.text("Reasoning"), t, poraui.Text { size: 12.0, muted: true, width: .Fill })
                         automation_dropdown(mut v, s, "select", "effort", t)
                     }
                 }
                 if fast {
                     automation_row(mut v, s, "fast", s.catalog.text("Fast"), "", t) { mut v =>
                         let checked = draft.fast
-                        app_switch(s, mut v, "toggle", "Fast", checked, t, hero.Choice { compact: true }, .Automations(.Fast { value: !checked }))
+                        app_switch(s, mut v, "toggle", "Fast", checked, t, poraui.Choice { compact: true }, .Automations(.Fast { value: !checked }))
                     }
                 }
             }
         }
         v.col("frequency", ui.Box { gap: 4.0 }) { mut v =>
-            hero.text(mut v, "title", s.catalog.text("Frequency"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            poraui.text(mut v, "title", s.catalog.text("Frequency"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
             automation_row(mut v, s, "repeat", s.catalog.text("Repeat"), "", t) { mut v =>
                 automation_dropdown(mut v, s, "select", "repeat", t)
             }
@@ -114,14 +114,14 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             }
             if draft.repeat_mode == "once" {
                 automation_row(mut v, s, "run-at", s.catalog.text("Run at"), "", t) { mut v =>
-                    app_input(s,mut v, "input", s.catalog.text("Run at"), draft.run_at, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Run at"), draft.run_at, t, poraui.Input {}) { move value =>
                         .Automations(.RunAt { value: move value })
                     }
                 }
             } else if draft.repeat_mode == "interval" {
                 automation_row(mut v, s, "every", s.catalog.text("Every"), "", t) { mut v =>
                     v.row("row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                        app_input(s,mut v, "amount", s.catalog.text("Interval amount"), draft.interval_every, t, hero.Input {}) { move value =>
+                        app_input(s,mut v, "amount", s.catalog.text("Interval amount"), draft.interval_every, t, poraui.Input {}) { move value =>
                             .Automations(.IntervalEvery { value: move value })
                         }
                         automation_dropdown(mut v, s, "select", "interval_unit", t)
@@ -130,7 +130,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             } else if draft.repeat_mode == "cron" {
                 automation_row(mut v, s, "cron", s.catalog.text("Cron expression"),
                     s.catalog.text("Minute, hour, day of month, month, and weekday.").to_owned(), t) { mut v =>
-                    app_input(s,mut v, "input", s.catalog.text("0 9 * * 1-5"), draft.cron_expression, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("0 9 * * 1-5"), draft.cron_expression, t, poraui.Input {}) { move value =>
                         .Automations(.Cron { value: move value })
                     }
                 }
@@ -150,7 +150,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                     v.col("value", ui.Box { gap: 4.0 }) { mut v =>
                         automation_dropdown(mut v, s, "select", "ends", t)
                         if !draft.ends_on.is_empty() {
-                            app_input(s,mut v, "end-date", s.catalog.text("Last day"), draft.ends_on, t, hero.Input {}) { move value =>
+                            app_input(s,mut v, "end-date", s.catalog.text("Last day"), draft.ends_on, t, poraui.Input {}) { move value =>
                                 .Automations(.EndsOn { value: move value })
                             }
                         }
@@ -162,17 +162,17 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                     else if preview.desktop_calculated { s.catalog.text("Calculated on desktop after saving").to_owned() }
                     else if preview.recurrence_valid { s.catalog.text("No upcoming run").to_owned() }
                     else { s.catalog.text("Enter a valid schedule").to_owned() }
-                hero.text(mut v, "value", label, t, hero.Text {
+                poraui.text(mut v, "value", label, t, poraui.Text {
                     size: 11.0, width: .Fill, align: .Right
                     color: .Some(if preview.recurrence_valid { t.muted } else { t.danger })
                 })
             }
         }
         v.col("execution", ui.Box { gap: 4.0 }) { mut v =>
-            hero.text(mut v, "title", s.catalog.text("Execution"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-            hero.text(mut v, "detail", s.catalog.text(if heartbeat {
+            poraui.text(mut v, "title", s.catalog.text("Execution"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            poraui.text(mut v, "detail", s.catalog.text(if heartbeat {
                 "Heartbeats can continue making changes while you're away. Set hard limits below."
-            } else { "Control how each scheduled run continues and stops." }), t, hero.Text { size: 11.0, muted: true, width: .Fill })
+            } else { "Control how each scheduled run continues and stops." }), t, poraui.Text { size: 11.0, muted: true, width: .Fill })
             if !shell {
                 automation_row(mut v, s, "mode", s.catalog.text("Execution mode"),
                     s.catalog.text(if heartbeat {
@@ -185,8 +185,8 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                 automation_row(mut v, s, "conversation", s.catalog.text("Conversation"),
                     s.catalog.text("Heartbeat continues this conversation in the selected project.").to_owned(), t) { mut v =>
                     if (automation_heartbeat_threads(s, draft).is_empty()) {
-                        hero.text(mut v, "none", s.catalog.text("No eligible conversations in this project."), t,
-                            hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill, align: .Right })
+                        poraui.text(mut v, "none", s.catalog.text("No eligible conversations in this project."), t,
+                            poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill, align: .Right })
                     } else {
                         automation_dropdown(mut v, s, "select", "heartbeat_target", t)
                     }
@@ -194,7 +194,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             }
             automation_row(mut v, s, "time-limit", s.catalog.text("Time limit"),
                 s.catalog.text("Stop the run when this total time is reached.").to_owned(), t) { mut v =>
-                app_input(s,mut v, "input", s.catalog.text("Time limit in minutes"), draft.max_runtime_minutes, t, hero.Input {}) { move value =>
+                app_input(s,mut v, "input", s.catalog.text("Time limit in minutes"), draft.max_runtime_minutes, t, poraui.Input {}) { move value =>
                     .Automations(.MaxRuntime { value: move value })
                 }
             }
@@ -209,58 +209,58 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             if draft.retry_kind != "none" {
                 automation_row(mut v, s, "attempts", s.catalog.text("Maximum attempts"),
                     s.catalog.text("Includes the first attempt.").to_owned(), t) { mut v =>
-                    app_input(s,mut v, "input", s.catalog.text("Maximum attempts"), draft.retry_attempts, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Maximum attempts"), draft.retry_attempts, t, poraui.Input {}) { move value =>
                         .Automations(.RetryAttempts { value: move value })
                     }
                 }
             }
             if draft.retry_kind == "fixed" {
                 automation_row(mut v, s, "delay", s.catalog.text("Retry delay"), "", t) { mut v =>
-                    app_input(s,mut v, "input", s.catalog.text("Retry delay in seconds"), draft.retry_delay, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Retry delay in seconds"), draft.retry_delay, t, poraui.Input {}) { move value =>
                         .Automations(.RetryDelay { value: move value })
                     }
                 }
             } else if draft.retry_kind == "exponential" {
                 automation_row(mut v, s, "initial", s.catalog.text("Initial retry delay"), "", t) { mut v =>
-                    app_input(s,mut v, "input", s.catalog.text("Initial retry delay in seconds"), draft.retry_initial, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Initial retry delay in seconds"), draft.retry_initial, t, poraui.Input {}) { move value =>
                         .Automations(.RetryInitial { value: move value })
                     }
                 }
                 automation_row(mut v, s, "max-delay", s.catalog.text("Maximum retry delay"), "", t) { mut v =>
-                    app_input(s,mut v, "input", s.catalog.text("Maximum retry delay in seconds"), draft.retry_max, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Maximum retry delay in seconds"), draft.retry_max, t, poraui.Input {}) { move value =>
                         .Automations(.RetryMax { value: move value })
                     }
                 }
             }
             automation_row(mut v, s, "iterations", s.catalog.text("Maximum iterations"),
                 s.catalog.text("Leave blank for no run limit.").to_owned(), t) { mut v =>
-                app_input(s,mut v, "input", s.catalog.text("Maximum iterations"), draft.max_iterations, t, hero.Input {}) { move value =>
+                app_input(s,mut v, "input", s.catalog.text("Maximum iterations"), draft.max_iterations, t, poraui.Input {}) { move value =>
                     .Automations(.MaxIterations { value: move value })
                 }
             }
             automation_row(mut v, s, "stop-on-error", s.catalog.text("Stop on error"),
                 s.catalog.text("Disable the automation after retries are exhausted.").to_owned(), t) { mut v =>
                 let checked = draft.stop_on_error
-                app_switch(s, mut v, "toggle", s.catalog.text("Stop on error"), checked, t, hero.Choice { compact: true },
+                app_switch(s, mut v, "toggle", s.catalog.text("Stop on error"), checked, t, poraui.Choice { compact: true },
                     .Automations(.StopOnError { value: !checked }))
             }
             if heartbeat {
                 automation_row(mut v, s, "ai-stop", s.catalog.text("AI stop condition"),
                     s.catalog.text("Evaluate the result after every iteration.").to_owned(), t) { mut v =>
                     let checked = draft.completion_kind == "ai-evaluated"
-                    app_switch(s, mut v, "toggle", s.catalog.text("AI stop condition"), checked, t, hero.Choice { compact: true },
+                    app_switch(s, mut v, "toggle", s.catalog.text("AI stop condition"), checked, t, poraui.Choice { compact: true },
                         .Automations(.CompletionKind { value: if checked { "none" } else { "ai-evaluated" } }))
                 }
                 if draft.completion_kind == "ai-evaluated" {
                     automation_row(mut v, s, "stop-when", s.catalog.text("Stop when"),
                         s.catalog.text("Describe the result that completes this heartbeat.").to_owned(), t) { mut v =>
-                        app_input(s,mut v, "input", s.catalog.text("Stop when"), draft.stop_when, t, hero.Input {}) { move value =>
+                        app_input(s,mut v, "input", s.catalog.text("Stop when"), draft.stop_when, t, poraui.Input {}) { move value =>
                             .Automations(.StopWhen { value: move value })
                         }
                     }
                     automation_row(mut v, s, "confidence", s.catalog.text("Confidence"),
                         s.catalog.text("Required confidence before stopping.").to_owned(), t) { mut v =>
-                        app_input(s,mut v, "input", s.catalog.text("Confidence percent"), draft.confidence_percent, t, hero.Input {}) { move value =>
+                        app_input(s,mut v, "input", s.catalog.text("Confidence percent"), draft.confidence_percent, t, poraui.Input {}) { move value =>
                             .Automations(.Confidence { value: move value })
                         }
                     }
@@ -268,7 +268,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             }
         }
         if !error.is_empty() {
-            hero.field_error(mut v, "issue", error, t)
+            poraui.field_error(mut v, "issue", error, t)
         }
     }
 }

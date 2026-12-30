@@ -6,22 +6,22 @@ priv fn recall_item(id:str,blocks:str) -> state.Item {
     state.Item {id:id.clone(),kind:"user_message",status:"completed",payload:"{\"content\":$blocks}"}
 }
 
-priv fn recall_harness(surface:Surface,width:f32,items:[state.Item]) -> hero.scene.Harness<Model,Msg> needs { std.sys.Fs }
+priv fn recall_harness(surface:Surface,width:f32,items:[state.Item]) -> poraui.scene.Harness<Model,Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let h=pqt_harness(surface,width,900.0)?
     for item in items {h.model.connection.timeline.items.push(item.clone())}
     h.model.reconcile()
     h.redraw()
-    h.input(.Focus(hero.scene.id(recall_prompt_path(h))))
+    h.input(.Focus(poraui.scene.id(recall_prompt_path(h))))
     h.redraw()
     move h
 }
 
-priv fn recall_prompt_path(h:hero.scene.Harness<Model,Msg>) -> str {
+priv fn recall_prompt_path(h:poraui.scene.Harness<Model,Msg>) -> str {
     "$RECALL_CARD/entry/#${h.model.composer.generation}/prompt"
 }
 
-priv fn recall_press(mut h:hero.scene.Harness<Model,Msg>,key:ui.KeyIn) -> str {
+priv fn recall_press(mut h:poraui.scene.Harness<Model,Msg>,key:ui.KeyIn) -> str {
     h.key(key)
     h.redraw()
     h.model.composer.current.doc.value().to_owned()
@@ -33,7 +33,7 @@ test "Up and Down walk the sent prompts and an edit ends browsing" {
         recall_item("two","[{\"kind\":\"text\",\"text\":\"second\\nline\"}]")])?}
     assert recall_press(mut h,.Up)=="second\nline"
     let range=h.model.composer.current.doc.range()
-    assert range.caret==0 && range.anchor==0 && h.scene.focused()==hero.scene.id(recall_prompt_path(h))
+    assert range.caret==0 && range.anchor==0 && h.scene.focused()==poraui.scene.id(recall_prompt_path(h))
     assert recall_press(mut h,.Up)=="first"
     assert recall_press(mut h,.Up)=="first"
     assert recall_press(mut h,.Down)=="second\nline"
@@ -66,7 +66,7 @@ test "a wrapped prompt recalls only from its first and last visual line" {
     assert recall_press(mut h,.Up)==long
     let middle=long.len()/2
     let _=h.model.composer.current.doc.apply(ui.FieldChange {operation:.Select,
-        selection:ui.FieldSelection {anchor:middle,caret:middle}})
+        selection:ui.doc.Selection {anchor:middle,caret:middle}})
     h.redraw()
     assert recall_press(mut h,.Up)==long
 }

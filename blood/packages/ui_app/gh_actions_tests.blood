@@ -88,7 +88,7 @@ priv fn gh_ui_t_load(mut m: Model) -> bool {
 
 test "desktop filters runs, inspects collapsed jobs and copies the commit" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -115,7 +115,7 @@ test "desktop filters runs, inspects collapsed jobs and copies the commit" {
     h.redraw()
     assert h.model.gh_actions.status_filter == .All
     let query = "$base/content/page/workflow/filters/search/run-query/edit"
-    h.input(.Focus(hero.scene.id(query)))
+    h.input(.Focus(poraui.scene.id(query)))
     h.input(.Commit { text: "parser" })
     h.redraw()
     assert h.model.gh_actions.run_query == "parser"
@@ -156,7 +156,7 @@ test "desktop filters runs, inspects collapsed jobs and copies the commit" {
 
 test "desktop detail receipt renders jobs, failed-only filter, expand-all and copy SHA" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -230,7 +230,7 @@ test "desktop detail receipt renders jobs, failed-only filter, expand-all and co
 
 test "desktop dispatch form validates inputs, sends declared values and handles failure" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -250,7 +250,7 @@ test "desktop dispatch form validates inputs, sends declared values and handles 
     assert h.model.gh_actions.dispatch_missing == ["version"]
     assert h.find("$dialog/dispatch/missing").is_some()
     assert h.model.connection.take().is_none()
-    h.input(.Focus(hero.scene.id("$dialog/dispatch/inputs/#0/field/edit")))
+    h.input(.Focus(poraui.scene.id("$dialog/dispatch/inputs/#0/field/edit")))
     h.input(.Commit { text: "1.2.3" })
     h.redraw()
     assert h.model.gh_actions.dispatch_values[0].text == "1.2.3"
@@ -336,7 +336,7 @@ test "desktop dispatch form validates inputs, sends declared values and handles 
 
 test "desktop rerun split menu, cancel and delete confirmation require run state and permission" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -425,7 +425,7 @@ test "desktop rerun split menu, cancel and delete confirmation require run state
 test "desktop read-only session disables mutation controls without simulative success" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
     model.connection.scopes = protocol.scope_bit("session:read")
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -445,7 +445,7 @@ test "desktop read-only session disables mutation controls without simulative su
 
 test "empty and failure states surface actionable workflow messages" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.model.selected_project = "project-fixture-001"
     h.model.open_gh_actions()
     assert gh_ui_t_serve(mut h.model, "ghListAccounts", gh_ui_t_accounts())
@@ -476,7 +476,7 @@ test "empty and failure states surface actionable workflow messages" {
 
 test "compact navigates workflows, runs and detail as separate pages" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -523,7 +523,7 @@ test "compact navigates workflows, runs and detail as separate pages" {
 
 test "compact workflow menu pins and opens dispatch without leaving the workflow list" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -564,7 +564,7 @@ test "compact project picker switches projects and scopes subsequent reads" {
         location: r#"{"kind":"posix","path":"/second"}"#
         raw: r#"{"id":"project-2","name":"Other","location":{"kind":"posix","path":"/second"}}"#
     })
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -594,7 +594,7 @@ test "compact project picker switches projects and scopes subsequent reads" {
 
 test "compact run actions sheet respects run state and read-only permission" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
@@ -631,7 +631,7 @@ test "compact run actions sheet respects run state and read-only permission" {
     // Read-only session disables cancel, rerun, delete and dispatch controls.
     let ro = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
     ro.connection.scopes = protocol.scope_bit("session:read")
-    let hr = hero.scene.Harness.open<Model, Msg>(move ro, 390.0, 844.0, true)
+    let hr = poraui.scene.Harness.open<Model, Msg>(move ro, 390.0, 844.0, true)
     hr.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut hr.model)
     hr.redraw()
@@ -655,7 +655,7 @@ test "compact run actions sheet respects run state and read-only permission" {
 
 test "reopen paints cached page before reads and deep links show the run page" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.model.close_gh_actions()
@@ -676,14 +676,14 @@ test "reopen paints cached page before reads and deep links show the run page" {
 
 test "workflow search reset and available workflow details stay scoped to active workflows" {
     let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.model.selected_project = "project-fixture-001"
     assert gh_ui_t_load(mut h.model)
     h.redraw()
     let base = "surface/gh-actions/body/sidebar"
     assert h.model.gh_actions.workflows.len() == 2 // disabled workflow is hidden
     // Focus and type a search, then clear it through the accessible clear action.
-    h.input(.Focus(hero.scene.id("$base/filters/search/query/edit")))
+    h.input(.Focus(poraui.scene.id("$base/filters/search/query/edit")))
     h.input(.Commit { text: "release" })
     h.redraw()
     assert h.model.gh_actions.workflow_query == "release"
@@ -708,7 +708,7 @@ test "pinned actions are usable through the desktop rail, wide browser and the p
             model.page=.Home
             assert model.prefs.accept_local(r#"{"sidebarHiddenShortcuts":[]}"#)
             model.device_values()
-            let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
             h.redraw()
             let compact_web=surface==.Browser && width<768.0
             let root="surface/workspace/sidebar"

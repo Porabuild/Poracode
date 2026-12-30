@@ -10,7 +10,7 @@ pub struct ScheduleSuggestion {
 
 pub struct Automations {
     pub title:str=""
-    pub tabs:Vec<hero.Item> = []
+    pub tabs:Vec<poraui.Item> = []
     pub suggestions:Vec<ScheduleSuggestion> = []
     pub list_revision:u64=0
     pub agent_revision:u64=0
@@ -21,8 +21,8 @@ pub struct Automations {
     pub sidebar_open: bool = false
     pub sidebar_hidden: bool = false
     pub data: std.Box<state.Automations> = std.Box.new(state.Automations.new())
-    pub prompt_doc: hero.TextAreaState = hero.TextAreaState.new("")
-    pub command_doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub prompt_doc: poraui.TextAreaState = poraui.TextAreaState.new("")
+    pub command_doc: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub docs_key: str = ""
 }
 

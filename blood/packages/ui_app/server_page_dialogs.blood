@@ -22,10 +22,10 @@ pub fn server_page_modals(s: Model, mut v: ui.View<Msg>) {
 priv fn server_page_project_modal(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     modal(s, mut v, "server-page-projects", s.catalog.text("Projects").to_owned(), t,
-        hero.Panel { width: 420.0, padding: 20.0, gap: 10.0 }, .ServerPage(.ToggleProjectMenu)) { mut v =>
+        poraui.Panel { width: 420.0, padding: 20.0, gap: 10.0 }, .ServerPage(.ToggleProjectMenu)) { mut v =>
             let projects = state.ServerPage.project_rows(s.connection)
             if projects.is_empty() {
-                hero.text(mut v, "empty", s.catalog.text("No results"), t, hero.Text { muted: true, size: 13.0, width: .Fill })
+                poraui.text(mut v, "empty", s.catalog.text("No results"), t, poraui.Text { muted: true, size: 13.0, width: .Fill })
             }
             for i in 0..projects.len() {
                 let item = projects[i]
@@ -35,7 +35,7 @@ priv fn server_page_project_modal(s: Model, mut v: ui.View<Msg>) {
                 }
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-                app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.ToggleProjectMenu))
+                app_button(s,mut v, "close", s.catalog.text("Close"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.ToggleProjectMenu))
             }
         }
 }
@@ -47,16 +47,16 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
     let small = compact(s.surface, v.width())
     let title = if editor.original.is_some() { s.catalog.text("Edit MCP server").to_owned() } else { s.catalog.text("New MCP server").to_owned() }
     let width = if small { v.width() } else { 640.0 }
-    modal(s, mut v, "server-page-editor", title, t, hero.Panel { width: width, padding: 20.0, gap: 14.0 }, .ServerPage(.EditorCancel)) { mut v =>
-        hero.text(mut v, "description", s.catalog.text("Configure the server Poracode will add when supported agents start."), t,
-            hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    modal(s, mut v, "server-page-editor", title, t, poraui.Panel { width: width, padding: 20.0, gap: 14.0 }, .ServerPage(.EditorCancel)) { mut v =>
+        poraui.text(mut v, "description", s.catalog.text("Configure the server Poracode will add when supported agents start."), t,
+            poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         v.row("mode-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            hero.toggle_button(mut v, "form-mode", s.catalog.text("Form"), editor.mode == "form", t,
-                hero.Button { variant: .Secondary, size: .Sm }, .ServerPage(.EditorMode { mode: "form" }))
-            hero.toggle_button(mut v, "json-mode", s.catalog.text("JSON"), editor.mode == "json", t,
-                hero.Button { variant: .Secondary, size: .Sm }, .ServerPage(.EditorMode { mode: "json" }))
+            poraui.toggle_button(mut v, "form-mode", s.catalog.text("Form"), editor.mode == "form", t,
+                poraui.Button { variant: .Secondary, size: .Sm }, .ServerPage(.EditorMode { mode: "form" }))
+            poraui.toggle_button(mut v, "json-mode", s.catalog.text("JSON"), editor.mode == "json", t,
+                poraui.Button { variant: .Secondary, size: .Sm }, .ServerPage(.EditorMode { mode: "json" }))
             v.spacer("gap", .Fill, .Hug)
-            hero.text(mut v, "scope-label", s.catalog.text("Scope"), t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+            poraui.text(mut v, "scope-label", s.catalog.text("Scope"), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
             let scope_name = if editor.target_scope.is_empty() { s.catalog.text("Global").to_owned() }
                 else { state.ServerPage.project_label(s.connection, editor.target_scope.clone()) }
             let is_compact = compact(s.surface, v.width())
@@ -77,83 +77,83 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
             }
         }
         if editor.mode == "json" {
-            hero.field(mut v, "json-field", s.catalog.text("Full configuration"), false, t) { mut v =>
+            poraui.field(mut v, "json-field", s.catalog.text("Full configuration"), false, t) { mut v =>
                 app_input(s,mut v, "json", s.catalog.text("MCP server JSON configuration"), editor.json_text, t,
-                    hero.Input { invalid: !editor.json_error.is_empty() }) { move value => .ServerPage(.EditorJson { value: move value }) }
+                    poraui.Input { invalid: !editor.json_error.is_empty() }) { move value => .ServerPage(.EditorJson { value: move value }) }
             }
             server_page_field_error(s, mut v, "json-error", editor.json_error.clone())
-            hero.text(mut v, "json-hint", s.catalog.text("Paste either a named server object or an object wrapped in an mcpServers key."), t,
-                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            poraui.text(mut v, "json-hint", s.catalog.text("Paste either a named server object or an object wrapped in an mcpServers key."), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         } else {
             server_page_editor_form(s, mut v, t, small)
         }
         if !editor.error.is_empty() {
-            hero.field_error(mut v, "editor-error", p.error_message(s.catalog, editor.error.clone()), t)
+            poraui.field_error(mut v, "editor-error", p.error_message(s.catalog, editor.error.clone()), t)
         }
         v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.EditorCancel))
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.EditorCancel))
             let saving = p.write.active && p.write.is_editor
             let save_label = if editor.original.is_some() { s.catalog.text("Save") } else { s.catalog.text("Add") }
-            app_button(s,mut v, "save", save_label, t, hero.Button { size: .Sm, pending: saving }, .ServerPage(.EditorSave))
+            app_button(s,mut v, "save", save_label, t, poraui.Button { size: .Sm, pending: saving }, .ServerPage(.EditorSave))
         }
     }
 }
 
-priv fn server_page_editor_form(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn server_page_editor_form(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let e = s.server_page.editor
     let show = e.show_errors
-    hero.field(mut v, "name-field", s.catalog.text("Name"), false, t) { mut v =>
+    poraui.field(mut v, "name-field", s.catalog.text("Name"), false, t) { mut v =>
         app_input(s,mut v, "name", s.catalog.text("MCP server name"), e.form.name, t,
-            hero.Input { invalid: show && !e.errors.name.is_empty() }) { move value => .ServerPage(.EditorName { value: move value }) }
+            poraui.Input { invalid: show && !e.errors.name.is_empty() }) { move value => .ServerPage(.EditorName { value: move value }) }
     }
     if show { server_page_field_error(s, mut v, "name-error", e.errors.name) }
-    hero.field(mut v, "type-field", s.catalog.text("Type"), false, t) { mut v =>
+    poraui.field(mut v, "type-field", s.catalog.text("Type"), false, t) { mut v =>
         v.row("type-options", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             for (id, label) in [("stdio", "stdio (local command)"), ("http", "HTTP (streamable)"), ("sse", "SSE (legacy)")] {
-                hero.toggle_button(mut v, "type-$id", s.catalog.text(label), e.form.kind == id, t,
-                    hero.Button { variant: .Secondary, size: .Sm },
+                poraui.toggle_button(mut v, "type-$id", s.catalog.text(label), e.form.kind == id, t,
+                    poraui.Button { variant: .Secondary, size: .Sm },
                     .ServerPage(.EditorType { value: id.clone() }))
             }
         }
     }
-    hero.field(mut v, "timeout-field", s.catalog.text("Timeout (ms)"), false, t) { mut v =>
+    poraui.field(mut v, "timeout-field", s.catalog.text("Timeout (ms)"), false, t) { mut v =>
         app_input(s,mut v, "timeout", s.catalog.text("MCP server timeout in milliseconds"), e.form.timeout_text, t,
-            hero.Input { invalid: show && !e.errors.timeout.is_empty() }) { move value => .ServerPage(.EditorTimeout { value: move value }) }
+            poraui.Input { invalid: show && !e.errors.timeout.is_empty() }) { move value => .ServerPage(.EditorTimeout { value: move value }) }
     }
     if show { server_page_field_error(s, mut v, "timeout-error", e.errors.timeout) }
     if e.form.kind == "stdio" {
-        hero.field(mut v, "command-field", s.catalog.text("Command"), false, t) { mut v =>
+        poraui.field(mut v, "command-field", s.catalog.text("Command"), false, t) { mut v =>
             app_input(s,mut v, "command", s.catalog.text("MCP server command"), e.form.command, t,
-                hero.Input { invalid: show && !e.errors.command.is_empty() }) { move value => .ServerPage(.EditorCommand { value: move value }) }
+                poraui.Input { invalid: show && !e.errors.command.is_empty() }) { move value => .ServerPage(.EditorCommand { value: move value }) }
         }
         if show { server_page_field_error(s, mut v, "command-error", e.errors.command) }
-        hero.field(mut v, "args-field", s.catalog.text("Arguments"), false, t) { mut v =>
-            app_input(s,mut v, "args", s.catalog.text("MCP server arguments"), e.form.args_text, t, hero.Input {}) { move value => .ServerPage(.EditorArgs { value: move value }) }
+        poraui.field(mut v, "args-field", s.catalog.text("Arguments"), false, t) { mut v =>
+            app_input(s,mut v, "args", s.catalog.text("MCP server arguments"), e.form.args_text, t, poraui.Input {}) { move value => .ServerPage(.EditorArgs { value: move value }) }
         }
         let open = e.env_open || (show && !e.errors.env.is_empty())
         app_button(s,mut v, "env-toggle", s.catalog.text("Environment variables (optional)"), t,
-            hero.Button { variant: .Ghost, size: .Sm, icon: .Some(if open { .ChevronDown } else { .ChevronRight }), trailing: false }, .ServerPage(.EditorEnvToggle))
+            poraui.Button { variant: .Ghost, size: .Sm, icon: .Some(if open { .ChevronDown } else { .ChevronRight }), trailing: false }, .ServerPage(.EditorEnvToggle))
         if open {
-            hero.field(mut v, "env-field", s.catalog.text("Environment variables"), false, t) { mut v =>
+            poraui.field(mut v, "env-field", s.catalog.text("Environment variables"), false, t) { mut v =>
                 app_input(s,mut v, "env", s.catalog.text("MCP server environment variables"), e.form.env_text, t,
-                    hero.Input { invalid: show && !e.errors.env.is_empty() }) { move value => .ServerPage(.EditorEnv { value: move value }) }
+                    poraui.Input { invalid: show && !e.errors.env.is_empty() }) { move value => .ServerPage(.EditorEnv { value: move value }) }
             }
             if show { server_page_field_error(s, mut v, "env-error", e.errors.env) }
         }
     } else {
-        hero.field(mut v, "url-field", s.catalog.text("URL"), false, t) { mut v =>
+        poraui.field(mut v, "url-field", s.catalog.text("URL"), false, t) { mut v =>
             app_input(s,mut v, "url", s.catalog.text("MCP server URL"), e.form.url, t,
-                hero.Input { invalid: show && !e.errors.url.is_empty() }) { move value => .ServerPage(.EditorUrl { value: move value }) }
+                poraui.Input { invalid: show && !e.errors.url.is_empty() }) { move value => .ServerPage(.EditorUrl { value: move value }) }
         }
         if show { server_page_field_error(s, mut v, "url-error", e.errors.url) }
-        hero.field(mut v, "headers-field", s.catalog.text("Headers"), false, t) { mut v =>
+        poraui.field(mut v, "headers-field", s.catalog.text("Headers"), false, t) { mut v =>
             app_input(s,mut v, "headers", s.catalog.text("MCP server headers"), e.form.headers_text, t,
-                hero.Input { invalid: show && !e.errors.headers.is_empty() }) { move value => .ServerPage(.EditorHeaders { value: move value }) }
+                poraui.Input { invalid: show && !e.errors.headers.is_empty() }) { move value => .ServerPage(.EditorHeaders { value: move value }) }
         }
         if show { server_page_field_error(s, mut v, "headers-error", e.errors.headers) }
     }
-    hero.field(mut v, "description-field", s.catalog.text("Description"), false, t) { mut v =>
-        app_input(s,mut v, "description", s.catalog.text("MCP server description"), e.form.description, t, hero.Input {}) { move value => .ServerPage(.EditorDescription { value: move value }) }
+    poraui.field(mut v, "description-field", s.catalog.text("Description"), false, t) { mut v =>
+        app_input(s,mut v, "description", s.catalog.text("MCP server description"), e.form.description, t, poraui.Input {}) { move value => .ServerPage(.EditorDescription { value: move value }) }
     }
 }
 
@@ -164,21 +164,21 @@ priv fn server_page_builtin_tools_modal(s: Model, mut v: ui.View<Msg>) {
     let .Some(builtin) = p.builtin_value(id) else { return }
     let title = s.catalog.text(builtin.label.clone()).to_owned()
     let disabled_tools = p.builtin_tools(id)
-    modal(s, mut v, "server-page-builtin", title, t, hero.Panel { width: 520.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
-        hero.text(mut v, "count", server_page_tool_label(builtin.tools.len()), t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+    modal(s, mut v, "server-page-builtin", title, t, poraui.Panel { width: 520.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
+        poraui.text(mut v, "count", server_page_tool_label(builtin.tools.len()), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
         v.scroll("tools", ui.Box { max_h: 360.0, gap: 0.0 }) { mut v =>
             for i in 0..builtin.tools.len() {
                 let tool = builtin.tools[i].clone()
                 let enabled = !disabled_tools.contains(tool.clone())
                 v.row_ix(i, ui.Box { gap: 8.0, align: .Center, h: .Fixed(32.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                    hero.text(mut v, "name", tool.clone(), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
+                    poraui.text(mut v, "name", tool.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
                     app_switch(s, mut v, "toggle", if enabled { s.catalog.text("Disable {tool}").to_owned().replace("{tool}", tool.clone()) } else { s.catalog.text("Enable {tool}").to_owned().replace("{tool}", tool.clone()) },
-                        enabled,t,hero.Choice {compact:true,disabled:!p.access.available || p.access.in_flight || p.access.job.is_some()},.ServerPage(.BuiltinTool { id: id.clone(), tool: tool.clone(), enabled: !enabled }))
+                        enabled,t,poraui.Choice {compact:true,disabled:!p.access.available || p.access.in_flight || p.access.job.is_some()},.ServerPage(.BuiltinTool { id: id.clone(), tool: tool.clone(), enabled: !enabled }))
                 }
             }
         }
         v.row("actions", ui.Box { justify: .End }) { mut v =>
-            app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
+            app_button(s,mut v, "close", s.catalog.text("Close"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
         }
     }
 }
@@ -187,15 +187,15 @@ priv fn server_page_crossagent_modal(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let small = compact(s.surface, v.width())
     modal(s, mut v, "server-page-crossagent", s.catalog.text("Crossagents").to_owned(), t,
-        hero.Panel { width: 640.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
+        poraui.Panel { width: 640.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
             let inner_w = if small { std.f32.max(120.0, v.width() - 40.0) } else { 600.0 }
             let max_h = if small { std.f32.max(220.0, v.height() - 180.0) } else { 680.0 }
             v.scroll("scroll", ui.Box { w: .Fill, max_h, gap: 0.0 }) { mut v =>
                 crew_page_routing_content(s, mut v, inner_w)
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-                app_button(s,mut v, "crews", s.catalog.text("Crews"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.OpenCrews))
-                app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
+                app_button(s,mut v, "crews", s.catalog.text("Crews"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.OpenCrews))
+                app_button(s,mut v, "close", s.catalog.text("Close"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
             }
         }
 }
@@ -208,22 +208,22 @@ priv fn server_page_tools_modal(s: Model, mut v: ui.View<Msg>) {
     let .Some(server) = p.server_by_id(s.connection, scope, server_id) else { return }
     let tools = p.probe_tools(scope, server_id)
     let disabled = p.display_disabled_tools(scope, server)
-    modal(s, mut v, "server-page-tools", server.name.clone(), t, hero.Panel { width: 520.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
-        hero.text(mut v, "count", server_page_tool_label(tools.len()), t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+    modal(s, mut v, "server-page-tools", server.name.clone(), t, poraui.Panel { width: 520.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
+        poraui.text(mut v, "count", server_page_tool_label(tools.len()), t, poraui.Text { size: 12.0, line_height: 16.0, muted: true })
         v.scroll("tools", ui.Box { max_h: 360.0, gap: 0.0 }) { mut v =>
             for i in 0..tools.len() {
                 let tool = tools[i].clone()
                 let enabled = !disabled.contains(tool.clone())
                 v.row_ix(i, ui.Box { gap: 8.0, align: .Center, h: .Fixed(32.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                    hero.text(mut v, "name", tool.clone(), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
+                    poraui.text(mut v, "name", tool.clone(), t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
                     app_switch(s, mut v, "toggle", if enabled { s.catalog.text("Disable {tool}").to_owned().replace("{tool}", tool.clone()) } else { s.catalog.text("Enable {tool}").to_owned().replace("{tool}", tool.clone()) },
-                        enabled, t, hero.Choice { compact: true, disabled: p.write.active },
+                        enabled, t, poraui.Choice { compact: true, disabled: p.write.active },
                         .ServerPage(.ToggleTool { scope: scope.clone(), server_id: server_id.clone(), tool: tool.clone(), enabled: !enabled }))
                 }
             }
         }
         v.row("actions", ui.Box { justify: .End }) { mut v =>
-            app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
+            app_button(s,mut v, "close", s.catalog.text("Close"), t, poraui.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
         }
     }
 }

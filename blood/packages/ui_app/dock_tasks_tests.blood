@@ -34,7 +34,7 @@ test "starts collapsed for finished tasks in right panel, expands 4 inline + Mor
     assert model.connection.apply_task_snapshot(tid, [], 8000, 2)
     model.reconcile_dock_items()
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let card = "surface/workspace/thread-tool-panel/content/body/backgroundTasks"
     assert h.find(card).is_some()
@@ -59,7 +59,7 @@ test "hides active background tasks while keeping the recovery bubble and stops 
     assert model.connection.apply_task_snapshot(tid, [t1], 2000, 1)
     model.reconcile_dock_items()
     model.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let card = "surface/workspace/thread-tool-panel/content/body/backgroundTasks"
     assert h.find(card).is_some()

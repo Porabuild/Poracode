@@ -6,7 +6,7 @@ pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
     let field=s.form.rows[index]
     let small=compact(s.surface,v.width())
     let max_height=std.f32.max(64.0,v.height()-132.0)
-    modal(s,mut v,"settings-pick",s.catalog.text(field.label),t,hero.Panel {width:380.0},.Options(.Cancel)) { mut v =>
+    modal(s,mut v,"settings-pick",s.catalog.text(field.label),t,poraui.Panel {width:380.0},.Options(.Cancel)) { mut v =>
         v.scroll("choices",ui.Box {max_h:max_height,gap:4.0}) { mut v =>
             for i in 0..field.items.len() {
                 let name=s.catalog.text(field.items[i].name)
@@ -33,7 +33,7 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=fals
         let row_y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
         ui.Insets.xy(row_x,row_y)
     }
-    let row_style=if grouped {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})}
+    let row_style=if grouped {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),radius:8.0})}
     v.row_at("setting",index,ui.Box {
         gap:if grouped {if phone {12.0} else {16.0}} else {10.0},align:.Center,pad,style:row_style
     }) { mut v =>
@@ -43,10 +43,10 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=fals
                 row_desc(s,mut v,"description",s.catalog.text(field.description),phone)
             }
         } else {
-            hero.text(mut v,"label",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
+            poraui.text(mut v,"label",label,t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
         }
         match field.kind {
-            .Flag=>app_switch(s, mut v,"toggle",label,field.checked,t,hero.Choice { compact:true,disabled },
+            .Flag=>app_switch(s, mut v,"toggle",label,field.checked,t,poraui.Choice { compact:true,disabled },
                 .Options(.Commit { index,revision,target:0 }))
             .Options=>{
                 action(mut v,"value",label,s.catalog.text(field.value),t,ActionStyle {
@@ -55,11 +55,11 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=fals
             }
             .Number=>{
                 app_button(s,mut v,"minus",s.catalog.text("Decrease"),t,
-                    hero.Button { variant:.Tertiary,icon:.Some(.Minus),icon_only:true,size:.Sm,disabled:disabled || field.selected<=8 },
+                    poraui.Button { variant:.Tertiary,icon:.Some(.Minus),icon_only:true,size:.Sm,disabled:disabled || field.selected<=8 },
                     .Options(.Commit {index,revision,target:field.selected-1}))
-                hero.text(mut v,"value",field.value,t,hero.Text { width:.Fixed(24.0),size:13.0,align:.Center })
+                poraui.text(mut v,"value",field.value,t,poraui.Text { width:.Fixed(24.0),size:13.0,align:.Center })
                 app_button(s,mut v,"plus",s.catalog.text("Increase"),t,
-                    hero.Button {variant:.Tertiary,icon:.Some(.Plus),icon_only:true,size:.Sm,disabled:disabled || field.selected>=20},
+                    poraui.Button {variant:.Tertiary,icon:.Some(.Plus),icon_only:true,size:.Sm,disabled:disabled || field.selected>=20},
                     .Options(.Commit {index,revision,target:field.selected+1}))
             }
         }
@@ -106,11 +106,11 @@ priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
     let row_key = state.auth_row_key(auth_status)
     v.row("identity",ui.Box {gap:8.0,align:.Center}) {mut v=>
         agent_mark(s,mut v,"icon",agent.kind,20.0,t.foreground)
-        hero.text(mut v,"label",agent.name,t,hero.Text {size:16.0,face:ui.FACE_SEMIBOLD})
+        poraui.text(mut v,"label",agent.name,t,poraui.Text {size:16.0,face:ui.FACE_SEMIBOLD})
         if needs_login && !row_key.is_empty() {
-            hero.text(mut v,"auth-needed",s.catalog.text("Sign in required"),t,hero.Text {muted:true,size:12.0})
+            poraui.text(mut v,"auth-needed",s.catalog.text("Sign in required"),t,poraui.Text {muted:true,size:12.0})
         } else if can_logout {
-            hero.text(mut v,"auth-ok",s.catalog.text("Signed in"),t,hero.Text {muted:true,size:12.0})
+            poraui.text(mut v,"auth-ok",s.catalog.text("Signed in"),t,poraui.Text {muted:true,size:12.0})
         }
     }
     for i in 0..agent.surfaces.len() {
@@ -140,10 +140,10 @@ priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
         let entries = grouped.get("surface:$i") catch { std.NotFound { .. } => [] }
         let vis_state = state.header_group_state(entries, hidden_pairs)
         v.col_at("runtime",i,ui.Box {gap:6.0}) {mut v=>
-            hero.text(mut v,"mode",short_label,t,hero.Text {muted:vis_state!=.None && !variant_unsigned,size:12.0})
+            poraui.text(mut v,"mode",short_label,t,poraui.Text {muted:vis_state!=.None && !variant_unsigned,size:12.0})
             for j in 0..surface.choices.len() {
                 v.col_ix(j,ui.Box {}) {mut v=>
-                    hero.text(mut v,"model",surface.choices[j].label,t,hero.Text {size:13.0,width:.Fill})
+                    poraui.text(mut v,"model",surface.choices[j].label,t,poraui.Text {size:13.0,width:.Fill})
                 }
             }
         }
@@ -154,7 +154,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     let d=s.directory
     let t=page_theme(s)
     if s.prefs.failed {
-        hero.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
+        poraui.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
     if d.active=="crews" {crew_page_content(s,mut v,width);return}
     if d.active=="skills" {skill_page_content(s,mut v,width);return}
@@ -248,7 +248,7 @@ priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
             let label=s.catalog.text(field.label)
             scoped_setting_row(s,mut v,field.field,label,s.catalog.text(info),phone,false) {mut v=>
                 app_switch(s,mut v,"toggle",label,field.checked && !locked,t,
-                    hero.Choice {compact:true,disabled:locked || s.prefs.pending || field.read_only},
+                    poraui.Choice {compact:true,disabled:locked || s.prefs.pending || field.read_only},
                     .Options(.Commit {index:i,revision,target:0}))
             }
             shown+=1
@@ -256,19 +256,19 @@ priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
     }
 }
 
-priv fn plugins_settings_status(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn plugins_settings_status(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let pp=s.server_page.plugin_procs
     let mp=s.server_page.mcp_procs
     v.col("plugins-status",ui.Box {gap:8.0,w:.Fill}) {mut v=>
         section_heading(s,mut v,"heading","Plugins")
         if !pp.user_plugins_dir.is_empty() {
-            hero.text(mut v,"dir",pp.user_plugins_dir,t,hero.Text {size:12.0,muted:true,width:.Fill})
+            poraui.text(mut v,"dir",pp.user_plugins_dir,t,poraui.Text {size:12.0,muted:true,width:.Fill})
         }
         if !pp.last_error.is_empty() {
-            hero.field_error(mut v,"error",s.catalog.text(pp.last_error),t)
+            poraui.field_error(mut v,"error",s.catalog.text(pp.last_error),t)
         }
         if mp.native_setup is .Some(setup) && !setup.config_path.is_empty() {
-            hero.text(mut v,"mcp-config",setup.config_path,t,hero.Text {size:12.0,muted:true,width:.Fill})
+            poraui.text(mut v,"mcp-config",setup.config_path,t,poraui.Text {size:12.0,muted:true,width:.Fill})
         }
     }
 }
@@ -282,7 +282,7 @@ priv fn privacy_row_msg(s:Model,field:str) -> Msg {
     .Options(.Cancel)
 }
 
-priv fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let local=std.json.Cursor.new(s.prefs.local)
     let st=state.PrivacySettingsState {
         product_analytics:local.bool_or("productAnalytics",false)??false
@@ -294,36 +294,36 @@ priv fn privacy_settings_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) 
     let phone=compact(s.surface,v.width())
     v.col("privacy",ui.Box {gap:8.0,w:.Fill}) {mut v=>
         section_heading(s,mut v,"heading","Privacy")
-        hero.text(mut v,"desc",state.PrivacySettingsState.page_description(s.catalog),t,hero.Text {size:12.0,muted:true,width:.Fill})
+        poraui.text(mut v,"desc",state.PrivacySettingsState.page_description(s.catalog),t,poraui.Text {size:12.0,muted:true,width:.Fill})
         if st.hard_disabled_notice(s.catalog) is .Some(notice) {
-            hero.text(mut v,"hard-off",notice,t,hero.Text {size:12.0,muted:true,width:.Fill})
+            poraui.text(mut v,"hard-off",notice,t,poraui.Text {size:12.0,muted:true,width:.Fill})
         }
         scoped_setting_row(s,mut v,"analytics",s.catalog.text("Product analytics"),state.PrivacySettingsState.analytics_description(s.catalog),phone,false) {mut v=>
-            app_switch(s,mut v,"toggle",s.catalog.text("Product analytics"),st.product_analytics,t,hero.Choice {compact:true,disabled:st.analytics_disabled()},privacy_row_msg(s,"productAnalytics"))
+            app_switch(s,mut v,"toggle",s.catalog.text("Product analytics"),st.product_analytics,t,poraui.Choice {compact:true,disabled:st.analytics_disabled()},privacy_row_msg(s,"productAnalytics"))
         }
         scoped_setting_row(s,mut v,"crash-reports",s.catalog.text("Crash reports"),s.catalog.text("Send error reports to Sentry."),phone,false) {mut v=>
-            app_switch(s,mut v,"toggle",s.catalog.text("Crash reports"),st.crash_reports,t,hero.Choice {compact:true,disabled:st.crash_reports_disabled()},privacy_row_msg(s,"crashReports"))
+            app_switch(s,mut v,"toggle",s.catalog.text("Crash reports"),st.crash_reports,t,poraui.Choice {compact:true,disabled:st.crash_reports_disabled()},privacy_row_msg(s,"crashReports"))
         }
         scoped_setting_row(s,mut v,"native-dumps",s.catalog.text("Include native crash dumps"),st.native_dumps_description(s.catalog),phone,false) {mut v=>
-            app_switch(s,mut v,"toggle",s.catalog.text("Include native crash dumps"),st.native_crash_dumps,t,hero.Choice {compact:true,disabled:st.native_dumps_disabled()},privacy_row_msg(s,"nativeCrashDumps"))
+            app_switch(s,mut v,"toggle",s.catalog.text("Include native crash dumps"),st.native_crash_dumps,t,poraui.Choice {compact:true,disabled:st.native_dumps_disabled()},privacy_row_msg(s,"nativeCrashDumps"))
         }
     }
 }
 
-priv fn about_settings_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn about_settings_content(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let view=state.AboutUpdateView {}
     let actions=state.AboutUpdateView.visible_actions(s.catalog)
     v.col("about",ui.Box {gap:8.0,w:.Fill}) {mut v=>
         section_heading(s,mut v,"heading","About")
-        hero.text(mut v,"version",view.app_version,t,hero.Text {size:13.0,width:.Fill})
+        poraui.text(mut v,"version",view.app_version,t,poraui.Text {size:13.0,width:.Fill})
         let progress=view.progress_label()
         if !progress.is_empty() {
-            hero.text(mut v,"progress",progress,t,hero.Text {size:12.0,muted:true})
+            poraui.text(mut v,"progress",progress,t,poraui.Text {size:12.0,muted:true})
         }
         v.row("actions",ui.Box {gap:8.0,align:.Center}) {mut v=>
             for i in 0..actions.len() {
                 let msg:Msg=if i==1 {.Options(.Support)} else {.Options(.Cancel)}
-                app_button(s,mut v,"act-$i",actions[i],t,hero.Button {variant:.Secondary,size:.Sm},msg)
+                app_button(s,mut v,"act-$i",actions[i],t,poraui.Button {variant:.Secondary,size:.Sm},msg)
             }
         }
     }

@@ -4,13 +4,13 @@ test "project context menus keep the paired host commands on the selected folder
     let m=provide {std.sys.Host} {prepared_composer_model(.Browser,true)?}
     m.connection.scopes=protocol.ALL_SCOPES
     m.draft("project-fixture-001")
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     h.model.track_controls(h.scene)
     let target="surface/workspace/body/stage/compose/target/project/action"
     assert h.find(target).is_some()
     assert h.find("surface/workspace/sidebar/actions/terminal/action").is_none()
-    h.input(.Focus(hero.scene.id(target)))
+    h.input(.Focus(poraui.scene.id(target)))
     h.input(.Key {key:.F {n:10},mods:ui.Mods {shift:true}})
     h.redraw()
     let _=h.settle(160)
@@ -32,7 +32,7 @@ test "a project secondary press opens the shared command menu without opening th
     let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
     m.connection.scopes=protocol.ALL_SCOPES
     m.draft("project-fixture-001")
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     let .Some(box)=h.find("surface/workspace/body/stage/compose/target/project/action") else {assert false;return}
     let x=box.x+box.w/2.0

@@ -1,13 +1,13 @@
 namespace ui_app
 
-priv fn review_metadata(s:Model,mut v:ui.View<Msg>,d:protocol.Details,t:hero.theme.Theme,small:bool) {
+priv fn review_metadata(s:Model,mut v:ui.View<Msg>,d:protocol.Details,t:poraui.theme.Theme,small:bool) {
     let name=if d.author is .Some(person) {person.login.clone()} else {""}
     let age=state.relative_time(d.created_at,s.connection.wall_ms)
     let added="+${d.additions}"
     let removed="−${d.deletions}"
     let count=state.profile_render(s.catalog,"{0, plural, one {# file} other {# files}}",[("0","${d.changed_files}")])
-    let label=hero.Text {size:12.0,face:ui.FACE_MEDIUM,line_height:16.0}
-    let dim=hero.Text {muted:true,..label}
+    let label=poraui.Text {size:12.0,face:ui.FACE_MEDIUM,line_height:16.0}
+    let dim=poraui.Text {muted:true,..label}
     let mono=ui.Font {size_pt:11.0,face:ui.FACE_MONO,explicit_face:true}
     let sans=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
     let who=if name.is_empty() {0.0f32} else {22.0+advance(s,mut v,name,sans)+advance(s,mut v,age,sans)+21.0}
@@ -19,35 +19,35 @@ priv fn review_metadata(s:Model,mut v:ui.View<Msg>,d:protocol.Details,t:hero.the
     let head=std.f32.min(free-base,advance(s,mut v,d.head_branch,mono)+5.0)
     v.row("meta",ui.Box {h:.Fixed(24.0),align:.Center,gap:6.0,style:v.style(ui.Style {clip_children:true})}) {mut v=>
         if !name.is_empty() && !tight {
-            hero.text(mut v,"avatar",state.profile_initials(name),t,hero.Text {size:10.0,face:ui.FACE_SEMIBOLD,width:.Fixed(16.0),align:.Center})
-            hero.text(mut v,"name",name,t,label)
-            if !age.is_empty() {hero.text(mut v,"age",age,t,dim)}
-            hero.text(mut v,"from","·",t,dim)
+            poraui.text(mut v,"avatar",state.profile_initials(name),t,poraui.Text {size:10.0,face:ui.FACE_SEMIBOLD,width:.Fixed(16.0),align:.Center})
+            poraui.text(mut v,"name",name,t,label)
+            if !age.is_empty() {poraui.text(mut v,"age",age,t,dim)}
+            poraui.text(mut v,"from","·",t,dim)
         }
-        let branch=ui.Style {font:mono,color:.Some(hero.ink(t.foreground)),text_trim:.Cap}
+        let branch=ui.Style {font:mono,color:.Some(poraui.ink(t.foreground)),text_trim:.Cap}
         v.text_box("head",d.head_branch,.Fixed(head),.Fixed(16.0),v.style(branch))
         draw_icon(mut v,"arrow",.ArrowRight,12.0,t.muted,"")
         v.text_box("base",d.base_branch,.Fixed(base),.Fixed(16.0),v.style(branch))
         if !tight {
-            hero.text(mut v,"sep","·",t,dim)
+            poraui.text(mut v,"sep","·",t,dim)
             review_size(mut v,added,removed,count,t,label)
         }
     }
     if tight {
         v.row("stats",ui.Box {h:.Fixed(18.0),align:.Center,gap:6.0}) {mut v=>
             if !name.is_empty() {
-                hero.text(mut v,"name",name,t,hero.Text {width:.Fill,..label})
-                if !age.is_empty() {hero.text(mut v,"age",age,t,dim)}
+                poraui.text(mut v,"name",name,t,poraui.Text {width:.Fill,..label})
+                if !age.is_empty() {poraui.text(mut v,"age",age,t,dim)}
             }
             review_size(mut v,added,removed,count,t,label)
         }
     }
 }
 
-priv fn review_size(mut v:ui.View<Msg>,added:str,removed:str,count:str,t:hero.theme.Theme,spec:hero.Text) {
+priv fn review_size(mut v:ui.View<Msg>,added:str,removed:str,count:str,t:poraui.theme.Theme,spec:poraui.Text) {
     v.row("size",ui.Box {gap:3.0,align:.Center,w:.Hug}) {mut v=>
-        hero.text(mut v,"added",added,t,hero.Text {color:.Some(t.success),..spec})
-        hero.text(mut v,"removed",removed,t,hero.Text {color:.Some(t.danger),..spec})
-        hero.text(mut v,"files","· $count",t,hero.Text {muted:true,..spec})
+        poraui.text(mut v,"added",added,t,poraui.Text {color:.Some(t.success),..spec})
+        poraui.text(mut v,"removed",removed,t,poraui.Text {color:.Some(t.danger),..spec})
+        poraui.text(mut v,"files","· $count",t,poraui.Text {muted:true,..spec})
     }
 }

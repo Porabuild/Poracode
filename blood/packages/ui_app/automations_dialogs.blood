@@ -1,26 +1,26 @@
 namespace ui_app
 
-fn automation_modals(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn automation_modals(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let data = s.automations.data.view()
     if !data.deleting.is_empty() {
         modal(s, mut v, "delete-automation", s.catalog.text("Delete automation?"), t,
-            hero.Panel { header_icon: .Some(.Trash2) }, .Automations(.DeleteCancel)) { mut v =>
-            hero.text(mut v, "body", s.catalog.text("This removes the automation and all its saved run results."), t,
-                hero.Text { size: 13.0, muted: true, width: .Fill })
+            poraui.Panel { header_icon: .Some(.Trash2) }, .Automations(.DeleteCancel)) { mut v =>
+            poraui.text(mut v, "body", s.catalog.text("This removes the automation and all its saved run results."), t,
+                poraui.Text { size: 13.0, muted: true, width: .Fill })
             v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Automations(.DeleteCancel))
-                dialog_button(s,mut v, "confirm", s.catalog.text("Delete"), t, hero.Button { variant: .Danger }, .Automations(.DeleteConfirm))
+                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Automations(.DeleteCancel))
+                dialog_button(s,mut v, "confirm", s.catalog.text("Delete"), t, poraui.Button { variant: .Danger }, .Automations(.DeleteConfirm))
             }
         }
     }
     if data.leaving {
         modal(s, mut v, "discard-automation", s.catalog.text("Discard changes?"), t,
-            hero.Panel { header_icon: .Some(.CircleAlert) }, .Automations(.DiscardCancel)) { mut v =>
-            hero.text(mut v, "body", s.catalog.text("Your edits to this automation have not been saved."), t,
-                hero.Text { size: 13.0, muted: true, width: .Fill })
+            poraui.Panel { header_icon: .Some(.CircleAlert) }, .Automations(.DiscardCancel)) { mut v =>
+            poraui.text(mut v, "body", s.catalog.text("Your edits to this automation have not been saved."), t,
+                poraui.Text { size: 13.0, muted: true, width: .Fill })
             v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Automations(.DiscardCancel))
-                dialog_button(s,mut v, "confirm", s.catalog.text("Discard"), t, hero.Button { variant: .Danger }, .Automations(.DiscardConfirm))
+                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Ghost }, .Automations(.DiscardCancel))
+                dialog_button(s,mut v, "confirm", s.catalog.text("Discard"), t, poraui.Button { variant: .Danger }, .Automations(.DiscardConfirm))
             }
         }
     }
@@ -30,7 +30,7 @@ fn automation_modals(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         let options = automation_options(s, field)
         let current = automation_pick_value(s, field)
         let max_h = std.f32.max(120.0, v.height() - 180.0)
-        modal(s, mut v, "automation-pick", title, t, hero.Panel { width: 380.0, header_icon: .Some(.ChevronDown) },
+        modal(s, mut v, "automation-pick", title, t, poraui.Panel { width: 380.0, header_icon: .Some(.ChevronDown) },
             .Automations(.PickClose)) { mut v =>
             v.scroll("choices", ui.Box { max_h: max_h, gap: 2.0 }) { mut v =>
                 for i in 0..options.len() {

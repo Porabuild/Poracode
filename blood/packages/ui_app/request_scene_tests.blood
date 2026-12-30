@@ -22,7 +22,7 @@ test "approval tray leaves both distinct scopes reachable under long description
     for surface in [Surface.Browser,Surface.Desktop] {
         let model=provide {std.sys.Host} {prompt_fixture(surface,"command_execution_approval",raw)?}
         for width in [390.0f32,768.0f32,1280.0f32] {
-            let h=hero.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
+            let h=poraui.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
             h.redraw()
             h.model.track_controls(h.scene)
             let root=request_path(h.model)
@@ -52,7 +52,7 @@ test "approval tray leaves both distinct scopes reachable under long description
 test "question step clicks preserve unsent text and secret Unicode answers never appear in semantics" {
     let payload=r#"{"summary":"Check","details":{"userInputForm":{"questions":[{"id":"a","question":"Which?","options":[{"optionId":"one","label":"First"}]},{"id":"b","question":"Enter the key","isSecret":true}]}}}"#
     let model=provide {std.sys.Host} {prompt_fixture(.Browser,"tool_user_input",payload)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     h.model.track_controls(h.scene)
     let path=request_path(h.model)
@@ -63,13 +63,13 @@ test "question step clicks preserve unsent text and secret Unicode answers never
     let field=h.model.request_answer_id()
     assert field!=stale && h.model.request_private_input(field)
     let gen=request_path(h.model)
-    let change=ui.FieldChange {operation:.Commit,selection:ui.FieldSelection {},text:"🌸éd"}
+    let change=ui.FieldChange {operation:.Commit,selection:ui.doc.Selection {},text:"🌸éd"}
     assert !h.model.edit_document(stale,change)
     assert h.model.edit_document(field,change)
     h.redraw()
     assert h.model.request_ui.answer.value()=="•••" && h.model.requests.panel.view.text==change.text
     assert !h.speak("$gen/questions/answer").contains("🌸")
-    let remove=ui.FieldChange {operation:.Backspace,selection:ui.FieldSelection {anchor:6,caret:6}}
+    let remove=ui.FieldChange {operation:.Backspace,selection:ui.doc.Selection {anchor:6,caret:6}}
     assert h.model.edit_document(field,remove)
     assert h.model.requests.panel.view.text=="🌸d" && h.model.request_ui.answer.value()=="••"
     assert h.model.composer.current.doc.value().is_empty()
@@ -84,8 +84,8 @@ test "question step clicks preserve unsent text and secret Unicode answers never
 test "a plan review opens one shared modal and failed follow-up appends once without replacing the active draft" {
     let raw=r#"{"summary":"Proposed plan","details":{"toolName":"ExitPlanMode","input":{"plan":"Design\n1. Prepare\n2. Roll out"}},"options":[{"optionId":"default","label":"Approve"},{"optionId":"revise","label":"Keep planning"}]}"#
     let model=provide {std.sys.Host} {prompt_fixture(.Desktop,"tool_call_approval",raw)?}
-    model.composer.current.doc=hero.TextAreaState.new("Existing draft")
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    model.composer.current.doc=poraui.TextAreaState.new("Existing draft")
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     h.model.track_controls(h.scene)
     let path=request_path(h.model)
@@ -101,7 +101,7 @@ test "a plan review opens one shared modal and failed follow-up appends once wit
     assert !h.model.requests.panel.plan.dragging && h.model.requests.panel.plan.request_plan_form_open()
     let id=plan_review_root().child("comment").index(h.model.request_ui.comment_id).child("input")
     assert h.scene.rect_of(id).is_some() && h.model.request_edit_id(id)==.Some(.Comment)
-    assert h.model.edit_document(id,ui.FieldChange {operation:.Type,selection:ui.FieldSelection {},text:"Please add tests"})
+    assert h.model.edit_document(id,ui.FieldChange {operation:.Type,selection:ui.doc.Selection {},text:"Please add tests"})
     h.redraw()
     assert h.model.request_ui.can_revise && h.click("$root/footer/submit/action")
     assert !h.model.requests.panel.visible() && h.model.composer.current.doc.value()=="Existing draft"
@@ -123,7 +123,7 @@ test "a plan review opens one shared modal and failed follow-up appends once wit
 test "send during approval declines once before the follow-up, and a refusal preserves the original message and pending request" {
     let source=r#"{"summary":"Read the file?","options":[{"optionId":"allow","label":"Allow"},{"optionId":"reject-this","label":"No"}]}"#
     let m=provide {std.sys.Host} {prompt_fixture(.Browser,"command_execution_approval",source)?}
-    m.composer.current.doc=hero.TextAreaState.new("Do this instead")
+    m.composer.current.doc=poraui.TextAreaState.new("Do this instead")
     assert m.denial_target() && m.can_submit()
     m.send()
     assert m.composer.denial.is_some() && !m.can_submit() && !m.requests.panel.visible()
@@ -166,7 +166,7 @@ test "local terminal chrome leaves approvals to the terminal, while a paired ter
 
 test "response after navigation cannot submit another editor and queue mode bypasses auto-deny" {
     let m=provide {std.sys.Host} {prompt_fixture(.Browser,"file_read_approval",r#"{"summary":"Access file?"}"#)?}
-    m.composer.current.doc=hero.TextAreaState.new("Explain instead")
+    m.composer.current.doc=poraui.TextAreaState.new("Explain instead")
     m.prefs.local=r#"{"followUpBehavior":"queue"}"#
     assert m.queue_over_approval() && !m.denial_target() && m.requests.panel.visible()
     m.prefs.local=r#"{"followUpBehavior":"steer"}"#
@@ -174,7 +174,7 @@ test "response after navigation cannot submit another editor and queue mode bypa
     let .Some(req)=m.connection.take() else {assert false;return}
     assert req.operation=="request-resolve"
     m.composer.switch("thread:second")
-    m.composer.current.doc=hero.TextAreaState.new("Unrelated")
+    m.composer.current.doc=poraui.TextAreaState.new("Unrelated")
     assert m.connection.accept(req,200,r#"{"ok":true}"#,"")
     m.sync_requests()
     assert m.composer.current.doc.value()=="Unrelated" && m.connection.take().is_none()
@@ -186,7 +186,7 @@ test "plan actions align beside the preview when space permits and keep full tou
     let source="{\"summary\":\"Proposed plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"# First\\n\\n- Step\\n- Step two\\n\\n## Verify\\n\\nTest the changes.\"}},\"options\":[{\"optionId\":\"default\",\"label\":\"Approve plan\"},{\"optionId\":\"revise\",\"label\":\"Keep planning\"}]}"
     let model=provide {std.sys.Host} {prompt_fixture(.Browser,"tool_call_approval",source)?}
     for width in [390.0f32,1280.0f32] {
-        let h=hero.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
         h.redraw()
         h.model.track_controls(h.scene)
         let path=request_path(h.model)
@@ -214,7 +214,7 @@ test "permission options show descriptions after 400 ms, cancel stale hints and 
     for _ in 0..32u64 {path.push("nested/folder/")}
     let summary="{\"summary\":\"Grant access?\",\"options\":[{\"optionId\":\"a\",\"label\":\"Allow\",\"description\":\"domain:example.org\"},{\"optionId\":\"b\",\"label\":\"Allow\",\"description\":\"domain:example.com\"},{\"optionId\":\"c\",\"label\":\"$path\"},{\"optionId\":\"d\",\"label\":\"Deny\"}]}"
     let model=provide {std.sys.Host} {prompt_fixture(.Browser,"command_execution_approval",summary)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let _=h.settle(90)
     h.model.track_controls(h.scene)
@@ -259,7 +259,7 @@ test "live and restored requests stay in the composer without a duplicate row or
     model.connection.timeline.append(state.Item {id:"pending_request:req-1",kind:"pending_request",status:"started",
         payload:"{\"requestId\":\"req-1\",\"requestType\":\"tool_user_input\",\"payload\":$source}"})?
     model.reconcile()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     h.model.track_controls(h.scene)
     let root="surface/workspace/body/timeline/transcript"

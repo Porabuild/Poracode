@@ -11,7 +11,7 @@ priv fn git_find_entry(raw_diff: str, too_large: bool) -> state.GitDiffSearchEnt
     }
 }
 
-priv fn git_find_dispatch(mut h: hero.scene.Harness<Model, Msg>, action: FindAction) {
+priv fn git_find_dispatch(mut h: poraui.scene.Harness<Model, Msg>, action: FindAction) {
     let cmds = ui.Cmds.new<Msg>()
     h.model.find_action(action, mut cmds)
 }
@@ -20,7 +20,7 @@ test "FindBar appends + only while a bounded result is capped" {
     let model = provide { std.sys.Host } { patch_review(.Desktop)? }
     model.keys = ShortcutMap.defaults("linux")
     model.platform = "linux"
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     h.model.track_controls(h.scene)
 
@@ -44,7 +44,7 @@ test "GitFindBar shows a bounded hunk preview for a match in an oversized patch"
     let model = provide { std.sys.Host } { patch_review(.Desktop)? }
     model.keys = ShortcutMap.defaults("linux")
     model.platform = "linux"
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     h.model.track_controls(h.scene)
 
@@ -70,7 +70,7 @@ test "GitFindBar discloses the 250 oversized-match cap while the bounded result 
     let model = provide { std.sys.Host } { patch_review(.Desktop)? }
     model.keys = ShortcutMap.defaults("linux")
     model.platform = "linux"
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     h.model.track_controls(h.scene)
 
@@ -95,7 +95,7 @@ test "GitFindBar discards offscreen expanded-context matches on refresh even whe
     let model = provide { std.sys.Host } { patch_review(.Desktop)? }
     model.keys = ShortcutMap.defaults("linux")
     model.platform = "linux"
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     h.model.track_controls(h.scene)
 
@@ -121,7 +121,7 @@ test "GitFindBar keeps a result in view through deferred layout changes until th
     let model = provide { std.sys.Host } { patch_review(.Desktop)? }
     model.keys = ShortcutMap.defaults("linux")
     model.platform = "linux"
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     h.model.track_controls(h.scene)
 

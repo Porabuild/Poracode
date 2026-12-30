@@ -10,23 +10,23 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
     let availability_label = s.catalog.text(if p.market_availability == "poracode" {"Poracode only"} else {"All agent apps"})
     let target_label = state.skill_destination_label(p.target, p.platform)
     let body_h = std.f32.max(280.0, std.f32.min(v.height() * 0.75, 672.0))
-    sk_modal(s, mut v, "skills-marketplace", "Skills marketplace", t, hero.Panel { width:832.0, padding:24.0, gap:12.0, close_button:true }, .SkillPage(.MarketClose)) { mut v =>
+    sk_modal(s, mut v, "skills-marketplace", "Skills marketplace", t, poraui.Panel { width:832.0, padding:24.0, gap:12.0, close_button:true }, .SkillPage(.MarketClose)) { mut v =>
         let install_desc = s.catalog.text("Install managed skills into {targetLabel}.").to_owned().replace("{targetLabel}", target_label)
-        hero.text(mut v,"description",install_desc,t,hero.Text { size:12.0, muted:true, width:.Fill })
+        poraui.text(mut v,"description",install_desc,t,poraui.Text { size:12.0, muted:true, width:.Fill })
         v.row("controls", ui.Box { gap:12.0, align:.Center, w:.Fill }) { mut v =>
             sk_select(s, mut v, "source", "Skill marketplace source", kind_label, t, 224.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketKind) }))
             sk_select(s, mut v, "availability", "Skill availability", availability_label, t, 176.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketAvailability) }))
             let descriptor = if p.market == "skills-sh" { "Open leaderboard with install and trend metrics." }
                 else { "Public registry with verified sources and GitHub metrics." }
-            hero.text(mut v,"kind-hint",s.catalog.text(descriptor),t,hero.Text { size:12.0, muted:true, width:.Fill })
+            poraui.text(mut v,"kind-hint",s.catalog.text(descriptor),t,poraui.Text { size:12.0, muted:true, width:.Fill })
         }
         if current.is_none() {
             let message = if p.market_error { "The skills marketplace couldn't be loaded." } else { "Loading marketplace…" }
             v.col("status", ui.Box { h:.Fixed(192.0), justify:.Center, align:.Center, w:.Fill }) { mut v =>
-                hero.text(mut v,"text",s.catalog.text(message),t,hero.Text { size:14.0, muted:true, align:.Center })
+                poraui.text(mut v,"text",s.catalog.text(message),t,poraui.Text { size:14.0, muted:true, align:.Center })
             }
         } else if current is .Some(catalog) {
-            let metric_surface = ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.03))), border_w:1.0 }
+            let metric_surface = ui.Style { bg:.Some(poraui.ink(t.surface)), radius:8.0, border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.03))), border_w:1.0 }
             v.row("metrics", ui.Box { gap:8.0, pad:ui.Insets.xy(12.0,8.0), style:v.style(metric_surface), w:.Fill }) { mut v =>
                 let sources = p.market_sources()
                 let total = p.market_metric_total()
@@ -36,8 +36,8 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
                 ]
                 for i in 0..metric_labels.len() {
                     v.col_at("metric", i, ui.Box { align:.Center, w:.Fill, gap:2.0 }) { mut v =>
-                        hero.text(mut v,"value",metric_labels[i].0,t,hero.Text { size:18.0, face:ui.FACE_SEMIBOLD, align:.Center })
-                        hero.text(mut v,"label",s.catalog.text(metric_labels[i].1),t,hero.Text { size:12.0, muted:true, align:.Center })
+                        poraui.text(mut v,"value",metric_labels[i].0,t,poraui.Text { size:18.0, face:ui.FACE_SEMIBOLD, align:.Center })
+                        poraui.text(mut v,"label",s.catalog.text(metric_labels[i].1),t,poraui.Text { size:12.0, muted:true, align:.Center })
                     }
                 }
             }
@@ -49,22 +49,22 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
                 _ => "Marketplace rank"
             })
             v.row("filters", ui.Box { gap:8.0, align:.Center, w:.Fill }) { mut v =>
-                app_search(s,mut v,"query",s.catalog.text("Search marketplace skills"),p.market_query,t,hero.Input { size:.Sm },"") {move edit=>.QueryField {field:.Marketplace,edit:move edit}}
+                app_search(s,mut v,"query",s.catalog.text("Search marketplace skills"),p.market_query,t,poraui.Input { size:.Sm },"") {move edit=>.QueryField {field:.Marketplace,edit:move edit}}
                 sk_select(s, mut v, "source-filter", "Filter marketplace by source", source_label, t, 208.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketSource) }))
                 sk_select(s, mut v, "sort-filter", "Sort marketplace skills", sort_label, t, 176.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketSort) }))
             }
             let visible = p.market_visible()
             let shown = std.num.min(200u64, visible.len())
             v.row("official-row", ui.Box { gap:8.0, align:.Center, pad:ui.Insets.xy(4.0,0.0), w:.Fill }) { mut v =>
-                app_switch(s, mut v,"official",s.catalog.text("Official sources only"),p.market_official,t,hero.Choice {}, .SkillPage(.MarketOfficial { value:!p.market_official }))
+                app_switch(s, mut v,"official",s.catalog.text("Official sources only"),p.market_official,t,poraui.Choice {}, .SkillPage(.MarketOfficial { value:!p.market_official }))
                 v.spacer("air", .Fill, .Hug)
-                hero.text(mut v,"showing",if shown == 1 {"Showing 1 skill"} else {"Showing $shown skills"},t,hero.Text { size:12.0, muted:true })
+                poraui.text(mut v,"showing",if shown == 1 {"Showing 1 skill"} else {"Showing $shown skills"},t,poraui.Text { size:12.0, muted:true })
             }
-            let surface = ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.03))), border_w:1.0 }
+            let surface = ui.Style { bg:.Some(poraui.ink(t.surface)), radius:8.0, clip_children:true, border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.03))), border_w:1.0 }
             v.col("list", ui.Box { h:.Fixed(std.f32.max(160.0, body_h - 260.0)), style:v.style(surface), w:.Fill }) { mut v =>
                 if visible.is_empty() {
                     v.col("empty", ui.Box { h:.Fill, align:.Center, justify:.Center, pad:ui.Insets.all(24.0) }) { mut v =>
-                        hero.text(mut v,"text",s.catalog.text("No marketplace skills match these filters."),t,hero.Text { size:14.0, muted:true, align:.Center })
+                        poraui.text(mut v,"text",s.catalog.text("No marketplace skills match these filters."),t,poraui.Text { size:14.0, muted:true, align:.Center })
                     }
                 } else {
                     v.scroll("skills", ui.Box { h:.Fill, gap:0.0, w:.Fill }) { mut v =>
@@ -73,15 +73,15 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
                             let installed = p.market_installed(skill, workspace)
                             let installing = p.market_installing == skill.id
                             v.row_at("skill", i, ui.Box { h:.Fixed(64.0), align:.Center, gap:12.0, pad:ui.Insets.xy(12.0,8.0), w:.Fill }) { mut v =>
-                                hero.text(mut v,"rank","#${skill.rank}",t,hero.Text { size:12.0, face:ui.FACE_MEDIUM, muted:true, width:.Fixed(36.0), align:.Center })
+                                poraui.text(mut v,"rank","#${skill.rank}",t,poraui.Text { size:12.0, face:ui.FACE_MEDIUM, muted:true, width:.Fixed(36.0), align:.Center })
                                 v.col("info", ui.Box { w:.Fill, gap:0.0 }) { mut v =>
                                     v.row("line", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
-                                        hero.text(mut v,"name",skill.name,t,hero.Text { size:14.0, face:ui.FACE_MEDIUM })
+                                        poraui.text(mut v,"name",skill.name,t,poraui.Text { size:14.0, face:ui.FACE_MEDIUM })
                                         if skill.official {
-                                            let badge = ui.Style { bg:.Some(hero.ink(t.accent)), radius:4.0, pad:ui.Insets.xy(6.0,2.0) }
+                                            let badge = ui.Style { bg:.Some(poraui.ink(t.accent)), radius:4.0, pad:ui.Insets.xy(6.0,2.0) }
                                             v.row("official", ui.Box { style:v.style(badge), gap:4.0, align:.Center }) { mut v =>
                                                 draw_icon(mut v,"star",.Star,12.0,t.background,"")
-                                                hero.text(mut v,"text",s.catalog.text("Official"),t,hero.Text { size:10.0, color:.Some(t.background) })
+                                                poraui.text(mut v,"text",s.catalog.text("Official"),t,poraui.Text { size:10.0, color:.Some(t.background) })
                                             }
                                         }
                                         if !skill.security_grade.is_empty() {
@@ -89,18 +89,18 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
                                             sk_badge(mut v,"grade",grade,t,false)
                                         }
                                     }
-                                    hero.text(mut v,"source",skill.source,t,hero.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
+                                    poraui.text(mut v,"source",skill.source,t,poraui.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
                                     if !skill.description.is_empty() {
-                                        hero.text(mut v,"description",skill.description,t,hero.Text { size:12.0, muted:true, width:.Fill })
+                                        poraui.text(mut v,"description",skill.description,t,poraui.Text { size:12.0, muted:true, width:.Fill })
                                     }
                                 }
                                 let popularity = skill.installs ?? skill.stars ?? 0u64
                                 let recent = state.skill_market_recent(skill)
-                                hero.text(mut v,"installs","$popularity",t,hero.Text { size:12.0, muted:true })
+                                poraui.text(mut v,"installs","$popularity",t,poraui.Text { size:12.0, muted:true })
                                 if !skill.weekly.is_empty() {
-                                    hero.text(mut v,"weekly","$recent",t,hero.Text { size:12.0, muted:true })
+                                    poraui.text(mut v,"weekly","$recent",t,poraui.Text { size:12.0, muted:true })
                                 }
-                                app_button(s,mut v,"install",s.catalog.text(if installed {"Installed"} else {"Install"}),t,hero.Button {
+                                app_button(s,mut v,"install",s.catalog.text(if installed {"Installed"} else {"Install"}),t,poraui.Button {
                                     variant:if installed {.Tertiary} else {.Secondary}, size:.Sm,
                                     disabled:installed || !p.market_installing.is_empty(), pending:installing
                                 }, .SkillPage(.MarketInstall { id:skill.id.clone() }))

@@ -97,7 +97,7 @@ fn Model.mention_action(mut s:Model,event:MentionEvent,mut cmds:ui.Cmds<Msg>) {
             if entry.reference is .Some(link) {s.palette.remember(link)}
             // One paste keeps the insertion a single undo step.
             let change=ui.FieldChange {operation:.Paste,text:entry.text.clone(),basis:.Some(s.composer.current.doc.revision())
-                selection:ui.FieldSelection {anchor:entry.start,caret:entry.end}}
+                selection:ui.doc.Selection {anchor:entry.start,caret:entry.end}}
             let _=s.apply_prompt_edit(change)
             cmds.focus(s.prompt_id())
         }
@@ -147,12 +147,12 @@ priv fn mention_point(s:Model,mut v:ui.View<Msg>) -> ui.Rect {
 }
 
 /// Above the caret unless only the space below can hold a useful list.
-priv fn mention_popover(point:ui.Rect,viewport:ui.Size,total:f32) -> hero.Popover {
+priv fn mention_popover(point:ui.Rect,viewport:ui.Size,total:f32) -> poraui.Popover {
     let above=point.y-8.0
     let below=viewport.h-point.y-point.h-8.0
     let up=above>=160.0 || above>=below
     let room=std.f32.max(48.0,std.f32.min(320.0,if up {above} else {below}))
-    hero.Popover {anchor:point,placement:if up {.TopStart} else {.BottomStart},offset:6.0,padding:0.0
+    poraui.Popover {anchor:point,placement:if up {.TopStart} else {.BottomStart},offset:6.0,padding:0.0
         width:std.f32.min(480.0,viewport.w-16.0),height:std.f32.min(total,room),dismiss_outside:false}
 }
 
@@ -177,7 +177,7 @@ fn Model.reveal_mentions(mut s:Model,mut scene:ui.Scene<Msg>) {
 
 /// Bundled plugins have a symbol of their own; any other plugin shows its
 /// initials, as the reference does without artwork.
-priv fn plugin_mark(mut v:ui.View<Msg>,id:str,side:f32,t:hero.theme.Theme) {
+priv fn plugin_mark(mut v:ui.View<Msg>,id:str,side:f32,t:poraui.theme.Theme) {
     match id {
         "app-controls"=>draw_icon(mut v,"mark",.Settings2,side,t.foreground)
         "terminal"=>draw_lucide(mut v,"mark",.Extra(.SquareTerminal),side,t.foreground)
@@ -195,14 +195,14 @@ priv fn plugin_mark(mut v:ui.View<Msg>,id:str,side:f32,t:hero.theme.Theme) {
                 start=false
             }
             v.row("mark",ui.Box {w:.Fixed(side),h:.Fixed(side),align:.Center,justify:.Center}) {mut v=>
-                hero.text(mut v,"initials",std.text.upper(initials),t,hero.Text {size:side*0.42,face:ui.FACE_SEMIBOLD,
-                    color:.Some(hero.core.with_alpha(t.foreground,0.65))})
+                poraui.text(mut v,"initials",std.text.upper(initials),t,poraui.Text {size:side*0.42,face:ui.FACE_SEMIBOLD,
+                    color:.Some(poraui.core.with_alpha(t.foreground,0.65))})
             }
         }
     }
 }
 
-priv fn mention_mark(s:Model,mut v:ui.View<Msg>,row:protocol.MentionEntry,t:hero.theme.Theme) {
+priv fn mention_mark(s:Model,mut v:ui.View<Msg>,row:protocol.MentionEntry,t:poraui.theme.Theme) {
     let side=18.0f32
     match row.kind {
         "directory" | "file"=>file_mark(s,mut v,"mark",row.name,row.kind=="directory",side,t)
@@ -223,14 +223,14 @@ priv fn mention_heading(s:Model,section:str) -> view str from {s} {
     }
 }
 
-priv fn mention_row(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,t:hero.theme.Theme) {
+priv fn mention_row(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,t:poraui.theme.Theme) {
     let row=s.mentions.rows[index]
     let revision=s.mentions.revision
     let active=index==s.mentions.active
     let clear=ui.Color.clear()
-    let tint=hero.core.mix_oklab(t.foreground,t.accent,0.45)
-    let fill=hero.core.with_alpha(tint,if active {0.12} else {0.0})
-    let style=ui.Style {bg:.Some(hero.ink(fill)),hover_bg:.Some(hero.ink(fill)),color:.Some(clear),radius:8.0,pad:ui.Insets.zero()}
+    let tint=poraui.core.mix_oklab(t.foreground,t.accent,0.45)
+    let fill=poraui.core.with_alpha(tint,if active {0.12} else {0.0})
+    let style=ui.Style {bg:.Some(poraui.ink(fill)),hover_bg:.Some(poraui.ink(fill)),color:.Some(clear),radius:8.0,pad:ui.Insets.zero()}
     v.stack_at("row",index,ui.Box {h:.Fixed(MENTION_ROW)}) {mut v=>
         v.button_box("option",row.name,.Fill,.Fill,v.style(style),.Mention(.Pick {revision,index}))
         v.describe(if active {ui.SELECTABLE|ui.SELECTED} else {ui.SELECTABLE},row.detail)
@@ -242,13 +242,13 @@ priv fn mention_row(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,t:hero.theme.
             v.decorative()
             mention_mark(s,mut v,row,t)
             v.text_box("name",row.name,.Fill,.Fixed(18.0),v.style(ui.Style {
-                font:ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true},color:.Some(hero.ink(t.foreground)),clip_children:true
+                font:ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true},color:.Some(poraui.ink(t.foreground)),clip_children:true
             }))
             if !row.detail.is_empty() {
                 let font=ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true}
                 let natural=v.measure_text(row.detail,font)+1.0
                 v.text_box("detail",row.detail,.Fixed(std.f32.min(natural,(width-28.8)*0.55)),.Fixed(18.0),
-                    v.style(ui.Style {font,color:.Some(hero.ink(t.muted)),clip_children:true}))
+                    v.style(ui.Style {font,color:.Some(poraui.ink(t.muted)),clip_children:true}))
             }
         }
     }
@@ -271,12 +271,12 @@ pub fn mention_menu(s:Model,mut v:ui.View<Msg>) {
                 if i==0 || section!=protocol.mention_section(rows[i-1]) {
                     if i>0 {
                         v.col_at("break",i,ui.Box {h:.Fixed(MENTION_BREAK),pad:ui.Insets {top:4.0}}) {mut v=>
-                            let line=hero.core.with_alpha(t.border,t.border.a*0.6)
-                            v.row("line",ui.Box {h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(line))})}) {mut _=>()}
+                            let line=poraui.core.with_alpha(t.border,t.border.a*0.6)
+                            v.row("line",ui.Box {h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(poraui.ink(line))})}) {mut _=>()}
                         }
                     }
                     v.row_at("heading",i,ui.Box {h:.Fixed(MENTION_LABEL),align:.Center,pad:ui.Insets.xy(10.4,4.0)}) {mut v=>
-                        hero.text(mut v,"title",std.text.upper(mention_heading(s,section)),t,hero.Text {size:11.0,
+                        poraui.text(mut v,"title",std.text.upper(mention_heading(s,section)),t,poraui.Text {size:11.0,
                             face:ui.FACE_MEDIUM,muted:true})
                     }
                 }

@@ -141,7 +141,7 @@ fn automation_create_with_agent(mut s: Model) {
     let seed = s.catalog.text("Help me create an automation. Ask for any missing details, then use the Poracode schedule controls to create it for me.").to_owned()
     s.close_automations()
     s.draft(target)
-    s.composer.current.doc = hero.TextAreaState.new(seed)
+    s.composer.current.doc = poraui.TextAreaState.new(seed)
     s.composer.current.invalid = false
 }
 

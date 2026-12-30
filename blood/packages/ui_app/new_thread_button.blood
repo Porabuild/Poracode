@@ -41,7 +41,7 @@ pub fn new_thread_menu(s: Model, mut v: ui.View<Msg>) {
     let height = std.f32.min(v.height() * 0.6, 420.0)
     let count = s.mobile_new_thread.projects.len()
     modal(s, mut v, "new-thread-menu", s.catalog.text("New thread"), t,
-        hero.Panel { header_icon: .Some(.Plus), height: height }, .Mobile(.NewThreadMenu { open: false })) { mut v =>
+        poraui.Panel { header_icon: .Some(.Plus), height: height }, .Mobile(.NewThreadMenu { open: false })) { mut v =>
         v.scroll("list", ui.Box { h: .Fixed(std.f32.max(80.0, height - 92.0)), gap: 2.0 }) { mut v =>
             for i in 0..count {
                 let project = s.mobile_new_thread.projects[i]

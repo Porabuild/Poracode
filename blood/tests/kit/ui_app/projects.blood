@@ -23,7 +23,7 @@ priv fn project_examples(mut s:Model,colorful:bool) {
     }
 }
 
-fn kit_projects(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+fn kit_projects(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let step=s.appearance_ui.css.view().metrics.unit*10.0
     let states=["open","merged","closed","draft","open","open","open","open"]
     let tones=["","","","","","danger","warning",""]
@@ -51,7 +51,7 @@ test "isolated kit project and review icons use the real project snapshot, monog
     for width in [390.0f32,1280.0] {
         let model=new(.Browser,true)
         assert model.kit_open(KitSpec {scene:"kit-chrome",variant:"projects"},width)
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,false)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,false)
         h.redraw()
         assert h.model.connection.workspace.projects.len()==16
         assert h.model.appearance_ui.phone==(width<768.0)

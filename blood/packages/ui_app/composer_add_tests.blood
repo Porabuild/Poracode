@@ -17,7 +17,7 @@ test "Plan toggles in either direction and closes the add menu on compact and de
     for surface in [Surface.Browser,Surface.Desktop] {
         let model=provide {std.sys.Host} {add_model(surface)?}
         let width=if surface==.Desktop {1280.0f32} else {390.0f32}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         let root="surface/add-menu/place/panel/list"
         let path="$root/plan/action"
         h.redraw()
@@ -48,7 +48,7 @@ test "Plan toggles in either direction and closes the add menu on compact and de
 
 test "disabling the Plan control prevents a stale activation regardless of the previous mode" {
     let m=provide {std.sys.Host} {add_model(.Desktop)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     let path="surface/add-menu/place/panel/list/plan/action"
     for mode in ["agent","plan"] {
         h.model.composer.current.selection.mode=mode.clone()
@@ -65,7 +65,7 @@ test "disabling the Plan control prevents a stale activation regardless of the p
 
 test "compact submenus show the running session's empty bindings and return to the same draft" {
     let m=provide {std.sys.Host} {add_model(.Browser)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
     let root="surface/add-menu/place/panel/list"
     for (name,pane) in [("plugins",state.AddPane.Plugins),("servers",state.AddPane.Servers),("memory",state.AddPane.Memory)] {
         h.redraw()
@@ -101,7 +101,7 @@ test "file access may be missing while the user can still inspect the memory and
     m.connection.scopes=1
     m.connection.providers[0].surfaces[0].modes=[]
     m.media_action(.Show)
-    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
     h.redraw()
     let root="surface/add-menu/place/panel/list"
     assert h.find("$root/memory/item/action").is_some() && h.find("$root/file").is_none()
@@ -112,13 +112,13 @@ test "file access may be missing while the user can still inspect the memory and
 }
 
 @budget(max_heap_allocs: 0)
-priv fn redraw_add_menu(mut h:hero.scene.Harness<Model,Msg>) {h.redraw()}
+priv fn redraw_add_menu(mut h:poraui.scene.Harness<Model,Msg>) {h.redraw()}
 
 test "composer menus on phone and desktop are allocation-free after the current view settles" {
     for surface in [Surface.Browser,Surface.Desktop] {
         let model=provide {std.sys.Host} {add_model(surface)?}
         let width=if surface==.Desktop {1280.0f32} else {390.0f32}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         for menu in [state.AddPane.Root,.Memory,.Plugins,.Servers] {
             h.model.media_action(.Pane(menu))
             h.redraw()
@@ -136,7 +136,7 @@ test "composer menus on phone and desktop are allocation-free after the current 
 
 test "the compact sheet grip dismisses by swiping without exposing an empty button or hiding its heading" {
     let m=provide {std.sys.Host} {add_model(.Browser)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
     h.redraw()
     let root="surface/add-menu/place/panel/title/header"
     let .Some(box)=h.find("$root/grip") else {assert false;return}
@@ -173,7 +173,7 @@ test "the entire custom-server row is a single pressed button on phones and a cl
     m.refresh_additions()
     assert m.additions.servers.len()==1
     m.media_action(.Pane(.Servers))
-    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
     h.redraw()
     let path="surface/add-menu/place/panel/list/#0/toggle/flag/action"
     let .Some(box)=h.find(path) else {assert false;return}
@@ -198,7 +198,7 @@ test "the entire custom-server row is a single pressed button on phones and a cl
 test "a desktop submenu stays next to its parent, with a contained fallback on narrow native windows" {
     for width in [390.0f32,1280.0f32] {
         let model=provide {std.sys.Host} {add_model(.Desktop)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,800.0,true)
         h.redraw()
         h.model.track_controls(h.scene)
         h.redraw()

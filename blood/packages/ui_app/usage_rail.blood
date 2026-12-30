@@ -98,7 +98,7 @@ priv fn rail_circle(s:Model,mut v:ui.View<Msg>,position:u64,count:u64,column:boo
     v.stack_at("account",index,ui.Box {w:.Fixed(28.0),h:.Fixed(28.0)}) {mut v=>
         let clear=ui.Color.clear()
         v.button_box("target",item.open_label,.Fill,.Fill,v.style(ui.Style {
-            color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),radius:14.0,pad:ui.Insets.zero()
+            color:.Some(clear),bg:.Some(clear),hover_bg:.Some(poraui.ink(t.default)),radius:14.0,pad:ui.Insets.zero()
         }),.UsageRail(.Select {generation,index}))
         v.describe(if selected {ui.EXPANDED} else {0u8},"")
         if !s.prefs.pending {
@@ -117,8 +117,8 @@ priv fn rail_more(s:Model,mut v:ui.View<Msg>,label:str,count:u64) {
     let t=page_theme(s)
     let clear=ui.Color.clear()
     let style=ui.Style {
-        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),radius:14.0,pad:ui.Insets.zero(),
-        border:.Some(hero.ink(t.border)),border_w:1.0
+        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(poraui.ink(t.default)),radius:14.0,pad:ui.Insets.zero(),
+        border:.Some(poraui.ink(t.border)),border_w:1.0
     }
     v.stack("overflow",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0)}) {mut v=>
         v.button_box("target",s.catalog.text("More usage providers — open usage panel"),.Fill,.Fill,v.style(style),
@@ -127,7 +127,7 @@ priv fn rail_more(s:Model,mut v:ui.View<Msg>,label:str,count:u64) {
         usage_hover_target(s,mut v,s.usage_rail.all.len()+count)
         v.row("content",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
             v.decorative()
-            hero.text(mut v,"count",label,t,hero.Text {size:10.0,face:ui.FACE_MEDIUM,muted:true})
+            poraui.text(mut v,"count",label,t,poraui.Text {size:10.0,face:ui.FACE_MEDIUM,muted:true})
         }
     }
 }
@@ -136,8 +136,8 @@ priv fn usage_environment(s:Model,mut v:ui.View<Msg>,column:bool) {
     let label=s.connection.label
     let theme=if column {s.theme} else {
         let ground=control_ground(mut v,s.theme.background)
-        let subtle=grouped_ink(hero.core.with_alpha(s.theme.muted,0.7),ground)
-        hero.theme.Theme {muted:subtle,..s.theme}
+        let subtle=grouped_ink(poraui.core.with_alpha(s.theme.muted,0.7),ground)
+        poraui.theme.Theme {muted:subtle,..s.theme}
     }
     action(mut v,"environment",s.catalog.text("Connections"),label,theme,ActionStyle {
         height:if column {28.0} else {16.0},width:if column {28.0} else {180.0},
@@ -165,13 +165,13 @@ pub fn quota_rail(s:Model,mut v:ui.View<Msg>,budget:Option<state.RailBudget>) {
     }
     v.col("quota-rail",ui.Box {gap:6.0,pad:ui.Insets {left:8.0,right:8.0,top:6.0,bottom:8.0}}) {mut v=>
         v.row("heading",ui.Box {h:.Fixed(16.0),gap:8.0,align:.Center}) {mut v=>
-            hero.text(mut v,"label",rail.title,s.theme,hero.Text {size:10.0,muted:true,face:ui.FACE_SEMIBOLD})
+            poraui.text(mut v,"label",rail.title,s.theme,poraui.Text {size:10.0,muted:true,face:ui.FACE_SEMIBOLD})
             if rail.remote {usage_environment(s,mut v,false)}
         }
         v.row("strip",ui.Box {h:.Fixed(if total==0 {16.0} else {28.0}),align:.Center,gap:10.0}) {mut v=>
             for i in 0..count {rail_circle(s,mut v,i,count,false)}
             if count<total {rail_more(s,mut v,rail.row_overflow,count)}
-            if total==0 {hero.text(mut v,"empty",s.catalog.text("No data yet"),s.theme,hero.Text {size:12.0,muted:true})}
+            if total==0 {poraui.text(mut v,"empty",s.catalog.text("No data yet"),s.theme,poraui.Text {size:12.0,muted:true})}
         }
     }
 }

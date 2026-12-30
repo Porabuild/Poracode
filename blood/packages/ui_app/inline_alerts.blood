@@ -10,11 +10,11 @@ pub enum InlineAlertRole { Automatic, Alert, Status, None }
 pub struct InlineAlert {
     pub tone: InlineAlertTone = .Info
     pub compact: bool = false
-    pub icon: Option<hero.theme.IconName> = .None
+    pub icon: Option<poraui.theme.IconName> = .None
     pub icon_size: f32 = 0.0
     pub role: InlineAlertRole = .Automatic
     /// Backdrop under the translucent alert paint; defaults to the page content canvas.
-    pub ground: Option<hero.core.RgbaColor> = .None
+    pub ground: Option<poraui.core.RgbaColor> = .None
 }
 
 pub fn alert_role(spec:InlineAlert) -> InlineAlertRole {
@@ -41,8 +41,8 @@ pub fn notice_role(parent:ui.Id,id:ui.Id) -> InlineAlertRole {
     .None
 }
 
-priv fn notice_line(mut v:ui.View<Msg>,role:InlineAlertRole,title:bool,value:view str,t:hero.theme.Theme,style:hero.Text) {
-    hero.text(mut v,notice_key(role,title),value,t,style)
+priv fn notice_line(mut v:ui.View<Msg>,role:InlineAlertRole,title:bool,value:view str,t:poraui.theme.Theme,style:poraui.Text) {
+    poraui.text(mut v,notice_key(role,title),value,t,style)
     if role==.Status {v.describe_live_polite()}
 }
 
@@ -66,9 +66,9 @@ fn alert_content(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.B
         .Info => (p.inline_alert_info_bg, p.inline_alert_info_fg, p.inline_alert_info_border)
     }
     let ground = spec.ground ?? control_ground(mut v,t.background)
-    let fill = css_over(ground, hero.core.rgba32(bg))
-    let edge = css_over(fill, hero.core.rgba32(border))
-    let ink = hero.core.rgba32(fg)
+    let fill = css_over(ground, poraui.core.rgba32(bg))
+    let edge = css_over(fill, poraui.core.rgba32(border))
+    let ink = poraui.core.rgba32(fg)
     let padding=if spec.compact {(m.alert_compact_px,m.alert_compact_py)}
         else {(m.alert_default_px,m.alert_default_py)}
     let (px,py)=padding
@@ -78,12 +78,12 @@ fn alert_content(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.B
     let side=if spec.icon_size>0.0 {spec.icon_size} else {m.alert_icon_size}
     let base = v.lookup_style(layout.style)
     let style = ui.Style {
-        bg: .Some(hero.ink(fill)), border: .Some(hero.ink(edge)), border_w: m.card_border,
+        bg: .Some(poraui.ink(fill)), border: .Some(poraui.ink(edge)), border_w: m.card_border,
         radius: m.card_radius, ..base
     }
     if title.is_empty() && spec.icon.is_none() && !has_actions {
         v.col(key,ui.Box {pad,style:v.style(style),..layout}) {mut v=>
-            notice_line(mut v,role,false,message,t,hero.Text {
+            notice_line(mut v,role,false,message,t,poraui.Text {
                 size:typography.size,line_height:line_h,color:.Some(ink),width:.Fill
             })
         }
@@ -100,12 +100,12 @@ fn alert_content(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.B
         }
         v.col("content", ui.Box { w: .Fill, gap: 0.0, align: .Start }) { mut v =>
             if !title.is_empty() {
-                notice_line(mut v,role,true,title,t,hero.Text {
+                notice_line(mut v,role,true,title,t,poraui.Text {
                     size: typography.size, line_height: line_h, face: ui.FACE_MEDIUM, color: .Some(ink), width: .Fill
                 })
             }
             if !message.is_empty() {
-                notice_line(mut v,role,false,message,t,hero.Text {
+                notice_line(mut v,role,false,message,t,poraui.Text {
                     size: typography.size, line_height: line_h, color: .Some(ink), width: .Fill
                 })
             }

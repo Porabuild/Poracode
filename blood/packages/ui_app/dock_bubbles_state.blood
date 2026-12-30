@@ -63,7 +63,7 @@ pub struct ThreadDocksUi {
     pub goal_obj_expanded: bool = false
     pub goal_reason_expanded: bool = false
     pub goal_edit_open: bool = false
-    pub goal_edit_draft: hero.TextAreaState = hero.TextAreaState.new("")
+    pub goal_edit_draft: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub goal_feedback: str = ""
     pub goal_elapsed: u64 = 0
     pub goal_elapsed_label: str = ""

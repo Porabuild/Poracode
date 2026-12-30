@@ -40,8 +40,8 @@ test "one send during dictation stops capture once, waits through previews and s
 
 test "dictating over a selection commits one undoable edit and ignores stale microphone results" {
     let s = provide { std.sys.Host } { recording_model()? }
-    s.composer.current.doc = hero.TextAreaState.new("Hello old friend")
-    assert s.composer.current.doc.apply(ui.FieldChange { operation:.Select,selection:ui.FieldSelection { anchor:9,caret:6 } })
+    s.composer.current.doc = poraui.TextAreaState.new("Hello old friend")
+    assert s.composer.current.doc.apply(ui.FieldChange { operation:.Select,selection:ui.doc.Selection { anchor:9,caret:6 } })
     s.voice_action(.Toggle)
     let serial = s.voice.serial
     assert s.take_voice() == 9
@@ -66,7 +66,7 @@ test "dictating over a selection commits one undoable edit and ignores stale mic
 test "permission errors, cancelled requests, and a host change discard pending sends while silence retains typed text" {
     for cancel in [6u32,7,8,9] {
         let s = provide { std.sys.Host } { recording_model()? }
-        s.composer.current.doc = hero.TextAreaState.new("stay")
+        s.composer.current.doc = poraui.TextAreaState.new("stay")
         s.voice_action(.Toggle)
         let active = s.voice.serial
         assert s.take_voice() == 9
@@ -85,7 +85,7 @@ test "permission errors, cancelled requests, and a host change discard pending s
         assert s.connection.take().is_none()
     }
     let s = provide { std.sys.Host } { recording_model()? }
-    s.composer.current.doc = hero.TextAreaState.new("typed")
+    s.composer.current.doc = poraui.TextAreaState.new("typed")
     s.voice_action(.Toggle)
     let _ = s.take_voice()
     assert s.voice_result(1,1,"")

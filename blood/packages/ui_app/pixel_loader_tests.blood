@@ -4,7 +4,7 @@ priv struct PixelFixture { indicator_clock: IndicatorClock = IndicatorClock {} }
 
 impl ui.App<Msg> for PixelFixture {
     fn draw(s: PixelFixture, mut v: ui.View<Msg>) {
-        let ink = hero.theme.Theme.dark().foreground
+        let ink = poraui.theme.Theme.dark().foreground
         v.row("preview", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             pixel_mark(mut v, s.indicator_clock, "named", 24.0, ink, "Loading runs")
             pixel_mark(mut v, s.indicator_clock, "quiet", 12.0, ink)
@@ -38,7 +38,7 @@ test "every loader pattern lights cells, fades them and repeats" {
 }
 
 test "the loader moves only under full motion and names itself when asked" {
-    let h = hero.scene.Harness.open<PixelFixture, Msg>(PixelFixture {}, 200.0, 100.0, true)
+    let h = poraui.scene.Harness.open<PixelFixture, Msg>(PixelFixture {}, 200.0, 100.0, true)
     h.redraw()
     let .Some(named) = h.find("preview/named") else { assert false; return }
     let .Some(quiet) = h.find("preview/quiet") else { assert false; return }
@@ -48,7 +48,7 @@ test "the loader moves only under full motion and names itself when asked" {
     assert h.find("preview/named/pixel-motion").is_some()
     assert h.scene.slab.v.decl.drifting()
     for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
-        let still = hero.scene.Harness.open<PixelFixture, Msg>(PixelFixture {}, 200.0, 100.0, true)
+        let still = poraui.scene.Harness.open<PixelFixture, Msg>(PixelFixture {}, 200.0, 100.0, true)
         still.scene.prefer(pref)
         still.redraw()
         assert still.find("preview/named/pixels").is_some()

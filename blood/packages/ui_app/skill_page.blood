@@ -53,8 +53,8 @@ pub struct SkillUi {
     pub workspace_revision:u64=0
     pub destination:str=""
     pub job_home:bool=false
-    pub draft:Option<hero.TextAreaState>=.None
-    pub suggestion:Option<hero.TextAreaState>=.None
+    pub draft:Option<poraui.TextAreaState>=.None
+    pub suggestion:Option<poraui.TextAreaState>=.None
 }
 
 pub fn skill_project_view(s:Model) -> bool {
@@ -194,7 +194,7 @@ priv fn Model.skill_page_start_creator(mut s:Model, create:state.SkillCreate) {
     if s.project_options.open {s.close_project_options()}
     if s.page==.Settings {s.options_action(.Close)}
     s.draft(create.project_id)
-    s.composer.current.doc = hero.TextAreaState.new(move prompt)
+    s.composer.current.doc = poraui.TextAreaState.new(move prompt)
     s.composer.current.invalid = false
 }
 
@@ -288,7 +288,7 @@ pub fn Model.skill_page_action(mut s:Model, event:SkillPageAction) {
         .ViewRaw => s.skill_page.toggle_raw()
         .ViewEdit => {
             if s.skill_page.edit_view() && s.skill_page.view is .Some(view) {
-                s.skill_ui.draft=.Some(hero.TextAreaState.new(view.draft.clone()))
+                s.skill_ui.draft=.Some(poraui.TextAreaState.new(view.draft.clone()))
             }
         }
         .ViewCancelEdit => {
@@ -342,7 +342,7 @@ pub fn Model.skill_page_action(mut s:Model, event:SkillPageAction) {
         }
         .SuggestionEdit { id } => {
             s.skill_page.begin_suggestion_edit(id)
-            s.skill_ui.suggestion=.Some(hero.TextAreaState.new(s.skill_page.suggestion_body.clone()))
+            s.skill_ui.suggestion=.Some(poraui.TextAreaState.new(s.skill_page.suggestion_body.clone()))
         }
         .SuggestionCancel => {
             s.skill_page.cancel_suggestion_edit()

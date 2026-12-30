@@ -17,7 +17,7 @@ priv struct QuickWindow {
 
 priv fn quick_window() -> QuickWindow {
     let scene=ui.Scene.open<ui_app.Msg>(256,560.0,470.0)
-    hero.scene.reserve_motion(mut scene)
+    poraui.scene.reserve_motion(mut scene)
     QuickWindow {window:ui.Window.headless(.Dark),scene:move scene}
 }
 

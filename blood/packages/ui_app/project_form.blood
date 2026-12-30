@@ -26,7 +26,7 @@ pub fn Model.open_create_menu(mut s:Model) {
     s.close_navigation()
     s.navigation.expanded_overlay=expanded
     s.composer.menu=.Closed
-    s.clone_tabs=[hero.Item {key:"github",label:"GitHub"},hero.Item {key:"url",label:s.catalog.text("Clone URL").to_owned()}]
+    s.clone_tabs=[poraui.Item {key:"github",label:"GitHub"},poraui.Item {key:"url",label:s.catalog.text("Clone URL").to_owned()}]
     s.project_form.open(mut s.connection,s.surface==.Desktop && s.managed && !s.remote_session,s.platform)
     s.add_project=true
     s.invalid=false

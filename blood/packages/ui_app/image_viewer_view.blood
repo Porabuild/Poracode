@@ -36,9 +36,9 @@ pub fn transcript_item_images(s: Model, mut v: ui.View<Msg>, item: state.Item, m
             }) { mut v =>
                 let clear = ui.Color.clear()
                 let hit = ui.Style {
-                    color: .Some(clear), bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.04)))
-                    hover_bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.08)))
-                    pressed_bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.12)))
+                    color: .Some(clear), bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.04)))
+                    hover_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08)))
+                    pressed_bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.12)))
                     pad: ui.Insets.zero()
                 }
                 v.button_box("open", label, .Fill, .Fill, v.style(hit), Msg.ImageViewer(.OpenThreadImage { item_id: item.id.clone(), slot: i }))
@@ -50,7 +50,7 @@ pub fn transcript_item_images(s: Model, mut v: ui.View<Msg>, item: state.Item, m
                         v.image("bitmap", fitted, texture.image)
                     } else {
                         draw_icon(mut v, "icon", .Image, 18.0, t.muted, "")
-                        hero.text(mut v, "caption", caption, t, hero.Text { size: 12.0, muted: true })
+                        poraui.text(mut v, "caption", caption, t, poraui.Text { size: 12.0, muted: true })
                     }
                 }
             }
@@ -58,13 +58,13 @@ pub fn transcript_item_images(s: Model, mut v: ui.View<Msg>, item: state.Item, m
     }
 }
 
-priv fn lightbox_glass_style(s: Model, t: hero.theme.Theme, radius: f32) -> ui.Style {
+priv fn lightbox_glass_style(s: Model, t: poraui.theme.Theme, radius: f32) -> ui.Style {
     let base = popover_theme(s, t)
     let fill = control_tint(base.overlay, t.foreground, 0.02)
     let border = css_over(fill, t.border)
     floating_shadow(ui.Style {
-        bg: .Some(hero.ink(fill))
-        border: .Some(hero.ink(border))
+        bg: .Some(poraui.ink(fill))
+        border: .Some(poraui.ink(border))
         border_w: 1.0
         radius
         overlay: true
@@ -77,9 +77,9 @@ priv fn lightbox_circle_button(
     mut v: ui.View<Msg>,
     key: str,
     label: view str,
-    icon: hero.theme.IconName,
+    icon: poraui.theme.IconName,
     glyph_size: f32,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     disabled: bool,
     side: f32,
     move msg: Msg,
@@ -87,14 +87,14 @@ priv fn lightbox_circle_button(
     let base = popover_theme(s, t)
     let fill = control_tint(base.overlay, t.foreground, 0.02)
     let border = css_over(fill, t.border)
-    let hover = if disabled { fill } else { css_over(fill, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
-    let ink = if disabled { hero.core.with_alpha(t.muted, 0.35) } else { t.muted }
+    let hover = if disabled { fill } else { css_over(fill, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
+    let ink = if disabled { poraui.core.with_alpha(t.muted, 0.35) } else { t.muted }
     let style = floating_shadow(ui.Style {
         color: .Some(ui.Color.clear())
-        bg: .Some(hero.ink(fill))
-        hover_bg: .Some(hero.ink(hover))
-        pressed_bg: .Some(hero.ink(hover))
-        border: .Some(hero.ink(border))
+        bg: .Some(poraui.ink(fill))
+        hover_bg: .Some(poraui.ink(hover))
+        pressed_bg: .Some(poraui.ink(hover))
+        border: .Some(poraui.ink(border))
         border_w: 1.0
         radius: side * 0.5
         pad: ui.Insets.zero()
@@ -115,15 +115,15 @@ priv fn lightbox_bar_button(
     mut v: ui.View<Msg>,
     key: str,
     label: view str,
-    icon: hero.theme.IconName,
-    t: hero.theme.Theme,
+    icon: poraui.theme.IconName,
+    t: poraui.theme.Theme,
     disabled: bool,
     move msg: Msg,
 ) {
     let base = popover_theme(s, t)
     let clear = ui.Color.clear()
-    let hover = if disabled { clear } else { hero.ink(css_over(base.overlay, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover))) }
-    let ink = if disabled { hero.core.with_alpha(t.muted, 0.35) } else { t.muted }
+    let hover = if disabled { clear } else { poraui.ink(css_over(base.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover))) }
+    let ink = if disabled { poraui.core.with_alpha(t.muted, 0.35) } else { t.muted }
     let style = ui.Style {
         color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hover), pressed_bg: .Some(hover)
         radius: 14.0, pad: ui.Insets.zero()
@@ -143,7 +143,7 @@ priv fn lightbox_render_slide(
     mut v: ui.View<Msg>,
     slide: ImageViewerSlideData,
     stage: ui.Rect,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let motion = s.image_viewer.motion
     let scale = std.f64.max(1.0, motion.zoom.canvas.scale).to_f32()
@@ -167,7 +167,7 @@ priv fn lightbox_render_slide(
     let dx = pan_x + track_x
     let dy = pan_y + dismiss_y
     let frame_style = ui.Style {
-        bg: .Some(hero.ink(t.surface))
+        bg: .Some(poraui.ink(t.surface))
         radius: 8.0
         clip_children: true
         blocks_input: true
@@ -197,9 +197,9 @@ priv fn lightbox_render_slide(
                 v.col("placeholder", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
                     v.decorative()
                     draw_icon(mut v, "icon", .Image, 28.0, t.muted, "")
-                    hero.text(mut v, "label", caption.clone(), t, hero.Text { size: 13.0, align: .Center })
+                    poraui.text(mut v, "label", caption.clone(), t, poraui.Text { size: 13.0, align: .Center })
                     if slide.width > 0 && slide.height > 0 {
-                        hero.text(mut v, "dims", "${slide.width} × ${slide.height}", t, hero.Text { size: 11.0, muted: true })
+                        poraui.text(mut v, "dims", "${slide.width} × ${slide.height}", t, poraui.Text { size: 11.0, muted: true })
                     }
                 }
             }
@@ -228,7 +228,7 @@ priv fn lightbox_render_slide(
     }
 }
 
-priv fn lightbox_thumbnail_strip(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+priv fn lightbox_thumbnail_strip(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let count = s.image_viewer.slides.len()
     if count <= 1 { return }
     let max_w = std.f32.min(704.0, std.f32.max(120.0, v.width() - 32.0))
@@ -243,13 +243,13 @@ priv fn lightbox_thumbnail_strip(s: Model, mut v: ui.View<Msg>, t: hero.theme.Th
             let label = s.catalog.text("Open image {0} of {1}").to_owned()
                 .replace("{0}", "${i + 1}")
                 .replace("{1}", "$count")
-            let border_ink = if active { hero.ink(t.foreground) } else { ui.Color.clear() }
-            let tile_bg = css_over(t.overlay, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
+            let border_ink = if active { poraui.ink(t.foreground) } else { ui.Color.clear() }
+            let tile_bg = css_over(t.overlay, poraui.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
             let style = ui.Style {
                 color: .Some(ui.Color.clear())
-                bg: .Some(hero.ink(tile_bg))
-                hover_bg: .Some(hero.ink(tile_bg))
-                pressed_bg: .Some(hero.ink(tile_bg))
+                bg: .Some(poraui.ink(tile_bg))
+                hover_bg: .Some(poraui.ink(tile_bg))
+                pressed_bg: .Some(poraui.ink(tile_bg))
                 border: .Some(border_ink)
                 border_w: 1.5
                 radius: 10.0
@@ -284,8 +284,8 @@ pub fn image_viewer_overlay(s: Model, mut v: ui.View<Msg>) {
     let motion = s.image_viewer.motion
     let dismiss_backdrop: f32 = if motion.dismiss.frame_active { motion.dismiss.frame.backdrop_opacity.to_f32() } else { 1.0 }
     let dismiss_chrome: f32 = if motion.dismiss.frame_active { motion.dismiss.frame.chrome_opacity.to_f32() } else { 1.0 }
-    let base_backdrop = hero.core.rgba32(s.appearance_ui.css.view().paint.lightbox_backdrop)
-    let backdrop = hero.ink(hero.core.with_alpha(base_backdrop, base_backdrop.a * dismiss_backdrop))
+    let base_backdrop = poraui.core.rgba32(s.appearance_ui.css.view().paint.lightbox_backdrop)
+    let backdrop = poraui.ink(poraui.core.with_alpha(base_backdrop, base_backdrop.a * dismiss_backdrop))
     let root_style = ui.Style {
         bg: .Some(backdrop)
         overlay: true
@@ -385,7 +385,7 @@ pub fn image_viewer_overlay(s: Model, mut v: ui.View<Msg>) {
                         v.button_box("action", s.catalog.text("Reset zoom"), .Fill, .Fill, v.style(clear_btn), .ImageViewer(.ResetZoom))
                         v.row("label-row", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                             v.decorative()
-                            hero.text(mut v, "value", "$pct%", t, hero.Text { size: 11.0, muted: true, align: .Center })
+                            poraui.text(mut v, "value", "$pct%", t, poraui.Text { size: 11.0, muted: true, align: .Center })
                         }
                     }
                     lightbox_bar_button(s, mut v, "zoom-in", s.catalog.text("Zoom in"), .ZoomIn, t, !can_in, .ImageViewer(.ZoomIn))
@@ -395,7 +395,7 @@ pub fn image_viewer_overlay(s: Model, mut v: ui.View<Msg>) {
                         w: .Hug, h: .Fixed(36.0), align: .Center, justify: .Center
                         pad: ui.Insets.xy(10.0, 3.0), style: v.style(bar_style)
                     }) { mut v =>
-                        hero.text(mut v, "value", "${index + 1} / $count", t, hero.Text { size: 11.0, muted: true })
+                        poraui.text(mut v, "value", "${index + 1} / $count", t, poraui.Text { size: 11.0, muted: true })
                     }
                 }
             }

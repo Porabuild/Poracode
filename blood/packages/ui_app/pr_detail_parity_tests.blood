@@ -11,9 +11,9 @@ priv fn pr_b8_make_entry(number: u64, title: str, authored: bool, reviewing: boo
     "{\"pr\":{\"number\":$number,\"state\":\"open\",\"title\":${std.json.encode(title)},\"url\":\"https://github.com/example/app/pull/$number\",\"baseBranch\":\"main\",\"isDraft\":false,\"viewerDidAuthor\":$auth_s,\"headSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"updatedAt\":\"2026-07-13T11:00:00.000Z\",\"reviewDecision\":\"\",\"checksStatus\":\"SUCCESS\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":false$queue_default,\"source\":$src$extra_part},\"headBranch\":\"feature/$number\",\"additions\":3,\"deletions\":1,\"repository\":\"example/app\",\"reviewRequested\":$rev_s,\"author\":{\"login\":${std.json.encode(author_login)}}$labels_part}"
 }
 
-priv fn pr_b8_decl_text(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
+priv fn pr_b8_decl_text(h: poraui.scene.Harness<Model, Msg>, path: str) -> str {
     let decl = h.scene.slab.v.decl
-    let .Some(idx) = decl.find(hero.scene.id(path)) else { return "" }
+    let .Some(idx) = decl.find(poraui.scene.id(path)) else { return "" }
     let i = idx.to_u64()
     if i >= decl.text_at.len() { return "" }
     let at = decl.text_at[i].to_u64()
@@ -23,7 +23,7 @@ priv fn pr_b8_decl_text(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
     std.text.from_utf8_slice(bytes[at..(at + len)]) ?? ""
 }
 
-priv fn pr_b8_open_two(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn pr_b8_open_two(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([
         ui_pr_summary(5, "First PR", "feat/five", "2026-07-13T11:00:00.000Z", ""),
@@ -38,7 +38,7 @@ priv fn pr_b8_open_two(mut h: hero.scene.Harness<Model, Msg>) {
 
 test "prDetailNav: opening a file switches to Changes focused on it and leaves any commit scope" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b8_open_two(mut h)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -54,7 +54,7 @@ test "prDetailNav: opening a file switches to Changes focused on it and leaves a
 
 test "prDetailNav: keeps the old side when opening a review thread" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b8_open_two(mut h)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -69,7 +69,7 @@ test "prDetailNav: keeps the old side when opening a review thread" {
 
 test "prDetailNav: leaving a tab drops the one-shot file focus" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b8_open_two(mut h)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -84,7 +84,7 @@ test "prDetailNav: leaving a tab drops the one-shot file focus" {
 
 test "prDetailNav: starts over when another review is selected" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b8_open_two(mut h)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -111,7 +111,7 @@ priv fn pr_b8_rail_entries() -> Vec<str> {
 
 test "PrOverlaySidebar: lists every pull request grouped authored, reviewing, others" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, pr_b8_rail_entries())
     h.model.pullreq_action(.Sidebar { visible: false })
@@ -126,7 +126,7 @@ test "PrOverlaySidebar: lists every pull request grouped authored, reviewing, ot
 
 test "PrOverlaySidebar: marks the selected pull request as the current page" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, pr_b8_rail_entries())
     h.model.pullreq_action(.Sidebar { visible: false })
@@ -140,7 +140,7 @@ test "PrOverlaySidebar: marks the selected pull request as the current page" {
 
 test "PrOverlaySidebar: opens a pull request when its rail button is pressed" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, pr_b8_rail_entries())
     h.model.pullreq_action(.Sidebar { visible: false })
@@ -152,7 +152,7 @@ test "PrOverlaySidebar: opens a pull request when its rail button is pressed" {
 
 test "PrOverlaySidebar: falls back to the static icon when there are no pull requests" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     ui_pr_accept_list(mut h, [])
     h.model.pullreq_action(.Sidebar { visible: false })
@@ -165,7 +165,7 @@ test "PrOverlaySidebar: falls back to the static icon when there are no pull req
 
 test "PrListRow: keeps the number, author avatar and labels in the sidebar row" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     let labels = "[{\"name\":\"bug\",\"color\":\"d73a4a\"},{\"name\":\"ui\"}]"
     ui_pr_accept_list(mut h, ui_pr_vlist([
@@ -182,7 +182,7 @@ test "PrListRow: keeps the number, author avatar and labels in the sidebar row" 
 
 test "PrListRow: shows the queued position pill and stack pill when present" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     h.redraw()
     let extra7 = "\"isInMergeQueue\":true,\"mergeQueue\":{\"state\":\"QUEUED\",\"position\":2},\"stack\":{\"kind\":\"native\",\"number\":9,\"position\":1,\"size\":3,\"base\":\"main\"}"
     let extra8 = "\"stack\":{\"kind\":\"native\",\"number\":9,\"position\":2,\"size\":3,\"base\":\"main\"}"
@@ -203,7 +203,7 @@ priv fn pr_b8_snapshot_reply(worktrees_json: str) -> str {
     "{\"result\":{\"status\":{\"isRepo\":true,\"branch\":\"main\",\"tracking\":\"origin/main\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"totalInsertions\":0,\"totalDeletions\":0,\"staged\":[],\"unstaged\":[]},\"worktrees\":$worktrees_json,\"branches\":null,\"ghAvailable\":true}}"
 }
 
-priv fn pr_b8_open_checkout(mut h: hero.scene.Harness<Model, Msg>, cross_repo: bool, worktrees_json: str) {
+priv fn pr_b8_open_checkout(mut h: poraui.scene.Harness<Model, Msg>, cross_repo: bool, worktrees_json: str) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([
         ui_pr_summary(5, "Login flow", "feature/login", "2026-07-13T11:00:00.000Z", ""),
@@ -232,7 +232,7 @@ priv fn pr_b8_open_checkout(mut h: hero.scene.Harness<Model, Msg>, cross_repo: b
 
 test "PrCheckoutMenu: offers a new worktree and the repository checkout" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b8_open_checkout(mut h, false, "[{\"path\":\"/repo\",\"branch\":\"main\",\"commit\":\"a\",\"isMain\":true}]")
     let menu = "surface/pullreq-checkout-menu/place/panel"
     assert h.find("$menu/open-existing/action").is_none()
@@ -244,7 +244,7 @@ test "PrCheckoutMenu: offers a new worktree and the repository checkout" {
 
 test "PrCheckoutMenu: lists the existing worktree and the thread shortcut" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     let wt = "[{\"path\":\"/repo\",\"branch\":\"main\",\"commit\":\"a\",\"isMain\":true},{\"path\":\"/wt/feature\",\"branch\":\"feature/login\",\"commit\":\"b\",\"isMain\":false}]"
     pr_b8_open_checkout(mut h, false, wt)
     let menu = "surface/pullreq-checkout-menu/place/panel"
@@ -258,7 +258,7 @@ test "PrCheckoutMenu: lists the existing worktree and the thread shortcut" {
 
 test "PrCheckoutMenu: explains why a cross-repository pull request cannot be checked out" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_b8_open_checkout(mut h, true, "[{\"path\":\"/repo\",\"branch\":\"main\",\"commit\":\"a\",\"isMain\":true}]")
     let menu = "surface/pullreq-checkout-menu/place/panel"
     assert ((h.flags("$menu/new/action") ?? 0u8) & ui.DISABLED) != 0u8
@@ -268,7 +268,7 @@ test "PrCheckoutMenu: explains why a cross-repository pull request cannot be che
 
 // ---- PrCommentBody.test.tsx (2/2) ----
 
-priv fn pr_b8_seed_comment(mut h: hero.scene.Harness<Model, Msg>, allow_edit: bool) {
+priv fn pr_b8_seed_comment(mut h: poraui.scene.Harness<Model, Msg>, allow_edit: bool) {
     pr_b8_open_two(mut h)
     {
         let pr = h.model.pullreq.view_of_mut()
@@ -287,7 +287,7 @@ priv fn pr_b8_seed_comment(mut h: hero.scene.Harness<Model, Msg>, allow_edit: bo
 
 test "PrCommentBody: keeps the original body as the save precondition while retaining a failed draft" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_b8_seed_comment(mut h, true)
     let row = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment/#0"
     assert h.click("$row/head/edit/action")
@@ -341,7 +341,7 @@ test "PrCommentBody: keeps the original body as the save precondition while reta
 
 test "PrCommentBody: shows no edit action without authority and cancels a draft without writing" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_b8_seed_comment(mut h, false)
     let row = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment/#0"
     assert h.find("$row/head/edit/action").is_none()
@@ -377,7 +377,7 @@ priv fn pr_b8_make_stack(l1_state: str, l1_draft: bool, l1_sha: str) -> protocol
     }
 }
 
-priv fn pr_b8_open_stacked(mut h: hero.scene.Harness<Model, Msg>, stack: protocol.StackInfo) {
+priv fn pr_b8_open_stacked(mut h: poraui.scene.Harness<Model, Msg>, stack: protocol.StackInfo) {
     h.redraw()
     ui_pr_accept_list(mut h, ui_pr_vlist([
         ui_pr_summary(1, "Layer one", "feat/1", "2026-07-13T10:00:00.000Z", ""),
@@ -403,7 +403,7 @@ priv fn pr_b8_open_stacked(mut h: hero.scene.Harness<Model, Msg>, stack: protoco
 
 test "PrStackSection: renders stack layers, navigates on click, links on GitHub, and confirms multi-layer restack" {
     let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
     pr_b8_open_stacked(mut h, pr_b8_make_stack("open", false, std.text.repeat("1", 40)))
     let card = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail/stack-card"
     // Current layer (#2) marked selected
@@ -459,7 +459,7 @@ test "PrStackSection: disables Merge stack when lower layers include a draft, cl
     ]
     for (l1_state, l1_draft, l1_sha, expected_msg) in cases {
         let model = provide { std.sys.Host } { ui_pr_model(.Desktop)? }
-        let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 960.0, true)
         pr_b8_open_stacked(mut h, pr_b8_make_stack(l1_state, l1_draft, l1_sha))
         let card = "surface/pullreq/desktop/detail/detail-pane/content/summary-grid/rail/stack-card"
         assert ((h.flags("$card/stack-actions/merge-stack/action") ?? 0u8) & ui.DISABLED) != 0u8

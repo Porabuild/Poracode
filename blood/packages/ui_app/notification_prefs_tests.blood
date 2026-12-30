@@ -13,13 +13,13 @@ priv fn np_model(surface: Surface, remote: bool) -> Model needs { std.sys.Fs }
 }
 
 priv fn np_open(surface: Surface, remote: bool, width: f32, height: f32,
-    supported: bool, permission: str) -> hero.scene.Harness<Model, Msg>
+    supported: bool, permission: str) -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let model = np_model(surface, remote)?
     model.push.update(mut model.connection)
     let _ = model.notifications_sync_permission(supported, permission)
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, height, true)
     h.redraw()
     move h
 }
@@ -40,7 +40,7 @@ priv fn np_merge(raw: str, change: str) -> str fails { std.json.Bad } {
     "${body[0..end]},\"$key\":$value}"
 }
 
-priv fn np_commit(mut h: hero.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
+priv fn np_commit(mut h: poraui.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
     assert h.model.prefs.pending && h.model.prefs.ticket == 0
     let revision = h.model.prefs.revision
     let change = h.model.prefs.take()
@@ -50,13 +50,13 @@ priv fn np_commit(mut h: hero.scene.Harness<Model, Msg>, raw: str) -> str fails 
     move next
 }
 
-priv fn np_settle(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn np_settle(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(80)
     h.redraw()
 }
 
-priv fn np_choose_desktop(mut h: hero.scene.Harness<Model, Msg>, trigger: str, index: u64) {
+priv fn np_choose_desktop(mut h: poraui.scene.Harness<Model, Msg>, trigger: str, index: u64) {
     assert h.click(trigger)
     np_settle(mut h)
     let base = trigger[0..trigger.len() - NP_TRIGGER_SUFFIX.len()].clone()
@@ -66,12 +66,12 @@ priv fn np_choose_desktop(mut h: hero.scene.Harness<Model, Msg>, trigger: str, i
     np_settle(mut h)
 }
 
-priv fn np_not_checked(h: hero.scene.Harness<Model, Msg>, path: str) -> bool {
+priv fn np_not_checked(h: poraui.scene.Harness<Model, Msg>, path: str) -> bool {
     let .Some(flags) = h.flags(path) else { return false }
     (flags & ui.CHECKED) == 0u8
 }
 
-priv fn np_disabled(h: hero.scene.Harness<Model, Msg>, path: str) -> bool {
+priv fn np_disabled(h: poraui.scene.Harness<Model, Msg>, path: str) -> bool {
     let .Some(flags) = h.flags(path) else { return false }
     (flags & ui.DISABLED) != 0u8
 }
@@ -454,7 +454,7 @@ test "notification settings stay inside the viewport across phone PWA, desktop w
 }
 
 @budget(max_heap_allocs: 0)
-priv fn np_steady_redraw(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn np_steady_redraw(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
 }
 

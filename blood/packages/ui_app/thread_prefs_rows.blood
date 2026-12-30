@@ -21,7 +21,7 @@ priv fn tp_number_control(s:Model,mut v:ui.View<Msg>,spec:ThreadNumber,phone:boo
     } else { .None }
     let maximum = state.thread_prefs_number_max(field).to_f32()
     let step = state.thread_prefs_number_step(field).to_f32()
-    let number = hero.NumberFieldState { value: current.to_f32(), draft, min: 0.0, max: maximum, step }
+    let number = poraui.NumberFieldState { value: current.to_f32(), draft, min: 0.0, max: maximum, step }
     let field_name = field.clone()
     scoped_setting_row(s, mut v, key, title, description, phone, phone || settings_stack(s,width,140.0,phone)) { mut v =>
         settings_number(s,mut v,aria,number,width,disabled) {move event =>

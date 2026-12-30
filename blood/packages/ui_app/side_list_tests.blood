@@ -58,7 +58,7 @@ test "the flat list pins, groups by worktree and by group, and keeps finished wo
 }
 
 test "groups fold, Done opens in its own scroll, and the project filter hides the rest" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("$SL/threads/group:g1/row/open")
     h.model.reconcile()
@@ -76,7 +76,7 @@ test "groups fold, Done opens in its own scroll, and the project filter hides th
 }
 
 test "a list grouped by project has a header, a new thread row and its own Done for each" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
     h.model.lay_out_side_list(true)
     h.model.reconcile()
     let keys = sl_keys(h.model.side.rows)
@@ -115,14 +115,14 @@ test "a press aimed at a row that has since moved does nothing" {
 }
 
 test "row controls appear with the pointer and open the row's own checkout" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     let row = "$SL/threads/worktree:/wt/a"
     let .Some(at) = h.model.side.rows.find_index({ r => r.kind == .Worktree }) else { assert false; return }
     let slot = SideSlot { index: at, serial: h.model.side.serial }
     let cmds = ui.Cmds.new<Msg>()
     assert h.find("$SL/threads/thread:a/row/item/info/first/files/action").is_none()
-    h.input(.Focus(hero.scene.id("$SL/threads/thread:a/row/open")))
+    h.input(.Focus(poraui.scene.id("$SL/threads/thread:a/row/open")))
     h.input(.Key { key: .Tab, mods: ui.Mods {} })
     h.model.side_event(.Press { slot, part: .Files, row: ui.Id.none() }, mut cmds)
     assert h.model.panel_scope is .Some(scope) && scope.worktree == "/wt/a" && scope.project == "p1"
@@ -148,7 +148,7 @@ test "deleting a worktree asks once, names what goes and sends one command" {
 }
 
 test "emptying Done archives what is there and nothing else" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
     let cmds = ui.Cmds.new<Msg>()
     h.model.side_event(.AskClearDone, mut cmds)
     assert h.model.side.confirm_done
@@ -224,7 +224,7 @@ test "pinned workflows persist across restarts and host resets while future over
 }
 
 test "the project filter toggles projects without closing and names what is shown" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     assert h.speak("surface/workspace/sidebar/filter/all/action").contains("All projects")
     assert h.click("surface/workspace/sidebar/filter/all/action")
@@ -247,7 +247,7 @@ test "the project filter toggles projects without closing and names what is show
 }
 
 test "a filter row's own menu gives way to the filter again" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/filter/all/action")
     h.redraw()
@@ -263,18 +263,18 @@ test "a filter row's own menu gives way to the filter again" {
 }
 
 test "renaming a group in its row gives every member the new name" {
-    let h = hero.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(provide { std.sys.Host } { sl_model(.Desktop)? }, 1280.0, 800.0, true)
     h.redraw()
     let .Some(at) = h.model.side.rows.find_index({ r => r.kind == .Group }) else { assert false; return }
     let row = "$SL/threads/${h.model.side.rows[at].key}/row"
-    h.input(.Focus(hero.scene.id("$row/open")))
+    h.input(.Focus(poraui.scene.id("$row/open")))
     h.input(.Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } })
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
     assert h.click("surface/context-menu/place/panel/items/rename-group/action")
     h.redraw()
-    assert h.scene.focused() == hero.scene.id("$row/item/info/first/rename")
+    assert h.scene.focused() == poraui.scene.id("$row/item/info/first/rename")
     h.input(.Commit { text: "Twins" })
     h.input(.Key { key: .Enter, mods: ui.Mods {} })
     h.redraw()

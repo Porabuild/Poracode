@@ -20,7 +20,7 @@ priv fn review_fixture(surface:Surface) -> Model needs {std.sys.Fs}
 test "the dock, drawer and compact Git page share the commit field, centered lock action and generator" {
     for surface in [Surface.Desktop,Surface.Browser] {
         let model=provide {std.sys.Host} {review_fixture(surface)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
         for width in [1440.0f32,1280.0,390.0,1440.0] {
             h.input(.Resize {width,height:844.0})
             h.redraw()
@@ -29,7 +29,7 @@ test "the dock, drawer and compact Git page share the commit field, centered loc
             let phone=surface==.Browser && width<768.0
             let root=if phone {"surface/workspace-page/changes"} else if width>=1370.0 {"surface/workspace/git/review"} else {"surface/review-panel/place/panel/git/review"}
             let input="$root/entry/message"
-            assert is_commit_field(hero.scene.id(input).bits)
+            assert is_commit_field(poraui.scene.id(input).bits)
             assert h.speak(input).contains("Commit message")
             let .Some(box)=h.find(input) else {assert false;return}
             let .Some(button)=h.find("$root/commit/action") else {assert false;return}
@@ -67,7 +67,7 @@ test "message generation is host-declared, scope checked and revalidated before 
     model.connection.scopes=0
     assert model.connection.commit_agent().is_none()
     model.connection.scopes=protocol.ALL_SCOPES
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
     h.redraw()
     assert h.click("surface/workspace/git/review/entry/actions/generate/action")
     let .Some(request)=h.model.connection.take() else {assert false;return}
@@ -82,10 +82,10 @@ test "message generation is host-declared, scope checked and revalidated before 
 test "desktop commit accepts multiline text and one keyboard submission while preserving the original draft on failure" {
     for command in [false,true] {
         let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
         h.redraw()
         let input="surface/workspace/git/review/entry/message"
-        h.input(.Focus(hero.scene.id(input)))
+        h.input(.Focus(poraui.scene.id(input)))
         h.redraw()
         h.input(.Commit {text:"First 🌱"})
         h.key(.Enter)

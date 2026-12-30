@@ -20,13 +20,13 @@ priv fn notes_block_font(block: ProjectNotesBlock) -> ui.Font {
     }
 }
 
-pub fn project_notes_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, height: ui.Sizing) {
+pub fn project_notes_editor(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, height: ui.Sizing) {
     let generation = s.notes.generation
     v.col("editor", ui.Box { h: height, gap: 0.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let pad = ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 }
         v.scroll("blocks", ui.Box { h: .Fill, pad, gap: 0.0 }) { mut v =>
                 if s.notes.parse_failed {
-                    hero.text(mut v, "raw", s.notes.raw_fallback, t, hero.Text {
+                    poraui.text(mut v, "raw", s.notes.raw_fallback, t, poraui.Text {
                         width: .Fill, size: 12.0, muted: true
                     })
                 } else {
@@ -51,20 +51,20 @@ pub fn project_notes_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
                                 v.col("line", ui.Box { h: .Fixed(13.0), justify: .Center, pad: ui.Insets.zero() }) { mut v =>
                                     v.rect("bar", ui.Box {
                                         w: .Fill, h: .Fixed(1.0)
-                                        style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) })
+                                        style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) })
                                     })
                                 }
                             } else if !block.editable && block.style == "unknown" {
                                 v.row("line", ui.Box {
                                     pad: ui.Insets.zero(), align: .Center
                                 }) { mut v =>
-                                    hero.text(mut v, "raw", block.raw, t, hero.Text {
+                                    poraui.text(mut v, "raw", block.raw, t, poraui.Text {
                                         width: .Fill, size: 11.0, muted: true, face: ui.FACE_MONO
                                     })
                                 }
                             } else if block.style == "code" {
                                 let code_style = ui.Style {
-                                    bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.08)))
+                                    bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08)))
                                     radius: 6.0, clip_children: true
                                     pad: ui.Insets.xy(9.0, 7.0)
                                 }
@@ -76,9 +76,9 @@ pub fn project_notes_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
                                     }) { mut v =>
                                         let font = notes_block_font(block)
                                         let hint = if empty_doc && block.text.is_empty() { s.catalog.text("Write notes for this project…") } else { s.catalog.text("") }
-                                        let ink = if !hint.is_empty() { hero.core.with_alpha(t.muted, 0.6) } else { t.foreground }
+                                        let ink = if !hint.is_empty() { poraui.core.with_alpha(t.muted, 0.6) } else { t.foreground }
                                         let fstyle = ui.Style {
-                                            font, color: .Some(hero.ink(ink)), bg: .Some(ui.Color.clear())
+                                            font, color: .Some(poraui.ink(ink)), bg: .Some(ui.Color.clear())
                                             pad: ui.Insets.zero(), clip_children: false
                                         }
                                         v.platform_field_with_hint("input", s.catalog.text("Project notes"), hint,
@@ -106,23 +106,23 @@ pub fn project_notes_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
                                     if block.style == "quote" {
                                         v.rect("bar", ui.Box {
                                             w: .Fixed(2.0), h: .Fixed(18.0)
-                                            style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) })
+                                            style: v.style(ui.Style { bg: .Some(poraui.ink(t.border)) })
                                         })
                                         v.spacer("quote-gap", .Fixed(9.0), .Hug)
                                     }
                                     if !block.marker.is_empty() {
                                         let marker_style = ui.Style {
                                             font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true, line_height: 18.6 }
-                                            color: .Some(hero.ink(t.foreground))
+                                            color: .Some(poraui.ink(t.foreground))
                                         }
                                         v.text_box("marker", block.marker, .Fixed(15.0), .Fixed(19.0), v.style(marker_style))
                                     }
                                     let font = notes_block_font(block)
                                     let hint = if empty_doc && block.text.is_empty() { s.catalog.text("Write notes for this project…") } else { s.catalog.text("") }
-                                    let color = if !hint.is_empty() { hero.core.with_alpha(t.muted, 0.6) }
+                                    let color = if !hint.is_empty() { poraui.core.with_alpha(t.muted, 0.6) }
                                         else if block.style == "quote" { t.muted } else { t.foreground }
                                     let fstyle = ui.Style {
-                                        font, color: .Some(hero.ink(color)), bg: .Some(ui.Color.clear())
+                                        font, color: .Some(poraui.ink(color)), bg: .Some(ui.Color.clear())
                                         pad: ui.Insets.zero(), clip_children: false
                                     }
                                     v.platform_field_with_hint("input", s.catalog.text("Project notes"), hint,
@@ -147,10 +147,10 @@ pub fn project_notes_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
     }
 }
 
-priv fn notes_bubble_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn notes_bubble_menu(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     if !project_notes_has_selection(s) { return }
     let bubble_style = ui.Style {
-        bg: .Some(hero.ink(t.overlay)), border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 6.0
+        bg: .Some(poraui.ink(t.overlay)), border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 6.0
         shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.22
     }
     v.row("bubble-wrap", ui.Box { h: .Fixed(32.0), align: .Center, justify: .Center, pad: ui.Insets { bottom: 4.0 } }) { mut v =>

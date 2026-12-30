@@ -8,27 +8,27 @@ fn notes_project_name(s: Model) -> str {
     s.catalog.text("Notes").to_owned()
 }
 
-priv fn notes_conflict_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let bottom_rule = ui.Style { bg: .Some(hero.ink(t.border)) }
+priv fn notes_conflict_banner(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let bottom_rule = ui.Style { bg: .Some(poraui.ink(t.border)) }
     v.col("conflict", ui.Box { gap: 0.0 }) { mut v =>
         v.row("banner", ui.Box {
             min_h: 48.0, align: .Center, gap: 8.0
             pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 }
         }) { mut v =>
-            hero.text(mut v, "message", s.catalog.text("Project Notes changed elsewhere. Your draft is still here."),
-                t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
+            poraui.text(mut v, "message", s.catalog.text("Project Notes changed elsewhere. Your draft is still here."),
+                t, poraui.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
             app_button(s,mut v, "reload", s.catalog.text("Load saved notes"), t,
-                hero.Button { size: .Sm, variant: .Secondary }, Msg.Notes { action: .ReloadSaved })
+                poraui.Button { size: .Sm, variant: .Secondary }, Msg.Notes { action: .ReloadSaved })
         }
         v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(bottom_rule) })
     }
 }
 
-priv fn notes_divider(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, ratio: f32,
+priv fn notes_divider(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, ratio: f32,
     compact_layout: bool, height: f32) {
-    let hairline = ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.08))) }
+    let hairline = ui.Style { bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.08))) }
     let pill = ui.Style {
-        bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.18))), radius: 2.0
+        bg: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.18))), radius: 2.0
     }
     let divider_id = v.scope_id().child("divider")
     v.stack("divider", ui.Box { h: .Fixed(12.0) }) { mut v =>
@@ -68,9 +68,9 @@ priv fn notes_divider(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, ratio:
             let side: f32 = if compact_layout { 28.0 } else { 20.0 }
             v.stack("swap", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
                 let swap_style = ui.Style {
-                    color: .Some(ui.Color.clear()), bg: .Some(hero.ink(t.overlay))
-                    hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.surface))
-                    border: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.12))), border_w: 1.0
+                    color: .Some(ui.Color.clear()), bg: .Some(poraui.ink(t.overlay))
+                    hover_bg: .Some(poraui.ink(t.default)), pressed_bg: .Some(poraui.ink(t.surface))
+                    border: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.12))), border_w: 1.0
                     radius: side * 0.5, pad: ui.Insets.zero()
                     opacity: if compact_layout || v.hover_within(divider_id) { 1.0 } else { 0.0 }
                 }
@@ -86,15 +86,15 @@ priv fn notes_divider(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, ratio:
     }
 }
 
-priv fn notes_loading(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn notes_loading(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     v.col("loading", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        hero.text(mut v, "text", s.catalog.text("Loading notes…"), t, hero.Text {
+        poraui.text(mut v, "text", s.catalog.text("Loading notes…"), t, poraui.Text {
             size: 12.0, muted: true, align: .Center
         })
     }
 }
 
-pub fn notes_sheet_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_layout: bool, available: f32) {
+pub fn notes_sheet_content(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, compact_layout: bool, available: f32) {
     let requested = std.f32.max(1.0, available)
     let entry = s.notes.store.entry(s.notes.project_id)
     let .Some(found) = entry else {
@@ -125,11 +125,11 @@ pub fn notes_sheet_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, c
     }
 }
 
-priv fn notes_sheet(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_layout: bool, page: bool, title: str) {
+priv fn notes_sheet(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, compact_layout: bool, page: bool, title: str) {
     let style = if page {
         ui.Style { bg: .Some(ui.Color.clear()), clip_children: true }
     } else {
-        ui.Style { bg: .Some(hero.ink(t.overlay)), radius: 10.0, clip_children: true }
+        ui.Style { bg: .Some(poraui.ink(t.overlay)), radius: 10.0, clip_children: true }
     }
     let available = std.f32.max(1.0, v.height() - (if page { 116.0 } else { 84.0 }))
     v.col("sheet", ui.Box { h: .Fill, gap: 0.0, style: v.style(style) }) { mut v =>
@@ -137,9 +137,9 @@ priv fn notes_sheet(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_
             v.row("bar", ui.Box {
                 h: .Fixed(32.0), align: .Center, pad: ui.Insets { left: 10.0, right: 10.0 }
             }) { mut v =>
-                hero.text(mut v, "project", title, t, hero.Text {
+                poraui.text(mut v, "project", title, t, poraui.Text {
                     size: 12.0, face: ui.FACE_MEDIUM, width: .Fill, line_height: 18.0
-                    color: .Some(hero.core.with_alpha(t.foreground, 0.9))
+                    color: .Some(poraui.core.with_alpha(t.foreground, 0.9))
                 })
             }
         }
@@ -163,14 +163,14 @@ pub fn notes_panel_desktop(s: Model, mut v: ui.View<Msg>, width: f32) {
 
 pub fn notes_overlay(s: Model, mut v: ui.View<Msg>) {
     let width = std.f32.clamp(v.width() - 32.0, 1.0, 520.0)
-    app_drawer(s,mut v,"notes-overlay",.Right,hero.Panel {
+    app_drawer(s,mut v,"notes-overlay",.Right,poraui.Panel {
         backdrop: .Transparent, width, padding: 0.0, gap: 0.0, close_button: false
     }, Msg.Notes { action: .Close }) { mut v =>
         notes_panel_desktop(s, mut v, width)
     }
 }
 
-priv fn notes_page_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn notes_page_panel(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     v.col("notes-panel", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         notes_sheet(s, mut v, t, true, true, "")
     }
@@ -179,7 +179,7 @@ priv fn notes_page_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 pub fn notes_page(s: Model, mut v: ui.View<Msg>) {
     let t = phone_theme(s)
     v.col("notes-page", ui.Box {
-        h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
+        h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) })
     }) { mut v =>
         if s.notes.todo_menu is .None && !s.notes.project_picker {
             v.key(.Escape, ui.Mods {}, Msg.Notes { action: .Close })
@@ -192,7 +192,7 @@ pub fn notes_page(s: Model, mut v: ui.View<Msg>) {
                 width: 34.0, height: 44.0, icon: .Some(.ChevronLeft), glyph: 20.0,
                 label: false, center: true, inset: 0.0
             }, Msg.Notes { action: .Close })
-            hero.text(mut v, "title", s.catalog.text("Notes"), t, hero.Text {
+            poraui.text(mut v, "title", s.catalog.text("Notes"), t, poraui.Text {
                 size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, line_height: 21.0
             })
         }
@@ -203,7 +203,7 @@ pub fn notes_page(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn notes_page_picker(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn notes_page_picker(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let projects = project_notes_projects(s)
     if projects.is_empty() { return }
     let index = 0u64
@@ -220,9 +220,9 @@ priv fn notes_page_picker(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }) { mut v =>
         v.stack("picker", ui.Box { w: .Fixed(width), h: .Fixed(44.0) }) { mut v =>
             let picker_style = ui.Style {
-                color: .Some(ui.Color.clear()), bg: .Some(hero.ink(t.default))
-                hover_bg: .Some(hero.ink(t.surface)), pressed_bg: .Some(hero.ink(t.surface_secondary))
-                border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 22.0, pad: ui.Insets.zero()
+                color: .Some(ui.Color.clear()), bg: .Some(poraui.ink(t.default))
+                hover_bg: .Some(poraui.ink(t.surface)), pressed_bg: .Some(poraui.ink(t.surface_secondary))
+                border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 22.0, pad: ui.Insets.zero()
             }
             let label = s.catalog.text("Project")
             v.button_box("action", label, .Fill, .Fill, v.style(picker_style),
@@ -233,7 +233,7 @@ priv fn notes_page_picker(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 v.decorative()
                 project_avatar(s,mut v,"badge",project,t)
                 let name_style = ui.Style {
-                    font, color: .Some(hero.ink(t.foreground))
+                    font, color: .Some(poraui.ink(t.foreground))
                 }
                 v.text_box("name", project.name, .Fill, .Fixed(20.0), v.style(name_style))
                 draw_icon(mut v, "chevron", .ChevronUp, 16.0, t.muted, "")
@@ -242,11 +242,11 @@ priv fn notes_page_picker(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
-priv fn notes_picker_sheet(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn notes_picker_sheet(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let projects = project_notes_projects(s)
     let height = std.f32.max(120.0, std.f32.min(v.height() - 80.0, 84.0 + 48.0 * projects.len().to_f32()))
     compact_layer(s, mut v, "notes-picker", s.catalog.text("Project"), t,
-        hero.Panel { height, padding: 12.0, gap: 4.0 }, true, Msg.Notes { action: .PickerClose }) { mut v =>
+        poraui.Panel { height, padding: 12.0, gap: 4.0 }, true, Msg.Notes { action: .PickerClose }) { mut v =>
         v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             for i in 0..projects.len() {
                 let project = projects[i]
@@ -263,7 +263,7 @@ priv fn notes_picker_sheet(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
-priv fn notes_todo_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, todo_id: str, compact_mode: bool) {
+priv fn notes_todo_actions(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, todo_id: str, compact_mode: bool) {
     let gap = if compact_mode { 44.0 } else { 32.0 }
     let size = if compact_mode { 14.0 } else { 12.0 }
     v.col("items", ui.Box { gap: 2.0 }) { mut v =>
@@ -282,16 +282,16 @@ priv fn notes_todo_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, t
     }
 }
 
-priv fn notes_todo_menu_layers(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn notes_todo_menu_layers(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let .Some(menu) = s.notes.todo_menu else { return }
     let todo = notes_todo_text_value(s, menu.todo_id)
     let compact_mode = compact(s.surface, v.width()) || s.notes.mobile
     if compact_mode {
         compact_layer(s, mut v, "todo-actions", s.catalog.text("To-dos"), t,
-            hero.Panel { height: 224.0, padding: 12.0, gap: 4.0 }, true,
+            poraui.Panel { height: 224.0, padding: 12.0, gap: 4.0 }, true,
             Msg.Notes { action: .CloseTodoMenu }) { mut v =>
             if !todo.is_empty() {
-                hero.text(mut v, "preview", todo, t, hero.Text {
+                poraui.text(mut v, "preview", todo, t, poraui.Text {
                     size: 13.0, muted: true, width: .Fill, line_height: 20.0
                 })
             }
@@ -299,7 +299,7 @@ priv fn notes_todo_menu_layers(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
         }
     } else {
         let anchor = ui.Rect.new(menu.x, menu.y, 1.0, 1.0)
-        app_popover(s,mut v, "todo-actions", t, hero.Popover {
+        app_popover(s,mut v, "todo-actions", t, poraui.Popover {
             anchor, placement: .BottomEnd, width: 216.0, height: 112.0,
             offset: 4.0, padding: 6.0
         }, Msg.Notes { action: .CloseTodoMenu }) { mut v =>
@@ -327,7 +327,7 @@ pub fn notes_layers(s: Model, mut v: ui.View<Msg>) {
                 for i in first..s.notes.toasts.len() {
                     let item = s.notes.toasts[i]
                     let key = item.key.clone()
-                    hero.toast(mut v, item, t, Msg.Notes { action: .DismissToast { key: move key } })
+                    poraui.toast(mut v, item, t, Msg.Notes { action: .DismissToast { key: move key } })
                 }
             }
         }

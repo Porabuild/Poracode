@@ -21,7 +21,7 @@ priv fn terminal_save_host(mut s:Model,key:str,value:str) -> bool {
     true
 }
 
-priv fn terminal_pick_picker(mut s:Model,kind:str,event:hero.PickerEvent,mut cmds:ui.Cmds<Msg>) {
+priv fn terminal_pick_picker(mut s:Model,kind:str,event:poraui.PickerEvent,mut cmds:ui.Cmds<Msg>) {
     let picked:Option<str>=match kind {
         "position"=>picker_key(mut s.terminal_ui.position,event,mut cmds)
         "cli"=>picker_key(mut s.terminal_ui.cli,event,mut cmds)

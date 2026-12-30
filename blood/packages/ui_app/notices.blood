@@ -54,7 +54,7 @@ fn notice_region(s:Model,mut v:ui.View<Msg>) {
         v.col("messages",ui.Box {w:.Fixed(w),h:.Fill,justify:.End,gap:8.0}) {mut v=>
             for notice in s.notices.foreground {
                 let id=notice.id
-                let (color, variant):(hero.core.Color, str)=match notice.category {
+                let (color, variant):(poraui.core.Color, str)=match notice.category {
                     "done"=>(.Success, "success")
                     "needsAttention"=>(.Warning, "warning")
                     _=>(.Danger, "danger")
@@ -64,7 +64,7 @@ fn notice_region(s:Model,mut v:ui.View<Msg>) {
                     opens_thread: true, has_clipboard: false,
                     fallback_error: s.catalog.text("Error").to_owned()
                 })
-                action_toast(mut v,hero.Toast {
+                action_toast(mut v,poraui.Toast {
                     key:"alert-$id",title:spec.title,detail:spec.description,color
                 },t,notice.announcement,.OpenNotice(id),.DismissNotice(id))
             }

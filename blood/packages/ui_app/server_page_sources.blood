@@ -36,7 +36,7 @@ pub fn server_scope_picker(s:Model,mut v:ui.View<Msg>) {
     let height=std.f32.min(v.height()*0.6,std.f32.min(322.0,count.to_f32()*34.0+12.0))
     let label=if source {server_global_source(s)} else {s.catalog.text("Global")}
     let popup_width=std.f32.min(v.width()-24.0,296.0)
-    app_popover(s,mut v,"server-source",popover_theme(s,s.theme),hero.Popover {
+    app_popover(s,mut v,"server-source",popover_theme(s,s.theme),poraui.Popover {
         width:popup_width,height,padding:6.0,anchor:scope,
         placement:if source {.BottomEnd} else {.TopEnd},offset:5.0
     },Msg.ServerPage(.ImportMenu {menu:.Closed})) {mut v=>
@@ -63,7 +63,7 @@ pub fn server_scope_picker(s:Model,mut v:ui.View<Msg>) {
     }
 }
 
-priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let p=s.server_page
     let imp=p.import
     let source=server_source_name(s)
@@ -75,7 +75,7 @@ priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
             trailing:.Some(.ChevronDown),disabled:imp.busy
         },.ServerPage(.ImportMenu {menu:.Source}))
         app_button(s,mut v,"refresh",s.catalog.text("Refresh MCP server sources"),t,
-            hero.Button {variant:.Ghost,size:.Sm,icon:.Some(.RefreshCw),icon_only:true,disabled:imp.busy || imp.status=="loading"},
+            poraui.Button {variant:.Ghost,size:.Sm,icon:.Some(.RefreshCw),icon_only:true,disabled:imp.busy || imp.status=="loading"},
             .ServerPage(.ImportRefresh))
     }
     if imp.status!="success" {return}
@@ -87,12 +87,12 @@ priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let amount=state.profile_render(s.catalog,"{0}/{1} selected",[("0","$selected"),("1","$available")])
     v.row("selection",ui.Box {gap:12.0,align:.Center,pad:ui.Insets.xy(4.0,0.0)}) {mut v=>
         app_checkbox(s,mut v,"select-all",s.catalog.text("Select all"),all,t,
-            hero.Choice {compact:false,mixed:selected>0 && !all,disabled:imp.busy || available==0},.ServerPage(.ImportAll {select:!all}))
-        hero.text(mut v,"count",amount,t,hero.Text {size:12.0,muted:true,width:.Fill,align:.Right})
+            poraui.Choice {compact:false,mixed:selected>0 && !all,disabled:imp.busy || available==0},.ServerPage(.ImportAll {select:!all}))
+        poraui.text(mut v,"count",amount,t,poraui.Text {size:12.0,muted:true,width:.Fill,align:.Right})
     }
 }
 
-priv fn server_import_footer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+priv fn server_import_footer(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
     let imp=s.server_page.import
     let name=if imp.destination.is_empty() {s.catalog.text("Import to Global").to_owned()}
         else {s.catalog.text("Import to {destinationProjectName}").to_owned()
@@ -105,12 +105,12 @@ priv fn server_import_footer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let pane=if stacked {v.open_col("actions",ui.Box {gap:8.0,align:.Start})}
         else {v.open_row("actions",ui.Box {gap:8.0,align:.Center})}
     if imp.status=="success" {
-        hero.text(mut v,"found",note,t,hero.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
+        poraui.text(mut v,"found",note,t,poraui.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
     } else if !stacked {v.spacer("empty",.Fill,.Hug)}
-    hero.button_group(mut v,"destination",.Horizontal) {mut v=>
-        app_button(s,mut v,"submit",name,t,hero.Button {variant:.Tertiary,size:.Sm,disabled},.ServerPage(.ImportSubmit))
+    poraui.button_group(mut v,"destination",.Horizontal) {mut v=>
+        app_button(s,mut v,"submit",name,t,poraui.Button {variant:.Tertiary,size:.Sm,disabled},.ServerPage(.ImportSubmit))
         app_button(s,mut v,"choose",s.catalog.text("Choose import destination"),t,
-            hero.Button {variant:.Tertiary,size:.Sm,disabled,icon_only:true,icon:.Some(.ChevronDown)},
+            poraui.Button {variant:.Tertiary,size:.Sm,disabled,icon_only:true,icon:.Some(.ChevronDown)},
             .ServerPage(.ImportMenu {menu:.Destination}))
     }
     v.end(pane)

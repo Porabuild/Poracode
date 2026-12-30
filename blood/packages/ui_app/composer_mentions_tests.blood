@@ -2,18 +2,18 @@ namespace ui_app
 
 priv const MENTION_PATH:str="surface/workspace/body/stage/compose/card"
 
-priv fn mention_harness(surface:Surface,width:f32,height:f32) -> hero.scene.Harness<Model,Msg> needs { std.sys.Fs }
+priv fn mention_harness(surface:Surface,width:f32,height:f32) -> poraui.scene.Harness<Model,Msg> needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let m=ready_model(surface)?
     m.reconcile()
-    let h=hero.scene.Harness.open<Model,Msg>(move m,width,height,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,width,height,true)
     h.redraw()
     move h
 }
 
-priv fn mention_prompt(h:hero.scene.Harness<Model,Msg>) -> str {"$MENTION_PATH/entry/#${h.model.composer.generation}/prompt"}
+priv fn mention_prompt(h:poraui.scene.Harness<Model,Msg>) -> str {"$MENTION_PATH/entry/#${h.model.composer.generation}/prompt"}
 
-priv fn mention_settle(mut h:hero.scene.Harness<Model,Msg>) {
+priv fn mention_settle(mut h:poraui.scene.Harness<Model,Msg>) {
     h.redraw()
     h.model.track_controls(h.scene)
     h.scene.invalidate()
@@ -25,7 +25,7 @@ priv fn mention_settle(mut h:hero.scene.Harness<Model,Msg>) {
 test "an at sign lists threads beside the caret and the keyboard inserts one" {
     let h=provide {std.sys.Host} {mention_harness(.Desktop,1440.0,900.0)?}
     let edit=mention_prompt(h)
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit {text:"ask "})
     h.redraw()
     assert h.find("surface/mentions").is_none()
@@ -57,17 +57,17 @@ test "an at sign lists threads beside the caret and the keyboard inserts one" {
 test "Escape closes the mention list without closing the composer, and a pointer accepts" {
     let h=provide {std.sys.Host} {mention_harness(.Desktop,1440.0,900.0)?}
     let edit=mention_prompt(h)
-    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Focus(poraui.scene.id(edit)))
     h.input(.Commit {text:"@"})
     mention_settle(mut h)
     h.key(.Escape)
     h.redraw()
     assert h.find("surface/mentions").is_none() && h.model.composer.current.doc.value()=="@"
-    h.model.composer.current.doc=hero.TextAreaState.new("")
+    h.model.composer.current.doc=poraui.TextAreaState.new("")
     h.model.composer.generation+=1
     h.redraw()
     let next=mention_prompt(h)
-    h.input(.Focus(hero.scene.id(next)))
+    h.input(.Focus(poraui.scene.id(next)))
     h.input(.Commit {text:"@"})
     mention_settle(mut h)
     h.click("surface/mentions/place/panel/list/row/#0/option")

@@ -1,11 +1,11 @@
 namespace ui_app
 
 /// Bridge selected appearance preferences into the live hero theme tokens.
-pub fn rgb_color(c:protocol.Rgb) -> hero.core.RgbaColor {
-    hero.core.rgba32((c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|255u32)
+pub fn rgb_color(c:protocol.Rgb) -> poraui.core.RgbaColor {
+    poraui.core.rgba32((c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|255u32)
 }
 
-priv fn packed_channels(color:hero.core.RgbaColor) -> protocol.Rgb {
+priv fn packed_channels(color:poraui.core.RgbaColor) -> protocol.Rgb {
     let n=color.packed()
     protocol.Rgb {r:(n>>24).to_u8(),g:((n>>16)&255u32).to_u8(),b:((n>>8)&255u32).to_u8()}
 }
@@ -13,12 +13,12 @@ priv fn packed_channels(color:hero.core.RgbaColor) -> protocol.Rgb {
 /// CSS color-mix with transparent retains the ink's hue in OKLab. The
 /// browser then composites that result over the actual parent in display
 /// sRGB. Supply the precomposited swatch to the linear GPU and Canvas paths.
-pub fn control_tint(base:hero.core.RgbaColor,ink:hero.core.RgbaColor,amount:f64) -> hero.core.RgbaColor {
-    let source=hero.core.mix_oklab(hero.core.with_alpha(ink,0.0),ink,amount.to_f32())
+pub fn control_tint(base:poraui.core.RgbaColor,ink:poraui.core.RgbaColor,amount:f64) -> poraui.core.RgbaColor {
+    let source=poraui.core.mix_oklab(poraui.core.with_alpha(ink,0.0),ink,amount.to_f32())
     css_over(base,source)
 }
 
-fn css_over(base:hero.core.RgbaColor,ink:hero.core.RgbaColor) -> hero.core.RgbaColor {
+fn css_over(base:poraui.core.RgbaColor,ink:poraui.core.RgbaColor) -> poraui.core.RgbaColor {
     if ink.a<=0.0 {return base}
     if ink.a>=1.0 {return ink}
     rgb_color(protocol.mix_rgb(packed_channels(ink),packed_channels(base),ink.a.to_f64()))
@@ -36,7 +36,7 @@ priv fn min_alpha_for_channel(need: f32, base_c: f32, target_c: f32, da: f32) ->
 /// Uncompensated display-sRGB Porter-Duff source-over target for `ink` over `base`.
 /// Use this (rather than `srgb_over_ink`) when chaining further sRGB blends.
 @budget(max_heap_allocs: 0)
-fn srgb_over_target(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> hero.core.RgbaColor {
+fn srgb_over_target(base: poraui.core.RgbaColor, ink: poraui.core.RgbaColor) -> poraui.core.RgbaColor {
     if ink.a <= 0.0 { return base }
     if base.a >= 1.0 || ink.a >= 1.0 { return css_over(base, ink) }
     let sa = ink.a
@@ -52,14 +52,14 @@ fn srgb_over_target(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> hero
     let packed = ((tr + 0.5).to_u32() << 24) |
         ((tg + 0.5).to_u32() << 16) |
         ((tb + 0.5).to_u32() << 8) | 255u32
-    hero.core.with_alpha(hero.core.rgba32(packed), oa)
+    poraui.core.with_alpha(poraui.core.rgba32(packed), oa)
 }
 
 /// Match CSS sRGB Porter-Duff source-over when composited over `base` by a
 /// linear-light GPU/Canvas target. Keeps `ink.a` when in gamut (dark glass);
 /// on light glass raises alpha just enough to keep linear RGB non-negative.
 @budget(max_heap_allocs: 0)
-pub fn srgb_over_ink(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> hero.core.RgbaColor {
+pub fn srgb_over_ink(base: poraui.core.RgbaColor, ink: poraui.core.RgbaColor) -> poraui.core.RgbaColor {
     if ink.a <= 0.0 { return base }
     if base.a >= 1.0 || ink.a >= 1.0 { return css_over(base, ink) }
     let sa = ink.a
@@ -73,7 +73,7 @@ pub fn srgb_over_ink(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> her
     let alpha = std.f32.clamp(need, sa, 1.0)
     let keep2 = da * (1.0 - alpha)
     let oa2 = alpha + keep2
-    hero.core.RgbaColor {
+    poraui.core.RgbaColor {
         r: std.f32.clamp((target.r * oa2 - base.r * keep2) / alpha, 0.0, 1.0)
         g: std.f32.clamp((target.g * oa2 - base.g * keep2) / alpha, 0.0, 1.0)
         b: std.f32.clamp((target.b * oa2 - base.b * keep2) / alpha, 0.0, 1.0)
@@ -81,14 +81,14 @@ pub fn srgb_over_ink(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> her
     }
 }
 
-fn css_swatch(t:hero.theme.Theme) -> protocol.ThemePaint {
+fn css_swatch(t:poraui.theme.Theme) -> protocol.ThemePaint {
     default_paint(t.is_dark())
 }
 
 /// CSS hairlines blend in sRGB. Resolve the color on the known parent
 /// before painting to a linear Metal or WebGPU target. Follow the same
 /// density-independent contrast curve as applyAppearancePrefs.
-priv fn surface_edge(s: Model, parent: hero.core.RgbaColor, ink: hero.core.RgbaColor, soft: bool) -> hero.core.RgbaColor {
+priv fn surface_edge(s: Model, parent: poraui.core.RgbaColor, ink: poraui.core.RgbaColor, soft: bool) -> poraui.core.RgbaColor {
     let (low, normal, _) = protocol.contrast_percentages(s.appearance.contrast)
     control_tint(parent, ink, (if soft { low } else { normal }) / 100.0)
 }
@@ -104,50 +104,50 @@ fn default_paint(dark:bool) -> protocol.ThemePaint {
 }
 
 pub fn palette(dark:bool,context:protocol.ThemeSurface=protocol.ThemeSurface.Electron,
-    density:str="comfortable",contrast:u64=100) -> hero.theme.Theme {
+    density:str="comfortable",contrast:u64=100) -> poraui.theme.Theme {
     let source=protocol.theme_defaults(context,dark,density,contrast)
     resolved_palette(source,dark,contrast)
 }
 
-priv fn resolved_palette(source:protocol.ThemeDefaults,dark:bool,contrast:u64) -> hero.theme.Theme {
-    let t=if dark {hero.theme.Theme.dark()} else {hero.theme.Theme.light()}
+priv fn resolved_palette(source:protocol.ThemeDefaults,dark:bool,contrast:u64) -> poraui.theme.Theme {
+    let t=if dark {poraui.theme.Theme.dark()} else {poraui.theme.Theme.light()}
     let p=source.paint
     let m=source.metrics
-    t.background=hero.core.rgba32(p.background)
-    t.foreground=hero.core.rgba32(p.foreground)
-    t.muted=hero.core.rgba32(p.muted)
-    t.scrollbar=hero.core.rgba32(p.scrollbar)
-    t.surface=hero.core.rgba32(p.surface)
+    t.background=poraui.core.rgba32(p.background)
+    t.foreground=poraui.core.rgba32(p.foreground)
+    t.muted=poraui.core.rgba32(p.muted)
+    t.scrollbar=poraui.core.rgba32(p.scrollbar)
+    t.surface=poraui.core.rgba32(p.surface)
     t.surface_foreground=t.foreground
-    t.surface_secondary=hero.core.rgba32(p.surface_secondary)
-    t.surface_tertiary=hero.core.rgba32(p.surface_tertiary)
-    t.overlay=hero.core.rgba32(p.overlay)
-    t.overlay_foreground=hero.core.rgba32(p.overlay_foreground)
+    t.surface_secondary=poraui.core.rgba32(p.surface_secondary)
+    t.surface_tertiary=poraui.core.rgba32(p.surface_tertiary)
+    t.overlay=poraui.core.rgba32(p.overlay)
+    t.overlay_foreground=poraui.core.rgba32(p.overlay_foreground)
     t.overlay_hairline=t.overlay
-    t.segment=hero.core.rgba32(p.segment)
+    t.segment=poraui.core.rgba32(p.segment)
     t.segment_foreground=t.foreground
-    t.default=hero.core.rgba32(p.default)
-    t.default_foreground=hero.core.rgba32(p.default_foreground)
-    t.default_hover=.Some(hero.core.rgba32(p.default_hover))
+    t.default=poraui.core.rgba32(p.default)
+    t.default_foreground=poraui.core.rgba32(p.default_foreground)
+    t.default_hover=.Some(poraui.core.rgba32(p.default_hover))
     t.fill=t.default
-    t.fill_hover=hero.core.rgba32(p.default_hover)
-    t.accent=hero.core.rgba32(p.accent)
-    t.accent_foreground=hero.core.rgba32(p.accent_foreground)
-    t.success=hero.core.rgba32(p.success)
-    t.success_foreground=hero.core.rgba32(p.success_foreground)
-    t.warning=hero.core.rgba32(p.warning)
-    t.warning_foreground=hero.core.rgba32(p.warning_foreground)
-    t.danger=hero.core.rgba32(p.danger)
-    t.danger_foreground=hero.core.rgba32(p.danger_foreground)
-    t.field=hero.core.rgba32(p.field_background)
-    t.field_foreground=hero.core.rgba32(p.field_foreground)
-    t.field_placeholder=hero.core.rgba32(p.field_placeholder)
-    t.field_border=hero.core.rgba32(p.field_border)
-    t.border=hero.core.rgba32(p.border)
-    t.separator=hero.core.rgba32(p.separator)
-    t.focus=hero.core.rgba32(p.focus_ring)
-    t.link=hero.core.rgba32(p.link)
-    t.backdrop=hero.core.rgba32(p.backdrop_scrim)
+    t.fill_hover=poraui.core.rgba32(p.default_hover)
+    t.accent=poraui.core.rgba32(p.accent)
+    t.accent_foreground=poraui.core.rgba32(p.accent_foreground)
+    t.success=poraui.core.rgba32(p.success)
+    t.success_foreground=poraui.core.rgba32(p.success_foreground)
+    t.warning=poraui.core.rgba32(p.warning)
+    t.warning_foreground=poraui.core.rgba32(p.warning_foreground)
+    t.danger=poraui.core.rgba32(p.danger)
+    t.danger_foreground=poraui.core.rgba32(p.danger_foreground)
+    t.field=poraui.core.rgba32(p.field_background)
+    t.field_foreground=poraui.core.rgba32(p.field_foreground)
+    t.field_placeholder=poraui.core.rgba32(p.field_placeholder)
+    t.field_border=poraui.core.rgba32(p.field_border)
+    t.border=poraui.core.rgba32(p.border)
+    t.separator=poraui.core.rgba32(p.separator)
+    t.focus=poraui.core.rgba32(p.focus_ring)
+    t.link=poraui.core.rgba32(p.link)
+    t.backdrop=poraui.core.rgba32(p.backdrop_scrim)
     t.font_xs=m.text_xs.size
     t.font_sm=m.text_sm.size
     t.font_md=m.text_base.size
@@ -160,7 +160,7 @@ priv fn resolved_palette(source:protocol.ThemeDefaults,dark:bool,contrast:u64) -
     t.disabled_opacity=m.disabled_opacity
     if contrast!=protocol.INTERFACE_CONTRAST_DEFAULT {
         let (_,alpha,_)=source.lines
-        t.border=control_tint(hero.core.rgba32(p.content_background),t.foreground,alpha/100.0)
+        t.border=control_tint(poraui.core.rgba32(p.content_background),t.foreground,alpha/100.0)
     }
     t
 }
@@ -216,19 +216,19 @@ pub fn Model.apply_theme(mut s:Model) {
     css_slot[0]=move source
     s.appearance_ui.sidebar_color=.None
     if s.appearance.preset!=protocol.DEFAULT_THEME_ID {
-        s.appearance_ui.sidebar_color=.Some(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background))
+        s.appearance_ui.sidebar_color=.Some(poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background))
     }
 }
 
 /// Most application views paint over the content canvas using an elevated
 /// content-surface card. Fields and switches still have access to raw surface.
-pub fn page_theme(s:Model) -> hero.theme.Theme {
+pub fn page_theme(s:Model) -> poraui.theme.Theme {
     let css=s.appearance_ui.css.view()
-    hero.theme.Theme {background:hero.core.rgba32(css.paint.content_background),surface:hero.core.rgba32(css.paint.content_surface_fill),..s.theme}
+    poraui.theme.Theme {background:poraui.core.rgba32(css.paint.content_background),surface:poraui.core.rgba32(css.paint.content_surface_fill),..s.theme}
 }
 
 /// This projection also works in previews rendered before the first resize.
-fn phone_theme(s:Model) -> hero.theme.Theme {
+fn phone_theme(s:Model) -> poraui.theme.Theme {
     let css=s.appearance_ui.css.view()
     let (page_u,glass_u,row_u,edge_u)=if s.appearance_ui.phone || s.appearance.preset!=protocol.DEFAULT_THEME_ID {
         (css.paint.content_background,css.paint.m_glass_surface,css.paint.m_list_row_surface,css.paint.m_glass_border)
@@ -236,37 +236,37 @@ fn phone_theme(s:Model) -> hero.theme.Theme {
         let p=protocol.theme_paint(.MobilePwa,s.theme.is_dark())
         (p.content_background,p.m_glass_surface,p.m_list_row_surface,p.m_glass_border)
     }
-    let page=hero.core.rgba32(page_u)
-    let glass=css_over(page,hero.core.rgba32(glass_u))
-    hero.theme.Theme {
-        background:page,surface:hero.core.rgba32(row_u),default:glass
-        border:css_over(glass,hero.core.rgba32(edge_u)),..s.theme
+    let page=poraui.core.rgba32(page_u)
+    let glass=css_over(page,poraui.core.rgba32(glass_u))
+    poraui.theme.Theme {
+        background:page,surface:poraui.core.rgba32(row_u),default:glass
+        border:css_over(glass,poraui.core.rgba32(edge_u)),..s.theme
     }
 }
 
-fn drawer_theme(s:Model) -> hero.theme.Theme {
+fn drawer_theme(s:Model) -> poraui.theme.Theme {
     let t=page_theme(s)
-    hero.theme.Theme {overlay:t.background,backdrop:hero.core.rgba32(s.appearance_ui.css.view().paint.drawer_scrim),radius:0.0,..t}
+    poraui.theme.Theme {overlay:t.background,backdrop:poraui.core.rgba32(s.appearance_ui.css.view().paint.drawer_scrim),radius:0.0,..t}
 }
 
-fn right_panel_theme(s:Model) -> hero.theme.Theme {
+fn right_panel_theme(s:Model) -> poraui.theme.Theme {
     let p=s.appearance_ui.css.view().paint
-    let panel=hero.core.rgba32(p.right_panel)
-    let border=css_over(panel,hero.core.rgba32(p.right_panel_border))
-    hero.theme.Theme {overlay:panel,border,..page_theme(s)}
+    let panel=poraui.core.rgba32(p.right_panel)
+    let border=css_over(panel,poraui.core.rgba32(p.right_panel_border))
+    poraui.theme.Theme {overlay:panel,border,..page_theme(s)}
 }
 
 /// Floating sheets have their own surface. All transparent row paints,
 /// including a title and its close button, resolve on this same ground.
-fn panel_sheet_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
-    hero.theme.Theme {background:hero.core.rgba32(s.appearance_ui.css.view().paint.right_panel),..t}
+fn panel_sheet_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
+    poraui.theme.Theme {background:poraui.core.rgba32(s.appearance_ui.css.view().paint.right_panel),..t}
 }
 
-pub fn app_composer_color(s:Model) -> hero.core.RgbaColor {
-    hero.core.rgba32(s.appearance_ui.css.view().paint.composer_surface)
+pub fn app_composer_color(s:Model) -> poraui.core.RgbaColor {
+    poraui.core.rgba32(s.appearance_ui.css.view().paint.composer_surface)
 }
 
-fn settings_controls(s:Model) -> hero.theme.Theme {page_theme(s)}
+fn settings_controls(s:Model) -> poraui.theme.Theme {page_theme(s)}
 
 pub fn ui_font_stack(s:Model) -> str {
     protocol.resolve_ui_font_stack(s.appearance.ui_font)
@@ -307,12 +307,12 @@ pub fn glass_enabled(s:Model) -> bool {
         (!s.remote_session || s.appearance_ui.capture_material)
 }
 
-fn sidebar_color(s:Model) -> hero.core.RgbaColor {
+fn sidebar_color(s:Model) -> poraui.core.RgbaColor {
     let t=s.theme
-    let base=s.appearance_ui.sidebar_color??hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background)
+    let base=s.appearance_ui.sidebar_color??poraui.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background)
     if glass_enabled(s) {
         let amount=s.appearance.effective_tint(t.is_dark(),s.platform)
-        return hero.core.with_alpha(base,amount.to_f32()/100.0)
+        return poraui.core.with_alpha(base,amount.to_f32()/100.0)
     }
     base
 }
@@ -321,14 +321,14 @@ pub fn sidebar_fallback_enabled(s:Model) -> bool {
     s.appearance.translucent && !glass_enabled(s)
 }
 
-priv fn sidebar_fallback_stops(s:Model) -> (hero.core.RgbaColor,hero.core.RgbaColor) {
+priv fn sidebar_fallback_stops(s:Model) -> (poraui.core.RgbaColor,poraui.core.RgbaColor) {
     let p=s.appearance_ui.css.view().paint
-    let base=hero.core.rgba32(p.content_background)
-    (css_over(base,hero.core.rgba32(p.sidebar_fallback_top)),
-     css_over(base,hero.core.rgba32(p.sidebar_fallback_bottom)))
+    let base=poraui.core.rgba32(p.content_background)
+    (css_over(base,poraui.core.rgba32(p.sidebar_fallback_top)),
+     css_over(base,poraui.core.rgba32(p.sidebar_fallback_bottom)))
 }
 
-priv fn sidebar_row_base(s:Model,floating:bool=false) -> hero.core.RgbaColor {
+priv fn sidebar_row_base(s:Model,floating:bool=false) -> poraui.core.RgbaColor {
     if sidebar_fallback_enabled(s) && !floating {
         let (top,_)=sidebar_fallback_stops(s)
         return top
@@ -345,20 +345,20 @@ priv fn sidebar_row_active_token(s:Model,floating:bool=false) -> u32 {
 fn sidebar_style(s:Model,floating:bool=false) -> ui.Style {
     if sidebar_fallback_enabled(s) && !floating {
         let (top,bottom)=sidebar_fallback_stops(s)
-        return ui.Style {gradient:.Some(ui.Gradient {from:hero.ink(top),to:hero.ink(bottom),vertical:true})}
+        return ui.Style {gradient:.Some(ui.Gradient {from:poraui.ink(top),to:poraui.ink(bottom),vertical:true})}
     }
-    ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}
+    ui.Style {bg:.Some(poraui.ink(sidebar_color(s)))}
 }
 
-fn sidebar_row_active_color(s:Model,floating:bool=false) -> hero.core.RgbaColor {
-    srgb_over_ink(sidebar_row_base(s,floating),hero.core.rgba32(sidebar_row_active_token(s,floating)))
+fn sidebar_row_active_color(s:Model,floating:bool=false) -> poraui.core.RgbaColor {
+    srgb_over_ink(sidebar_row_base(s,floating),poraui.core.rgba32(sidebar_row_active_token(s,floating)))
 }
 
-fn sidebar_backdrop(mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) {
+fn sidebar_backdrop(mut v:ui.View<Msg>,width:f32,t:poraui.theme.Theme) {
     v.row("backdrop",ui.Box {h:.Fill}) {mut v=>
         v.decorative()
         v.rect("material",ui.Box {w:.Fixed(width),h:.Fill,style:v.style(ui.Style {vibrancy:true})})
-        v.rect("window",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.background))})})
+        v.rect("window",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(t.background))})})
     }
 }
 
@@ -368,10 +368,10 @@ pub fn glass_width(scene:ui.Scene<Msg>) -> f32 {
 }
 
 /// Previews use the same video canvas and controls in both color schemes.
-fn preview_ground(s:Model)->hero.core.RgbaColor {
-    hero.core.rgba32(s.appearance_ui.css.view().paint.black)
+fn preview_ground(s:Model)->poraui.core.RgbaColor {
+    poraui.core.rgba32(s.appearance_ui.css.view().paint.black)
 }
 
-fn preview_ink(s:Model,alpha:f32)->hero.core.RgbaColor {
-    hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.view().paint.white),alpha)
+fn preview_ink(s:Model,alpha:f32)->poraui.core.RgbaColor {
+    poraui.core.with_alpha(poraui.core.rgba32(s.appearance_ui.css.view().paint.white),alpha)
 }

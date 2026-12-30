@@ -72,7 +72,7 @@ test "thread header follows the host project and provider mark across compact an
     let project=model.connection.workspace.projects[index]
     let name=project.name.clone()
     model.reconcile()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let root="surface/workspace/body/top"
     let .Some(avatar)=h.find("$root/project/content/avatar") else {assert false;return}
@@ -104,7 +104,7 @@ test "sidebar project mark follows the catalog index without accepting a reused 
     let model=provide {std.sys.Host} {ready_model(.Browser)?}
     let id=model.connection.workspace.threads[0].project.clone()
     assert model.connection.workspace.threads[0].project_slot==.Some(0u64)
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     let mark="surface/workspace/sidebar/list/threads/thread:thread-fixture-001/row/item/info/meta/tag/folder/letter"
     h.model.reconcile()
     h.redraw()

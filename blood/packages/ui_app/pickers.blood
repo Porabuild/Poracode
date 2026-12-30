@@ -3,7 +3,7 @@ namespace ui_app
 // A pointer opening an inline picker leaves focus on the trigger. In
 // Poracode, Down must advance from the first available option so pointer
 // and keyboard users get the same selection when they switch input modes.
-priv fn picker_event(field:ui.Id,picker:hero.PickerState,move event:hero.PickerEvent) -> hero.PickerEvent {
+priv fn picker_event(field:ui.Id,picker:poraui.PickerState,move event:poraui.PickerEvent) -> poraui.PickerEvent {
     if event is .Open {trigger, first, ..} && first.is_none() {
         for position in 0..picker.data.len() {
             let .Some(index)=picker.data.source(position) else {continue}
@@ -16,20 +16,20 @@ priv fn picker_event(field:ui.Id,picker:hero.PickerState,move event:hero.PickerE
     move event
 }
 
-priv fn empty_picker() -> hero.PickerState {
-    let items:Vec<hero.Item> = []
-    hero.PickerState.new(move items)
+priv fn empty_picker() -> poraui.PickerState {
+    let items:Vec<poraui.Item> = []
+    poraui.PickerState.new(move items)
 }
 
-priv fn make_picker(move items:Vec<hero.Item>, key:str) -> hero.PickerState {
-    let state=hero.PickerState.new(move items)
+priv fn make_picker(move items:Vec<poraui.Item>, key:str) -> poraui.PickerState {
+    let state=poraui.PickerState.new(move items)
     let keys:Vec<str> = []
     if !key.is_empty() {keys.push(key.clone())}
-    state.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(), .Single)
+    state.data.selected=poraui.core.SelectedKeys.from_keys(keys.view_of(), .Single)
     move state
 }
 
-priv fn picker_key(mut state:hero.PickerState, event:hero.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
+priv fn picker_key(mut state:poraui.PickerState, event:poraui.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
     let picked=state.apply(event, mut cmds)
     let key:Option<str> = .None
     if picked is .Some(index) {
@@ -41,8 +41,8 @@ priv fn picker_key(mut state:hero.PickerState, event:hero.PickerEvent, mut cmds:
 
 /// Native windows use the regular HeroUI picker, including at the narrow
 /// rail size. A phone uses the same item collection in a full-page dialog.
-priv fn settings_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.PickerState,
-    spec:hero.Picker,send:(move hero.PickerEvent)->Msg) {
+priv fn settings_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:poraui.PickerState,
+    spec:poraui.Picker,send:(move poraui.PickerEvent)->Msg) {
     if !compact(s.surface,v.width()) {
         app_select(s,mut v,key,label,picker,settings_field(page_theme(s),false),spec,send)
         return
@@ -56,10 +56,10 @@ priv fn settings_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero
     }
 }
 
-priv fn settings_select_sheet(s:Model,mut v:ui.View<Msg>,label:view str,picker:hero.PickerState,send:(move hero.PickerEvent)->Msg) {
+priv fn settings_select_sheet(s:Model,mut v:ui.View<Msg>,label:view str,picker:poraui.PickerState,send:(move poraui.PickerEvent)->Msg) {
     if !picker.overlay.open || !compact(s.surface,v.width()) {return}
     let t=page_theme(s)
-    modal(s,mut v,"settings-select",label,t,hero.Panel {},send(.Close)) {mut v=>
+    modal(s,mut v,"settings-select",label,t,poraui.Panel {},send(.Close)) {mut v=>
         v.scroll("choices",ui.Box {h:.Fill,gap:4.0}) {mut v=>
             for i in 0..picker.data.len() {
                 let .Some(index)=picker.data.source(i) else {continue}
@@ -71,7 +71,7 @@ priv fn settings_select_sheet(s:Model,mut v:ui.View<Msg>,label:view str,picker:h
                         trailing:if active {.Some(.Check)} else {.None}
                     },send(.List(.Pick(index))))
                     if !row.detail.is_empty() {
-                        hero.text(mut v,"detail",row.detail,t,hero.Text {muted:true,size:12.0,width:.Fill})
+                        poraui.text(mut v,"detail",row.detail,t,poraui.Text {muted:true,size:12.0,width:.Fill})
                     }
                 }
             }

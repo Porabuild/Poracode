@@ -156,7 +156,7 @@ pub fn Model.pr_review_ui_action(mut s: Model, event: PrReviewUiAction, mut cmds
     }
 }
 
-priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: hero.theme.Theme) {
+priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: poraui.theme.Theme) {
     let p = s.pullreq.view()
     let ready = p.readiness()
     let allowed = if value == "approve" { ready.can_approve }
@@ -168,9 +168,9 @@ priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: s
     let dot_border = if active { t.accent } else { t.border }
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(34.0) }) { mut v =>
         let style = v.style(ui.Style {
-            bg: .Some(hero.ink(row_bg)), hover_bg: .Some(hero.ink(t.default)),
-            pressed_bg: .Some(hero.ink(t.surface_secondary)),
-            border: .Some(hero.ink(if active { t.accent } else { t.border })),
+            bg: .Some(poraui.ink(row_bg)), hover_bg: .Some(poraui.ink(t.default)),
+            pressed_bg: .Some(poraui.ink(t.surface_secondary)),
+            border: .Some(poraui.ink(if active { t.accent } else { t.border })),
             border_w: 1.0, radius: 8.0, color: .Some(ui.Color.clear()), pad: ui.Insets.zero()
         })
         v.button_box("action", caption, .Fill, .Fill, style, .PullRequests(.SetReviewDecision { value: value.clone() }))
@@ -180,23 +180,23 @@ priv fn pr_review_decision_row(s: Model, mut v: ui.View<Msg>, key: str, label: s
             v.decorative()
             v.row("radio-control", ui.Box {
                 w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center
-                style: v.style(ui.Style { border: .Some(hero.ink(dot_border)), border_w: 1.5, radius: 7.0 })
+                style: v.style(ui.Style { border: .Some(poraui.ink(dot_border)), border_w: 1.5, radius: 7.0 })
             }) { mut v =>
                 if active {
                     v.rect("dot", ui.Box {
                         w: .Fixed(6.0), h: .Fixed(6.0)
-                        style: v.style(ui.Style { bg: .Some(hero.ink(t.accent)), radius: 3.0 })
+                        style: v.style(ui.Style { bg: .Some(poraui.ink(t.accent)), radius: 3.0 })
                     })
                 }
             }
-            hero.text(mut v, "label", caption, t, hero.Text {
+            poraui.text(mut v, "label", caption, t, poraui.Text {
                 size: 12.5, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, muted: !allowed, width: .Fill
             })
         }
     }
 }
 
-pub fn pr_review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+pub fn pr_review_dialog(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: bool) {
     let p = s.pullreq.view()
     let pf = s.pr_flow.view()
     let key = pr_flow_draft_key(p)
@@ -207,7 +207,7 @@ pub fn pr_review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, smal
     let outdated = if total_drafts > current_drafts.len() { total_drafts - current_drafts.len() } else { 0u64 }
     let sends_drafts = supported && !current_drafts.is_empty()
     let submitting = p.busy() || pf.review_actions.submitting
-    let panel = hero.Panel { header_icon: .Some(.MessageSquare), padding: 16.0, gap: 10.0 }
+    let panel = poraui.Panel { header_icon: .Some(.MessageSquare), padding: 16.0, gap: 10.0 }
     let title = s.catalog.text("Review changes")
     modal(s, mut v, "pullreq-review", title, t, panel, Msg.PullRequests(.ToggleReview)) { mut v =>
         v.col("decisions", ui.Box { gap: 4.0 }) { mut v =>
@@ -216,30 +216,30 @@ pub fn pr_review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, smal
             pr_review_decision_row(s, mut v, "changes", "Request changes", "request-changes", t)
         }
         if sends_drafts {
-            hero.text(mut v, "draft-count", "${current_drafts.len()} ${s.catalog.text("Draft")}", t,
-                hero.Text { size: 11.5, color: .Some(t.accent), face: ui.FACE_MEDIUM })
+            poraui.text(mut v, "draft-count", "${current_drafts.len()} ${s.catalog.text("Draft")}", t,
+                poraui.Text { size: 11.5, color: .Some(t.accent), face: ui.FACE_MEDIUM })
         }
         if outdated > 0 {
             v.row("outdated-bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                hero.text(mut v, "label", "$outdated ${s.catalog.text("Outdated")}", t, hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+                poraui.text(mut v, "label", "$outdated ${s.catalog.text("Outdated")}", t, poraui.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
                 app_button(s, mut v, "discard", s.catalog.text("Discard outdated"), t,
-                    hero.Button { size: .Sm, variant: .Ghost, disabled: submitting },
+                    poraui.Button { size: .Sm, variant: .Ghost, disabled: submitting },
                     .PrFlow(.Review { action: .DiscardOutdated }))
             }
         }
         app_input(s, mut v, "body", s.catalog.text("Review comment"), p.review_body.clone(), t,
-            hero.Input { size: .Lg, disabled: submitting }) { move value => .PullRequests(.SetReviewBody { value }) }
+            poraui.Input { size: .Lg, disabled: submitting }) { move value => .PullRequests(.SetReviewBody { value }) }
         let requires_body = protocol.pr_actions_review_requires_body(p.review_decision, sends_drafts)
         let too_many = protocol.pr_actions_review_too_many(current_drafts.len())
         if requires_body && p.review_body.trim_view().is_empty() {
-            hero.text(mut v, "hint", s.catalog.text("A review or comment body is required."), t, hero.Text { size: 11.5, muted: true })
+            poraui.text(mut v, "hint", s.catalog.text("A review or comment body is required."), t, poraui.Text { size: 11.5, muted: true })
         }
-        if !p.action_error.is_empty() { hero.field_error(mut v, "error", p.action_error, t) }
+        if !p.action_error.is_empty() { poraui.field_error(mut v, "error", p.action_error, t) }
         v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
             app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
-                hero.Button { variant: .Ghost, size: .Sm, disabled: submitting }, .PullRequests(.ToggleReview))
+                poraui.Button { variant: .Ghost, size: .Sm, disabled: submitting }, .PullRequests(.ToggleReview))
             let disabled = submitting || p.read_only() || too_many || (requires_body && p.review_body.trim_view().is_empty())
-            app_button(s, mut v, "submit", s.catalog.text("Submit review"), t, hero.Button {
+            app_button(s, mut v, "submit", s.catalog.text("Submit review"), t, poraui.Button {
                 variant: .Primary, size: .Sm, disabled, pending: p.action_kind == "review" || pf.review_actions.submitting
             }, .PullRequests(.SubmitReview))
         }

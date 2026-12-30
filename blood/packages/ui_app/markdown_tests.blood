@@ -1,7 +1,7 @@
 namespace ui_app
 
 @budget(max_heap_allocs: 0)
-priv fn redraw_message(mut h: hero.scene.Harness<Model,Msg>) { h.redraw() }
+priv fn redraw_message(mut h: poraui.scene.Harness<Model,Msg>) { h.redraw() }
 
 test "Markdown wraps code on demand, copies raw Unicode once and invalidates a delayed clipboard receipt" {
     let source = "A **typed** reply.\n\n- item one\n- item two\n\n\x60\x60\x60ts\nconst example = '東京 🌱';\n\x60\x60\x60"
@@ -14,7 +14,7 @@ test "Markdown wraps code on demand, copies raw Unicode once and invalidates a d
         item.streams.push(state.Stream.hydrate("assistant_text",source))
         model.connection.timeline.append(move item)?
         model.reconcile()
-        let h = hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h = poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         h.redraw()
         h.redraw()
         let root = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown/#3/code"
@@ -60,7 +60,7 @@ test "per-message wrap choices survive trailing reference definitions and indepe
         model.connection.timeline = state.Timeline.new("thread","")
         model.connection.timeline.append(state.Item { id:"x", kind:"assistant_message",status:"updated",text:fences.clone() })?
         model.reconcile()
-        let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        let h = poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
         h.redraw()
         let prefix = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown"
         let first = "$prefix/#0/code/actions/wrap/trigger"
@@ -77,7 +77,7 @@ test "per-message wrap choices survive trailing reference definitions and indepe
         assert h.speak(second).contains("selected") && !h.speak(first).contains("selected")
         let .Some(doc) = h.model.connection.timeline.items[0].rich else { assert false; return }
         assert !doc.blocks[0].wrap && doc.blocks[1].wrap && doc.raw == "$fences\n\n$suffix"
-        h.input(.Focus(hero.scene.id(second)))
+        h.input(.Focus(poraui.scene.id(second)))
         h.input(.Key { key:.Enter,mods:ui.Mods {} })
         h.redraw()
         assert !h.speak(second).contains("selected") && h.speak(second).contains("Wrap lines")
@@ -106,7 +106,7 @@ test "short code and full-size actions share one center in compact, coarse, wide
                 id:"one",kind:"assistant_message",status:"completed",text:"\x60\x60\x60$language\nconst n = 1\n\x60\x60\x60"
             })?
             model.reconcile()
-            let h = hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            let h = poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
             let root = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown/#0/code"
             for wrapped in [false,true] {
                 h.redraw()
@@ -141,7 +141,7 @@ test "wrapped rows clear both touch actions then regain the full fence width" {
         id:"long",kind:"assistant_message",status:"completed",text:"\x60\x60\x60text\n$token\n\x60\x60\x60"
     })?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     let root = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown/#0/code"
     h.redraw()
     assert h.click("$root/actions/wrap/trigger")

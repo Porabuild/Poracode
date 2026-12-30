@@ -9,7 +9,7 @@ priv struct UsageFixture {
 
 impl ui.App<Msg> for UsageFixture {
     fn draw(s: UsageFixture, mut v: ui.View<Msg>) {
-        let t = hero.theme.Theme.dark()
+        let t = poraui.theme.Theme.dark()
         v.col("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
             v.row("usage", ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center }) { mut v =>
                 usage_circle(mut v, "circle", UsageCircleData {
@@ -23,7 +23,7 @@ impl ui.App<Msg> for UsageFixture {
                     outer: .Some(UsageRingWindow { used_percent: .Some(35.0) })
                 }, 16.0, t) { mut v =>
                     v.rect("dot", ui.Box { w: .Fixed(4.0), h: .Fixed(4.0), style: v.style(ui.Style {
-                        bg: .Some(hero.ink(t.foreground)), radius: 2.0
+                        bg: .Some(poraui.ink(t.foreground)), radius: 2.0
                     })})
                 }
             }
@@ -52,7 +52,7 @@ test "isolated kit indicators compute usage geometry modes and remaining exhaust
 }
 
 test "isolated kit indicators keep usage circle geometry static and support a centered mark" {
-    let h = hero.scene.Harness.open<UsageFixture, Msg>(UsageFixture {}, 200.0, 160.0, true)
+    let h = poraui.scene.Harness.open<UsageFixture, Msg>(UsageFixture {}, 200.0, 160.0, true)
     h.redraw()
     let .Some(circle) = h.find("preview/usage/circle") else { assert false; return }
     assert circle.w == 28.0 && circle.h == 28.0
@@ -69,7 +69,7 @@ test "isolated kit indicators keep usage circle geometry static and support a ce
     assert !h.scene.wants_frame_now()
     assert !h.scene.slab.v.decl.drifting()
     for mode in [UsageMode.Used, UsageMode.Remaining] {
-        let next = hero.scene.Harness.open<UsageFixture, Msg>(UsageFixture {
+        let next = poraui.scene.Harness.open<UsageFixture, Msg>(UsageFixture {
             mode, used: .Some(100.0), inner: .None
         }, 200.0, 160.0, true)
         next.redraw()
@@ -96,10 +96,10 @@ test "context meter and usage snapshots keep host-selected outer and inner windo
     assert missing.inner.is_none() && missing.outer.is_none() && missing.mode==.Used
 }
 
-priv fn usage_linear_over(base: hero.core.RgbaColor, src: hero.core.RgbaColor) -> hero.core.RgbaColor {
+priv fn usage_linear_over(base: poraui.core.RgbaColor, src: poraui.core.RgbaColor) -> poraui.core.RgbaColor {
     let keep = base.a * (1.0 - src.a)
     let oa = src.a + keep
-    hero.core.RgbaColor {
+    poraui.core.RgbaColor {
         r: (src.r * src.a + base.r * keep) / oa
         g: (src.g * src.a + base.g * keep) / oa
         b: (src.b * src.a + base.b * keep) / oa
@@ -107,7 +107,7 @@ priv fn usage_linear_over(base: hero.core.RgbaColor, src: hero.core.RgbaColor) -
     }
 }
 
-priv fn usage_srgb_over_u32(base: hero.core.RgbaColor, ink: hero.core.RgbaColor) -> u32 {
+priv fn usage_srgb_over_u32(base: poraui.core.RgbaColor, ink: poraui.core.RgbaColor) -> u32 {
     let keep = base.a * (1.0 - ink.a)
     let oa = ink.a + keep
     let bp = packed_channels(base)
@@ -123,12 +123,12 @@ test "usage ring track matches CSS sRGB source-over on translucent glass and opa
     for dark in [true, false] {
         let p = protocol.theme_paint(.Electron, dark)
         let t = palette(dark, .Electron)
-        let glass_a = hero.core.rgba32(p.sidebar_glass_tint).a
-        let glass = hero.core.with_alpha(hero.core.rgba32(p.content_background), glass_a)
-        let track_a = hero.core.rgba32(p.quota_track).a
-        let exhausted_a = hero.core.rgba32(p.quota_exhausted).a
-        let track_ink = hero.core.with_alpha(t.foreground, track_a)
-        let exhausted_ink = hero.core.with_alpha(t.danger, exhausted_a)
+        let glass_a = poraui.core.rgba32(p.sidebar_glass_tint).a
+        let glass = poraui.core.with_alpha(poraui.core.rgba32(p.content_background), glass_a)
+        let track_a = poraui.core.rgba32(p.quota_track).a
+        let exhausted_a = poraui.core.rgba32(p.quota_exhausted).a
+        let track_ink = poraui.core.with_alpha(t.foreground, track_a)
+        let exhausted_ink = poraui.core.with_alpha(t.danger, exhausted_a)
         // Opaque surface falls straight through to css_over.
         assert srgb_over_ink(t.background, track_ink).packed() == css_over(t.background, track_ink).packed()
         assert srgb_over_ink(t.background, exhausted_ink).packed() == css_over(t.background, exhausted_ink).packed()

@@ -129,7 +129,7 @@ priv fn dh_mount_to_inventory(mut s: Model, inventory: str) -> bool {
     true
 }
 
-priv fn dh_accept_read(mut h: hero.scene.Harness<Model, Msg>, controls: str) {
+priv fn dh_accept_read(mut h: poraui.scene.Harness<Model, Msg>, controls: str) {
     let .Some(read) = h.model.connection.take() else { assert false; return }
     assert read.operation == "device-action" &&
         read.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
@@ -137,7 +137,7 @@ priv fn dh_accept_read(mut h: hero.scene.Harness<Model, Msg>, controls: str) {
     h.model.reconcile_devices()
 }
 
-priv fn dh_settle(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn dh_settle(mut h: poraui.scene.Harness<Model, Msg>) {
     let _ = h.settle(120)
     h.redraw()
 }
@@ -145,7 +145,7 @@ priv fn dh_settle(mut h: hero.scene.Harness<Model, Msg>) {
 test "desktop devices panel lists devices, attaches view and control leases and sends scoped input" {
     let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let base = "surface/workspace/devices"
     let .Some(panel) = h.find(base) else { assert false; return }
@@ -259,7 +259,7 @@ test "desktop devices panel lists devices, attaches view and control leases and 
     assert h.find("$session/controls/text").is_some()
     // Text entry blocks duplicate submissions and clears only after success.
     let input = "$session/controls/text/input/edit"
-    h.input(.Focus(hero.scene.id(input)))
+    h.input(.Focus(poraui.scene.id(input)))
     h.input(.Commit { text: "device text" })
     h.redraw()
     assert h.model.devices.workspace.text == "device text"
@@ -287,7 +287,7 @@ test "desktop devices panel lists devices, attaches view and control leases and 
 test "compact phone devices page runs the start lease and opens view only through row actions" {
     let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
     h.redraw()
     let base = "surface/devices-page/devices"
     let .Some(page) = h.find(base) else { assert false; return }
@@ -348,7 +348,7 @@ test "compact phone devices page runs the start lease and opens view only throug
 test "devices tools admit advertised settings, validate typed input and close cleanly" {
     let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let base = "surface/workspace/devices"
     let controls = dh_controls("[\"read\",\"appearance\",\"network\",\"reduceMotion\",\"openUrl\",\"launchApp\",\"permission\",\"location\",\"powerOff\"]")
@@ -404,11 +404,11 @@ test "devices tools admit advertised settings, validate typed input and close cl
     // URL validation admits only safe schemes and sends the typed control.
     let url_input = "$form/url-row/url/edit"
     let open_button = "$form/url-row/open/action"
-    h.input(.Focus(hero.scene.id(url_input)))
+    h.input(.Focus(poraui.scene.id(url_input)))
     h.input(.Commit { text: "file:///host" })
     h.redraw()
     assert ((h.flags(open_button) ?? 0u8) & ui.DISABLED) != 0
-    h.input(.Focus(hero.scene.id(url_input)))
+    h.input(.Focus(poraui.scene.id(url_input)))
     h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
     h.input(.Commit { text: "myapp://safe" })
     h.redraw()
@@ -422,7 +422,7 @@ test "devices tools admit advertised settings, validate typed input and close cl
     h.redraw()
     // App launch and permission controls share the validated package field.
     let app_input = "$form/app-block/app-row/app/edit"
-    h.input(.Focus(hero.scene.id(app_input)))
+    h.input(.Focus(poraui.scene.id(app_input)))
     h.input(.Commit { text: "com.example.app" })
     h.redraw()
     assert h.click("$form/app-block/app-row/launch/action")
@@ -447,9 +447,9 @@ test "devices tools admit advertised settings, validate typed input and close cl
     dh_accept_read(mut h, control_json)
     h.redraw()
     // Location validates both typed coordinates.
-    h.input(.Focus(hero.scene.id("$form/location/latitude/edit")))
+    h.input(.Focus(poraui.scene.id("$form/location/latitude/edit")))
     h.input(.Commit { text: "12.5" })
-    h.input(.Focus(hero.scene.id("$form/location/longitude/edit")))
+    h.input(.Focus(poraui.scene.id("$form/location/longitude/edit")))
     h.input(.Commit { text: "-70.25" })
     h.redraw()
     assert h.click("$form/location/set-location/action")
@@ -468,7 +468,7 @@ test "devices tools admit advertised settings, validate typed input and close cl
 test "device screenshot, inspector copy, live error retry and power-off confirmation stay scoped" {
     let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let base = "surface/workspace/devices"
     let controls = dh_controls("[\"read\",\"powerOff\"]")
@@ -576,7 +576,7 @@ test "device screenshot, inspector copy, live error retry and power-off confirma
 test "live preview failure offers retry and snapshots while view-only sessions keep capture controls" {
     let m = provide { std.sys.Host } { dh_model(.Desktop, DH_LIVE_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let base = "surface/workspace/devices"
     assert dh_mount_to_inventory(mut h.model, dh_android("running"))
@@ -627,7 +627,7 @@ test "live preview failure offers retry and snapshots while view-only sessions k
 test "compact fold controls, Duo creation and old-host errors keep honest states" {
     let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
     h.redraw()
     let base = "surface/devices-page/devices"
     assert dh_mount_to_inventory(mut h.model, dh_duo_inventory())
@@ -688,7 +688,7 @@ test "compact fold controls, Duo creation and old-host errors keep honest states
     // Create Duo appears only when the runtime is installed and no device exists.
     let m2 = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
     m2.open_devices()
-    let h2 = hero.scene.Harness.open<Model, Msg>(move m2, 390.0, 844.0, true)
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move m2, 390.0, 844.0, true)
     h2.redraw()
     let empty = dh_inventory("[]", "[{\"platform\":\"ios\",\"status\":\"ready\",\"foldableRuntimeAvailable\":true,\"foldableDeviceExists\":false}]")
     assert dh_mount_to_inventory(mut h2.model, empty)
@@ -706,7 +706,7 @@ test "compact fold controls, Duo creation and old-host errors keep honest states
     // Older host reports once without loading forever and issues no route request.
     let m3 = provide { std.sys.Host } { dh_model(.Desktop, "{}")? }
     m3.open_devices()
-    let h3 = hero.scene.Harness.open<Model, Msg>(move m3, 1440.0, 900.0, true)
+    let h3 = poraui.scene.Harness.open<Model, Msg>(move m3, 1440.0, 900.0, true)
     h3.redraw()
     assert h3.model.connection.take().is_none()
     assert h3.find("surface/workspace/devices/panel/body/loading").is_none()
@@ -716,7 +716,7 @@ test "compact fold controls, Duo creation and old-host errors keep honest states
     let m4 = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
     m4.connection.scopes = protocol.ALL_SCOPES & (protocol.scope_bit("session:read") ^ protocol.ALL_SCOPES) & (protocol.scope_bit("session:operate") ^ protocol.ALL_SCOPES)
     m4.open_devices()
-    let h4 = hero.scene.Harness.open<Model, Msg>(move m4, 1440.0, 900.0, true)
+    let h4 = poraui.scene.Harness.open<Model, Msg>(move m4, 1440.0, 900.0, true)
     h4.redraw()
     assert h4.model.connection.take().is_none()
     assert h4.speak("surface/workspace/devices/panel/error-wrap/error").contains("Device operation failed.")
@@ -729,7 +729,7 @@ test "agent vision dock polls, collapses, opens preview and follows reconnect gr
     m.reconcile_vision()
     assert m.connection.take().is_none() && m.vision_deadline()==0
     m.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let dock = "surface/workspace/thread-tool-panel/content/body/vision-dock-row/vision-dock"
     assert h.find("surface/workspace/body/stage/vision-dock-row").is_none()
@@ -835,7 +835,7 @@ test "agent vision dock polls, collapses, opens preview and follows reconnect gr
 test "failed-start platform notices refresh and Duo diagnostics stay localized" {
     let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let base = "surface/workspace/devices/panel/body"
     let platform = "[{\"platform\":\"android\",\"status\":\"ready\",\"diagnostic\":\"Fixture: emulator exited during startup (1).\"}]"
@@ -853,7 +853,7 @@ test "failed-start platform notices refresh and Duo diagnostics stay localized" 
     let no_runtime = "[{\"platform\":\"ios\",\"status\":\"ready\",\"diagnostic\":\"Install the iOS runtime.\",\"foldableRuntimeAvailable\":false,\"foldableDeviceExists\":false}]"
     let m2 = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
     m2.open_devices()
-    let h2 = hero.scene.Harness.open<Model, Msg>(move m2, 1440.0, 900.0, true)
+    let h2 = poraui.scene.Harness.open<Model, Msg>(move m2, 1440.0, 900.0, true)
     h2.redraw()
     assert dh_mount_to_inventory(mut h2.model, dh_inventory("[]", no_runtime))
     h2.redraw()
@@ -863,7 +863,7 @@ test "failed-start platform notices refresh and Duo diagnostics stay localized" 
 }
 
 /// One control lease with its first 20 by 40 frame, measured and drawn.
-priv fn dh_control_stage(mut h: hero.scene.Harness<Model, Msg>, base: str) -> bool {
+priv fn dh_control_stage(mut h: poraui.scene.Harness<Model, Msg>, base: str) -> bool {
     h.redraw()
     if !dh_mount_to_inventory(mut h.model, dh_android("running")) { return false }
     h.redraw()
@@ -886,7 +886,7 @@ priv fn dh_control_stage(mut h: hero.scene.Harness<Model, Msg>, base: str) -> bo
 test "device taps and swipes map to the fitted picture, not the panel origin or the empty stage" {
     let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     let base = "surface/workspace/devices"
     assert dh_control_stage(mut h, base)
     let snapshot = "$base/panel/session/stage/snapshot"
@@ -913,7 +913,7 @@ test "device taps and swipes map to the fitted picture, not the panel origin or 
     h.model.reconcile_devices()
     h.redraw()
     for name in ["enter", "backspace", "home"] {
-        h.input(.Focus(hero.scene.id("$snapshot/hit")))
+        h.input(.Focus(poraui.scene.id("$snapshot/hit")))
         if name == "enter" { h.input(.Key { key: .Enter }) }
         else if name == "home" { h.input(.Key { key: .Home }) }
         else { h.input(.Key { key: .Backspace }) }
@@ -939,7 +939,7 @@ test "device taps and swipes map to the fitted picture, not the panel origin or 
 test "a browser reserves the fitted device slot and exposes only current device pixels" {
     let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
     m.open_devices()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     let base = "surface/workspace/devices"
     assert dh_control_stage(mut h, base)
     let .Some(image) = h.find("$base/panel/session/stage/snapshot/image") else { assert false; return }
@@ -965,7 +965,7 @@ test "agent vision pixels follow the visible thread, advance with each picture a
     // Exercise the HTTP polling fallback path when no websocket stream is attached.
     m.connection.socket = 0
     m.open_thread_info_panel()
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
     h.redraw()
     let .Some(first) = h.model.connection.take() else { assert false; return }
     assert h.model.connection.accept(first, 200, dh_vision("browser", "press", "running", true), "")

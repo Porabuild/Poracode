@@ -50,7 +50,7 @@ pub fn Artwork.icon(a:Artwork,kind:str) -> Option<view Vec<u8>> from { a } {
     .None
 }
 
-pub fn agent_mark(s:Model,mut v:ui.View<Msg>, key:str, kind:str, side:f32, color:hero.core.RgbaColor) {
+pub fn agent_mark(s:Model,mut v:ui.View<Msg>, key:str, kind:str, side:f32, color:poraui.core.RgbaColor) {
     artwork_mark(s,mut v,key,kind,.Bot,side,color)
 }
 
@@ -75,7 +75,7 @@ priv fn art_srgb_to_linear(v:f64) -> f64 {
 /// CSS rasterizes these masks with sRGB blending while the shared compositor
 /// blends linear premultiplied colors. Convert coverage through the theme
 /// background so the painted antialiasing matches the CSS cascade.
-priv fn art_coverage_table(color:hero.core.RgbaColor,bg:hero.core.RgbaColor) -> [u8; 256] {
+priv fn art_coverage_table(color:poraui.core.RgbaColor,bg:poraui.core.RgbaColor) -> [u8; 256] {
     let table = [0u8; 256]
     let fg = 0.2126 * color.r.to_f64() + 0.7152 * color.g.to_f64() + 0.0722 * color.b.to_f64()
     let ground = 0.2126 * bg.r.to_f64() + 0.7152 * bg.g.to_f64() + 0.0722 * bg.b.to_f64()
@@ -117,8 +117,8 @@ priv fn art_tri(mut v:ui.View<Msg>, ax:f32, ay:f32, bx:f32, by:f32, cx:f32, cy:f
     v.tri(ui.engine.tri_inst(ax,ay,bx,by,cx,cy,ia,ib,ic,1.0,ui.engine.NO_CLIP,flags))
 }
 
-pub fn artwork_mark(s:Model,mut v:ui.View<Msg>,key:str,kind:str,fallback:hero.theme.IconName,
-    side:f32,color:hero.core.RgbaColor) {
+pub fn artwork_mark(s:Model,mut v:ui.View<Msg>,key:str,kind:str,fallback:poraui.theme.IconName,
+    side:f32,color:poraui.core.RgbaColor) {
     let .Some(mask) = s.artwork.icon(kind) else {
         draw_icon(mut v,key,fallback,side,color,"")
         return

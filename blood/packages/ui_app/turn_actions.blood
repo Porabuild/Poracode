@@ -30,28 +30,28 @@ pub fn fork_dialog(s: Model, mut v: ui.View<Msg>) {
     let fork = s.fork
     let busy = fork.busy()
     let close = Msg.Fork(.Dismiss)
-    let panel = hero.Panel { width:416.0, dismiss_outside:!busy,close_button:!busy }
+    let panel = poraui.Panel { width:416.0, dismiss_outside:!busy,close_button:!busy }
     modal(s,mut v,"fork",s.catalog.text("Fork thread"),t,panel,close) { mut v =>
         let explanation = s.catalog.text("Creates an independent conversation through a completed turn. Files stay in the same checkout.")
-        hero.text(mut v,"about",explanation,t,hero.Text { size:14.0,muted:true,width:.Fill })
+        poraui.text(mut v,"about",explanation,t,poraui.Text { size:14.0,muted:true,width:.Fill })
         let name = s.catalog.text("Thread name")
         v.col("field",ui.Box { gap:6.0 }) { mut v =>
-            hero.text(mut v,"label",name,t,hero.Text { size:13.0,face:ui.FACE_MEDIUM })
+            poraui.text(mut v,"label",name,t,poraui.Text { size:13.0,face:ui.FACE_MEDIUM })
             app_input(s,mut v,"name",name,fork.title,t,
-                hero.Input { disabled:busy || !fork.target.is_empty() }) { move title => .Fork(.Title(move title)) }
+                poraui.Input { disabled:busy || !fork.target.is_empty() }) { move title => .Fork(.Title(move title)) }
             v.on_key(.Enter,ui.Mods {},.Fork(.Submit))
         }
         if fork.stage == .Unsupported || fork.stage == .Failed || fork.stage == .Unavailable {
             let text = if fork.stage == .Unsupported { "Update the host to fork conversations." }
                 else if fork.committed { "The fork's saved conversation is unavailable." }
                 else { "The source conversation is unavailable." }
-            hero.field_error(mut v,"warning",s.catalog.text(text),t)
+            poraui.field_error(mut v,"warning",s.catalog.text(text),t)
         }
         v.row("buttons",ui.Box { gap:8.0,justify:.End }) { mut v =>
-            app_button(s,mut v,"dismiss",s.catalog.text("Cancel"),t,hero.Button { variant:.Ghost, disabled:busy },.Fork(.Dismiss))
+            app_button(s,mut v,"dismiss",s.catalog.text("Cancel"),t,poraui.Button { variant:.Ghost, disabled:busy },.Fork(.Dismiss))
             let disabled = busy || fork.title.trim_view().is_empty() || fork.stage == .Unsupported ||
                 (fork.target.is_empty() && !s.connection.forkable())
-            app_button(s,mut v,"create",s.catalog.text("Create fork"),t,hero.Button { disabled,pending:busy },.Fork(.Submit))
+            app_button(s,mut v,"create",s.catalog.text("Create fork"),t,poraui.Button { disabled,pending:busy },.Fork(.Submit))
         }
     }
 }
@@ -89,7 +89,7 @@ pub fn turn_actions(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item,
         if visible && (copy || fork) {
             v.row("actions",ui.Box { h:.Fixed(side),gap:2.0,align:.Center }) { mut v =>
                 if copy {
-                    let icon = if copied && s.selection.copied { hero.theme.IconName.Check } else { hero.theme.IconName.Copy }
+                    let icon = if copied && s.selection.copied { poraui.theme.IconName.Check } else { poraui.theme.IconName.Copy }
                     action(mut v,"copy",s.catalog.text("Copy message"),"",t,ActionStyle {
                         icon:.Some(icon), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true, label:false
                     },.Transcript(.CopyMessage {
@@ -104,17 +104,17 @@ pub fn turn_actions(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item,
                     }))
                 }
                 if copied && s.selection.failed {
-                    hero.text(mut v,"error",s.catalog.text("Copy failed"),t,hero.Text { size:11.0,color:.Some(t.danger) })
+                    poraui.text(mut v,"error",s.catalog.text("Copy failed"),t,poraui.Text { size:11.0,color:.Some(t.danger) })
                 } else if copy && !item.timestamp.is_empty() {
                     let font = ui.Font { size_pt:std.f32.max(8.0,s.chat_size - 2.0),explicit_face:true,tabular_digits:true }
                     v.text_box("timestamp",item.timestamp,.Fill,.Fixed(24.0),
-                        v.style(ui.Style { font,pad:ui.Insets.xy(4.0,0.0),color:.Some(hero.ink(t.muted)) }))
+                        v.style(ui.Style { font,pad:ui.Insets.xy(4.0,0.0),color:.Some(poraui.ink(t.muted)) }))
                 }
             }
         }
         if !item.worked_label.is_empty() {
             v.spacer("air",.Hug,.Fill)
-            hero.text(mut v,"duration",item.worked_label,t,hero.Text {
+            poraui.text(mut v,"duration",item.worked_label,t,poraui.Text {
                 muted:true,size:std.f32.max(8.0,s.chat_size - 2.0),line_height:16.0
             })
         }

@@ -47,7 +47,7 @@ priv fn dock_file_collection_section(
                     let row_mark: Lucide = if item.external { .Builtin(.ExternalLink) } else { mark }
                     let row_style = ui.Style {
                         color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(hero.ink(t.default)), radius: 12.0, pad: ui.Insets.zero()
+                        hover_bg: .Some(poraui.ink(t.default)), radius: 12.0, pad: ui.Insets.zero()
                     }
                     v.stack_at("row", i, ui.Box { w: .Fill, min_h: 40.0 }) { mut v =>
                         v.button_box("action", item.name.clone(), .Fill, .Fill, v.style(row_style),
@@ -57,8 +57,8 @@ priv fn dock_file_collection_section(
                             v.decorative()
                             draw_lucide(mut v, "icon", row_mark, 14.0, t.muted)
                             v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                                hero.text(mut v, "name", item.name, t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
-                                hero.text(mut v, "target", item.target, t, hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                                poraui.text(mut v, "name", item.name, t, poraui.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                                poraui.text(mut v, "target", item.target, t, poraui.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
                             }
                         }
                     }
@@ -71,19 +71,19 @@ priv fn dock_file_collection_section(
                     }
                     let btn_style = ui.Style {
                         color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(hero.ink(t.default)), radius: 12.0, pad: ui.Insets.zero()
+                        hover_bg: .Some(poraui.ink(t.default)), radius: 12.0, pad: ui.Insets.zero()
                     }
                     v.stack("more", ui.Box { w: .Fill, h: .Fixed(28.0) }) { mut v =>
                         v.button_box("action", more_label.clone(), .Fill, .Fill, v.style(btn_style), more_msg)
                         v.describe(if expanded_list { ui.EXPANDED } else { 0u8 }, "")
                         v.row("inner", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                             v.decorative()
-                            hero.text(mut v, "label", more_label, t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                            poraui.text(mut v, "label", more_label, t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
                         }
                     }
                 }
                 if !s.docks_ui.artifact_feedback.is_empty() && is_files {
-                    hero.text(mut v, "error", s.docks_ui.artifact_feedback, t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                    poraui.text(mut v, "error", s.docks_ui.artifact_feedback, t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
                 }
             }
         }
@@ -112,7 +112,7 @@ priv fn dock_media_tile_video(
     video: state.ThreadVideo,
     video_index: u64,
     total_videos: u64,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let label = s.catalog.text("Open video {0} of {1}: {2}").to_owned()
         .replace("{0}", "${video_index + 1u64}")
@@ -125,8 +125,8 @@ priv fn dock_media_tile_video(
             v.decorative()
             v.row("play-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 let badge = ui.Style {
-                    bg: .Some(hero.ink(hero.core.with_alpha(t.background, 0.80)))
-                    border: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.15)))
+                    bg: .Some(poraui.ink(poraui.core.with_alpha(t.background, 0.80)))
+                    border: .Some(poraui.ink(poraui.core.with_alpha(t.foreground, 0.15)))
                     border_w: 1.0, radius: 16.0
                 }
                 v.row("badge", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(badge) }) { mut v =>
@@ -135,10 +135,10 @@ priv fn dock_media_tile_video(
             }
             v.row("caption", ui.Box {
                 w: .Fill, h: .Fixed(22.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0)
-                style: v.style(ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.background, 0.72))) })
+                style: v.style(ui.Style { bg: .Some(poraui.ink(poraui.core.with_alpha(t.background, 0.72))) })
             }) { mut v =>
                 draw_lucide(mut v, "film", .Builtin(.Film), 12.0, t.foreground)
-                hero.text(mut v, "name", video.name, t, hero.Text { size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "name", video.name, t, poraui.Text { size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM, width: .Fill })
             }
         }
     }
@@ -151,7 +151,7 @@ priv fn dock_media_tile_image(
     image_index: u64,
     total_images: u64,
     media_index: u64,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let label = s.catalog.text("Open image {0} of {1}").to_owned()
         .replace("{0}", "${image_index + 1u64}")
@@ -171,7 +171,7 @@ priv fn dock_media_tile_image(
                     else if !image.file_name.is_empty() { image.file_name.clone() }
                     else { s.catalog.text("Media").to_owned() }
                 draw_lucide(mut v, "icon", .Extra(.Images), 16.0, t.muted)
-                hero.text(mut v, "caption", caption, t, hero.Text { size: 11.0, muted: true, width: .Hug })
+                poraui.text(mut v, "caption", caption, t, poraui.Text { size: 11.0, muted: true, width: .Hug })
             }
         }
     }

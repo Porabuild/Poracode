@@ -131,7 +131,7 @@ fn Model.name_filter(mut s: Model) {
 }
 
 /// A row that is picked with one press and has its own menu behind "…".
-fn filter_line(s: Model, mut v: ui.View<Msg>, entry: MenuEntry, t: hero.theme.Theme, base: ActionStyle, phone: bool) {
+fn filter_line(s: Model, mut v: ui.View<Msg>, entry: MenuEntry, t: poraui.theme.Theme, base: ActionStyle, phone: bool) {
     let clear = ui.Color.clear()
     let on = entry.chosen == .Some(true)
     let more = !entry.more.is_empty()
@@ -139,10 +139,10 @@ fn filter_line(s: Model, mut v: ui.View<Msg>, entry: MenuEntry, t: hero.theme.Th
     let font = ui.Font { size_pt: base.size, face: base.face, explicit_face: true }
     let small = ui.Font { size_pt: 10.0, face: ui.FACE_REGULAR, explicit_face: true }
     v.stack(entry.id, ui.Box { w: .Fill, h: .Fixed(base.height), align: .End, justify: .Center }) { mut v =>
-        let fill = hero.ink(t.default_hover ?? t.default)
+        let fill = poraui.ink(t.default_hover ?? t.default)
         v.button_box("action", entry.label, .Fill, .Fill, v.style(ui.Style {
             color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: base.radius
-            hover_bg: .Some(if entry.disabled { clear } else { fill }), pressed_bg: .Some(if entry.disabled { clear } else { hero.ink(t.surface_secondary) })
+            hover_bg: .Some(if entry.disabled { clear } else { fill }), pressed_bg: .Some(if entry.disabled { clear } else { poraui.ink(t.surface_secondary) })
         }), Msg.ContextMenu(.Choose { id: entry.id.clone() }))
         v.describe(ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }) | (if entry.disabled { ui.DISABLED } else { 0u8 }), entry.note)
         v.row("content", ui.Box { w: .Fill, h: .Fill, gap: base.gap, align: .Center
@@ -156,9 +156,9 @@ fn filter_line(s: Model, mut v: ui.View<Msg>, entry: MenuEntry, t: hero.theme.Th
                 let note = if entry.note.is_empty() { 0.0f32 } else { v.measure_text(entry.note, small) + 8.0 }
                 let room = std.f32.max(24.0, (if phone { v.width() - 150.0 } else { 232.0 - 2.0 * base.inset - side - 52.0 }) - note)
                 let wide = std.f32.min(room, v.measure_text(entry.label, font) + 1.0)
-                v.text_box("label", entry.label, .Fixed(wide), .Fixed(base.size + 5.0), v.style(ui.Style { font, color: .Some(hero.ink(t.foreground)), text_trim: .Cap }))
+                v.text_box("label", entry.label, .Fixed(wide), .Fixed(base.size + 5.0), v.style(ui.Style { font, color: .Some(poraui.ink(t.foreground)), text_trim: .Cap }))
                 if !entry.note.is_empty() {
-                    v.text_box("note", entry.note, .Hug, .Fixed(15.0), v.style(ui.Style { font: small, color: .Some(hero.ink(t.muted)), text_trim: .Cap }))
+                    v.text_box("note", entry.note, .Hug, .Fixed(15.0), v.style(ui.Style { font: small, color: .Some(poraui.ink(t.muted)), text_trim: .Cap }))
                 }
             }
             if on { draw_icon(mut v, "end", .Check, if phone { 16.0 } else { 12.0 }, if phone { t.accent } else { t.muted }, "") }

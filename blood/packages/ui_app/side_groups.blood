@@ -331,13 +331,13 @@ pub fn group_removal_dialog(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let removal = s.group_removal
     let (title, body, confirm) = removal_question(s)
-    modal(s, mut v, "delete-group", title, t, hero.Panel { width: 420.0 }, .GroupRemoval(.Close)) { mut v =>
-        hero.text(mut v, "message", body, t, hero.Text { size: 14.0, line_height: 20.0, muted: true, width: .Fill })
+    modal(s, mut v, "delete-group", title, t, poraui.Panel { width: 420.0 }, .GroupRemoval(.Close)) { mut v =>
+        poraui.text(mut v, "message", body, t, poraui.Text { size: 14.0, line_height: 20.0, muted: true, width: .Fill })
         removal_details(s, mut v, t, removal.loss)
         v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Tertiary, size: .Sm }, .GroupRemoval(.Close))
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, poraui.Button { variant: .Tertiary, size: .Sm }, .GroupRemoval(.Close))
             app_button(s, mut v, "delete", confirm, t,
-                hero.Button { variant: .Danger, size: .Sm, disabled: removal.loss.busy() }, .GroupRemoval(.Confirm))
+                poraui.Button { variant: .Danger, size: .Sm, disabled: removal.loss.busy() }, .GroupRemoval(.Confirm))
         }
     }
 }
@@ -352,15 +352,15 @@ pub fn done_removal(s: Model, mut v: ui.View<Msg>) {
         if archive { "Experiment candidates will remain; all other threads in Done will be archived." }
         else { "Experiment candidates will remain; all other threads in Done will be permanently deleted." }
     } else if archive { "All threads in Done will be archived." } else { "All threads in Done will be permanently deleted." })
-    app_popover(s, mut v, "clear-done", t, hero.Popover {
+    app_popover(s, mut v, "clear-done", t, poraui.Popover {
         anchor: s.side.done_anchor, placement: .TopStart, width: 288.0, height: if header.protected { 128.0 } else { 108.0 }, offset: 8.0, padding: 12.0
     }, .Side(.KeepDone)) { mut v =>
         v.col("body", ui.Box { gap: 6.0, h: .Fill }) { mut v =>
-            hero.text(mut v, "title", title, t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
-            hero.text(mut v, "message", body, t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+            poraui.text(mut v, "message", body, t, poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
             v.row("actions", ui.Box { justify: .End, pad: ui.Insets { top: 6.0 } }) { mut v =>
                 app_button(s, mut v, "confirm", s.catalog.text(if archive { "Archive" } else { "Delete" }), t,
-                    hero.Button { variant: if archive { .Secondary } else { .Danger }, size: .Sm }, .Side(.ClearDone))
+                    poraui.Button { variant: if archive { .Secondary } else { .Danger }, size: .Sm }, .Side(.ClearDone))
             }
         }
     }

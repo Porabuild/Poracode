@@ -1,10 +1,10 @@
 namespace ui_app
 
-priv fn sk_modal(s:Model, mut v:ui.View<Msg>, key:str, title:str, t:hero.theme.Theme, spec:hero.Panel, move dismiss:Msg, body:(mut ui.View<Msg>) -> ()) {
+priv fn sk_modal(s:Model, mut v:ui.View<Msg>, key:str, title:str, t:poraui.theme.Theme, spec:poraui.Panel, move dismiss:Msg, body:(mut ui.View<Msg>) -> ()) {
     modal(s, mut v, key, s.catalog.text(title), t, spec, move dismiss) { mut v => body(mut v) }
 }
 
-priv fn sk_picker_option(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, index:u64, label:str, selected:bool, move msg:Msg) {
+priv fn sk_picker_option(s:Model, mut v:ui.View<Msg>, t:poraui.theme.Theme, index:u64, label:str, selected:bool, move msg:Msg) {
     v.col_ix(index, ui.Box {}) { mut v =>
         action(mut v,"option",label,label,t,ActionStyle {
             height:40.0, size:14.0, active:selected,
@@ -31,7 +31,7 @@ priv fn sk_picker_dialog(s:Model, mut v:ui.View<Msg>) {
         .MarketKind => ("Skill marketplace source", 240.0)
         .ImportMode => ("Import method", 240.0)
     }
-    sk_modal(s, mut v, "skill-picker", title, t, hero.Panel { width, padding:12.0, gap:6.0, close_button:true }, close) { mut v =>
+    sk_modal(s, mut v, "skill-picker", title, t, poraui.Panel { width, padding:12.0, gap:6.0, close_button:true }, close) { mut v =>
         v.scroll("options", ui.Box { max_h:std.f32.min(360.0, v.height() - 160.0), gap:4.0 }) { mut v =>
             if pick == .Destination || pick == .AddDestination || pick == .ImportDestination {
                 let current = if pick == .Destination { p.destination.clone() }
@@ -97,11 +97,11 @@ priv fn sk_delete_dialog(s:Model, mut v:ui.View<Msg>) {
         s.catalog.text("Delete “{0}” from {1}? This cannot be undone.").to_owned()
             .replace("{0}", skill.name).replace("{1}", skill.absolute_path)
     }
-    sk_modal(s, mut v, "skill-delete", "Delete skill", t, hero.Panel { width:448.0, padding:24.0, gap:16.0, close_button:true }, .SkillPage(.DeleteCancel)) { mut v =>
-        hero.text(mut v,"message",body,t,hero.Text { size:14.0, line_height:20.0, muted:true, width:.Fill })
+    sk_modal(s, mut v, "skill-delete", "Delete skill", t, poraui.Panel { width:448.0, padding:24.0, gap:16.0, close_button:true }, .SkillPage(.DeleteCancel)) { mut v =>
+        poraui.text(mut v,"message",body,t,poraui.Text { size:14.0, line_height:20.0, muted:true, width:.Fill })
         v.row("actions", ui.Box { gap:8.0, justify:.End, w:.Fill }) { mut v =>
-            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Tertiary},.SkillPage(.DeleteCancel))
-            app_button(s,mut v,"confirm",s.catalog.text("Delete"),t,hero.Button {variant:.Danger,disabled:p.pending_delete_busy()},.SkillPage(.DeleteConfirm))
+            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Tertiary},.SkillPage(.DeleteCancel))
+            app_button(s,mut v,"confirm",s.catalog.text("Delete"),t,poraui.Button {variant:.Danger,disabled:p.pending_delete_busy()},.SkillPage(.DeleteConfirm))
         }
     }
 }
@@ -111,29 +111,29 @@ priv fn sk_view_dialog(s:Model, mut v:ui.View<Msg>) {
     let .Some(view) = p.view else { return }
     let t = page_theme(s)
     let height = std.f32.max(240.0, std.f32.min(v.height() * 0.7, 576.0))
-    let panel = hero.Panel { width:720.0, padding:24.0, gap:12.0, close_button:true }
+    let panel = poraui.Panel { width:720.0, padding:24.0, gap:12.0, close_button:true }
     sk_modal(s, mut v, "skill-view", view.display_name, t, panel, .SkillPage(.ViewClose)) { mut v =>
-        hero.text(mut v,"path",view.skill.skill_file_path,t,hero.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
-        let surface = ui.Style { bg:.Some(hero.ink(t.background)), radius:8.0, clip_children:true, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.08))), border_w:1.0 }
+        poraui.text(mut v,"path",view.skill.skill_file_path,t,poraui.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
+        let surface = ui.Style { bg:.Some(poraui.ink(t.background)), radius:8.0, clip_children:true, border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.08))), border_w:1.0 }
         v.col("content", ui.Box { h:.Fixed(height), style:v.style(surface), w:.Fill }) { mut v =>
             if view.error {
                 v.col("error", ui.Box { h:.Fill, align:.Center, justify:.Center, pad:ui.Insets.all(24.0) }) { mut v =>
-                    hero.text(mut v,"text",s.catalog.text("Couldn't load the skill."),t,hero.Text { size:14.0, color:.Some(t.danger), align:.Center })
+                    poraui.text(mut v,"text",s.catalog.text("Couldn't load the skill."),t,poraui.Text { size:14.0, color:.Some(t.danger), align:.Center })
                 }
             } else if !view.loaded {
                 v.col("loading", ui.Box { h:.Fill, align:.Center, justify:.Center, pad:ui.Insets.all(24.0) }) { mut v =>
-                    hero.text(mut v,"text",s.catalog.text("Loading skill…"),t,hero.Text { size:14.0, muted:true, align:.Center })
+                    poraui.text(mut v,"text",s.catalog.text("Loading skill…"),t,poraui.Text { size:14.0, muted:true, align:.Center })
                 }
             } else if view.editing {
                 let .Some(doc)=s.skill_ui.draft else {return}
                 v.col("editor", ui.Box { h:.Fill, w:.Fill, pad:ui.Insets.all(12.0) }) { mut v =>
-                    hero.text_area(mut v,"draft",view.display_name,doc,height - 24.0,t,hero.Input {}) { move change =>
+                    poraui.text_area(mut v,"draft",view.display_name,doc,height - 24.0,t,poraui.Input {}) { move change =>
                         .SkillPage(.ViewChange { change:move change })
                     }
                 }
             } else if view.raw {
                 v.scroll("raw", ui.Box { h:.Fill, gap:0.0, pad:ui.Insets.all(16.0), w:.Fill }) { mut v =>
-                    hero.text(mut v,"text",view.content,t,hero.Text { size:12.0, line_height:18.0, face:ui.FACE_MONO, width:.Fill })
+                    poraui.text(mut v,"text",view.content,t,poraui.Text { size:12.0, line_height:18.0, face:ui.FACE_MONO, width:.Fill })
                 }
             } else {
                 v.scroll("rendered", ui.Box { h:.Fill, gap:8.0, pad:ui.Insets.all(16.0), w:.Fill }) { mut v =>
@@ -142,19 +142,19 @@ priv fn sk_view_dialog(s:Model, mut v:ui.View<Msg>) {
             }
         }
         if view.save_error {
-            hero.text(mut v,"save-error",s.catalog.text("Couldn't update the skill."),t,hero.Text { size:12.0, color:.Some(t.danger), width:.Fill })
+            poraui.text(mut v,"save-error",s.catalog.text("Couldn't update the skill."),t,poraui.Text { size:12.0, color:.Some(t.danger), width:.Fill })
         }
         v.row("footer", ui.Box { gap:8.0, align:.Center, justify:.End, w:.Fill }) { mut v =>
             if view.editing {
-                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,disabled:view.saving},.SkillPage(.ViewCancelEdit))
-                app_button(s,mut v,"save",s.catalog.text("Save"),t,hero.Button {disabled:view.saving || view.modified_at_ms.is_empty(),pending:view.saving},.SkillPage(.ViewSave))
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {variant:.Ghost,disabled:view.saving},.SkillPage(.ViewCancelEdit))
+                app_button(s,mut v,"save",s.catalog.text("Save"),t,poraui.Button {disabled:view.saving || view.modified_at_ms.is_empty(),pending:view.saving},.SkillPage(.ViewSave))
             } else {
                 if view.skill.mutable && view.loaded {
-                    app_button(s,mut v,"edit-button",s.catalog.text("Edit"),t,hero.Button {variant:.Ghost},.SkillPage(.ViewEdit))
+                    app_button(s,mut v,"edit-button",s.catalog.text("Edit"),t,poraui.Button {variant:.Ghost},.SkillPage(.ViewEdit))
                 }
-                app_button(s,mut v,"raw-toggle",s.catalog.text(if view.raw {"View rendered"} else {"View raw"}),t,hero.Button {variant:.Ghost},.SkillPage(.ViewRaw))
+                app_button(s,mut v,"raw-toggle",s.catalog.text(if view.raw {"View rendered"} else {"View raw"}),t,poraui.Button {variant:.Ghost},.SkillPage(.ViewRaw))
             }
-            app_button(s,mut v,"close",s.catalog.text("Close"),t,hero.Button {variant:.Ghost},.SkillPage(.ViewClose))
+            app_button(s,mut v,"close",s.catalog.text("Close"),t,poraui.Button {variant:.Ghost},.SkillPage(.ViewClose))
         }
     }
 }

@@ -69,14 +69,14 @@ pub fn machine_select_trigger(
     if shown.is_empty() { shown = s.catalog.text("Local").to_owned() }
     let style = if treatment == .ElevatedBubble {
         ui.Style {
-            bg: .Some(hero.ink(t.overlay))
-            border: .Some(hero.ink(t.border)), border_w: 1.0
+            bg: .Some(poraui.ink(t.overlay))
+            border: .Some(poraui.ink(t.border)), border_w: 1.0
             radius: 999.0
         }
     } else {
         ui.Style {
-            bg: .Some(hero.ink(t.surface))
-            border: .Some(hero.ink(t.border)), border_w: 1.0
+            bg: .Some(poraui.ink(t.surface))
+            border: .Some(poraui.ink(t.border)), border_w: 1.0
             radius: t.radius
         }
     }
@@ -89,10 +89,10 @@ pub fn machine_select_trigger(
             floating_elevation(s, mut v, false)
         }
         v.button_box("trigger", aria_label, .Hug, .Fill, v.style(ui.Style {
-            color: .Some(hero.ink(t.foreground))
+            color: .Some(poraui.ink(t.foreground))
             pad: ui.Insets.zero()
         }), move on_press)
-        hero.text(mut v, "value", shown, t, hero.Text {
+        poraui.text(mut v, "value", shown, t, poraui.Text {
             size: if treatment == .ElevatedBubble { 12.0 } else { 13.0 }
         })
     }

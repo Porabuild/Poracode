@@ -20,9 +20,9 @@ priv fn notes_begin_todo_edit(mut s: Model, todo_id: str, mut cmds: ui.Cmds<Msg>
     let text = notes_todo_text(s, todo_id)
     let .Some(index) = notes_todo_index(s, todo_id) else { return }
     let end = text.len()
-    s.notes.todo_edit = ProjectNotesTodoEdit { todo_id: todo_id.clone(), doc: hero.TextAreaState.new(text) }
+    s.notes.todo_edit = ProjectNotesTodoEdit { todo_id: todo_id.clone(), doc: poraui.TextAreaState.new(text) }
     let _ = s.notes.todo_edit.doc.apply(ui.FieldChange {
-        operation: .Select, selection: ui.FieldSelection { anchor: 0u64, caret: end }
+        operation: .Select, selection: ui.doc.Selection { anchor: 0u64, caret: end }
     })
     s.notes.todo_menu = .None
     s.notes.todo_press = .None
@@ -100,7 +100,7 @@ priv fn notes_field_edit(mut s: Model, index: u64, generation: u64, change: ui.F
     if notes_apply_markdown_rule(mut s, index, previous, next, mut cmds) { return }
     let path = s.notes.blocks[index].path.clone()
     if !protocol.project_notes_doc_set_path_text(mut s.notes.doc_root, path, next) {
-        s.notes.blocks[index].field = hero.TextAreaState.new(previous)
+        s.notes.blocks[index].field = poraui.TextAreaState.new(previous)
         return
     }
     s.notes.blocks[index].text = next
@@ -193,7 +193,7 @@ pub fn Model.project_notes_action(mut s: Model, action: ProjectNotesAction, mut 
             let text = protocol.trim_js(s.notes.todo_input.value().to_owned())
             if project.is_empty() || text.is_empty() { return }
             if s.notes.store.add_todo(project, text, s.connection.clock()) {
-                s.notes.todo_input = hero.TextAreaState.new("")
+                s.notes.todo_input = poraui.TextAreaState.new("")
                 cmds.focus(project_notes_todo_add_id(s))
             }
         }

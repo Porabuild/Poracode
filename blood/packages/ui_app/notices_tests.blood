@@ -10,7 +10,7 @@ priv fn host_notice(mut s:Model) fails {protocol.Rejection,std.json.Bad} {
 test "a live notice body follows its own thread and closing it separately never opens the thread" {
     for surface in [Surface.Browser,Surface.Desktop] {
         let model=provide {std.sys.Host} {ready_model(surface)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         host_notice(mut h.model)?
         h.redraw()
         let _=h.settle(360)

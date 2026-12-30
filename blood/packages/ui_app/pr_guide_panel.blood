@@ -86,7 +86,7 @@ pub fn pr_guide_write(mut s: Model, now_ms: i64) {
     }
 }
 
-pub fn pr_guide_toggle_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn pr_guide_toggle_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let open = s.pr_flow.view().guide_open
     let label = s.catalog.text("Review guide")
     action(mut v, "guide-toggle", label, label, t, ActionStyle {
@@ -94,34 +94,34 @@ pub fn pr_guide_toggle_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
     }, .PrFlow(.ToggleGuide))
 }
 
-priv fn pr_guide_stop_view(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
+priv fn pr_guide_stop_view(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme,
     guide_state: state.PrGuide, excerpts_visible: bool) {
     let .Some(stop) = guide_state.current_stop() else { return }
     let count = guide_state.stop_count()
     let idx = guide_state.current_index()
     v.col("stop", ui.Box { gap: 6.0 }) { mut v =>
         v.row("stop-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            hero.text(mut v, "title", stop.title, t, hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            poraui.text(mut v, "title", stop.title, t, poraui.Text { size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill })
             if stop.look_closely {
-                hero.text(mut v, "look", s.catalog.text("Look closely"), t,
-                    hero.Text { size: 11.0, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+                poraui.text(mut v, "look", s.catalog.text("Look closely"), t,
+                    poraui.Text { size: 11.0, color: .Some(t.warning), face: ui.FACE_MEDIUM })
             }
         }
-        hero.text(mut v, "body", stop.body, t, hero.Text { size: 12.0, line_height: 18.0, width: .Fill })
+        poraui.text(mut v, "body", stop.body, t, poraui.Text { size: 12.0, line_height: 18.0, width: .Fill })
         if !stop.files.is_empty() {
             let files_text = std.text.join(stop.files, ", ")
-            hero.text(mut v, "files", files_text, t, hero.Text { size: 11.0, muted: true, face: ui.FACE_MONO, width: .Fill })
+            poraui.text(mut v, "files", files_text, t, poraui.Text { size: 11.0, muted: true, face: ui.FACE_MONO, width: .Fill })
         }
         if excerpts_visible && !stop.excerpts.is_empty() {
             v.col("excerpts", ui.Box { gap: 4.0 }) { mut v =>
                 for i in 0..stop.excerpts.len() {
                     let excerpt = stop.excerpts[i]
                     v.col_ix(i, ui.Box { gap: 2.0, pad: ui.Insets.xy(8.0, 6.0), style: v.style(ui.Style {
-                        bg: .Some(hero.ink(t.surface)), radius: 6.0
+                        bg: .Some(poraui.ink(t.surface)), radius: 6.0
                     }) }) { mut v =>
                         let loc = "${excerpt.path}:${excerpt.start_line}-${excerpt.end_line}"
-                        hero.text(mut v, "loc", loc, t, hero.Text { size: 10.5, muted: true, face: ui.FACE_MONO })
-                        hero.text(mut v, "code", excerpt.text, t, hero.Text { size: 11.0, face: ui.FACE_MONO, width: .Fill })
+                        poraui.text(mut v, "loc", loc, t, poraui.Text { size: 10.5, muted: true, face: ui.FACE_MONO })
+                        poraui.text(mut v, "code", excerpt.text, t, poraui.Text { size: 11.0, face: ui.FACE_MONO, width: .Fill })
                     }
                 }
             }
@@ -129,7 +129,7 @@ priv fn pr_guide_stop_view(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
         if !stop.questions.is_empty() {
             v.col("questions", ui.Box { gap: 2.0 }) { mut v =>
                 for i in 0..stop.questions.len() {
-                    hero.text(mut v, "q-$i", "• ${stop.questions[i]}", t, hero.Text { size: 11.5, muted: true, width: .Fill })
+                    poraui.text(mut v, "q-$i", "• ${stop.questions[i]}", t, poraui.Text { size: 11.5, muted: true, width: .Fill })
                 }
             }
         }
@@ -138,7 +138,7 @@ priv fn pr_guide_stop_view(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
                 icon: .Some(.ChevronLeft), height: 28.0, size: 11.5, disabled: !guide_state.can_back()
             }, .PrFlow(.GuideBack))
             let pos = "${idx + 1} / $count"
-            hero.text(mut v, "pos", pos, t, hero.Text { size: 11.0, muted: true, width: .Fill, align: .Center })
+            poraui.text(mut v, "pos", pos, t, poraui.Text { size: 11.0, muted: true, width: .Fill, align: .Center })
             action(mut v, "next", s.catalog.text("Next"), s.catalog.text("Next"), t, ActionStyle {
                 trailing: .Some(.ChevronRight), height: 28.0, size: 11.5, disabled: !guide_state.can_next()
             }, .PrFlow(.GuideNext))
@@ -146,7 +146,7 @@ priv fn pr_guide_stop_view(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme,
     }
 }
 
-pub fn pr_guide_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn pr_guide_panel(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let pf = s.pr_flow.view()
     if !pf.guide_open { return }
     let p = s.pullreq.view()
@@ -167,7 +167,7 @@ pub fn pr_guide_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }) { mut v =>
         v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             draw_icon(mut v, "icon", .BookOpen, 14.0, t.muted, "")
-            hero.text(mut v, "title", s.catalog.text("Review guide"), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            poraui.text(mut v, "title", s.catalog.text("Review guide"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
             action(mut v, "refresh", s.catalog.text("Refresh"), "", t, ActionStyle {
                 icon: .Some(.RefreshCw), width: 24.0, height: 24.0, glyph: 13.0, label: false, center: true, muted: true,
                 disabled: !scoped || locked
@@ -177,13 +177,13 @@ pub fn pr_guide_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             }, .PrFlow(.ToggleGuide))
         }
         if !scoped {
-            hero.text(mut v, "unscoped", s.catalog.text("Review guides require a scoped forge connection."), t,
-                hero.Text { size: 11.5, muted: true, width: .Fill })
+            poraui.text(mut v, "unscoped", s.catalog.text("Review guides require a scoped forge connection."), t,
+                poraui.Text { size: 11.5, muted: true, width: .Fill })
             return
         }
         if guide_state.result.is_some() && stale {
-            hero.text(mut v, "stale", s.catalog.text("This guide is out of date. Rewrite it to see excerpts for the current change."), t,
-                hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+            poraui.text(mut v, "stale", s.catalog.text("This guide is out of date. Rewrite it to see excerpts for the current change."), t,
+                poraui.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
         }
         if !writers.is_empty() {
             v.row("writers", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
@@ -199,34 +199,34 @@ pub fn pr_guide_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             }
         }
         app_input(s, mut v, "instructions", s.catalog.text("Review guide instructions"), guide_state.instructions, t,
-            hero.Input { size: .Sm, disabled: locked }) { move value => .PrFlow(.GuideInstructions { value }) }
+            poraui.Input { size: .Sm, disabled: locked }) { move value => .PrFlow(.GuideInstructions { value }) }
         v.row("write-row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             let rewrite_label = if doc.is_some() { s.catalog.text("Rewrite guide") } else { s.catalog.text("Write guide") }
-            app_button(s, mut v, "write", rewrite_label, t, hero.Button {
+            app_button(s, mut v, "write", rewrite_label, t, poraui.Button {
                 size: .Sm, variant: .Tertiary,
                 disabled: !guide_state.rewrite_enabled(chosen.is_some()),
                 pending: busy
             }, .PrFlow(.WriteGuide))
             if chosen.is_none() {
-                hero.text(mut v, "no-writer", s.catalog.text("Select a guide writer that supports an enforced read-only workspace."), t, hero.Text { size: 11.0, muted: true })
+                poraui.text(mut v, "no-writer", s.catalog.text("Select a guide writer that supports an enforced read-only workspace."), t, poraui.Text { size: 11.0, muted: true })
             }
         }
-        if !guide_state.error.is_empty() { hero.field_error(mut v, "error", guide_state.error, t) }
+        if !guide_state.error.is_empty() { poraui.field_error(mut v, "error", guide_state.error, t) }
         if guide_state.loading && doc.is_none() {
             v.row("loading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 pixel_loader(s, mut v, "spinner", 14.0, t.muted)
-                hero.text(mut v, "text", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+                poraui.text(mut v, "text", s.catalog.text("Loading…"), t, poraui.Text { size: 12.0, muted: true })
             }
         } else if guide_state.poll_active() && doc.is_none() {
             v.row("generating", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 pixel_loader(s, mut v, "spinner", 14.0, t.muted)
-                hero.text(mut v, "text", s.catalog.text("Writing guide. You can leave this review and return when it is ready."), t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                poraui.text(mut v, "text", s.catalog.text("Writing guide. You can leave this review and return when it is ready."), t, poraui.Text { size: 12.0, muted: true, width: .Fill })
             }
         } else if doc is .Some(guide_doc) {
-            hero.text(mut v, "summary", guide_doc.summary, t, hero.Text { size: 12.0, line_height: 17.0, muted: true, width: .Fill })
+            poraui.text(mut v, "summary", guide_doc.summary, t, poraui.Text { size: 12.0, line_height: 17.0, muted: true, width: .Fill })
             pr_guide_stop_view(s, mut v, t, guide_state, !stale)
         } else {
-            hero.text(mut v, "empty", s.catalog.text("No review guide yet."), t, hero.Text { size: 12.0, muted: true })
+            poraui.text(mut v, "empty", s.catalog.text("No review guide yet."), t, poraui.Text { size: 12.0, muted: true })
         }
     }
 }

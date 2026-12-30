@@ -49,21 +49,21 @@ priv fn session_import_project_label(projects: [state.SessionImportProjectOption
     fallback.clone()
 }
 
-priv fn session_import_badge(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, warning: bool) {
+priv fn session_import_badge(mut v: ui.View<Msg>, key: str, label: str, t: poraui.theme.Theme, warning: bool) {
     let fg = if warning { t.warning } else { t.muted }
-    let bg = if warning { hero.core.with_alpha(t.warning, 0.14) } else { t.default }
+    let bg = if warning { poraui.core.with_alpha(t.warning, 0.14) } else { t.default }
     v.row(key, ui.Box {
         w: .Hug, h: .Fixed(20.0), align: .Center, justify: .Center,
         pad: ui.Insets.xy(7.0, 0.0),
-        style: v.style(ui.Style { bg: .Some(hero.ink(bg)), radius: 4.0 })
+        style: v.style(ui.Style { bg: .Some(poraui.ink(bg)), radius: 4.0 })
     }) { mut v =>
-        hero.text(mut v, "label", label, t, hero.Text {
+        poraui.text(mut v, "label", label, t, poraui.Text {
             size: 11.0, line_height: 15.0, face: ui.FACE_MEDIUM, color: .Some(fg), width: .Hug
         })
     }
 }
 
-priv fn session_import_notices(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn session_import_notices(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let si = s.session_import.view()
     if si.notices.is_empty() { return }
     v.col("notices", ui.Box { gap: 8.0, w: .Fill }) { mut v =>
@@ -76,7 +76,7 @@ priv fn session_import_notices(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
                     tone: session_import_notice_tone(notice.kind), compact: true
                 }, ui.Box { w: .Fill }, text)
                 app_button(s, mut v, "dismiss", s.catalog.text("Dismiss"), t,
-                    hero.Button { variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true },
+                    poraui.Button { variant: .Ghost, size: .Sm, icon: .Some(.X), icon_only: true },
                     .SessionImport(.DismissNotice { index: i }))
             }
         }
@@ -86,7 +86,7 @@ priv fn session_import_notices(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
 priv fn session_import_toolbar(
     s: Model,
     mut v: ui.View<Msg>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     view: state.SessionImportPanelView,
     query: str,
     width: f32,
@@ -97,14 +97,14 @@ priv fn session_import_toolbar(
         v.row("search-row", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
             app_input(s, mut v, "search", s.catalog.text(protocol.SESSION_IMPORT_LABEL_SEARCH),
                 query, field_theme,
-                hero.Input {
+                poraui.Input {
                     icon: .Some(.Search), clearable: true,
                     size: if phone { .Lg } else { .Md }, width: .Fill, disabled: view.busy
                 }) { move value =>
                 .SessionImport(.SetQuery { value: move value })
             }
             app_button(s, mut v, "refresh", s.catalog.text(protocol.SESSION_IMPORT_LABEL_REFRESH), t,
-                hero.Button {
+                poraui.Button {
                     variant: .Tertiary, size: if phone { .Md } else { .Sm },
                     icon: .Some(.RefreshCw), icon_only: true, disabled: view.refresh_disabled
                 }, .SessionImport(.Refresh))
@@ -127,7 +127,7 @@ priv fn session_import_toolbar(
         if view.hide_imported_visible {
             app_checkbox(s, mut v, "hide-imported",
                 s.catalog.text(protocol.SESSION_IMPORT_LABEL_HIDE_IMPORTED),
-                view.hide_imported, t, hero.Choice { disabled: view.busy },
+                view.hide_imported, t, poraui.Choice { disabled: view.busy },
                 .SessionImport(.ToggleHideImported))
         }
         if view.show_refresh_indicator {
@@ -166,20 +166,20 @@ priv fn session_import_missing_folder(
 priv fn session_import_action_bar(
     s: Model,
     mut v: ui.View<Msg>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     view: state.SessionImportPanelView,
 ) {
     if view.visible_count == 0u64 && view.selected_count == 0u64 { return }
     v.row("actions", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
         app_checkbox(s, mut v, "select-all",
             s.catalog.text(protocol.SESSION_IMPORT_LABEL_SELECT_ALL),
-            view.all_selected, t, hero.Choice { disabled: view.select_all_disabled },
+            view.all_selected, t, poraui.Choice { disabled: view.select_all_disabled },
             .SessionImport(.SelectAll { selected: !view.all_selected }))
-        hero.text(mut v, "count", view.count_label, t,
-            hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        poraui.text(mut v, "count", view.count_label, t,
+            poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         if view.selected_count > 0u64 {
             app_button(s, mut v, "clear", s.catalog.text(protocol.SESSION_IMPORT_LABEL_CLEAR), t,
-                hero.Button { variant: .Ghost, size: .Sm, disabled: view.clear_selection_disabled },
+                poraui.Button { variant: .Ghost, size: .Sm, disabled: view.clear_selection_disabled },
                 .SessionImport(.ClearSelected))
         }
         let import_label = if view.selected_count > 0u64 {
@@ -188,7 +188,7 @@ priv fn session_import_action_bar(
             s.catalog.text(protocol.SESSION_IMPORT_LABEL_IMPORT).to_owned()
         }
         app_button(s, mut v, "import", import_label, t,
-            hero.Button {
+            poraui.Button {
                 variant: .Primary, size: .Sm,
                 disabled: !view.import_enabled, pending: view.busy
             }, .SessionImport(.BeginImport))
@@ -198,7 +198,7 @@ priv fn session_import_action_bar(
 priv fn session_import_row(
     s: Model,
     mut v: ui.View<Msg>,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     row: state.SessionImportRowView,
     index: u64,
     phone: bool,
@@ -207,13 +207,13 @@ priv fn session_import_row(
     v.row_at("row", index, ui.Box { gap: 12.0, align: .Center, pad, w: .Fill }) { mut v =>
         if row.imported_thread_id is .None {
             app_checkbox(s, mut v, "select", row.heading, row.selected, t,
-                hero.Choice { compact: true, disabled: row.busy },
+                poraui.Choice { compact: true, disabled: row.busy },
                 .SessionImport(.ToggleSelected { id: row.session.id.clone(), selected: !row.selected }))
         }
         agent_mark(s, mut v, "agent", row.session.agent_kind, 16.0, t.muted)
         v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
             v.row("heading-row", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
-                hero.text(mut v, "heading", row.heading, t, hero.Text {
+                poraui.text(mut v, "heading", row.heading, t, poraui.Text {
                     size: if phone { 13.0 } else { 14.0 }, line_height: if phone { 16.25 } else { 20.0 },
                     face: ui.FACE_MEDIUM, width: .Fill
                 })
@@ -226,10 +226,10 @@ priv fn session_import_row(
                 row_desc(s, mut v, "preview", row.session.preview, phone)
             }
             v.row("meta", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
-                hero.text(mut v, "agent-label", row.agent_label, t,
-                    hero.Text { size: 11.0, line_height: 15.0, muted: true, width: .Hug })
-                hero.text(mut v, "folder", row.folder_display, t,
-                    hero.Text { size: 11.0, line_height: 15.0, muted: true, width: .Fill })
+                poraui.text(mut v, "agent-label", row.agent_label, t,
+                    poraui.Text { size: 11.0, line_height: 15.0, muted: true, width: .Hug })
+                poraui.text(mut v, "folder", row.folder_display, t,
+                    poraui.Text { size: 11.0, line_height: 15.0, muted: true, width: .Fill })
                 if row.missing_folder {
                     session_import_badge(mut v, "missing",
                         s.catalog.text(protocol.SESSION_IMPORT_LABEL_FOLDER_MISSING).to_owned(), t, true)
@@ -238,7 +238,7 @@ priv fn session_import_row(
         }
         if row.imported_thread_id is .Some(thread_id) {
             app_button(s, mut v, "open", s.catalog.text(protocol.SESSION_IMPORT_LABEL_OPEN), t,
-                hero.Button { variant: .Tertiary, size: .Sm },
+                poraui.Button { variant: .Tertiary, size: .Sm },
                 .SessionImport(.OpenThread { thread_id: thread_id.clone() }))
         }
     }
@@ -250,8 +250,8 @@ pub fn session_import_content(s: Model, mut v: ui.View<Msg>, width: f32) {
     let si = s.session_import.view()
     let view = si.panel.view(s.connection)
     v.col("session-import", ui.Box { gap: 14.0, w: .Fill }) { mut v =>
-        hero.text(mut v, "description", s.catalog.text(protocol.SESSION_IMPORT_LABEL_PAGE_DESCRIPTION), t,
-            hero.Text {
+        poraui.text(mut v, "description", s.catalog.text(protocol.SESSION_IMPORT_LABEL_PAGE_DESCRIPTION), t,
+            poraui.Text {
                 size: if phone { 11.0 } else { 12.0 }, line_height: if phone { 15.4 } else { 16.0 },
                 muted: true, width: .Fill
             })
@@ -268,7 +268,7 @@ pub fn session_import_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                     ui.Box { w: .Fill }, view.load_error)
                 v.row("retry-row", ui.Box { w: .Fill }) { mut v =>
                     app_button(s, mut v, "retry", s.catalog.text(protocol.SESSION_IMPORT_LABEL_RETRY), t,
-                        hero.Button { variant: .Tertiary, size: .Sm, disabled: view.busy },
+                        poraui.Button { variant: .Tertiary, size: .Sm, disabled: view.busy },
                         .SessionImport(.Retry))
                 }
             }
@@ -276,8 +276,8 @@ pub fn session_import_content(s: Model, mut v: ui.View<Msg>, width: f32) {
         if view.show_initial_loader {
             v.row("loading", ui.Box { gap: 8.0, align: .Center, justify: .Center, w: .Fill, pad: ui.Insets.xy(0.0, 28.0) }) { mut v =>
                 pixel_loader(s, mut v, "spinner", 14.0, t.muted)
-                hero.text(mut v, "label", s.catalog.text(protocol.SESSION_IMPORT_LABEL_SCANNING), t,
-                    hero.Text { size: 13.0, line_height: 18.0, muted: true, width: .Hug })
+                poraui.text(mut v, "label", s.catalog.text(protocol.SESSION_IMPORT_LABEL_SCANNING), t,
+                    poraui.Text { size: 13.0, line_height: 18.0, muted: true, width: .Hug })
             }
             return
         }
@@ -303,19 +303,19 @@ pub fn session_import_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                 if view.empty_clear_filters {
                     app_button(s, mut v, "clear-filters",
                         s.catalog.text(protocol.SESSION_IMPORT_LABEL_CLEAR_FILTERS), t,
-                        hero.Button { variant: .Tertiary, size: .Sm, disabled: view.busy },
+                        poraui.Button { variant: .Tertiary, size: .Sm, disabled: view.busy },
                         .SessionImport(.ClearFilters))
                 }
             }
         }
         if view.show_truncated_note {
-            hero.text(mut v, "truncated", s.catalog.text(protocol.SESSION_IMPORT_LABEL_TRUNCATED), t,
-                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            poraui.text(mut v, "truncated", s.catalog.text(protocol.SESSION_IMPORT_LABEL_TRUNCATED), t,
+                poraui.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         }
         if !si.actions.uncertain.is_empty() && !view.busy {
             v.row("uncertain", ui.Box { w: .Fill, justify: .End }) { mut v =>
                 app_button(s, mut v, "clear-uncertain", s.catalog.text("Clear"), t,
-                    hero.Button { variant: .Ghost, size: .Sm }, .SessionImport(.ClearUncertain))
+                    poraui.Button { variant: .Ghost, size: .Sm }, .SessionImport(.ClearUncertain))
             }
         }
     }
@@ -328,7 +328,7 @@ priv fn session_import_picker_row(
     label: str,
     active: bool,
     phone: bool,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     move msg: Msg,
 ) {
     v.col_ix(index, ui.Box {}) { mut v =>
@@ -346,10 +346,10 @@ priv fn session_import_picker_modal(
     title: view str,
     width: f32,
     max_h: f32,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
     body: (mut ui.View<Msg>) -> (),
 ) {
-    modal(s, mut v, key, title, t, hero.Panel { width }, .SessionImport(.ClosePicker)) { mut v =>
+    modal(s, mut v, key, title, t, poraui.Panel { width }, .SessionImport(.ClosePicker)) { mut v =>
         v.scroll("choices", ui.Box { max_h: max_h, gap: 4.0 }) { mut v =>
             body(mut v)
         }

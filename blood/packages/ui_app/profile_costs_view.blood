@@ -1,45 +1,45 @@
 namespace ui_app
 
 // ----- Costs --------------------------------------------------------------
-priv fn pv_costs_skeleton(mut v: ui.View<Msg>, t:hero.theme.Theme, width:f32) {
+priv fn pv_costs_skeleton(mut v: ui.View<Msg>, t:poraui.theme.Theme, width:f32) {
     v.col("costs", ui.Box { w:.Fixed(width), gap:24.0 }) { mut v =>
         v.col("loading", ui.Box { gap:8.0 }) { mut v =>
-            hero.skeleton(mut v, "title", t, 120.0, 18.0)
-            hero.skeleton(mut v, "subtitle", t, 220.0, 12.0)
+            poraui.skeleton(mut v, "title", t, 120.0, 18.0)
+            poraui.skeleton(mut v, "subtitle", t, 220.0, 12.0)
         }
         pv_card(mut v, "summary", t) { mut v =>
             v.row("row", ui.Box { gap:20.0, align:.Start }) { mut v =>
                 v.col("left", ui.Box { w:.Fixed(std.f32.min(250.0, width * 0.3)), gap:10.0 }) { mut v =>
-                    hero.skeleton(mut v, "label", t, 140.0, 12.0)
-                    hero.skeleton(mut v, "total", t, 120.0, 32.0)
-                    hero.skeleton(mut v, "coverage", t, 180.0, 12.0)
+                    poraui.skeleton(mut v, "label", t, 140.0, 12.0)
+                    poraui.skeleton(mut v, "total", t, 120.0, 32.0)
+                    poraui.skeleton(mut v, "coverage", t, 180.0, 12.0)
                 }
                 v.col("right", ui.Box { w:.Fill, gap:10.0 }) { mut v =>
-                    hero.skeleton(mut v, "chart-title", t, 120.0, 14.0)
-                    hero.skeleton(mut v, "chart", t, std.f32.max(120.0, width * 0.45), 150.0)
+                    poraui.skeleton(mut v, "chart-title", t, 120.0, 14.0)
+                    poraui.skeleton(mut v, "chart", t, std.f32.max(120.0, width * 0.45), 150.0)
                 }
             }
         }
         pv_card(mut v, "tiles", t) { mut v =>
-            hero.skeleton(mut v, "title", t, 180.0, 14.0)
+            poraui.skeleton(mut v, "title", t, 180.0, 14.0)
             v.row("row", ui.Box { gap:10.0 }) { mut v =>
                 for i in 0u64..4u64 {
                     v.col_at("tile", i, ui.Box { w:.Fixed(std.f32.max(64.0, (width - 42.0) / 5.0)), gap:8.0 }) { mut v =>
-                        hero.skeleton(mut v, "label", t, 56.0, 10.0)
-                        hero.skeleton(mut v, "value", t, 72.0, 20.0)
+                        poraui.skeleton(mut v, "label", t, 56.0, 10.0)
+                        poraui.skeleton(mut v, "value", t, 72.0, 20.0)
                     }
                 }
             }
         }
         pv_card(mut v, "shares-skeleton", t) { mut v =>
-            hero.skeleton(mut v, "title", t, 100.0, 14.0)
-            hero.skeleton(mut v, "bar", t, std.f32.max(120.0, width - 28.0), 8.0)
-            hero.skeleton(mut v, "legend", t, 220.0, 12.0)
+            poraui.skeleton(mut v, "title", t, 100.0, 14.0)
+            poraui.skeleton(mut v, "bar", t, std.f32.max(120.0, width - 28.0), 8.0)
+            poraui.skeleton(mut v, "legend", t, 220.0, 12.0)
         }
     }
 }
 
-priv fn pv_costs(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, tokens:Option<protocol.ProfileTokenStats>,
+priv fn pv_costs(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, tokens:Option<protocol.ProfileTokenStats>,
     width:f32, narrow:bool) {
     let labels = s.catalog
     let .Some(tk) = tokens else {
@@ -49,8 +49,8 @@ priv fn pv_costs(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, tokens:Optio
     let .Some(costs) = tk.costs.clone() else {
         v.col("costs", ui.Box { w:.Fixed(width), gap:12.0 }) { mut v =>
             pv_card(mut v, "unavailable", t) { mut v =>
-                hero.text(mut v, "message", labels.text("Cost history is unavailable from this host."), t,
-                    hero.Text { size:13.0, muted:true, width:.Fill })
+                poraui.text(mut v, "message", labels.text("Cost history is unavailable from this host."), t,
+                    poraui.Text { size:13.0, muted:true, width:.Fill })
             }
         }
         return
@@ -67,7 +67,7 @@ priv fn pv_plain_number(value:f64) -> str {
     "${whole}.${frac}"
 }
 
-priv fn pv_cost_history(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, token_stats:protocol.ProfileTokenStats,
+priv fn pv_cost_history(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, token_stats:protocol.ProfileTokenStats,
     costs:protocol.ProfileCostStats, width:f32, narrow:bool) {
     let labels = s.catalog
     let totals = costs.totals.clone()
@@ -95,14 +95,14 @@ priv fn pv_cost_history(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, token
     v.col("costs", ui.Box { w:.Fixed(width), gap:24.0 }) { mut v =>
         v.row("head", ui.Box { align:.End, gap:12.0 }) { mut v =>
             v.col("titles", ui.Box { gap:4.0 }) { mut v =>
-                hero.text(mut v, "title", labels.text("Costs"), t, hero.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD})
-                hero.text(mut v, "caption", labels.text(if all_devices { "Retained usage across connected devices." } else { "Retained usage on this host only." }), t,
-                    hero.Text { size:12.0, muted:true })
+                poraui.text(mut v, "title", labels.text("Costs"), t, poraui.Text {size:18.0,line_height:28.0,face:ui.FACE_SEMIBOLD})
+                poraui.text(mut v, "caption", labels.text(if all_devices { "Retained usage across connected devices." } else { "Retained usage on this host only." }), t,
+                    poraui.Text { size:12.0, muted:true })
             }
             if !estimate && currencies.len() > 1u64 {
                 pv_spacer_h(mut v, "space")
                 v.col("currency", ui.Box { gap:4.0, align:.End }) { mut v =>
-                    hero.text(mut v, "label", labels.text("Currency"), t, hero.Text { size:11.0, muted:true })
+                    poraui.text(mut v, "label", labels.text("Currency"), t, poraui.Text { size:11.0, muted:true })
                     v.row("choices", ui.Box { gap:4.0 }) { mut v =>
                         for i in 0u64..currencies.len() {
                             let code = currencies[i]

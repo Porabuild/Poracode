@@ -3,7 +3,7 @@ namespace ui_app
 test "sidebar tooltip follows the latest live trigger after its own delay" {
     for surface in [Surface.Desktop,Surface.Browser] {
         let model=provide {std.sys.Host} {ready_model(surface)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
         h.redraw()
         let _=h.settle(90)
         let .Some(search)=h.find("surface/workspace/sidebar/search/action") else {assert false;return}
@@ -37,7 +37,7 @@ test "sidebar tooltip follows the latest live trigger after its own delay" {
 
 test "sidebar tooltip never captures a click or survives entering compact web" {
     let model=provide {std.sys.Host} {ready_model(.Browser)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,820.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,844.0,true)
     h.redraw()
     let owner="surface/workspace/sidebar/settings/action"
     let .Some(box)=h.find(owner) else {assert false;return}
@@ -61,7 +61,7 @@ test "sidebar tooltip never captures a click or survives entering compact web" {
 
 test "an expanded native sidebar retires an armed rail hint before a second collapse" {
     let model=provide {std.sys.Host} {ready_model(.Desktop)?}
-    let h=hero.scene.Harness.open<Model,Msg>(move model,820.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,844.0,true)
     h.redraw()
     let owner="surface/workspace/sidebar/search/action"
     let .Some(box)=h.find(owner) else {assert false;return}
@@ -81,12 +81,12 @@ test "an expanded native sidebar retires an armed rail hint before a second coll
 test "icon hints preserve exactly one Tab stop on each collapsed sidebar button" {
     for surface in [Surface.Desktop,Surface.Browser] {
         let model=provide {std.sys.Host} {ready_model(surface)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
         h.redraw()
         let _=h.settle(90)
-        h.input(.Focus(hero.scene.id("surface/workspace/sidebar/home/action")))
+        h.input(.Focus(poraui.scene.id("surface/workspace/sidebar/home/action")))
         h.redraw()
-        assert h.scene.focused()==hero.scene.id("surface/workspace/sidebar/home/action")
+        assert h.scene.focused()==poraui.scene.id("surface/workspace/sidebar/home/action")
         let keys:Vec<str> =if surface==.Desktop {["search","terminal","new"]} else {["search","new"]}
         for key in keys {
             h.input(.Key {key:.Tab,mods:ui.Mods {}})
@@ -100,7 +100,7 @@ test "icon hints preserve exactly one Tab stop on each collapsed sidebar button"
 test "negotiating the mirror puts Browser between search and the local desktop terminal or web new-thread action" {
     for surface in [Surface.Desktop,Surface.Browser] {
         let model=provide {std.sys.Host} {browser_sheet_client(surface)?}
-        let h=hero.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
         h.redraw()
         let root=ui.Id.root().child("surface").child("workspace").child("sidebar")
         h.input(.Focus(root.child("home").child("action")))
@@ -118,7 +118,7 @@ test "remote access button tracks local backend and shortcut pin across expanded
     model.managed=true
     model.reconcile()
     assert model.directory.index("remoteAccess").is_some()
-    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let expanded="surface/workspace/sidebar/settings-row/remote-access/action"
     assert h.find(expanded).is_some()
@@ -160,7 +160,7 @@ test "remote access button tracks local backend and shortcut pin across expanded
     let web=provide {std.sys.Host} {ready_model(.Browser)?}
     web.managed=false
     web.reconcile()
-    let hw=hero.scene.Harness.open<Model,Msg>(move web,1280.0,800.0,true)
+    let hw=poraui.scene.Harness.open<Model,Msg>(move web,1280.0,800.0,true)
     hw.redraw()
     assert hw.find(expanded).is_none()
     assert hw.find("surface/workspace/sidebar/settings/action").is_some()

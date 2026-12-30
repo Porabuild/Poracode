@@ -127,17 +127,17 @@ pub fn Model.refresh_mobile(mut s: Model) {
     })
 }
 
-fn mobile_empty(s: Model, mut v: ui.View<Msg>, model: state.MobileHomeModel, t: hero.theme.Theme) {
+fn mobile_empty(s: Model, mut v: ui.View<Msg>, model: state.MobileHomeModel, t: poraui.theme.Theme) {
     v.col("empty", ui.Box {
         h: .Fixed(280.0), align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0),
     }) { mut v =>
         v.describe_live_polite()
         draw_icon(mut v, "icon", .Inbox, 16.0, t.muted, "")
-        hero.text(mut v, "title", s.catalog.text(model.empty_title), t, hero.Text {
+        poraui.text(mut v, "title", s.catalog.text(model.empty_title), t, poraui.Text {
             size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, align: .Center,
         })
         if model.empty_show_detail && !model.empty_detail.is_empty() {
-            hero.text(mut v, "detail", s.catalog.text(model.empty_detail), t, hero.Text {
+            poraui.text(mut v, "detail", s.catalog.text(model.empty_detail), t, poraui.Text {
                 size: 12.0, muted: true, width: .Fill, align: .Center, line_height: 18.0,
             })
         }

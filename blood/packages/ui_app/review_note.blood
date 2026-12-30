@@ -23,7 +23,7 @@ pub struct NoteEditor {
     pub target:state.ReviewTarget=state.ReviewTarget {project:""}
     pub path:str=""
     pub staged:bool=false
-    pub doc:hero.TextAreaState=hero.TextAreaState.new("")
+    pub doc:poraui.TextAreaState=poraui.TextAreaState.new("")
 }
 
 priv fn composer_id(key:str)->view str from {key} {
@@ -69,7 +69,7 @@ pub fn Model.drain_review_notes(mut s:Model) {
                 let end=s.composer.current.doc.value().len()
                 let prefix=if end==0 {""} else {"\n\n"}
                 let _=s.composer.current.doc.apply(ui.FieldChange {
-                    operation:.Paste,selection:ui.FieldSelection {anchor:end,caret:end},text:"$prefix${note.content}"
+                    operation:.Paste,selection:ui.doc.Selection {anchor:end,caret:end},text:"$prefix${note.content}"
                 })
             }
         }

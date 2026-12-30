@@ -20,8 +20,8 @@ priv fn prompt_actions_shown(s:Model,mut v:ui.View<Msg>,item:ui.Id) -> bool {
 priv fn prompt_file_chips(s:Model,mut v:ui.View<Msg>,files:Vec<protocol.PromptFile>,width:f32) {
     let t=page_theme(s)
     let font=ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true,line_height:18.0}
-    let paint=v.style(ui.Style {bg:.Some(hero.ink(css_over(content_fill(s),t.default))),radius:6.4,clip_children:true})
-    let label=v.style(ui.Style {font,color:.Some(hero.ink(t.foreground))})
+    let paint=v.style(ui.Style {bg:.Some(poraui.ink(css_over(content_fill(s),t.default))),radius:6.4,clip_children:true})
+    let label=v.style(ui.Style {font,color:.Some(poraui.ink(t.foreground))})
     let row=0u64
     let x=0.0f32
     let group=v.open_row_ix(row,ui.Box {gap:5.6})
@@ -68,7 +68,7 @@ priv fn prompt_text(s:Model,mut v:ui.View<Msg>,index:u64,item:state.Item,width:f
         }
         if height>limit+PROMPT_FOLD_SLACK {
             let fill=content_fill(s)
-            let fade=ui.Gradient {from:hero.ink(hero.core.with_alpha(fill,0.0)),to:hero.ink(fill),vertical:true}
+            let fade=ui.Gradient {from:poraui.ink(poraui.core.with_alpha(fill,0.0)),to:poraui.ink(fill),vertical:true}
             v.col("fade",ui.Box {h:.Fixed(limit),justify:.End}) {mut v=>
                 v.decorative()
                 v.row("shade",ui.Box {h:.Fixed(limit*0.35),style:v.style(ui.Style {gradient:.Some(fade)})}) {mut _v=>}
@@ -86,22 +86,22 @@ priv fn prompt_strip(s:Model,mut v:ui.View<Msg>,index:u64,item:state.Item,revert
     let line=s.chat_size*1.375
     let copied=s.selection.owner==item.id && s.selection.block.is_none()
     v.row("strip",ui.Box {h:.Fixed(8.0+line),justify:.End,align:.Start,pad:ui.Insets {top:8.0,right:8.0}}) {mut v=>
-        let paint=v.style(ui.Style {bg:.Some(hero.ink(content_fill(s))),radius:line*0.5})
+        let paint=v.style(ui.Style {bg:.Some(poraui.ink(content_fill(s))),radius:line*0.5})
         v.row("actions",ui.Box {w:.Hug,h:.Fixed(line),align:.Center,gap:2.0,pad:ui.Insets {left:4.0},style:paint}) {mut v=>
             let meta=std.f32.max(8.0,s.chat_size-2.0)
             if copied && s.selection.failed {
-                hero.text(mut v,"error",s.catalog.text("Copy failed"),t,hero.Text {size:11.0,color:.Some(t.danger)})
+                poraui.text(mut v,"error",s.catalog.text("Copy failed"),t,poraui.Text {size:11.0,color:.Some(t.danger)})
             } else if !item.timestamp.is_empty() {
                 let font=ui.Font {size_pt:meta,explicit_face:true,tabular_digits:true}
                 v.text_box("time",item.timestamp,.Hug,.Fixed(line),v.style(ui.Style {
-                    font,color:.Some(hero.ink(t.muted)),pad:ui.Insets {right:4.0}}))
+                    font,color:.Some(poraui.ink(t.muted)),pad:ui.Insets {right:4.0}}))
             }
             let button=ActionStyle {glyph:14.0,width:24.0,height:24.0,center:true,inset:0.0,muted:true,label:false}
             if revertable {
                 action(mut v,"revert",s.catalog.text("Revert to this checkpoint"),"",t,ActionStyle {icon:.Some(.RotateCcw),..button},
                     .Prompt(.Revert {index,revision}))
             }
-            let mark=if copied && s.selection.copied {hero.theme.IconName.Check} else {hero.theme.IconName.Copy}
+            let mark=if copied && s.selection.copied {poraui.theme.IconName.Check} else {poraui.theme.IconName.Copy}
             action(mut v,"copy",s.catalog.text("Copy message"),"",t,ActionStyle {icon:.Some(mark),..button},
                 .Transcript(.CopyMessage {item:index,revision}))
         }
@@ -126,7 +126,7 @@ fn user_message(s:Model,mut v:ui.View<Msg>,index:u64,item:state.Item,max_width:f
                     v.col("files",ui.Box {}) {mut v=>prompt_file_chips(s,mut v,item.files,width)}
                 }
                 if item.typeset_at.is_none() && !item.body().is_empty() {
-                    hero.text(mut v,"text",item.body(),s.theme,hero.Text {size:s.chat_size,width:.Fill,line_height:s.chat_size*1.375})
+                    poraui.text(mut v,"text",item.body(),s.theme,poraui.Text {size:s.chat_size,width:.Fill,line_height:s.chat_size*1.375})
                 } else {
                     v.col("wrap",ui.Box {w:.Fixed(room)}) {mut v=>long=prompt_text(s,mut v,index,item,room)}
                 }

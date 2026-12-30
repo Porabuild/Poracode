@@ -7,7 +7,7 @@ test "active and settled replies use one strip without exposing an unfinished co
     model.connection.timeline.open_turn = "now"
     model.connection.timeline.append(state.Item { id:"answer",kind:"assistant_message",text:"**Hello**",status:"completed" })?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let path = "surface/workspace/body/timeline/transcript/item/#0/time"
     let .Some(strip) = h.find(path) else { assert false; return }
@@ -34,7 +34,7 @@ test "persisted timestamp, fork title and full-screen compact modal use the sele
     env.thread_forks = true
     model.connection.descriptor = .Some(move env)
     model.reconcile()
-    let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     let root = "surface/workspace/body/timeline/transcript/item/#0/time/actions"
     assert h.find("$root/timestamp").is_some()
@@ -64,7 +64,7 @@ test "desktop pins only the last completed answer across a new prompt and a sub-
     model.connection.timeline.append(state.Item { id:"question",kind:"user_message",text:"follow",status:"completed" })?
     model.connection.timeline.append(state.Item { id:"next",kind:"assistant_message",text:"incoming",status:"updated" })?
     model.reconcile()
-    let h = hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    let h = poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let first = "surface/workspace/body/timeline/transcript/item/#0/time"
     let last = "surface/workspace/body/timeline/transcript/item/#2/time"
@@ -96,7 +96,7 @@ test "a later turn without an assistant answer preserves the previous answer con
         model.connection.timeline.turns.push(state.Turn { anchor:anchor.clone() })
         model.connection.timeline.latest_answer()
         model.reconcile()
-        let h = hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        let h = poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         h.redraw()
         let name = "surface/workspace/body/timeline/transcript/item/#0/time/actions/copy/action"
         assert h.speak(name).contains("Copy message") && h.model.connection.timeline.latest == .Some(0)
@@ -125,11 +125,11 @@ test "a phone-width mouse reveals earlier actions on hover and a wide touch disp
     let root="surface/workspace/body/timeline/transcript/item"
     let first="$root/#1/time/actions/copy/action"
     let latest="$root/#3/time/actions/copy/action"
-    let touch=hero.scene.Harness.open<Model,Msg>(model.clone(),1280.0,800.0,true)
+    let touch=poraui.scene.Harness.open<Model,Msg>(model.clone(),1280.0,800.0,true)
     touch.redraw()
     assert touch.find(first).is_some() && touch.find(latest).is_some()
     model.hover_capable=true
-    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()
     assert h.find(first).is_none() && h.find(latest).is_some()
     let .Some(box)=h.find("$root/#1/line/message") else {assert false;return}

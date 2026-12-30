@@ -83,7 +83,7 @@ pub struct GitPanel {
     pub unstaged_closed: bool = false
     pub group_staged: bool = false
     pub subject: Option<FileSlot> = .None
-    pub commit_doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub commit_doc: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub generated_from: str = ""
     pub apple_hint:str=""
     pub hint_locale:str=""
@@ -155,7 +155,7 @@ pub fn Model.refresh_repository(mut s: Model) {
         }
         let target: Option<()> = try s.git.repo.target(s.connection.host_id, project, tree)
         if target.is_none() { s.git.invalid = true; return }
-        s.git.commit_doc = hero.TextAreaState.new(s.git.drafts.remove(s.git.repo.location) ?? "")
+        s.git.commit_doc = poraui.TextAreaState.new(s.git.drafts.remove(s.git.repo.location) ?? "")
         s.git.after_generate = false
         s.git.names = ""
         s.git.dialog = .Closed
@@ -182,7 +182,7 @@ pub fn Model.refresh_repository(mut s: Model) {
     s.git.repo.update(mut s.connection)
     if generating && s.git.repo.activity != "generateCommitMessage" {
         if s.git.repo.failure.is_empty() && !s.git.repo.generated.is_empty() && s.git.generated_from == s.git.commit_doc.value() {
-            s.git.commit_doc = hero.TextAreaState.new(s.git.repo.generated.clone())
+            s.git.commit_doc = poraui.TextAreaState.new(s.git.repo.generated.clone())
             if s.git.after_generate {
                 let all = s.git.repo.snapshot.status.staged.is_empty()
                 let message = s.git.commit_doc.value().to_owned()
@@ -194,7 +194,7 @@ pub fn Model.refresh_repository(mut s: Model) {
     }
     if committing && s.git.repo.activity != "gitCommit" && s.git.repo.failure.is_empty() &&
         !s.git.repo.commit_hash.is_empty() && s.git.commit_doc.value() == s.git.submission {
-        s.git.commit_doc = hero.TextAreaState.new("")
+        s.git.commit_doc = poraui.TextAreaState.new("")
         s.git.submission = ""
     }
     s.git_flow_update()

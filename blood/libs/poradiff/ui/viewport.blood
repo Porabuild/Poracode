@@ -43,14 +43,14 @@ pub struct Slot {
 
 /// A two-way HeroUI switch. Selection changes the projection, leaving
 /// the caller's document, scroll anchor and edit history intact.
-pub fn layout_control<Msg>(mut v:ui.View<Msg>,layout:poradiff.Layout,labels:Labels,t:hero.theme.Theme,send:(Action)->Msg) {
+pub fn layout_control<Msg>(mut v:ui.View<Msg>,layout:poradiff.Layout,labels:Labels,t:poraui.theme.Theme,send:(Action)->Msg) {
     v.row("layout",ui.Box {h:.Fixed(32.0),align:.Center,gap:4.0}) {mut v=>
         let left=layout==.Unified
-        hero.button(mut v,"unified",labels.unified,t,hero.Button {
+        poraui.button(mut v,"unified",labels.unified,t,poraui.Button {
             size:.Sm,variant:if left {.Tertiary} else {.Ghost}
         },send(.Layout(.Unified)))
         v.describe(ui.SELECTABLE | (if left {ui.SELECTED} else {0u8}),"")
-        hero.button(mut v,"split",labels.split,t,hero.Button {
+        poraui.button(mut v,"split",labels.split,t,poraui.Button {
             size:.Sm,variant:if left {.Ghost} else {.Tertiary}
         },send(.Layout(.Split)))
         v.describe(ui.SELECTABLE | (if !left {ui.SELECTED} else {0u8}),"")
@@ -80,7 +80,7 @@ priv fn wheel<Msg>(move input:ui.InputEvent,frame:Viewport,window:poradiff.Windo
 
 priv fn interactive_row<Msg>(mut v:ui.View<Msg>,file:poradiff.CodeItem,line:poradiff.Line,
     revision:u64,slot:Slot,side:Option<poradiff.Side>,width:f32,frame:Viewport,window:poradiff.Window,
-    t:hero.theme.Theme,send:(Action)->Msg) {
+    t:poraui.theme.Theme,send:(Action)->Msg) {
     let m=frame.metrics.for_file(file.file)
     let position=slot.position
     let metrics=if file.plain {Metrics {compact:true,indicators:false,..m}} else {m}
@@ -105,7 +105,7 @@ priv fn interactive_row<Msg>(mut v:ui.View<Msg>,file:poradiff.CodeItem,line:pora
 /// each item. The slots can project review notes and actions. State and
 /// external effects remain entirely with the caller.
 pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Viewport,labels:Labels,
-    t:hero.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
+    t:poraui.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
     let pitch=frame.metrics.height
     let w=frame.width
     if !w.is_finite() || w<=0.0 {return}
@@ -115,7 +115,7 @@ pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Vi
         first:window.first,end:window.end,anchor:window.first,top:window.top,sticky:.None,count:window.count
     }
     let list=v.open_list(key,ui.Box {h:.Fixed(frame.height),w:.Fixed(w),style:v.style(ui.Style {
-        bg:.Some(hero.ink(t.surface)),clip_children:true,snap_children:true
+        bg:.Some(poraui.ink(t.surface)),clip_children:true,snap_children:true
     })},at)
     for i in window.first..window.end {
         let .Some(address)=view.address(i) else {continue}
@@ -123,14 +123,14 @@ pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Vi
         defer v.end(move group)
         let .Some(item)=view.item(address.item) else {continue}
         let .Some(n)=address.row else {
-            hero.text(mut v,"file",item.file.name,t,hero.Text {size:frame.metrics.font,face:ui.FACE_MEDIUM,width:.Fill})
+            poraui.text(mut v,"file",item.file.name,t,poraui.Text {size:frame.metrics.font,face:ui.FACE_MEDIUM,width:.Fill})
             extras(mut v,Slot {item:address.item,row:.None,position:.None,selected:false})
             continue
         }
         let .Some(row)=item.file.view.row(view.layout,n) else {continue}
         if row.gap is .Some(gap) {
             let style=ui.Style {
-                color:.Some(hero.ink(t.muted)),bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default))
+                color:.Some(poraui.ink(t.muted)),bg:.Some(poraui.ink(t.surface)),hover_bg:.Some(poraui.ink(t.default))
                 pad:ui.Insets.zero(),font:ui.Font {size_pt:frame.metrics.font}
             }
             v.button_box("expand",labels.expand,.Fill,.Fill,v.style(style),
@@ -170,7 +170,7 @@ pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Vi
 /// The caller stores offsets and supplies a typed slot at a gap and a
 /// transparent action layer for each visible, non-folded row.
 pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layout:poradiff.Layout,
-    frame:Viewport,first:u64,t:hero.theme.Theme,send:(Action)->Msg,
+    frame:Viewport,first:u64,t:poraui.theme.Theme,send:(Action)->Msg,
     tools:(mut ui.View<Msg>,move poradiff.Row)->(),panel:Option<poradiff.InlineSlot>,
     annotation:(mut ui.View<Msg>)->(),gap:(mut ui.View<Msg>,u64)->()) {
     let rows=doc.view.count(layout).saturating_sub(first)
@@ -184,7 +184,7 @@ pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layo
         first:start,end,anchor:window.first,top:window.top,sticky:.None,count
     }
     v.list(key,ui.Box {h:.Fixed(frame.height),w:.Fixed(frame.width),style:v.style(ui.Style {
-        bg:.Some(hero.ink(t.surface)),clip_children:true,snap_children:true
+        bg:.Some(poraui.ink(t.surface)),clip_children:true,snap_children:true
     })},at) {mut v=>
         for absolute in start..end {
             let i=absolute
@@ -208,13 +208,13 @@ pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layo
 /// Render explicit, generation-fenced choices for a parsed conflict.
 /// Applying a choice returns to the caller, which can retain undo state.
 pub fn conflict_actions<Msg>(mut v:ui.View<Msg>,file:poradiff.UnresolvedFile,index:u64,labels:Labels,
-    t:hero.theme.Theme,send:(Action)->Msg) {
+    t:poraui.theme.Theme,send:(Action)->Msg) {
     if index>=file.conflicts.len() {return}
     let generation=file.generation
-    let style=hero.Button {size:.Sm,variant:.Tertiary}
+    let style=poraui.Button {size:.Sm,variant:.Tertiary}
     v.row_at("resolve",index,ui.Box {align:.Center,gap:4.0}) {mut v=>
-        hero.button(mut v,"current",labels.current,t,style,send(.Resolve {generation,index,choice:.Current}))
-        hero.button(mut v,"incoming",labels.incoming,t,style,send(.Resolve {generation,index,choice:.Incoming}))
-        hero.button(mut v,"both",labels.both,t,style,send(.Resolve {generation,index,choice:.Both}))
+        poraui.button(mut v,"current",labels.current,t,style,send(.Resolve {generation,index,choice:.Current}))
+        poraui.button(mut v,"incoming",labels.incoming,t,style,send(.Resolve {generation,index,choice:.Incoming}))
+        poraui.button(mut v,"both",labels.both,t,style,send(.Resolve {generation,index,choice:.Both}))
     }
 }

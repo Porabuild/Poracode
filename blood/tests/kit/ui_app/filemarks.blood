@@ -5,7 +5,7 @@ priv const FILEMARK_DIRECTORIES: [bool; 6] = [false, false, false, false, true, 
 priv const FILEMARK_SIZES: [f32; 3] = [12.0, 14.0, 16.0]
 priv const FILEMARK_KEYS: [str; 3] = ["strip-12", "strip-14", "strip-16"]
 
-fn kit_filemarks(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn kit_filemarks(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let phone = compact(s.surface, v.width())
     let width: f32 = if phone { 344.0 } else { 528.0 }
     let cell: f32 = if phone { 156.0 } else { 248.0 }
@@ -21,7 +21,7 @@ fn kit_filemarks(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                                     let index = row * 2u64 + col
                                     v.row_at("cell", col, ui.Box { w: .Fixed(cell), h: .Fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
                                         file_mark(s,mut v,"mark",FILEMARK_NAMES[index],FILEMARK_DIRECTORIES[index],size,t)
-                                        hero.text(mut v, "label", FILEMARK_NAMES[index], t, hero.Text {
+                                        poraui.text(mut v, "label", FILEMARK_NAMES[index], t, poraui.Text {
                                             size: 12.0, line_height: 16.0, muted: true, width: .Fill
                                         })
                                     }
@@ -65,7 +65,7 @@ test "isolated kit file marks resolve all installed formats on desktop and compa
     }
     assert checked==19291
     assert s.kit_open(KitSpec {scene:"kit-chrome",variant:"filemarks"},1280.0)
-    let h=hero.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move s,1280.0,800.0,true)
     h.redraw()
     for size in [12u64,14u64,16u64] {
         let path="kit/filemarks/strips/strip-$size/grid/row/#0/cell/#0"

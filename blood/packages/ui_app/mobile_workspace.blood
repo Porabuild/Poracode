@@ -16,7 +16,7 @@ pub fn is_commit_field(id: u64) -> bool {
         id == dock.child("review").child("entry").child("message").bits || id == drawer.child("review").child("entry").child("message").bits
 }
 
-priv fn workspace_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn workspace_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let files = s.git.files
     v.stack("header", ui.Box { h: .Fixed(48.0) }) { mut v =>
         v.row("actions", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 3.0, right: 11.0 } }) { mut v =>
@@ -28,17 +28,17 @@ priv fn workspace_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         let max_title = v.width() * 0.6
         v.col("title", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text(if files { "Files" } else { "Git" }), t,
-                hero.Text { width: .Fixed(max_title), size: 14.0, face: ui.FACE_SEMIBOLD, line_height: 20.0, align: .Center })
+            poraui.text(mut v, "label", s.catalog.text(if files { "Files" } else { "Git" }), t,
+                poraui.Text { width: .Fixed(max_title), size: 14.0, face: ui.FACE_SEMIBOLD, line_height: 20.0, align: .Center })
             let font = ui.Font { size_pt: 11.0, line_height: 14.0, explicit_face: true, align: .Center }
             v.text_box("project", repo_title(s), .Fixed(max_title), .Fixed(14.0), v.style(ui.Style {
-                color: .Some(hero.ink(t.muted)), font, text_align: .Some(.Center)
+                color: .Some(poraui.ink(t.muted)), font, text_align: .Some(.Center)
             }))
         }
     }
 }
 
-priv fn workspace_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, files: bool) {
+priv fn workspace_tab(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, files: bool) {
     let selected = s.git.files == files
     let name = s.catalog.text(if files { "Files" } else { "Git" })
     let key = if files { "files" } else { "git" }
@@ -51,20 +51,20 @@ priv fn workspace_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, files:
         v.on_key(.Right, ui.Mods {}, .Git(.ChangeTab(!files)))
         v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let ink = if selected { t.foreground } else { hero.core.mix_oklab(t.default, t.muted, 0.6) }
+            let ink = if selected { t.foreground } else { poraui.core.mix_oklab(t.default, t.muted, 0.6) }
             draw_icon(mut v, "icon", if files { .Folder } else { .GitBranch }, 16.0, ink, "")
         }
     }
 }
 
-priv fn float_button(mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, name: str, glyph: hero.theme.IconName, move event: Msg) {
+priv fn float_button(mut v: ui.View<Msg>, t: poraui.theme.Theme, key: str, name: str, glyph: poraui.theme.IconName, move event: Msg) {
     v.col(key,ui.Box {w:.Fixed(44.0),h:.Fixed(44.0)}) {mut v=>
         utility_circle(mut v,"target",name,glyph,t,utility_glass(t),false,move event,false,16.0)
     }
 }
 
-priv fn workspace_tabs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let shell = v.style(ui.Style { bg: .Some(hero.ink(t.default)), border_w: 1.0, border: .Some(hero.ink(t.border)), radius: 22.0 })
+priv fn workspace_tabs(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
+    let shell = v.style(ui.Style { bg: .Some(poraui.ink(t.default)), border_w: 1.0, border: .Some(poraui.ink(t.border)), radius: 22.0 })
     v.row("bottom", ui.Box {
         h: .Fixed(68.0), align: .Center, pad: ui.Insets { left: 11.0, right: 11.0, bottom: 12.0, top: 12.0 }
     }) { mut v =>
@@ -144,7 +144,7 @@ pub fn mobile_workspace(s: Model, mut v: ui.View<Msg>) {
     let lift = state.mobile_workspace_keyboard_lift(s.mobile_pages.workspace)
     v.col("workspace-page", ui.Box {
         h: .Fill, pad: ui.Insets { bottom: lift.to_f32() },
-        style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }),
+        style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }),
     }) { mut v =>
         workspace_header(s, mut v, t)
         if s.git.files { file_browser(s, mut v, t) }

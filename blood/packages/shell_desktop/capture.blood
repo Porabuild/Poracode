@@ -42,7 +42,7 @@ fn capture_section_active(model:ui_app.Model,section:str) -> bool {
     !section.is_empty() && model.page==.Settings && model.directory.active==section
 }
 
-pub fn prime_layout(mut model: ui_app.Model, size: hero.capture.Size) fails { Startup } {
+pub fn prime_layout(mut model: ui_app.Model, size: poraui.capture.Size) fails { Startup } {
     if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 { fail .Install }
     let scene = ui.Scene.open<ui_app.Msg>(1024, size.width.to_f32(), size.height.to_f32())
     defer scene.close()
@@ -53,7 +53,7 @@ pub fn prime_layout(mut model: ui_app.Model, size: hero.capture.Size) fails { St
     model.track_controls(scene)
 }
 
-fn prime_prompt_rail(mut model: ui_app.Model, size: hero.capture.Size) fails { Startup } {
+fn prime_prompt_rail(mut model: ui_app.Model, size: poraui.capture.Size) fails { Startup } {
     if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 { fail .Install }
     let scene = ui.Scene.open<ui_app.Msg>(1024, size.width.to_f32(), size.height.to_f32())
     defer scene.close()
@@ -90,7 +90,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
         copy.native_material=copy.platform=="darwin" || copy.platform=="win32"
         copy.appearance_ui.capture_material=copy.native_material
         copy.apply_theme()
-        let size = hero.capture.Size { width: shot.width, height: shot.height }
+        let size = poraui.capture.Size { width: shot.width, height: shot.height }
         if shot.scene == "editor" || shot.scene=="editor-inline" || shot.scene=="editor-git" {
             if !copy.explorer.session.ready() || !copy.git.visible || copy.git.files==(shot.scene=="editor-git") {fail .Bootstrap}
         } else if shot.scene == "diff" || shot.scene == "git" || shot.scene=="diff-comment" {
@@ -246,12 +246,12 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             if !section.is_empty() && !capture_section_active(copy,section) {fail .Bootstrap}
             if copy.theme.is_dark()!=dark {fail .Bootstrap}
         }
-        let options = hero.capture.Options {
+        let options = poraui.capture.Options {
             scene: "remote", size: .Some(size), snap: shot.file.clone(), script: shot.script.clone()
             dark, scale: 2, motion: .Instant, frames: if shot.script.is_empty() { 1 } else { 5 }
         }
         if !shot.script.is_empty() { prime_layout(mut copy, size)? }
-        let status = hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", size, options, mut copy)
+        let status = poraui.capture.run<ui_app.Model, ui_app.Msg>("Poracode", size, options, mut copy)
         if status != 0 { return status }
         if !shot.tree.is_empty() {
             if !shot.tree.ends_with(".json") { fail .Install }

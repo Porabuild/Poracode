@@ -21,11 +21,11 @@ priv fn prompt_chip_width(s:Model,mut v:ui.View<Msg>,part:state.RichPiece,kind:p
 
 priv fn prompt_chip_mark(s:Model,mut v:ui.View<Msg>,part:state.RichPiece,kind:protocol.PromptChip,em:f32) {
     let t=s.theme
-    let tint=hero.core.mix(t.foreground,t.accent,0.8)
+    let tint=poraui.core.mix(t.foreground,t.accent,0.8)
     let side=em*0.85
     match kind {
         .Command=>v.text_box("slash","/",.Hug,.Hug,v.style(ui.Style {
-            font:ui.Font {size_pt:em,face:ui.FACE_BOLD,explicit_face:true},color:.Some(hero.ink(tint))}))
+            font:ui.Font {size_pt:em,face:ui.FACE_BOLD,explicit_face:true},color:.Some(poraui.ink(tint))}))
         .Goal=>draw_lucide(mut v,"mark",.Extra(.Target),side,tint)
         .Skill=>draw_icon(mut v,"mark",.Sparkles,side,tint)
         .Plugin=>plugin_mark(mut v,part.target,side,t)
@@ -40,7 +40,7 @@ priv fn prompt_chip(s:Model,mut v:ui.View<Msg>,ordinal:u64,part:state.RichPiece,
     let em=base*0.875
     let p=s.appearance_ui.css.view().paint
     let ground=content_fill(s)
-    let paint=ui.Style {bg:.Some(hero.ink(css_over(ground,hero.core.rgba32(p.prompt_chip_fill)))),radius:4.0,clip_children:true}
+    let paint=ui.Style {bg:.Some(poraui.ink(css_over(ground,poraui.core.rgba32(p.prompt_chip_fill)))),radius:4.0,clip_children:true}
     let height=prompt_chip_font(base).line_height+em*0.16
     v.row_at("chip",ordinal,ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets.xy(1.0,0.0),align:.Center}) {mut v=>
         v.stack("frame",ui.Box {h:.Fixed(height),style:v.style(paint)}) {mut v=>
@@ -49,8 +49,8 @@ priv fn prompt_chip(s:Model,mut v:ui.View<Msg>,ordinal:u64,part:state.RichPiece,
                 let clear=ui.Color.clear()
                 let hit=ui.Style {
                     color:.Some(clear),bg:.Some(clear),radius:4.0,pad:ui.Insets.zero()
-                    hover_bg:.Some(hero.ink(css_over(ground,hero.core.rgba32(p.prompt_chip_hover))))
-                    pressed_bg:.Some(hero.ink(css_over(ground,hero.core.rgba32(p.prompt_chip_active))))
+                    hover_bg:.Some(poraui.ink(css_over(ground,poraui.core.rgba32(p.prompt_chip_hover))))
+                    pressed_bg:.Some(poraui.ink(css_over(ground,poraui.core.rgba32(p.prompt_chip_active))))
                 }
                 let label=if kind==.Thread {s.catalog.text("Open {label}").to_owned().replace("{label}",part.text)}
                     else {part.text.clone()}
@@ -65,7 +65,7 @@ priv fn prompt_chip(s:Model,mut v:ui.View<Msg>,ordinal:u64,part:state.RichPiece,
                     prompt_chip_mark(s,mut v,part,kind,em)
                 }
                 v.text_box("name",part.text,.Fill,.Hug,v.style(ui.Style {
-                    font:prompt_chip_font(base),color:.Some(hero.ink(s.theme.foreground))}))
+                    font:prompt_chip_font(base),color:.Some(poraui.ink(s.theme.foreground))}))
             }
         }
     }

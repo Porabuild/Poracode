@@ -30,7 +30,7 @@ test "dock bubbles follow persisted order between side chat and changes pill and
     let model = provide { std.sys.Host } { db_ui_model(.Desktop, "right")? }
     model.thread_docks.order = protocol.thread_docks_normalize_order(["plan", "goal", "backgroundTasks"])
     model.reconcile_dock_items()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
     let chips = "surface/workspace/body/stage/chips"
     let .Some(plan_box) = h.find("$chips/plan") else { assert false; return }
@@ -52,7 +52,7 @@ test "dock bubbles follow persisted order between side chat and changes pill and
 test "phone chips count only active tasks, render active goal elapsed, and open sheet" {
     let model = provide { std.sys.Host } { db_ui_model(.Browser, "right")? }
     let tid = model.connection.workspace.threads[0].id.clone()
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
     let chips = "surface/workspace/body/stage/chips"
     assert h.find("$chips/backgroundTasks").is_some()

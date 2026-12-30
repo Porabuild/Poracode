@@ -1,13 +1,13 @@
 namespace ui_app
 
 @budget(max_heap_allocs: 0)
-priv fn feedback_dialog_redraw_zero(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+priv fn feedback_dialog_redraw_zero(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
 
 test "feedback dialog opens from expanded sidebar, validates, handles attachments, queues requests, retries failure and shows success" {
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
     m.platform = "darwin"
     m.feedback_ui.app_version = "2.1.0"
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/bottom/feedback/action")
     h.redraw()
@@ -48,13 +48,13 @@ test "feedback dialog opens from expanded sidebar, validates, handles attachment
 
     // Type title and details.
     let title_edit = "$root/body/title-field/title/edit"
-    h.input(.Focus(hero.scene.id(title_edit)))
+    h.input(.Focus(poraui.scene.id(title_edit)))
     h.input(.Commit { text: "Shortcut save issue" })
     h.redraw()
     assert ((h.flags(send_btn) ?? 0u8) & ui.DISABLED) != 0u8
 
     let details_edit = "$root/body/details-field/details/field"
-    h.input(.Focus(hero.scene.id(details_edit)))
+    h.input(.Focus(poraui.scene.id(details_edit)))
     h.input(.Commit { text: "Steps to reproduce the bug with enough detail to pass validation." })
     h.redraw()
     assert ((h.flags(send_btn) ?? 0u8) & ui.DISABLED) == 0u8
@@ -121,7 +121,7 @@ test "feedback dialog opens on desktop PWA compact footer and compact mobile Mor
     // Desktop PWA (>=768px) with collapsed footer.
     let web = provide { std.sys.Host } { ready_model(.Browser)? }
     web.workspaces_ui.footer_compact = true
-    let hw = hero.scene.Harness.open<Model, Msg>(move web, 1024.0, 800.0, true)
+    let hw = poraui.scene.Harness.open<Model, Msg>(move web, 1024.0, 800.0, true)
     hw.redraw()
     assert hw.click("surface/workspace/sidebar/footer/feedback/action")
     hw.redraw()
@@ -131,7 +131,7 @@ test "feedback dialog opens on desktop PWA compact footer and compact mobile Mor
 
     // Compact PWA (<768px) via More sheet -> full-viewport dialog.
     let phone = provide { std.sys.Host } { ready_model(.Browser)? }
-    let hp = hero.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    let hp = poraui.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
     hp.redraw()
     assert hp.click("surface/workspace/body/dock/more/action")
     hp.redraw()
@@ -152,7 +152,7 @@ test "feedback dialog opens on desktop PWA compact footer and compact mobile Mor
 
 test "feedback dialog does no work or allocation per frame when closed" {
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     h.redraw()
     let before = std.perf.heap_allocs()

@@ -9,15 +9,15 @@ test "managed Add folder groups Local and installed WSL targets and keeps the se
         assert model.wsls.pending(model.connection,true).is_none()
         assert model.wsls.receive(model.connection,read,r#"["Dev"]"#)
         assert model.prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"C:\\projects"}}"#)
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
         h.redraw()
         let _=h.settle(110)
         let menu="surface/project-menu/place/panel/choices"
         for key in ["new","clone","existing/item","remote"] {
             let path="$menu/$key/action"
-            assert h.find(path).is_some() && project_menu_command(hero.scene.id(path))
+            assert h.find(path).is_some() && project_menu_command(poraui.scene.id(path))
         }
-        assert !project_menu_command(hero.scene.id("surface/project-menu/outside"))
+        assert !project_menu_command(poraui.scene.id("surface/project-menu/outside"))
         assert h.click("$menu/existing/item/action")
         h.redraw()
         let _=h.settle(110)
@@ -75,7 +75,7 @@ test "Open Folder is a global chord before any project exists and bypasses the c
 test "narrow desktop reveals the full sidebar and anchors Project actions there without entering compact web" {
     let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
     m.close_create_menu()
-    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
     h.redraw()
     let _=h.settle(110)
     assert h.click("surface/workspace/sidebar/expand/action")
@@ -103,7 +103,7 @@ test "wide desktop expands a manually collapsed sidebar when Show sidebar is pre
     let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
     m.close_create_menu()
     m.sidebar=false
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
     h.redraw()
     let expand="surface/workspace/sidebar/expand/action"
     assert !h.model.sidebar && !h.model.navigation.expanded_overlay

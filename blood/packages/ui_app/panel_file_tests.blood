@@ -12,7 +12,7 @@ priv fn fit_test(mut v:ui.View<Msg>,dir:str,total:f32,base:f32) -> str {
 }
 
 test "path caption gives the basename priority and fits a leading ellipsis on a long directory" {
-    let h=hero.scene.Harness.open<Model,Msg>(new(.Desktop,true),1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Desktop,true),1280.0,800.0,true)
     assert fit_test(mut h.scene.slab.v,"",500.0,80.0)==""
     assert fit_test(mut h.scene.slab.v,"src/main",500.0,40.0)=="src/main"
     assert fit_test(mut h.scene.slab.v,"very/long/nested/path/inside/some/repo",120.0,40.0)=="…ome/repo"
@@ -22,7 +22,7 @@ test "path caption gives the basename priority and fits a leading ellipsis on a 
 }
 
 test "path caption retains an entire grapheme or drops the directory when only one trailing glyph fits" {
-    let h=hero.scene.Harness.open<Model,Msg>(new(.Browser,true),1280.0,800.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(new(.Browser,true),1280.0,800.0,true)
     for mark in ["👩‍💻","é","🇲🇹"] {
         let expected="…${mark}z"
         let available=44.0+protocol.utf16_len(expected).to_f32()*8.0
@@ -33,7 +33,7 @@ test "path caption retains an entire grapheme or drops the directory when only o
 }
 
 priv fn file_row_text(d:ui.engine.Decl,key:str) -> str {
-    let .Some(child)=d.find(hero.scene.id(key)) else {return ""}
+    let .Some(child)=d.find(poraui.scene.id(key)) else {return ""}
     let index=child.to_u64()
     let a=d.text_at[index].to_u64()
     let b=a+d.text_len[index].to_u64()
@@ -45,7 +45,7 @@ test "path caption keeps basename, status and counts independently visible in a 
     m.git.repo.snapshot.status.unstaged[0].path="src/main/db.ts"
     m.git.repo.snapshot.status.unstaged[0].counts="+7 −3"
     m.git.repo.snapshot.status.unstaged[0].status="M"
-    let h=hero.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1440.0,900.0,true)
     let row="surface/workspace/git/review/files/changes/#0/bar/file"
     let body="$row/content/body"
     h.redraw()

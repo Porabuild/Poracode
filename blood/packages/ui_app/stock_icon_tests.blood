@@ -32,12 +32,12 @@ test "stroke opacity resolves once on an opaque background and never promotes tr
     for dark in [true,false] {
         let s=new(.Browser,dark)
         let t=page_theme(s)
-        let icon=hero.core.with_alpha(t.muted,0.6)
+        let icon=poraui.core.with_alpha(t.muted,0.6)
         let output=grouped_ink(icon,t.background)
         assert output.a==1.0 && packed_channels(output)==packed_channels(css_over(t.background,icon))
         assert css_over(output,output)==output
         assert grouped_ink(t.muted,t.background)==t.muted
-        assert grouped_ink(hero.core.with_alpha(t.muted,0.0),t.background).a==0.0
-        assert grouped_ink(icon,hero.core.with_alpha(t.background,0.5))==icon
+        assert grouped_ink(poraui.core.with_alpha(t.muted,0.0),t.background).a==0.0
+        assert grouped_ink(icon,poraui.core.with_alpha(t.background,0.5))==icon
     }
 }

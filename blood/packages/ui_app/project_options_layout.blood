@@ -10,7 +10,7 @@ pub fn project_options_section_label(s: Model, section: state.ProjectOptionsSect
     }
 }
 
-pub fn po_section_icon(mut v: ui.View<Msg>, key: str, section: state.ProjectOptionsSection, side: f32, tint: hero.core.RgbaColor) {
+pub fn po_section_icon(mut v: ui.View<Msg>, key: str, section: state.ProjectOptionsSection, side: f32, tint: poraui.core.RgbaColor) {
     match section {
         .General => draw_icon(mut v, key, .Settings2, side, tint, "")
         .Repositories => glyph(mut v, key, .FolderGit2, side, tint)
@@ -37,34 +37,34 @@ pub fn po_section_list(s: Model) -> Vec<state.ProjectOptionsSection> {
     move items
 }
 
-pub fn po_page_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
+pub fn po_page_bg(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
     t.background
 }
 
-pub fn po_compact_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
+pub fn po_compact_bg(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
     t.background
 }
 
-pub fn po_border(t: hero.theme.Theme) -> hero.core.RgbaColor {
+pub fn po_border(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
     t.border
 }
 
-priv fn po_sidebar_row_bg(s: Model) -> hero.core.RgbaColor {
+priv fn po_sidebar_row_bg(s: Model) -> poraui.core.RgbaColor {
     sidebar_row_active_color(s)
 }
 
-priv fn po_sidebar_hover(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    hero.core.with_alpha(t.foreground, 0.06)
+priv fn po_sidebar_hover(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    poraui.core.with_alpha(t.foreground, 0.06)
 }
 
-priv fn po_sidebar_nav(s: Model, mut v: ui.View<Msg>, index: u64, section: state.ProjectOptionsSection, active: bool, t: hero.theme.Theme, height: f32, icon_side: f32) {
+priv fn po_sidebar_nav(s: Model, mut v: ui.View<Msg>, index: u64, section: state.ProjectOptionsSection, active: bool, t: poraui.theme.Theme, height: f32, icon_side: f32) {
     let label = project_options_section_label(s, section)
-    let bg = if active { po_sidebar_row_bg(s) } else { hero.core.with_alpha(t.foreground,0.0) }
+    let bg = if active { po_sidebar_row_bg(s) } else { poraui.core.with_alpha(t.foreground,0.0) }
     let ink = if active { t.foreground } else { t.muted }
     v.stack_at("row", index, ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
         let style = ui.Style {
-            bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(po_sidebar_hover(t)))
-            pressed_bg: .Some(hero.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
+            bg: .Some(poraui.ink(bg)), hover_bg: .Some(poraui.ink(po_sidebar_hover(t)))
+            pressed_bg: .Some(poraui.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
             pad: ui.Insets.zero(), radius:6.0
         }
         v.button_box("action", label, .Fill, .Fill, v.style(style),
@@ -74,13 +74,13 @@ priv fn po_sidebar_nav(s: Model, mut v: ui.View<Msg>, index: u64, section: state
             po_section_icon(mut v, "icon", section, icon_side, ink)
             v.text_box("label", label, .Fill, .Fixed(20.0), v.style(ui.Style {
                 font: ui.Font { size_pt: 14.0, face: ui.FACE_REGULAR, explicit_face: true, line_height: 20.0 }
-                color: .Some(hero.ink(ink)), text_trim: .Cap
+                color: .Some(poraui.ink(ink)), text_trim: .Cap
             }))
         }
     }
 }
 
-priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed: bool) {
+priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, collapsed: bool) {
     let p = s.project_options
     let items = po_section_list(s)
     if collapsed {
@@ -96,10 +96,10 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
                     let active = p.section == section
                     let label = project_options_section_label(s, section)
                     v.stack_at("item", idx, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
-                        let bg = if active { po_sidebar_row_bg(s) } else { hero.core.with_alpha(t.foreground,0.0) }
+                        let bg = if active { po_sidebar_row_bg(s) } else { poraui.core.with_alpha(t.foreground,0.0) }
                         let style = ui.Style {
-                            bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(po_sidebar_hover(t)))
-                            pressed_bg: .Some(hero.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
+                            bg: .Some(poraui.ink(bg)), hover_bg: .Some(poraui.ink(po_sidebar_hover(t)))
+                            pressed_bg: .Some(poraui.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
                             pad: ui.Insets.zero(), radius: 6.0
                         }
                         v.button_box("action", label, .Fill, .Fill, v.style(style),
@@ -133,7 +133,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
             let title = std.text.ascii_upper_str(raw_title)
             v.text_box("title", title, .Fill, .Fixed(16.0), v.style(ui.Style {
                 font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
-                color: .Some(hero.ink(t.muted))
+                color: .Some(poraui.ink(t.muted))
             }))
         }
         v.scroll("sections", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
@@ -150,54 +150,54 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
     }
 }
 
-pub fn po_hairline(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    hero.core.with_alpha(t.foreground,hero.core.rgba32(css_swatch(t).hairline_soft).a)
+pub fn po_hairline(t: poraui.theme.Theme) -> poraui.core.RgbaColor {
+    poraui.core.with_alpha(t.foreground,poraui.core.rgba32(css_swatch(t).hairline_soft).a)
 }
 
-priv fn po_sidebar_footer_nav(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn po_sidebar_footer_nav(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let label = s.catalog.text("Return to app")
     v.stack("back", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
-        let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 6.0 }
+        let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 6.0 }
         v.button_box("action", label, .Fill, .Fill, v.style(style), .ProjectOptions(.Close))
         v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             v.decorative()
             draw_icon(mut v, "icon", .ArrowLeft, 16.0, t.muted, "")
-            hero.text(mut v, "label", label, t, hero.Text { size: 14.0, color: .Some(t.muted), width: .Fill })
+            poraui.text(mut v, "label", label, t, poraui.Text { size: 14.0, color: .Some(t.muted), width: .Fill })
         }
     }
     v.spacer("gap", .Hug, .Fixed(4.0))
     let hide = s.catalog.text("Hide sidebar")
     v.stack("hide", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
-        let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 6.0 }
+        let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 6.0 }
         v.button_box("action", hide, .Fill, .Fill, v.style(style), .ProjectOptions(.ToggleSidebar))
         v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             v.decorative()
             v.stack("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
                 glyph(mut v, "vector", .PanelLeftClose, 16.0, t.muted)
             }
-            hero.text(mut v, "label", hide, t, hero.Text { size: 14.0, color: .Some(t.muted), width: .Fill })
+            poraui.text(mut v, "label", hide, t, poraui.Text { size: 14.0, color: .Some(t.muted), width: .Fill })
         }
     }
 }
 
-priv fn po_compact_header(_s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, title: str, back_label: str, back: Msg) {
+priv fn po_compact_header(_s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, title: str, back_label: str, back: Msg) {
     v.row("compact-header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 } }) { mut v =>
         v.stack("back", ui.Box { w: .Hug, h: .Fixed(44.0) }) { mut v =>
-            let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 22.0 }
+            let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(poraui.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 22.0 }
             v.button_box("action", back_label, .Fill, .Fill, v.style(style), back.clone())
             v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 10.0 } }) { mut v =>
                 v.decorative()
                 draw_icon(mut v, "chevron", .ChevronLeft, 20.0, t.foreground, "")
-                hero.text(mut v, "title", title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, line_height: 20.0 })
+                poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, face: ui.FACE_SEMIBOLD, line_height: 20.0 })
             }
         }
     }
 }
 
-priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let pname = s.project_options.name()
     let title=s.catalog.text("{projectName} Settings").to_owned().replace("{projectName}",pname)
-    v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_compact_bg(t))) }) }) { mut v =>
+    v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
         po_compact_header(s, mut v, t, title, s.catalog.text("Return to app"), .ProjectOptions(.Close))
         let items = po_section_list(s)
         v.scroll("index", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets { left: 11.2, right: 11.2, top: 8.0, bottom: 12.0 } }) { mut v =>
@@ -206,19 +206,19 @@ priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 let label = project_options_section_label(s, section)
                 v.stack_at("row", idx, ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
                     let bg = t.surface
-                    let style = ui.Style { bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(bg)), pressed_bg: .Some(hero.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 8.0 }
+                    let style = ui.Style { bg: .Some(poraui.ink(bg)), hover_bg: .Some(poraui.ink(bg)), pressed_bg: .Some(poraui.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 8.0 }
                     v.button_box("action", label, .Fill, .Fill, v.style(style), .ProjectOptions(.Section { section }))
                     v.row("content", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
                         v.decorative()
                         v.col("tile", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style {
-                            border_w: 1.0, border: .Some(hero.ink(po_hairline(t))), radius: 8.0
+                            border_w: 1.0, border: .Some(poraui.ink(po_hairline(t))), radius: 8.0
                         }) }) { mut v =>
                             v.decorative()
                             po_section_icon(mut v, "icon", section, 16.0, t.muted)
                         }
                         v.text_box("label", label, .Fill, .Fixed(18.0), v.style(ui.Style {
                             font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true }
-                            color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                            color: .Some(poraui.ink(t.foreground)), text_trim: .Cap
                         }))
                         draw_icon(mut v, "chevron", .ChevronRight, 16.0, t.muted, "")
                     }
@@ -257,10 +257,10 @@ fn project_section_width(s:Model,viewport:f32) -> f32 {
     if full {std.f32.min(920.0,available)} else {std.f32.min(720.0,available)}
 }
 
-priv fn po_compact_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn po_compact_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let section = s.project_options.section
     let title = project_options_section_label(s, section)
-    v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_compact_bg(t))) }) }) { mut v =>
+    v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
         po_compact_header(s, mut v, t, title, s.catalog.text("Back"), .ProjectOptions(.Back))
         v.scroll("body", ui.Box { h: .Fill, pad: project_compact_scroll_padding(section) }) { mut v =>
             project_options_sections(s, mut v, t, true)
@@ -280,7 +280,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     let base = page_theme(s)
     if small {
         let t = phone_theme(s)
-        v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_compact_bg(t))) }) }) { mut v =>
+        v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_compact_bg(t))) }) }) { mut v =>
             if s.project_options.compact_section { po_compact_section(s, mut v, t) }
             else { po_compact_index(s, mut v, t) }
         }
@@ -291,12 +291,12 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     let p = s.project_options
     let collapsed = !p.sidebar || (s.surface == .Desktop && v.width() < 890.0)
     let sidebar_w: f32 = if collapsed { 48.0 } else { 350.0 }
-    v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>
+    v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_page_bg(t))) }) }) { mut v =>
         v.row("shell", ui.Box { h: .Fill }) { mut v =>
             v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(sidebar_style(s)) }) { mut v =>
                 po_sidebar(s, mut v, t, collapsed)
             }
-            v.col("content", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>
+            v.col("content", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(po_page_bg(t))) }) }) { mut v =>
                 v.scroll("scroll", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, right: 24.0, top: 16.0, bottom: 32.0 } }) { mut v =>
                     let inner=project_section_width(s,v.width())
                     v.row("center", ui.Box { h: .Hug, justify: .Center }) { mut v =>

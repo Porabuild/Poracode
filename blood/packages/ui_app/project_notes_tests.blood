@@ -35,7 +35,7 @@ priv fn notes_ready(surface: Surface, mobile: bool, doc: str, todos: str) -> Mod
     move model
 }
 
-priv fn notes_draw(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn notes_draw(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(90)
     h.model.track_controls(h.scene)
@@ -49,7 +49,7 @@ priv fn notes_todo_json(id: str, text: str, done: bool) -> str {
 
 test "commits consecutive touch-entered to-dos with the visible add button" {
     let model = provide { std.sys.Host } { notes_ready(.Desktop, false, "null", "[]")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     notes_draw(mut h)
     let root = "surface/workspace/notes-panel/sheet/todos/rows"
     let input = "$root/add/input"
@@ -60,7 +60,7 @@ test "commits consecutive touch-entered to-dos with the visible add button" {
     h.redraw()
     let .Some(blank) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
     assert blank.todos.is_empty()
-    h.input(.Focus(hero.scene.id(input)))
+    h.input(.Focus(poraui.scene.id(input)))
     h.redraw()
     h.input(.Commit { text: "First task" })
     h.redraw()
@@ -96,7 +96,7 @@ test "opens the mobile action menu from a touch hold on the to-do text" {
     let todos = "[${notes_todo_json("todo-1", "Fix the flaky test", false)}]"
     let model = provide { std.sys.Host } { notes_ready(.Browser, true, "null", todos)? }
     model.remote_session = true
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     notes_draw(mut h)
     assert h.find("surface/notes-page").is_some()
     let text = "surface/notes-page/body/notes-panel/sheet/todos/rows/#0/text/action"
@@ -146,11 +146,11 @@ test "opens the mobile action menu from a touch hold on the to-do text" {
 test "editor fields edit prose, toggle marks over a selection and seed a new thread" {
     let doc = notes_doc("Notes example")
     let model = provide { std.sys.Host } { notes_ready(.Desktop, false, doc, "[]")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     notes_draw(mut h)
     let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
     assert h.find(field).is_some()
-    h.input(.Focus(hero.scene.id(field)))
+    h.input(.Focus(poraui.scene.id(field)))
     h.redraw()
     assert h.model.notes.has_active && h.model.notes.active_block == 0u64
     h.input(.Commit { text: " edited" })
@@ -162,7 +162,7 @@ test "editor fields edit prose, toggle marks over a selection and seed a new thr
     let cmds = ui.Cmds.new<Msg>()
     let selection = ui.FieldChange {
         operation: .Select,
-        selection: ui.FieldSelection { anchor: 0u64, caret: 5u64 }
+        selection: ui.doc.Selection { anchor: 0u64, caret: 5u64 }
     }
     h.model.project_notes_action(.FieldEdit {
         index: 0u64, generation: h.model.notes.generation, change: move selection
@@ -195,10 +195,10 @@ test "editor fields edit prose, toggle marks over a selection and seed a new thr
 test "conflict banner keeps the draft and reload restores saved notes" {
     let doc = notes_doc("Saved note")
     let model = provide { std.sys.Host } { notes_ready(.Desktop, false, doc, "[]")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     notes_draw(mut h)
     let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
-    h.input(.Focus(hero.scene.id(field)))
+    h.input(.Focus(poraui.scene.id(field)))
     h.redraw()
     h.input(.Commit { text: " local" })
     h.redraw()
@@ -237,10 +237,10 @@ test "conflict banner keeps the draft and reload restores saved notes" {
 test "model ticks persist debounced edits and failed saves surface dismissible toasts" {
     let doc = notes_doc("Draft")
     let model = provide { std.sys.Host } { notes_ready(.Desktop, false, doc, "[]")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     notes_draw(mut h)
     let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
-    h.input(.Focus(hero.scene.id(field)))
+    h.input(.Focus(poraui.scene.id(field)))
     h.redraw()
     h.input(.Commit { text: " saved" })
     h.redraw()
@@ -256,7 +256,7 @@ test "model ticks persist debounced edits and failed saves surface dismissible t
     h.model.update_project_notes()
     assert !h.model.notes.store.is_dirty("project-fixture-001")
     h.redraw()
-    h.input(.Focus(hero.scene.id(field)))
+    h.input(.Focus(poraui.scene.id(field)))
     h.redraw()
     h.input(.Commit { text: " fails" })
     h.redraw()
@@ -284,7 +284,7 @@ test "model ticks persist debounced edits and failed saves surface dismissible t
 
 test "compact notes page exposes the header, project picker and back action" {
     let model = provide { std.sys.Host } { notes_ready(.Browser, true, "null", "[]")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     notes_draw(mut h)
     assert h.find("surface/notes-page").is_some()
     assert h.find("surface/workspace").is_none()
@@ -312,7 +312,7 @@ test "compact notes page exposes the header, project picker and back action" {
 
 test "notes panel docks at wide desktop sizes, overlays when narrower, swaps and resizes" {
     let model = provide { std.sys.Host } { notes_ready(.Desktop, false, notes_doc("Section"), "[]")? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     notes_draw(mut h)
     assert h.find("surface/workspace/notes-panel").is_some()
     assert h.find("surface/notes-overlay/place/panel/notes-panel").is_none()
@@ -340,7 +340,7 @@ test "notes panel docks at wide desktop sizes, overlays when narrower, swaps and
     h.redraw()
     assert h.model.notes.top_ratio > ratio_after_swap
     let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
-    h.input(.Focus(hero.scene.id(field)))
+    h.input(.Focus(poraui.scene.id(field)))
     h.redraw()
     h.input(.Commit { text: " edited" })
     h.redraw()
@@ -350,7 +350,7 @@ test "notes panel docks at wide desktop sizes, overlays when narrower, swaps and
     notes_draw(mut h)
     assert h.find("surface/workspace/notes-panel").is_none()
     assert h.find("surface/notes-overlay/place/panel/notes-panel/sheet").is_some()
-    assert h.model.notes.live_root == hero.scene.id("surface/notes-overlay/place/panel/notes-panel")
+    assert h.model.notes.live_root == poraui.scene.id("surface/notes-overlay/place/panel/notes-panel")
     // Closing flushes through the scheduled write and returns focus state.
     h.key(.Escape)
     h.redraw()
@@ -364,10 +364,10 @@ test "scope and permission guards stop stale edits and surface save failures" {
     let model = provide { std.sys.Host } { notes_ready(.Desktop, false, notes_doc("Scoped"), "[]")? }
     let stale_generation = model.notes.generation
     model.connection.scopes = protocol.scope_bit("session:read")
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     notes_draw(mut h)
     let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
-    h.input(.Focus(hero.scene.id(field)))
+    h.input(.Focus(poraui.scene.id(field)))
     h.redraw()
     h.input(.Commit { text: " changed" })
     h.redraw()
@@ -381,7 +381,7 @@ test "scope and permission guards stop stale edits and surface save failures" {
     let cmds = ui.Cmds.new<Msg>()
     let change = ui.FieldChange {
         operation: .Type, text: " stale",
-        selection: ui.FieldSelection { anchor: 15u64, caret: 15u64 }
+        selection: ui.doc.Selection { anchor: 15u64, caret: 15u64 }
     }
     // Wrong generation is ignored even while the same project stays open.
     h.model.reset_project_notes_editor()

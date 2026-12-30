@@ -34,7 +34,7 @@ priv fn review_section_title(tab:protocol.PrTab)->str {
     }
 }
 
-priv fn review_section_icon(tab:protocol.PrTab)->hero.theme.IconName {
+priv fn review_section_icon(tab:protocol.PrTab)->poraui.theme.IconName {
     match tab {
         .Summary=>.LayoutList
         .Timeline=>.History
@@ -50,12 +50,12 @@ priv fn review_section_count(s:Model,tab:protocol.PrTab)->u64 {
     }
 }
 
-priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     let base=control_ground(mut v,t.background)
     let rail_bg=if small {t.default} else {control_tint(base,t.surface_tertiary,0.40)}
     let rail_border=control_tint(rail_bg,t.border,0.15)
     let panel=if small {utility_glass(t)} else {
-        ui.Style {bg:.Some(hero.ink(rail_bg)),border:.Some(hero.ink(rail_border)),border_w:1.0,radius:14.0}
+        ui.Style {bg:.Some(poraui.ink(rail_bg)),border:.Some(poraui.ink(rail_border)),border_w:1.0,radius:14.0}
     }
     let height=if small {44.0f32} else {28.0f32}
     let inner=if small {40.0f32} else {22.0f32}
@@ -70,7 +70,7 @@ priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
         for i in 0..tabs.len() {
             if !small && i>0 {
                 v.rect("sep-$i",ui.Box {w:.Fixed(1.0),h:.Fixed(12.0),
-                    style:v.style(ui.Style {bg:.Some(hero.ink(divider_ink))})})
+                    style:v.style(ui.Style {bg:.Some(poraui.ink(divider_ink))})})
             }
             let item=tabs[i]
             let active=s.pullreq.view().tab==item
@@ -84,7 +84,7 @@ priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
             let tab_width=if small {(width-inset*2.0)/3.0}
                 else {36.0+advance(s,mut v,label,font)+extra}
             v.stack(key,ui.Box {w:.Fixed(tab_width),h:.Fixed(inner)}) {mut v=>
-                let style=v.style(ui.Style {bg:.Some(ui.Color.clear()),hover_bg:.Some(hero.ink(hover_bg)),
+                let style=v.style(ui.Style {bg:.Some(ui.Color.clear()),hover_bg:.Some(poraui.ink(hover_bg)),
                     radius:if small {20.0} else {11.0},pad:ui.Insets.zero(),color:.Some(ui.Color.clear())})
                 v.button_box("action",title,.Fill,.Fill,style,.PullRequests(.Tab(item)))
                 v.describe(ui.SELECTABLE | if active {ui.SELECTED} else {0u8},s.catalog.text("Pull request sections"))
@@ -99,14 +99,14 @@ priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
                     v.decorative()
                     if !small {draw_icon(mut v,"icon",review_section_icon(item),12.0,ink,"")}
                     v.text_box("value",label,if small {.Fill} else {.Hug},.Fixed(font.size_pt+4.0),v.style(ui.Style {
-                        color:.Some(hero.ink(ink)),text_align:.Some(.Center),font,text_trim:.Cap
+                        color:.Some(poraui.ink(ink)),text_align:.Some(.Center),font,text_trim:.Cap
                     }))
                     if count>0 {
                         let chip_bg=control_tint(rail_bg,t.foreground,if active {0.12} else {0.08})
                         let chip_ink=if active {t.foreground} else {t.muted}
                         v.row("count",ui.Box {w:.Hug,h:.Fixed(16.0),pad:ui.Insets.xy(5.0,0.0),align:.Center,
-                            style:v.style(ui.Style {bg:.Some(hero.ink(chip_bg)),radius:8.0})}) {mut v=>
-                            hero.text(mut v,"number","$count",t,hero.Text {size:10.0,color:.Some(chip_ink),face:ui.FACE_MEDIUM})
+                            style:v.style(ui.Style {bg:.Some(poraui.ink(chip_bg)),radius:8.0})}) {mut v=>
+                            poraui.text(mut v,"number","$count",t,poraui.Text {size:10.0,color:.Some(chip_ink),face:ui.FACE_MEDIUM})
                         }
                     }
                 }

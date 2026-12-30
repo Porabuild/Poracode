@@ -1,27 +1,27 @@
 namespace ui_app
 
-priv fn pv_breakdown_bars(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, key:str, title:str, caption:str,
+priv fn pv_breakdown_bars(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, key:str, title:str, caption:str,
     entries:Vec<protocol.ProfileBreakdownEntry>, loading:bool, loading_rows:u64, empty_text:str, show_percent:bool,
     format_kind:str, limit:u64, width:f32) {
     v.col(key, ui.Box { w:.Fixed(width), gap:12.0 }) { mut v =>
         v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
-            hero.text(mut v, "title", title, t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
-            if !caption.is_empty() { hero.text(mut v, "caption", caption, t, hero.Text { size:12.0, muted:true }) }
+            poraui.text(mut v, "title", title, t, poraui.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
+            if !caption.is_empty() { poraui.text(mut v, "caption", caption, t, poraui.Text { size:12.0, muted:true }) }
         }
         pv_tile(mut v, "list", t, 14.0, 10.0) { mut v =>
             if loading && entries.is_empty() {
                 for i in 0u64..loading_rows {
                     v.col_at("skeleton", i, ui.Box { gap:6.0 }) { mut v =>
                         v.row("line", ui.Box { align:.Center }) { mut v =>
-                            hero.skeleton(mut v, "name", t, 110.0, 12.0)
+                            poraui.skeleton(mut v, "name", t, 110.0, 12.0)
                             pv_spacer_h(mut v, "space")
-                            hero.skeleton(mut v, "value", t, 36.0, 12.0)
+                            poraui.skeleton(mut v, "value", t, 36.0, 12.0)
                         }
-                        hero.skeleton(mut v, "bar", t, std.f32.max(40.0, width - 28.0), 6.0)
+                        poraui.skeleton(mut v, "bar", t, std.f32.max(40.0, width - 28.0), 6.0)
                     }
                 }
             } else if entries.is_empty() {
-                hero.text(mut v,"empty",empty_text,t,hero.Text {size:12.0,line_height:24.0,muted:true,width:.Fill})
+                poraui.text(mut v,"empty",empty_text,t,poraui.Text {size:12.0,line_height:24.0,muted:true,width:.Fill})
             } else {
                 let count = if entries.len() < limit { entries.len() } else { limit }
                 let bar_max = std.f32.max(40.0, width - 28.0)
@@ -32,32 +32,32 @@ priv fn pv_breakdown_bars(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, key
                             if key == "models" {
                                 let display=state.profile_model_entry(entry.key,entry.label,s.connection.providers)
                                 agent_mark(s,mut v,"provider",display.provider_key,16.0,t.foreground)
-                                hero.text(mut v, "name", display.model_label.clone(), t, hero.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill, line_height:17.0 })
+                                poraui.text(mut v, "name", display.model_label.clone(), t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill, line_height:17.0 })
                                 if !display.account_suffix.is_empty() {
-                                    hero.text(mut v, "suffix", "· ${display.account_suffix}", t, hero.Text { size:11.0, muted:true })
+                                    poraui.text(mut v, "suffix", "· ${display.account_suffix}", t, poraui.Text { size:11.0, muted:true })
                                 }
                             } else {
                                 if key=="providers" || key=="accounts" {
                                     agent_mark(s,mut v,"provider",entry.key,16.0,t.foreground)
                                 }
-                                hero.text(mut v, "name", entry.label, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
+                                poraui.text(mut v, "name", entry.label, t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
                             }
                             let count_text = if format_kind == "tokens" { state.profile_compact(entry.count) }
                                 else { state.profile_number(if entry.count < 0.0 { 0u64 } else { std.f64.floor(entry.count + 0.5).to_u64() }) }
-                            hero.text(mut v, "count", count_text, t, hero.Text { size:12.0, muted:true })
+                            poraui.text(mut v, "count", count_text, t, poraui.Text { size:12.0, muted:true })
                             if show_percent {
                                 let pct = state.profile_percent_number(entry.percent)
-                                hero.text(mut v, "percent", "${pct}%", t, hero.Text { size:12.0, muted:true })
+                                poraui.text(mut v, "percent", "${pct}%", t, poraui.Text { size:12.0, muted:true })
                             }
                         }
                         let pct_val = std.f32.clamp(entry.percent.to_f32(), 0.0, 100.0)
                         let fill_w = if pct_val > 0.0 { std.f32.max(2.0, bar_max * pct_val / 100.0) } else { 0.0 }
                         v.row("track", ui.Box { h:.Fixed(6.0), style:v.style(ui.Style {
-                            bg:.Some(hero.ink(t.default)), radius:3.0, clip_children:true
+                            bg:.Some(poraui.ink(t.default)), radius:3.0, clip_children:true
                         }) }) { mut v =>
                             if fill_w > 0.0 {
                                 v.row("fill", ui.Box { w:.Fixed(fill_w), h:.Fill, style:v.style(ui.Style {
-                                    bg:.Some(hero.ink(t.foreground)), radius:3.0
+                                    bg:.Some(poraui.ink(t.foreground)), radius:3.0
                                 }) }) { mut _v => }
                             }
                         }
@@ -81,7 +81,7 @@ priv fn pv_plugin_entries(items:[protocol.ProfileSkillUsage]) -> Vec<protocol.Pr
     move out
 }
 
-priv fn pv_plugins(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+priv fn pv_plugins(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
     core_pending:bool, tokens_pending:bool, width:f32) {
     let labels = s.catalog
     let loaded = core is .Some(_)
@@ -123,40 +123,40 @@ priv fn pv_token_provider_entries(list:Vec<protocol.ProfileTokenProvider>) -> Ve
     move out
 }
 
-priv fn pv_ai_actions_card(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+priv fn pv_ai_actions_card(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
     loading:bool, width:f32) {
     let labels = s.catalog
     v.col("ai", ui.Box { w:.Fixed(width), gap:12.0 }) { mut v =>
-        hero.text(mut v, "title", labels.text("AI git actions"), t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
+        poraui.text(mut v, "title", labels.text("AI git actions"), t, poraui.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
         pv_tile(mut v, "list", t, 12.0, 8.0) { mut v =>
             let actions = if core is .Some(c) { c.ai_actions.len() } else { 0u64 }
             if loading && actions == 0u64 {
                 for i in 0u64..3u64 {
                     v.row_at("skeleton", i, ui.Box { h:.Fixed(24.0), align:.Center }) { mut v =>
-                        hero.skeleton(mut v, "name", t, 110.0, 12.0)
+                        poraui.skeleton(mut v, "name", t, 110.0, 12.0)
                         pv_spacer_h(mut v, "space")
-                        hero.skeleton(mut v, "value", t, 30.0, 12.0)
+                        poraui.skeleton(mut v, "value", t, 30.0, 12.0)
                     }
                 }
             } else if actions == 0u64 {
-                hero.text(mut v, "empty", labels.text("No AI commits, PRs, or conflict resolutions tracked yet."), t,
-                    hero.Text { size:12.0, muted:true, width:.Fill })
+                poraui.text(mut v, "empty", labels.text("No AI commits, PRs, or conflict resolutions tracked yet."), t,
+                    poraui.Text { size:12.0, muted:true, width:.Fill })
             } else if core is .Some(c) {
                 for i in 0u64..c.ai_actions.len() {
                     let action = c.ai_actions[i]
                     v.row_at("row", i, ui.Box { h:.Fixed(28.0), align:.Center, gap:8.0 }) { mut v =>
                         let icon = match action.action_type.clone() {
-                            "commit" => hero.theme.IconName.GitCommitHorizontal
-                            "pr" => hero.theme.IconName.GitPullRequest
-                            _ => hero.theme.IconName.GitMerge
+                            "commit" => poraui.theme.IconName.GitCommitHorizontal
+                            "pr" => poraui.theme.IconName.GitPullRequest
+                            _ => poraui.theme.IconName.GitMerge
                         }
                         draw_icon(mut v, "icon", icon, 14.0, t.muted, "")
-                        hero.text(mut v, "name", action.label.clone(), t, hero.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
+                        poraui.text(mut v, "name", action.label.clone(), t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
                         if action.top_provider is .Some(prov) {
                             let via = if action.top_model is .Some(model) { "$prov - $model" } else { prov.clone() }
-                            hero.text(mut v, "via", via, t, hero.Text { size:11.0, muted:true })
+                            poraui.text(mut v, "via", via, t, poraui.Text { size:11.0, muted:true })
                         }
-                        hero.text(mut v, "count", state.profile_number(action.count), t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+                        poraui.text(mut v, "count", state.profile_number(action.count), t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM })
                     }
                 }
             }
@@ -164,7 +164,7 @@ priv fn pv_ai_actions_card(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, co
     }
 }
 
-priv fn pv_breakdowns(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+priv fn pv_breakdowns(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, core:Option<protocol.ProfileCoreStats>,
     tokens:Option<protocol.ProfileTokenStats>, metric:str, tokens_available:bool, core_pending:bool, tokens_pending:bool,
     width:f32, narrow:bool) {
     let labels = s.catalog

@@ -20,7 +20,7 @@ fn Model.side_chat_recover_failed_send(mut s: Model, fail: SideChatFailedSend) {
     }
     s.side_chat.error = if fail.error.is_empty() { "Could not open this thread. Try again." } else { fail.error.clone() }
     if s.side_chat.doc.value().trim_view().is_empty() && !fail.prompt.is_empty() {
-        s.side_chat.doc = hero.TextAreaState.new(fail.prompt.clone())
+        s.side_chat.doc = poraui.TextAreaState.new(fail.prompt.clone())
         s.side_chat.generation += 1
         let act = s.side_chat.actions.view_of_mut()
         if act[0].panels.entry.clone() is .Some(entry) {

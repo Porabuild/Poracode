@@ -44,16 +44,16 @@ impl ui.App<Msg> for Model {
         if s.startup_recovery_visible() {startup_recovery_view(s,mut v);return}
         let t = s.theme
         if s.connection.can_resume_session() {
-            hero.page(mut v,"reconnect",t) {mut v=>
+            poraui.page(mut v,"reconnect",t) {mut v=>
                 let epoch=s.connection.epoch
                 v.col("status",ui.Box {w:.Hug,h:.Hug,gap:12.0,align:.Center}) {mut v=>
                     app_icon(mut v)
-                    hero.text(mut v,"explanation",s.catalog.text("Connection failed."),t,hero.Text {})
-                    app_button(s,mut v,"connect",s.catalog.text("Connect"),t,hero.Button {
+                    poraui.text(mut v,"explanation",s.catalog.text("Connection failed."),t,poraui.Text {})
+                    app_button(s,mut v,"connect",s.catalog.text("Connect"),t,poraui.Button {
                         size:.Lg,variant:.Tertiary
                     },.RetryOwner(epoch))
                     if !s.managed {
-                        app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {
+                        app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {
                             variant:.Ghost
                         },.CancelRetry(epoch))
                     }
@@ -62,10 +62,10 @@ impl ui.App<Msg> for Model {
             return
         }
         if s.managed || (s.surface == .Desktop && s.connection.phase != .Disconnected && s.connection.phase != .Refused) {
-            hero.page(mut v, "loading", t) { mut v =>
+            poraui.page(mut v, "loading", t) { mut v =>
                 app_icon(mut v)
                 if s.connection.phase == .Refused {
-                    hero.text(mut v, "error", s.catalog.text("Connection failed."), t, hero.Text {})
+                    poraui.text(mut v, "error", s.catalog.text("Connection failed."), t, poraui.Text {})
                 }
             }
             return

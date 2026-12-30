@@ -8,7 +8,7 @@ pub enum ProjectText { Setup, Cleanup, Copy, RepoSetup {index:u64}, RepoCopy {in
 pub struct ScriptBuffer {
     pub field:ProjectText
     pub stamp:u64
-    pub doc:hero.TextAreaState
+    pub doc:poraui.TextAreaState
     pub modified:bool=false
 }
 
@@ -65,11 +65,11 @@ priv fn sync_script(mut fields:Vec<ScriptBuffer>,p:state.ProjectOptions,field:Pr
     for i in 0..fields.len() {
         if fields[i].field!=field {continue}
         if fields[i].stamp!=stamp || fields[i].doc.value()!=current {
-            fields[i]=ScriptBuffer {field,stamp,doc:hero.TextAreaState.new(current.to_owned())}
+            fields[i]=ScriptBuffer {field,stamp,doc:poraui.TextAreaState.new(current.to_owned())}
         }
         return
     }
-    fields.push(ScriptBuffer {field,stamp,doc:hero.TextAreaState.new(current.to_owned())})
+    fields.push(ScriptBuffer {field,stamp,doc:poraui.TextAreaState.new(current.to_owned())})
 }
 
 fn Model.sync_project_areas(mut s:Model) {
@@ -139,12 +139,12 @@ fn Model.commit_project_area(mut s:Model,id:ui.Id) {
     }
 }
 
-fn script_area(s:Model,mut v:ui.View<Msg>,field:ProjectText,label:str,t:hero.theme.Theme) {
+fn script_area(s:Model,mut v:ui.View<Msg>,field:ProjectText,label:str,t:poraui.theme.Theme) {
     for b in s.script_buffers {
         if b.field!=field || b.stamp!=script_stamp(s.project_options,field) {continue}
         let id=script_field_id(s,field)
         app_area(s,mut v,script_key(field),label,b.doc,t,AreaOptions {
-            stamp:.Some(b.stamp),mono:true,commit_blur:true,input:hero.Input {size:.Sm,disabled:!current_script(s,b)}
+            stamp:.Some(b.stamp),mono:true,commit_blur:true,input:poraui.Input {size:.Sm,disabled:!current_script(s,b)}
         }) {move edit=>.ScriptEdit {id,change:move edit}}
         return
     }

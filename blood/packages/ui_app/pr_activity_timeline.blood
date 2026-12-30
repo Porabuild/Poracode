@@ -9,7 +9,7 @@ priv fn timeline_filter_title(kind:str)->str {
     }
 }
 
-priv fn timeline_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,width:f32) {
+priv fn timeline_menu(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,width:f32) {
     let title=s.catalog.text("Filter timeline")
     menu_surface(s,mut v,"review-filters",title,t,small,width,if small {264.0} else {164.0},true) {mut v=>
         for kind in ["all","events","commits","reviews"] {
@@ -20,7 +20,7 @@ priv fn timeline_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,w
     }
 }
 
-priv fn timeline_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn timeline_controls(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     let key=timeline_filter_title(s.pr_activity.timeline_filter)
     let label=s.catalog.text(key)
     let sort=if s.pr_activity.timeline_order=="oldest" {"Oldest first"} else {"Newest first"}
@@ -36,7 +36,7 @@ priv fn timeline_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bo
     }
 }
 
-priv fn timeline_glyph(kind:str)->hero.theme.IconName {
+priv fn timeline_glyph(kind:str)->poraui.theme.IconName {
     match kind {
         "comment" | "thread"=>.MessageSquare
         "commit"=>.GitCommitHorizontal
@@ -45,10 +45,10 @@ priv fn timeline_glyph(kind:str)->hero.theme.IconName {
     }
 }
 
-priv fn event_meta(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.theme.Theme) {
+priv fn event_meta(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:poraui.theme.Theme) {
     v.row("meta",ui.Box {align:.Center,gap:6.0}) {mut v=>
         if !item.initials.is_empty() {
-            hero.text(mut v,"avatar",item.initials,t,hero.Text {size:10.0,face:ui.FACE_SEMIBOLD,width:.Fixed(16.0),align:.Center})
+            poraui.text(mut v,"avatar",item.initials,t,poraui.Text {size:10.0,face:ui.FACE_SEMIBOLD,width:.Fixed(16.0),align:.Center})
         }
         let other=!item.subtitle.is_empty() || item.old || item.resolved || item.outdated
         let span=if other {ui.Sizing.Fill} else {ui.Sizing.Hug}
@@ -57,43 +57,43 @@ priv fn event_meta(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.t
             let actor=item.title[0..space].clone()
             let verb=item.title[space+1..item.title.len()].clone()
             v.row("title",ui.Box {w:span,gap:4.0,align:.Center}) {mut v=>
-                hero.text(mut v,"actor",actor,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,line_height:20.0})
-                hero.text(mut v,"verb",verb,t,hero.Text {size:14.0,muted:true,width:if other {.Fill} else {.Hug},line_height:20.0})
+                poraui.text(mut v,"actor",actor,t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD,line_height:20.0})
+                poraui.text(mut v,"verb",verb,t,poraui.Text {size:14.0,muted:true,width:if other {.Fill} else {.Hug},line_height:20.0})
             }
         } else {
-            hero.text(mut v,"title",item.title,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:span,line_height:20.0})
+            poraui.text(mut v,"title",item.title,t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:span,line_height:20.0})
         }
         if item.kind!="commit" && !item.subtitle.is_empty() {
-            hero.text(mut v,"verdict",item.subtitle,t,hero.Text {size:11.0,muted:true})
+            poraui.text(mut v,"verdict",item.subtitle,t,poraui.Text {size:11.0,muted:true})
         }
-        if item.old {hero.text(mut v,"side",s.catalog.text("Old side"),t,hero.Text {size:11.0,muted:true})}
-        if item.resolved {hero.text(mut v,"resolved",s.catalog.text("Resolved"),t,hero.Text {size:11.0,color:.Some(t.success)})}
-        if item.outdated {hero.text(mut v,"outdated",s.catalog.text("Outdated"),t,hero.Text {size:11.0,muted:true})}
-        if !item.date.is_empty() {hero.text(mut v,"date",item.date,t,hero.Text {size:12.0,muted:true})}
+        if item.old {poraui.text(mut v,"side",s.catalog.text("Old side"),t,poraui.Text {size:11.0,muted:true})}
+        if item.resolved {poraui.text(mut v,"resolved",s.catalog.text("Resolved"),t,poraui.Text {size:11.0,color:.Some(t.success)})}
+        if item.outdated {poraui.text(mut v,"outdated",s.catalog.text("Outdated"),t,poraui.Text {size:11.0,muted:true})}
+        if !item.date.is_empty() {poraui.text(mut v,"date",item.date,t,poraui.Text {size:12.0,muted:true})}
     }
 }
 
-priv fn event_card(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.theme.Theme,
+priv fn event_card(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:poraui.theme.Theme,
     small:bool,index:u64,has_next:bool) {
     let _=small
     let paint=s.appearance_ui.css.view().paint
-    let edge=css_over(t.surface,hero.core.rgba32(paint.hairline_soft))
+    let edge=css_over(t.surface,poraui.core.rgba32(paint.hairline_soft))
     v.row("entry",ui.Box {gap:12.0,align:.Start}) {mut v=>
         v.col("gutter",ui.Box {w:.Fixed(24.0),h:.Fill,align:.Center}) {mut v=>
             v.col("dot",ui.Box {w:.Fixed(24.0),h:.Fixed(24.0),align:.Center,justify:.Center,
-                style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),border:.Some(hero.ink(t.border)),border_w:1.0,radius:12.0})}) {mut v=>
+                style:v.style(ui.Style {bg:.Some(poraui.ink(t.surface)),border:.Some(poraui.ink(t.border)),border_w:1.0,radius:12.0})}) {mut v=>
                 draw_icon(mut v,"symbol",timeline_glyph(item.kind),14.0,if item.opened {t.success} else {t.muted},"")
             }
             if has_next {
-                v.rect("rail",ui.Box {w:.Fixed(1.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.border))})})
+                v.rect("rail",ui.Box {w:.Fixed(1.0),h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(t.border))})})
             }
         }
         v.col("body",ui.Box {w:.Fill,gap:4.0,pad:ui.Insets {top:2.0,bottom:if has_next {14.0} else {0.0}}}) {mut v=>
             event_meta(s,mut v,item,t)
             if item.label.is_empty() || item.body.is_empty() {return}
             let token=v.style(ui.Style {
-                bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default)),
-                pressed_bg:.Some(hero.ink(t.surface_secondary)),border:.Some(hero.ink(edge)),border_w:1.0,
+                bg:.Some(poraui.ink(t.surface)),hover_bg:.Some(poraui.ink(t.default)),
+                pressed_bg:.Some(poraui.ink(t.surface_secondary)),border:.Some(poraui.ink(edge)),border_w:1.0,
                 color:.Some(ui.Color.clear()),radius:8.0,pad:ui.Insets.zero()
             })
             let link=Msg.PullRequests(.TimelineEvent {revision:s.pr_events.revision,index})
@@ -101,20 +101,20 @@ priv fn event_card(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.t
                 v.button_box("action",item.label,.Fill,.Fill,token,move link)
                 v.describe(0,item.body)
                 v.row("excerpt",ui.Box {h:.Hug,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,8.0)}) {mut v=>
-                    hero.text(mut v,if item.kind=="commit" {"headline"} else {"body"},item.body,t,
-                        hero.Text {size:12.0,line_height:17.0,width:.Fill})
-                    if item.kind=="commit" {hero.text(mut v,"sha",item.subtitle,t,hero.Text {size:11.0,face:ui.FACE_MONO,muted:true})}
+                    poraui.text(mut v,if item.kind=="commit" {"headline"} else {"body"},item.body,t,
+                        poraui.Text {size:12.0,line_height:17.0,width:.Fill})
+                    if item.kind=="commit" {poraui.text(mut v,"sha",item.subtitle,t,poraui.Text {size:11.0,face:ui.FACE_MONO,muted:true})}
                 }
             }
         }
     }
 }
 
-priv fn timeline_tab(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn timeline_tab(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
     let list=s.pr_events
     timeline_controls(s,mut v,t,small)
     if !list.empty.is_empty() {
-        hero.text(mut v,"empty",list.empty,t,hero.Text {width:.Fill,muted:true,size:13.0,align:.Center})
+        poraui.text(mut v,"empty",list.empty,t,poraui.Text {width:.Fill,muted:true,size:13.0,align:.Center})
         return
     }
     let count=std.num.min(list.shown,list.rows.len())
@@ -134,6 +134,6 @@ priv fn timeline_tab(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
     }
     if count<list.rows.len() {
         app_button(s,mut v,"more",s.catalog.text("Show more"),t,
-            hero.Button {variant:.Ghost,full_width:true},.PullRequests(.TimelineMore))
+            poraui.Button {variant:.Ghost,full_width:true},.PullRequests(.TimelineMore))
     }
 }

@@ -19,23 +19,23 @@ priv fn dock_task_output_body(
     s: Model,
     mut v: ui.View<Msg>,
     body: state.TaskOutputBodyView,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     if body.state == "unavailable" {
-        hero.text(mut v, "unavailable", s.catalog.text("Output isn’t available for this task."), t,
-            hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        poraui.text(mut v, "unavailable", s.catalog.text("Output isn’t available for this task."), t,
+            poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
         return
     }
     if body.truncated {
         let note = s.catalog.text("Only the end of the output is shown ({0} bytes).").to_owned()
             .replace("{0}", state.format_number(body.total_bytes))
-        hero.text(mut v, "truncated", note, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        poraui.text(mut v, "truncated", note, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
     }
     if body.empty {
         let key = if body.empty_label_kind == "no-output-yet" { "No output yet" } else { "No output" }
-        hero.text(mut v, "empty", s.catalog.text(key), t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        poraui.text(mut v, "empty", s.catalog.text(key), t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
     } else {
-        hero.text(mut v, "output", body.output, t, hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
+        poraui.text(mut v, "output", body.output, t, poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
     }
 }
 
@@ -48,7 +48,7 @@ priv fn dock_task_row(
     finished: Option<protocol.FinishedTask>,
     in_panel: bool,
     index: u64,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let thread_id = s.docks_ui.thread.clone()
     let is_finished = finished is .Some(_)
@@ -92,7 +92,7 @@ priv fn dock_task_row(
         v.row("summary", ui.Box { min_h: 24.0, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
             if finished is .Some(f) {
                 if f.status == "stopped" {
-                    draw_lucide(mut v, "icon", .Extra(.CircleSlash), 14.0, hero.core.with_alpha(t.muted, 0.7), s.catalog.text("stopped"))
+                    draw_lucide(mut v, "icon", .Extra(.CircleSlash), 14.0, poraui.core.with_alpha(t.muted, 0.7), s.catalog.text("stopped"))
                 } else {
                     draw_lucide(mut v, "icon", .Builtin(.Check), 14.0, t.muted, s.catalog.text("completed"))
                 }
@@ -105,20 +105,20 @@ priv fn dock_task_row(
                 v.row("content", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
                     v.decorative()
                     v.col("labels", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
-                        hero.text(mut v, "title", title_text, t, hero.Text {
+                        poraui.text(mut v, "title", title_text, t, poraui.Text {
                             size: 12.0, line_height: 16.0,
                             face: if sem.command_is_label && !in_panel { ui.FACE_MONO } else { ui.FACE_REGULAR },
                             muted: is_finished, width: .Fill,
                         })
                         if in_panel {
-                            hero.text(mut v, "meta", meta_line.clone(), t, hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                            poraui.text(mut v, "meta", meta_line.clone(), t, poraui.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
                         }
                     }
                     draw_lucide(mut v, "chev", if expanded { .Builtin(.ChevronDown) } else { .Builtin(.ChevronRight) }, 12.0, t.muted)
                 }
             }
             if !in_panel && !meta_line.is_empty() {
-                hero.text(mut v, "meta", meta_line, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+                poraui.text(mut v, "meta", meta_line, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
             }
             if !is_finished && sem.can_stop {
                 let stop_label = if stop_view.stopping {
@@ -145,18 +145,18 @@ priv fn dock_task_row(
         if expanded {
             v.col("details", ui.Box { gap: 6.0, pad: ui.Insets { left: 28.0, right: 12.0, top: 2.0, bottom: 6.0 } }) { mut v =>
                 if sem.show_details_description {
-                    hero.text(mut v, "description", task.description, t, hero.Text { size: 12.0, line_height: 16.0, width: .Fill })
+                    poraui.text(mut v, "description", task.description, t, poraui.Text { size: 12.0, line_height: 16.0, width: .Fill })
                 }
                 if sem.show_details_command && task.command is .Some(cmd_text) {
-                    hero.text(mut v, "cmd-label", s.catalog.text("Command"), t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
-                    hero.text(mut v, "cmd", cmd_text, t, hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
+                    poraui.text(mut v, "cmd-label", s.catalog.text("Command"), t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                    poraui.text(mut v, "cmd", cmd_text, t, poraui.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
                 }
                 if sem.show_details_progress && sem.genuine_progress is .Some(prog_text) {
-                    hero.text(mut v, "progress", prog_text, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                    poraui.text(mut v, "progress", prog_text, t, poraui.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
                     if sem.progress_age_visible && task.last_progress_at is .Some(last_at) {
                         let age = state.task_progress_live_elapsed_text(last_at, now_f64)
                         let age_line = s.catalog.text("Last progress {elapsed} ago").to_owned().replace("{elapsed}", age)
-                        hero.text(mut v, "progress-age", age_line, t, hero.Text { size: 11.0, muted: true })
+                        poraui.text(mut v, "progress-age", age_line, t, poraui.Text { size: 11.0, muted: true })
                     }
                 }
                 if finished is .Some(f) {
@@ -167,13 +167,13 @@ priv fn dock_task_row(
                     if out_view.status == "loading" {
                         v.row("loading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                             pixel_loader(s, mut v, "loader", 12.0, t.muted)
-                            hero.text(mut v, "text", s.catalog.text("Loading output…"), t, hero.Text { size: 11.0, muted: true })
+                            poraui.text(mut v, "text", s.catalog.text("Loading output…"), t, poraui.Text { size: 11.0, muted: true })
                         }
                     } else if out_view.status == "error" {
                         v.row("out-error", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                             let msg = if out_view.error.is_empty() { s.catalog.text("Failed").to_owned() } else { out_view.error.clone() }
-                            hero.text(mut v, "msg", msg, t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
-                            app_button(s, mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Ghost, size: .Sm },
+                            poraui.text(mut v, "msg", msg, t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                            app_button(s, mut v, "retry", s.catalog.text("Retry"), t, poraui.Button { variant: .Ghost, size: .Sm },
                                 .DockItem(.TaskRetryOutput { slot: slot.clone() }))
                         }
                     } else if out_view.status == "ready" {
@@ -185,7 +185,7 @@ priv fn dock_task_row(
                     dock_task_output_body(s, mut v, state.TaskOutputBodyView { state: "unavailable" }, t)
                 }
                 if !stop_view.error.is_empty() {
-                    hero.text(mut v, "stop-error", stop_view.error, t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                    poraui.text(mut v, "stop-error", stop_view.error, t, poraui.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
                 }
             }
         }
@@ -197,7 +197,7 @@ priv fn dock_tasks_draw_rows(
     mut v: ui.View<Msg>,
     proj: state.TaskDockProjection,
     in_panel: bool,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let thread_id = s.docks_ui.thread.clone()
     if proj.show_last_active_only {
@@ -229,7 +229,7 @@ priv fn dock_tasks_draw_rows(
             v.row("inner", ui.Box { h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.decorative()
                 draw_lucide(mut v, "chev", if open { .Builtin(.ChevronDown) } else { .Builtin(.ChevronRight) }, 12.0, t.muted)
-                hero.text(mut v, "label", "$label · ${proj.hidden_finished.len()}", t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                poraui.text(mut v, "label", "$label · ${proj.hidden_finished.len()}", t, poraui.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
             }
         }
         if open {
@@ -246,7 +246,7 @@ priv fn dock_tasks_list(
     mut v: ui.View<Msg>,
     proj: state.TaskDockProjection,
     in_panel: bool,
-    t: hero.theme.Theme,
+    t: poraui.theme.Theme,
 ) {
     let max_h: f32 = if in_panel { 480.0 } else { 288.0 }
     if !proj.collapsed {
@@ -304,7 +304,7 @@ pub fn dock_tasks_composer(s: Model, mut v: ui.View<Msg>, show_placement: bool) 
             kind: "backgroundTasks", title, icon: .Builtin(.Activity),
             expanded: !proj.collapsed, can_collapse: false, right_card: false,
         }, { mut _v => () }, { mut v =>
-            hero.text(mut v, "count", "${proj.header_count}", t, hero.Text { size: 11.0, muted: true, width: .Hug })
+            poraui.text(mut v, "count", "${proj.header_count}", t, poraui.Text { size: 11.0, muted: true, width: .Hug })
         }, { mut v =>
             if show_placement { dock_placement_toggle(s, mut v, true, t) }
             if proj.can_collapse {

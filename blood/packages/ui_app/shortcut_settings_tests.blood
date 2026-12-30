@@ -1,12 +1,12 @@
 namespace ui_app
 
 @budget(max_heap_allocs: 0)
-priv fn shortcut_redraw_zero(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+priv fn shortcut_redraw_zero(mut h: poraui.scene.Harness<Model, Msg>) { h.redraw() }
 
 test "shortcuts page renders sections, searches, records chords with conflict display, resets one and resets all, and updates live shortcuts" {
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
     m.keys = ShortcutMap.defaults("darwin")
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert h.click("surface/workspace/sidebar/settings/action")
     h.redraw()
@@ -21,7 +21,7 @@ test "shortcuts page renders sections, searches, records chords with conflict di
 
     // Search filters rows and shows empty state on miss, then clears.
     let search_edit = "$root/search/search-input/edit"
-    h.input(.Focus(hero.scene.id(search_edit)))
+    h.input(.Focus(poraui.scene.id(search_edit)))
     h.input(.Commit { text: "zzznomatch" })
     h.redraw()
     assert h.find("$root/empty/content/title").is_some()
@@ -31,7 +31,7 @@ test "shortcuts page renders sections, searches, records chords with conflict di
     assert h.find("$root/body/list/general/group/sidebar.toggle").is_some()
 
     // Narrow search to Toggle sidebar, start replacing binding, test conflict display, discard, then save new chord.
-    h.input(.Focus(hero.scene.id(search_edit)))
+    h.input(.Focus(poraui.scene.id(search_edit)))
     h.input(.Commit { text: "Toggle sidebar" })
     h.redraw()
     let row = "$root/body/list/general/group/sidebar.toggle"
@@ -81,7 +81,7 @@ test "shortcuts page renders sections, searches, records chords with conflict di
     // Reopen Shortcuts, test rollback on failed save, then reset one and reset all.
     h.model.open_options("shortcuts", true)
     h.redraw()
-    h.input(.Focus(hero.scene.id(search_edit)))
+    h.input(.Focus(poraui.scene.id(search_edit)))
     h.input(.Commit { text: "Toggle sidebar" })
     h.redraw()
     assert h.click("$row/controls/reset/action")
@@ -111,7 +111,7 @@ test "shortcuts page adapts cleanly across desktop PWA and compact mobile layout
         let m = provide { std.sys.Host } { ready_model(surface)? }
         m.keys = ShortcutMap.defaults("linux")
         m.open_options("shortcuts", true)
-        let h = hero.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
+        let h = poraui.scene.Harness.open<Model, Msg>(move m, width, 844.0, true)
         h.redraw()
         let root = "surface/settings/detail/page/shortcuts"
         let .Some(search) = h.find("$root/search") else { assert false; return }
@@ -127,7 +127,7 @@ test "shortcuts page adapts cleanly across desktop PWA and compact mobile layout
 test "shortcuts page does no work or allocation per frame when closed" {
     let m = provide { std.sys.Host } { ready_model(.Desktop)? }
     m.keys = ShortcutMap.defaults("darwin")
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     h.redraw()
     let before = std.perf.heap_allocs()
@@ -142,7 +142,7 @@ test "thread.star shortcut pins and unpins the active thread through key_catalog
     m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
     let bindings = protocol.shortcuts(r#"{"keybindings":[{"command":"thread.star","key":"Ctrl+Shift+S","when":"hasThread"}]}"#)?
     m.keys = ShortcutMap.compile("linux", move bindings)
-    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
     h.redraw()
     assert !h.model.connection.workspace.threads[0].starred
     h.input(.Key { key: .Char(115), mods: ui.Mods { cmd: true, shift: true } })

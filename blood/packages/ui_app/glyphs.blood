@@ -339,7 +339,7 @@ pub const PROJECT_GLYPH_COUNT:u64=313
 pub const IMPORTED_ICON_COUNT:u64=513
 
 @derive(Copy, Eq)
-pub enum Lucide { Builtin {icon:hero.theme.IconName}, Extra {icon:Glyph} }
+pub enum Lucide { Builtin {icon:poraui.theme.IconName}, Extra {icon:Glyph} }
 
 /// Resolve exported control names and their aliases. Use project_glyph for stored project marks.
 pub fn Lucide.parse(name:str) -> Option<Lucide> {
@@ -972,7 +972,7 @@ fn badge_svg(glyph:Glyph) -> str {
 }
 
 /// Resolve an updated geometry only if the installed kit has an older drawing.
-fn glyph_update(icon:hero.theme.IconName) -> Option<Glyph> {
+fn glyph_update(icon:poraui.theme.IconName) -> Option<Glyph> {
     match icon {
         .CircleCheck=>.Some(.CircleCheck)
         .CircleDot=>.Some(.CircleDot)
@@ -1658,6 +1658,6 @@ fn Glyph.with_path(symbol:Glyph,emit:(str)->()) {
 }
 
 /// Stroke widths are in the authored 24-unit Lucide view box.
-pub fn glyph(mut v:ui.View<Msg>,key:str,symbol:Glyph,side:f32,tint:hero.core.RgbaColor,stroke_width:f32=2.0) {
+pub fn glyph(mut v:ui.View<Msg>,key:str,symbol:Glyph,side:f32,tint:poraui.core.RgbaColor,stroke_width:f32=2.0) {
     draw_lucide(mut v,key,.Extra(symbol),side,tint,"",stroke_width)
 }

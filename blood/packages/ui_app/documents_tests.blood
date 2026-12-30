@@ -12,13 +12,13 @@ test "multiline changes are scoped to one current document and never fall back t
     assert h.model.connection.accept(list,200,mput_list([]),"")
     h.model.update_memory_page()
     mput_draw(mut h)
-    let edit=ui.FieldChange {operation:.Type,text:"Unsent draft",selection:ui.FieldSelection {anchor:0,caret:0}}
+    let edit=ui.FieldChange {operation:.Type,text:"Unsent draft",selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.composer.current.doc.apply(edit)
     assert h.click("surface/memory-catalog/place/panel/body/list-area/empty/add/action")
     mput_draw(mut h)
     assert h.scene.focused()==memory_editor_id()
     let rev=h.model.memory_page.editor_text.revision()
-    let change=ui.FieldChange {operation:.Type,text:"Private note",basis:.Some(rev),selection:ui.FieldSelection {anchor:0,caret:0}}
+    let change=ui.FieldChange {operation:.Type,text:"Private note",basis:.Some(rev),selection:ui.doc.Selection {anchor:0,caret:0}}
     assert h.model.edit_document(memory_editor_id(),change)
     assert h.model.memory_page.editor_text.value()=="Private note"
     assert h.model.composer.current.doc.value()=="Unsent draft"
@@ -42,7 +42,7 @@ test "desktop and compact drafts dispatch only the prompt mounted for their layo
         model.composer.switch("draft:previous")
         let old=model.prompt_id()
         model.draft("project-fixture-001")
-        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
         h.redraw()
         let id=h.model.prompt_for(width<768.0)
         let other=h.model.prompt_for(width>=768.0)
@@ -51,7 +51,7 @@ test "desktop and compact drafts dispatch only the prompt mounted for their layo
         h.redraw()
         assert h.scene.field_route(id).is_some() && h.scene.field_route(other).is_none()
         assert h.model.is_prompt(id) && !h.model.is_prompt(old)
-        let text=ui.FieldChange {operation:.Type,text:"New",selection:ui.FieldSelection {anchor:0,caret:0}}
+        let text=ui.FieldChange {operation:.Type,text:"New",selection:ui.doc.Selection {anchor:0,caret:0}}
         assert !h.model.edit_document(old,text)
         assert h.model.edit_document(id,text) && h.model.composer.current.doc.value()=="New"
     }

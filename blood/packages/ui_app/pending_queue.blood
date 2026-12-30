@@ -37,7 +37,7 @@ pub struct PendingQueueUi {
     pub host_epoch: u64 = 0
     pub host_thread: str = ""
     pub host_seq: u64 = 0
-    pub text_docs: Vec<hero.TextAreaState> = []
+    pub text_docs: Vec<poraui.TextAreaState> = []
     pub edit_key: str = ""
     pub focus_kind: str = ""
     pub focus_arg: str = ""
@@ -90,7 +90,7 @@ priv fn pending_queue_reset_docs(mut s: Model) {
     if s.pending_ui.queue.editing is .None { return }
     let rows = state.followup_queue_controller_edit_rows(s.pending_ui.queue)
     for row in rows {
-        if row.kind == .Text { s.pending_ui.text_docs.push(hero.TextAreaState.new(row.content.clone())) }
+        if row.kind == .Text { s.pending_ui.text_docs.push(poraui.TextAreaState.new(row.content.clone())) }
     }
 }
 
@@ -319,7 +319,7 @@ pub fn Model.submit_follow_up(mut s: Model, files: Vec<protocol.AttachedFile>,
     }
     let backup = s.composer.current.clone()
     let owner = s.composer.current.key.clone()
-    s.composer.current.doc = hero.TextAreaState.new("")
+    s.composer.current.doc = poraui.TextAreaState.new("")
     s.composer.current.files = state.Attachments {}
     s.composer.current.invalid = false
     s.composer.generation += 1

@@ -87,7 +87,7 @@ pub fn RepoWorkspaceUi.branch_count(ui: RepoWorkspaceUi) -> u64 {
     count
 }
 
-pub fn repo_workspace_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+pub fn repo_workspace_section(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let flow = s.git.flow.view()
     let rw = flow.repos.view()
     let repos = rw.visible_repos()
@@ -96,32 +96,32 @@ pub fn repo_workspace_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
     let edge = surface_edge(s, t.surface, t.foreground, true)
     v.col("repo-workspace", ui.Box {
         gap: 6.0, pad: ui.Insets.xy(10.0, 8.0),
-        style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(edge)), border_w: 1.0, radius: 8.0 })
+        style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), border: .Some(poraui.ink(edge)), border_w: 1.0, radius: 8.0 })
     }) { mut v =>
         if show_summary {
             let adds = rw.total_additions()
             let dels = rw.total_deletions()
             let total_text = "+$adds -$dels"
             v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                hero.text(mut v, "title", s.catalog.text("Repositories"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
-                hero.text(mut v, "totals", total_text, t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
+                poraui.text(mut v, "title", s.catalog.text("Repositories"), t, poraui.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+                poraui.text(mut v, "totals", total_text, t, poraui.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
             }
             for i in 0..repos.len() {
                 let r = repos[i]
                 let row_label = if !r.branch.is_empty() { "${r.name} · ${r.branch}" } else { r.name.clone() }
                 v.row_at("repo", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    hero.text(mut v, "name", row_label, t, hero.Text { size: 11.5, width: .Fill })
+                    poraui.text(mut v, "name", row_label, t, poraui.Text { size: 11.5, width: .Fill })
                     if r.base_branch_missing {
-                        hero.text(mut v, "missing-base", s.catalog.text("Couldn't read branches"), t, hero.Text { size: 11.0, color: .Some(t.warning) })
+                        poraui.text(mut v, "missing-base", s.catalog.text("Couldn't read branches"), t, poraui.Text { size: 11.0, color: .Some(t.warning) })
                     }
                     if r.in_use {
-                        hero.text(mut v, "in-use", s.catalog.text("In use"), t, hero.Text { size: 11.0, muted: true })
+                        poraui.text(mut v, "in-use", s.catalog.text("In use"), t, poraui.Text { size: 11.0, muted: true })
                     }
                 }
             }
         }
         if !rw.drift_warning.is_empty() {
-            hero.text(mut v, "drift-warning", rw.drift_warning, t, hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+            poraui.text(mut v, "drift-warning", rw.drift_warning, t, poraui.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
         }
         if rw.panel == .RemovalConfirm {
             v.col("removal-confirm", ui.Box { gap: 4.0 }) { mut v =>
@@ -131,23 +131,23 @@ pub fn repo_workspace_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
                     } else {
                         s.catalog.text("Couldn't check for work that has not been pushed.").to_owned()
                     }
-                    hero.text(mut v, "loss-failed", msg, t, hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+                    poraui.text(mut v, "loss-failed", msg, t, poraui.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
                 } else if rw.loss.keeps_all() {
-                    hero.text(mut v, "keeps-all", s.catalog.text("Folder stays"), t, hero.Text { size: 11.5, muted: true, width: .Fill })
+                    poraui.text(mut v, "keeps-all", s.catalog.text("Folder stays"), t, poraui.Text { size: 11.5, muted: true, width: .Fill })
                 } else {
                     for i in 0..rw.loss.rows.len() {
                         let row = rw.loss.rows[i]
                         if !row.at_risk() { continue }
                         let risk = "${row.name} (${row.uncommitted}/${row.unpushed})"
                         v.row_at("risk", i, ui.Box {}) { mut v =>
-                            hero.text(mut v, "text", risk, t, hero.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
+                            poraui.text(mut v, "text", risk, t, poraui.Text { size: 11.5, color: .Some(t.warning), width: .Fill })
                         }
                     }
                 }
             }
         }
         if !rw.error_banner.is_empty() {
-            hero.text(mut v, "error", rw.error_banner, t, hero.Text { size: 11.5, color: .Some(t.danger), width: .Fill })
+            poraui.text(mut v, "error", rw.error_banner, t, poraui.Text { size: 11.5, color: .Some(t.danger), width: .Fill })
         }
     }
 }

@@ -14,7 +14,7 @@ pub fn Model.dock_item_action(mut s: Model, action: DockItemAction, mut cmds: ui
         .GoalToggleObjective => s.docks_ui.goal_obj_expanded = !s.docks_ui.goal_obj_expanded
         .GoalToggleReason => s.docks_ui.goal_reason_expanded = !s.docks_ui.goal_reason_expanded
         .GoalOpenEdit => if s.docks_ui.goal is .Some(g) {
-            s.docks_ui.goal_edit_draft = hero.TextAreaState.new(g.objective.clone())
+            s.docks_ui.goal_edit_draft = poraui.TextAreaState.new(g.objective.clone())
             s.docks_ui.goal_feedback = ""
             s.docks_ui.goal_edit_open = true
         }

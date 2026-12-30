@@ -7,7 +7,7 @@ priv struct CostBreakdownCopy {
     locale:str
 }
 
-priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs:protocol.ProfileCostStats,
+priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, costs:protocol.ProfileCostStats,
     basis:state.ProfileCostBasis, total_amount:f64, copy:CostBreakdownCopy, width:f32, narrow:bool) {
     let labels = s.catalog
     let money_heading = copy.heading.clone()
@@ -29,7 +29,7 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
         let header=if stacked {v.open_col("head",ui.Box {gap:12.0})}
             else {v.open_row("head",ui.Box {gap:12.0,align:.Center})}
         v.row("description",ui.Box {gap:6.0,align:.Center}) {mut v=>
-            hero.text(mut v,"title",labels.text("Cost breakdown"),t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD})
+            poraui.text(mut v,"title",labels.text("Cost breakdown"),t,poraui.Text {size:14.0,face:ui.FACE_SEMIBOLD})
             action(mut v,"info",labels.text("About cost breakdown"),"",t,ActionStyle {
                 height:if compact(s.surface,v.width()) {44.0} else {24.0},width:if compact(s.surface,v.width()) {44.0} else {24.0},glyph:14.0,icon:.Some(.Info),center:true,label:false,inset:0.0,muted:true
             },.Profile(.ToggleInfo {key:"breakdown"}))
@@ -39,7 +39,7 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
                 width,height:44.0,active:true,size:14.0,inset:12.0,trailing:.Some(.ChevronDown)
             },.Profile(.BreakdownPicker(true)))
         } else {
-            let picker=hero.Picker {width:if stacked {width} else {176.0},rows:4}
+            let picker=poraui.Picker {width:if stacked {width} else {176.0},rows:4}
             let field=v.scope_id().child("options")
             app_select(s,mut v,"options",labels.text("Cost breakdown"),s.profile.dimension,t,picker) {move event=>
                 .ProfileBreakdown(picker_event(field,s.profile.dimension,move event))
@@ -49,18 +49,18 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
         v.col("table",ui.Box {gap:4.0,pad:ui.Insets.xy(9.0,7.0),style:v.style(pv_surface(t,8.0))}) {mut v=>
             if !narrow {
                 v.row("columns", ui.Box { h:.Fixed(40.0),align:.Center, gap:8.0, pad:ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                    hero.text(mut v, "label", row_heading, t, hero.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, width:.Fill })
-                    hero.text(mut v, "money", money_heading.clone(), t, hero.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, align:.Right, width:.Fixed(126.0) })
-                    hero.text(mut v, "tokens", labels.text("Tokens"), t, hero.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, align:.Right, width:.Fixed(72.0) })
+                    poraui.text(mut v, "label", row_heading, t, poraui.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, width:.Fill })
+                    poraui.text(mut v, "money", money_heading.clone(), t, poraui.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, align:.Right, width:.Fixed(126.0) })
+                    poraui.text(mut v, "tokens", labels.text("Tokens"), t, poraui.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, align:.Right, width:.Fixed(72.0) })
                     if show_unpriced {
-                        hero.text(mut v, "unpriced", labels.text("Unpriced tokens"), t, hero.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, align:.Right, width:.Fixed(92.0) })
+                        poraui.text(mut v, "unpriced", labels.text("Unpriced tokens"), t, poraui.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, align:.Right, width:.Fixed(92.0) })
                     }
                 }
             }
             if rows.is_empty() {
                 let message = if basis.estimate { labels.text("No priced usage in this range.") } else { labels.text("No data yet.") }
                 v.row("notice",ui.Box {h:.Fixed(if narrow {56.0} else {64.0}),align:.Center}) {mut v=>
-                    hero.text(mut v,"empty",message,t,hero.Text {size:12.0,muted:true,width:.Fill,align:if narrow {.Left} else {.Center}})
+                    poraui.text(mut v,"empty",message,t,poraui.Text {size:12.0,muted:true,width:.Fill,align:if narrow {.Left} else {.Center}})
                 }
             } else {
                 for i in 0u64..rows.len() {
@@ -70,7 +70,7 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
                     let amount_text = if amount_opt is .Some(amount) { state.profile_cost(amount, currency.clone(), locale.clone()) } else { unknown.clone() }
                     let share_text = if breakdown != "days" && amount_opt is .Some(amount) && total_amount > 0.0 { state.profile_share(amount / total_amount) } else { "" }
                     v.col_at("row", i, ui.Box {
-                        gap:5.0, pad:ui.Insets.xy(8.0, 7.0), style:v.style(ui.Style { bg:.Some(hero.ink(t.default)), radius:6.0 })
+                        gap:5.0, pad:ui.Insets.xy(8.0, 7.0), style:v.style(ui.Style { bg:.Some(poraui.ink(t.default)), radius:6.0 })
                     }) { mut v =>
                         let cells=if narrow {v.open_col("cells",ui.Box {gap:8.0})} else {v.open_row("cells",ui.Box {align:.Center,gap:8.0})}
 
@@ -83,20 +83,20 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
                                     height:24.0, size:13.0, inset:0.0, face:ui.FACE_MEDIUM
                                 }, .Profile(.OpenModel { key:row.key.clone() }))
                             } else {
-                                hero.text(mut v, "label", if row.label.is_empty() { labels.text("Unknown").to_owned() } else { row.label.clone() }, t,
-                                    hero.Text { size:13.0, face:ui.FACE_MEDIUM, width:.Fill })
+                                poraui.text(mut v, "label", if row.label.is_empty() { labels.text("Unknown").to_owned() } else { row.label.clone() }, t,
+                                    poraui.Text { size:13.0, face:ui.FACE_MEDIUM, width:.Fill })
                             }
                             if breakdown != "days" && row_peak > 0.0 && amount_opt is .Some(amount) && amount > 0.0 {
                                 let frac = std.f32.clamp((amount / row_peak).to_f32(), 0.04, 1.0)
                                 v.row("bar", ui.Box { h:.Fixed(3.0), w:.Fixed(140.0), style:v.style(ui.Style {
-                                    bg:.Some(hero.ink(t.surface)), radius:2.0, clip_children:true
+                                    bg:.Some(poraui.ink(t.surface)), radius:2.0, clip_children:true
                                 }) }) { mut v =>
                                     let color = if breakdown == "models" {
                                         pv_provider_ink(state.profile_model_entry(row.key.clone(), row.label.clone(), s.connection.providers).provider_key.clone(), t)
                                     } else if breakdown == "providers" || breakdown == "accounts" { pv_provider_ink(row.key.clone(), t) }
                                     else { t.foreground }
                                     v.row("fill", ui.Box { w:.Fixed(140.0 * frac), h:.Fill, style:v.style(ui.Style {
-                                        bg:.Some(hero.ink(color)), radius:2.0
+                                        bg:.Some(poraui.ink(color)), radius:2.0
                                     }) }) { mut _v => }
                                 }
                             }
@@ -107,16 +107,16 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
                                     let reason = if row.totals.unpriced_tokens > 0u64 { "Partial — includes unpriced tokens" } else { "Partial — covers part of recorded usage" }
                                     draw_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text(reason).to_owned())
                                 }
-                                hero.text(mut v, "value", amount_text, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+                                poraui.text(mut v, "value", amount_text, t, poraui.Text { size:12.0, face:ui.FACE_MEDIUM })
                                 if !share_text.is_empty() {
-                                    hero.text(mut v, "share", share_text, t, hero.Text { size:10.0, muted:true })
+                                    poraui.text(mut v, "share", share_text, t, poraui.Text { size:10.0, muted:true })
                                 }
                             }
-                            hero.text(mut v, "tokens", state.profile_compact(row.totals.tokens.to_f64()), t,
-                                hero.Text { size:12.0, muted:true, align:.Right, width:.Fixed(72.0) })
+                            poraui.text(mut v, "tokens", state.profile_compact(row.totals.tokens.to_f64()), t,
+                                poraui.Text { size:12.0, muted:true, align:.Right, width:.Fixed(72.0) })
                             if show_unpriced {
                                 let unpriced_text = if row.totals.unpriced_tokens > 0u64 { state.profile_compact(row.totals.unpriced_tokens.to_f64()) } else { "0" }
-                                hero.text(mut v, "unpriced", unpriced_text, t, hero.Text { size:12.0, muted:true, align:.Right, width:.Fixed(92.0) })
+                                poraui.text(mut v, "unpriced", unpriced_text, t, poraui.Text { size:12.0, muted:true, align:.Right, width:.Fixed(92.0) })
                             }
                         }
                         v.end(cells)
@@ -127,19 +127,19 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
     }
 }
 
-priv fn pv_cost_pricing(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs:protocol.ProfileCostStats, width:f32) {
+priv fn pv_cost_pricing(s: Model, mut v: ui.View<Msg>, t:poraui.theme.Theme, costs:protocol.ProfileCostStats, width:f32) {
     let labels = s.catalog
     v.col("pricing", ui.Box { w:.Fixed(width), gap:6.0 }) { mut v =>
         v.row("heading", ui.Box { align:.Center, gap:8.0 }) { mut v =>
             app_button(s,mut v, "toggle", labels.text("Pricing provenance"), t,
-                hero.Button { variant:.Ghost, size:.Sm, icon:.Some(if s.profile.pricing_open { .ChevronUp } else { .ChevronDown }) },
+                poraui.Button { variant:.Ghost, size:.Sm, icon:.Some(if s.profile.pricing_open { .ChevronUp } else { .ChevronDown }) },
                 .Profile(.Pricing))
-            hero.text(mut v, "count", "${costs.pricing.len()}", t, hero.Text { size:12.0, muted:true })
+            poraui.text(mut v, "count", "${costs.pricing.len()}", t, poraui.Text { size:12.0, muted:true })
         }
         if s.profile.pricing_open {
             pv_card(mut v, "body", t) { mut v =>
-                hero.text(mut v, "note", labels.text("Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."), t,
-                    hero.Text { size:12.0, muted:true, width:.Fill, line_height:18.0 })
+                poraui.text(mut v, "note", labels.text("Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."), t,
+                    poraui.Text { size:12.0, muted:true, width:.Fill, line_height:18.0 })
                 for i in 0u64..costs.pricing.len() {
                     let price = costs.pricing[i]
                     let pretty = state.profile_model_id_label(price.model.clone(), s.connection.providers)
@@ -152,9 +152,9 @@ priv fn pv_cost_pricing(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs
                     } else { "" }
                     let rates = "${labels.text("Input")} $${pv_plain_number(price.input)} · ${labels.text("Output")} $${pv_plain_number(price.output)} · ${labels.text("Cache read")} $${pv_plain_number(price.cache_read)}${if write_rate.is_empty() { "" } else { " · $write_rate" }}"
                     v.col_at("entry", i, ui.Box { gap:2.0, pad:ui.Insets { top:4.0, bottom:4.0 } }) { mut v =>
-                        hero.text(mut v, "name", head, t, hero.Text { size:12.0, width:.Fill })
-                        hero.text(mut v, "rates", rates, t, hero.Text { size:11.0, muted:true, width:.Fill })
-                        hero.text(mut v, "source", price.source.clone(), t, hero.Text { size:10.0, muted:true, width:.Fill })
+                        poraui.text(mut v, "name", head, t, poraui.Text { size:12.0, width:.Fill })
+                        poraui.text(mut v, "rates", rates, t, poraui.Text { size:11.0, muted:true, width:.Fill })
+                        poraui.text(mut v, "source", price.source.clone(), t, poraui.Text { size:10.0, muted:true, width:.Fill })
                     }
                 }
             }
@@ -162,8 +162,8 @@ priv fn pv_cost_pricing(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs
     }
 }
 
-fn pv_breakdown_picker(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
-    modal(s,mut v,"profile-breakdown",s.catalog.text("Cost breakdown"),t,hero.Panel {width:380.0},
+fn pv_breakdown_picker(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    modal(s,mut v,"profile-breakdown",s.catalog.text("Cost breakdown"),t,poraui.Panel {width:380.0},
         .Profile(.BreakdownPicker(false))) {mut v=>
         for i in 0..s.profile.dimension.data.len() {
             if s.profile.dimension.data.item(i) is .Some(item) {

@@ -165,8 +165,8 @@ pub enum Msg {
     CrewMenu {event:CrewMenuEvent}
     CrewPage {action:CrewPageAction}
     HelperModels {event:HelperModelsAction}
-    ProfileTab { group:ProfileGroup, nav:hero.Navigation }
-    ProfileBreakdown {event:hero.PickerEvent}
+    ProfileTab { group:ProfileGroup, nav:poraui.Navigation }
+    ProfileBreakdown {event:poraui.PickerEvent}
     GitPrefs { event:GitPrefsAction }
     UsagePrefs { action:UsagePrefsAction }
     Workspaces { action:WorkspacesAction }
@@ -191,7 +191,7 @@ pub struct Model {
     pub file_marks:Option<poraicons.Atlas> = .None
     pub metrics: GlyphTable = GlyphTable {}
     pub catalog: state.Catalog = state.Catalog.source()
-    pub theme: hero.theme.Theme
+    pub theme: poraui.theme.Theme
     pub code_wrap: bool = false
     pub coarse_pointer: bool = false
     pub hover_capable:bool=false
@@ -376,7 +376,7 @@ pub struct Model {
     pub terminal_open: bool = false
     pub terminal_hub: state.TerminalHub = state.TerminalHub.new()
     pub login_terminal: state.LoginTerminal = state.LoginTerminal.new()
-    pub clone_tabs:Vec<hero.Item>=[]
+    pub clone_tabs:Vec<poraui.Item>=[]
     pub project_form:state.ProjectForm=state.ProjectForm.new()
     pub project_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
     pub setup_read:state.ProjectSetup=state.ProjectSetup {}
@@ -386,7 +386,7 @@ pub struct Model {
     pub pairing: state.BrowserPairing = state.BrowserPairing.new()
     pub glow_x: f32 = -1000.0
     pub glow_y: f32 = -1000.0
-    pub pair_token: hero.TextAreaState = hero.TextAreaState.new("")
+    pub pair_token: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub overview:state.HomeOverview=state.HomeOverview {}
     pub workspaces: state.Workspaces = state.Workspaces.new()
     pub workspaces_ui: WorkspacesUi = WorkspacesUi {}

@@ -10,17 +10,17 @@ priv fn rich_revision(s:Model,item:u64) -> u64 {
     if item==EDITOR_MARKDOWN {s.explorer.generation} else {s.feed_revision(item)}
 }
 
-priv fn code_ink(t: hero.theme.Theme, tone: state.Highlight) -> hero.core.RgbaColor {
+priv fn code_ink(t: poraui.theme.Theme, tone: state.Highlight) -> poraui.core.RgbaColor {
     let p=css_swatch(t)
     match tone {
-        .Keyword => hero.core.rgba32(p.syntax_keyword)
-        .Type | .Call => hero.core.rgba32(p.syntax_entity)
-        .Name | .Number => hero.core.rgba32(p.syntax_constant)
-        .Quoted => hero.core.rgba32(p.syntax_string)
-        .Property => hero.core.rgba32(p.syntax_variable)
-        .Muted => hero.core.rgba32(p.syntax_comment)
+        .Keyword => poraui.core.rgba32(p.syntax_keyword)
+        .Type | .Call => poraui.core.rgba32(p.syntax_entity)
+        .Name | .Number => poraui.core.rgba32(p.syntax_constant)
+        .Quoted => poraui.core.rgba32(p.syntax_string)
+        .Property => poraui.core.rgba32(p.syntax_variable)
+        .Muted => poraui.core.rgba32(p.syntax_comment)
         .Added => t.success, .Removed => t.danger
-        _ => hero.core.rgba32(p.syntax_text)
+        _ => poraui.core.rgba32(p.syntax_text)
     }
 }
 
@@ -41,12 +41,12 @@ priv fn rich_font(piece: state.RichPiece, heading: u64, base: f32) -> ui.Font {
     ui.Font { size_pt:size, face, explicit_face:true, line_height: if heading!=0 {size*1.3} else {size*1.375} }
 }
 
-priv fn piece_style(t: hero.theme.Theme, part: state.RichPiece, code: bool, face: ui.Font) -> ui.Style {
+priv fn piece_style(t: poraui.theme.Theme, part: state.RichPiece, code: bool, face: ui.Font) -> ui.Style {
     let ink = if !part.link.is_empty() { t.accent } else if part.strike { t.muted } else if code { code_ink(t,part.tone) } else { t.foreground }
     let inline_code = !code && part.monospace
     ui.Style {
-        font:face, color:.Some(hero.ink(ink)), skip_text_measure:true
-        bg:if inline_code { .Some(hero.ink(t.surface)) } else { .None }
+        font:face, color:.Some(poraui.ink(ink)), skip_text_measure:true
+        bg:if inline_code { .Some(poraui.ink(t.surface)) } else { .None }
         radius:if inline_code { 4.0 } else { 0.0 }
     }
 }
@@ -172,7 +172,7 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
                         v.text_box("value",text[start..end],.Fixed(std.f32.max(1.0,w + 1.0)),.Fixed(height),style)
                     } else {
                         let clear = ui.Color.clear()
-                        let link = ui.Style { color:.Some(hero.ink(s.theme.accent)),bg:.Some(clear),pad:ui.Insets.zero(),font:face }
+                        let link = ui.Style { color:.Some(poraui.ink(s.theme.accent)),bg:.Some(clear),pad:ui.Insets.zero(),font:face }
                         v.button_box("copy-link",text[start..end],.Fill,.Fill,v.style(link),Msg.Transcript(.CopyLink {
                             item:spec.item,revision:rich_revision(s,spec.item),block:spec.block,line:spec.line,part:i
                         }))
@@ -216,8 +216,8 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
     } else if item==REQUEST_MARKDOWN {s.selection.owner==s.request_ui.copy_owner}
     else {let owner=s.feed_item_id(item); !owner.is_empty() && s.selection.owner==owner})
     let bg = ui.Style {
-        bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true
-        border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.06))), border_w:1.0
+        bg:.Some(poraui.ink(t.surface)), radius:8.0, clip_children:true
+        border:.Some(poraui.ink(poraui.core.with_alpha(t.foreground,0.06))), border_w:1.0
     }
     let line_height = size*1.375
     let body = 0.0f32
@@ -262,8 +262,8 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
         v.row("actions",ui.Box { h:.Fixed(corner), align:.Center, justify:.End, pad:ui.Insets { right:inset+1.0 } }) { mut v =>
             let clear = ui.Color.clear()
             let wrap = ui.Style {
-                color:.Some(clear),bg:.Some(hero.ink(if block.wrap { t.default } else { t.surface }))
-                hover_bg:.Some(hero.ink(t.default)),radius:5.0,pad:ui.Insets.zero()
+                color:.Some(clear),bg:.Some(poraui.ink(if block.wrap { t.default } else { t.surface }))
+                hover_bg:.Some(poraui.ink(t.default)),radius:5.0,pad:ui.Insets.zero()
             }
             v.stack("wrap",ui.Box { w:.Fixed(side),h:.Fixed(side) }) { mut v =>
                 v.button_box("trigger",s.catalog.text("Wrap lines"),.Fill,.Fill,v.style(wrap),Msg.Transcript(.Wrap {
@@ -275,7 +275,7 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
                     glyph(mut v,"icon",.WrapText,14.0,t.muted)
                 }
             }
-            let mark = if copied && s.selection.copied { hero.theme.IconName.Check } else { hero.theme.IconName.Copy }
+            let mark = if copied && s.selection.copied { poraui.theme.IconName.Check } else { poraui.theme.IconName.Copy }
             action(mut v,"copy",s.catalog.text("Copy code"),"",t,ActionStyle {
                 icon:.Some(mark), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true, label:false
             },.Transcript(.CopyCode {
@@ -294,7 +294,7 @@ priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, 
     for r in 0..rows {
         let most = 1u64
         let bg = if r == 0 { s.theme.default } else if r % 2 == 0 { page_theme(s).background } else { page_theme(s).surface }
-        v.row_ix(r,ui.Box { style:v.style(ui.Style { bg:.Some(hero.ink(bg)),clip_children:true }) }) { mut v =>
+        v.row_ix(r,ui.Box { style:v.style(ui.Style { bg:.Some(poraui.ink(bg)),clip_children:true }) }) { mut v =>
             for col in 0..block.columns {
                 let line = r * block.columns + col
                 v.col_ix(col,ui.Box { w:.Fill,pad:ui.Insets.xy(6.0,4.0) }) { mut v =>
@@ -344,7 +344,7 @@ pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item:
                     let left = if block.marker.is_empty() { indent } else { std.f32.max(0.0,indent - 18.0) }
                     v.row("paragraph",ui.Box { pad:ui.Insets { left },align:.Start }) { mut v =>
                         if !block.marker.is_empty() {
-                            hero.text(mut v,"marker",block.marker,s.theme,hero.Text {
+                            poraui.text(mut v,"marker",block.marker,s.theme,poraui.Text {
                                 size:base + 2.0,width:.Fixed(18.0),line_height:base * 1.375,align:.Center
                             })
                         }

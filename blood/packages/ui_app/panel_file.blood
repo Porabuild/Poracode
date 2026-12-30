@@ -19,7 +19,7 @@ fn path_suffix(mut v:ui.View<Msg>,dir:str,room:f32,ellipsis:f32,measure:(mut ui.
     if count<2 {dir.len()} else {cursor}
 }
 
-priv fn file_caption(s:Model,mut v:ui.View<Msg>,path:str,status:str,t:hero.theme.Theme,width:f32) {
+priv fn file_caption(s:Model,mut v:ui.View<Msg>,path:str,status:str,t:poraui.theme.Theme,width:f32) {
     let pos=0u64
     for i in 0..path.len() {if path.byte(i)==47 || path.byte(i)==92 {pos=i+1}}
     let base:view str=path[pos..path.len()]
@@ -30,10 +30,10 @@ priv fn file_caption(s:Model,mut v:ui.View<Msg>,path:str,status:str,t:hero.theme
     let room=width-fixed-(if badge {16.0} else {0.0})-4.0
     let dot=advance(s,mut v,"…",font)
     let at=path_suffix(mut v,dir,room,dot) {mut v,start=>advance(s,mut v,dir[start..dir.len()],font)}
-    let quiet=v.style(ui.Style {font,text_trim:.Cap,color:.Some(hero.ink(t.muted))})
+    let quiet=v.style(ui.Style {font,text_trim:.Cap,color:.Some(poraui.ink(t.muted))})
     v.row("path",ui.Box {w:.Fill,h:.Fill,align:.Center,style:v.style(ui.Style {clip_children:true})}) {mut v=>
         v.text_box("base",base,.Fixed(fixed),.Fixed(16.0),v.style(ui.Style {
-            font,text_trim:.Cap,color:.Some(hero.ink(t.foreground))
+            font,text_trim:.Cap,color:.Some(poraui.ink(t.foreground))
         }))
         if badge {
             v.spacer("status-gap",.Fixed(4.0),.Hug)
@@ -49,10 +49,10 @@ priv fn file_caption(s:Model,mut v:ui.View<Msg>,path:str,status:str,t:hero.theme
     }
 }
 
-priv fn stat_count(mut v:ui.View<Msg>,key:str,sign:str,digits:str,color:hero.core.RgbaColor) {
+priv fn stat_count(mut v:ui.View<Msg>,key:str,sign:str,digits:str,color:poraui.core.RgbaColor) {
     if digits.is_empty() {return}
     let font=ui.Font {size_pt:10.0,face:ui.FACE_MEDIUM,explicit_face:true,tabular_digits:true}
-    let style=v.style(ui.Style {font,color:.Some(hero.ink(color)),text_trim:.Cap})
+    let style=v.style(ui.Style {font,color:.Some(poraui.ink(color)),text_trim:.Cap})
     v.row(key,ui.Box {w:.Hug,h:.Fill,align:.Center}) {mut v=>
         v.text_box("sign",sign,.Hug,.Fixed(16.0),style)
         v.text_box("count",digits,.Hug,.Fixed(16.0),style)
@@ -61,7 +61,7 @@ priv fn stat_count(mut v:ui.View<Msg>,key:str,sign:str,digits:str,color:hero.cor
 
 /// Keep zero sides absent. The projection stores one compact signed count
 /// per file, so these rows never instantiate a per-digit animation.
-fn file_stats(mut v:ui.View<Msg>,counts:str,t:hero.theme.Theme) {
+fn file_stats(mut v:ui.View<Msg>,counts:str,t:poraui.theme.Theme) {
     v.row("counts",ui.Box {w:.Fixed(56.0),h:.Fill,align:.Center,justify:.End,gap:2.0}) {mut v=>
         let start=0u64
         if counts.starts_with("+") {
@@ -84,16 +84,16 @@ struct PanelFileStyle {
     disabled:bool=false
 }
 
-fn panel_file(s:Model,mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,
+fn panel_file(s:Model,mut v:ui.View<Msg>,key:str,name:str,t:poraui.theme.Theme,
     path:str,status:str,counts:str,options:PanelFileStyle,move msg:Msg) {
     let base=chrome_row_theme(s,panel_sheet_theme(s,t),false)
     let colors=if options.selected {
         let card=content_fill(s)
         let p=s.appearance_ui.css.view().paint
-        hero.theme.Theme {
+        poraui.theme.Theme {
             default:card
-            default_hover:.Some(css_over(card,hero.core.rgba32(p.row_hover)))
-            surface_secondary:css_over(card,hero.core.rgba32(p.row_active))
+            default_hover:.Some(css_over(card,poraui.core.rgba32(p.row_hover)))
+            surface_secondary:css_over(card,poraui.core.rgba32(p.row_active))
             ..base
         }
     } else {base}

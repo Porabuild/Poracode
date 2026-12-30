@@ -84,21 +84,21 @@ priv fn mput_save(entry: str) -> str {
     "{\"action\":\"save\",\"result\":$entry}"
 }
 
-priv fn mput_draw(mut h: hero.scene.Harness<Model, Msg>) {
+priv fn mput_draw(mut h: poraui.scene.Harness<Model, Msg>) {
     h.redraw()
     let _ = h.settle(60)
 }
 
-priv fn mput_accept_settings(mut h: hero.scene.Harness<Model, Msg>, req: protocol.Request, memory: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn mput_accept_settings(mut h: poraui.scene.Harness<Model, Msg>, req: protocol.Request, memory: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let response = mput_settings_response(memory)?
     h.model.connection.accept(req, 200, response, "")
     h.model.poll_memory_page()
 }
 
-priv fn mput_open_memory(surface: Surface, width: f32, memory: str, agent_json: str) -> hero.scene.Harness<Model, Msg>
+priv fn mput_open_memory(surface: Surface, width: f32, memory: str, agent_json: str) -> poraui.scene.Harness<Model, Msg>
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     let model = mput_model(surface, memory, agent_json)?
-    let h = hero.scene.Harness.open<Model, Msg>(move model, width, 1600.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, width, 1600.0, true)
     h.model.open_options("memory", true)
     h.model.update_memory_page()
     mput_draw(mut h)
@@ -309,7 +309,7 @@ test "memory family picker harness keeps member on family re-pick with search" {
     mput_draw(mut h)
     assert h.model.memory_page.state.picker == "dream-model"
     assert h.find("surface/memory-picker/place/panel/body/picker-search/input/edit").is_some()
-    h.input(.Focus(hero.scene.id("surface/memory-picker/place/panel/body/picker-search/input/edit")))
+    h.input(.Focus(poraui.scene.id("surface/memory-picker/place/panel/body/picker-search/input/edit")))
     h.input(.Commit { text: "Pro family" })
     mput_draw(mut h)
     assert h.speak("surface/memory-picker/place/panel/body/options/option/#0/pick/action").contains("Pro family")
@@ -329,7 +329,7 @@ test "memory hidden models stay labeled instead of raw ids" {
             "\"dreamProvider\":\"test-agent\",\"dreamModel\":\"pro\",\"dreamEffort\":\"\",\"dreamFast\":false")
     let model = provide { std.sys.Host } { mput_model(.Desktop, memory, mput_hidden_agent())? }
     // Default-hidden selected models stay labeled from raw capabilities.
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
     h.model.open_options("memory", true)
     h.model.update_memory_page()
     mput_draw(mut h)
@@ -381,7 +381,7 @@ test "memory catalog dialog desktop harness filters, edits, pins, adds and delet
     // Search matches resolved project names and updates the header count; clear restores rows.
     let search_path = "$dialog/body/toolbar/search-cell/search-box/inner/field/search/edit"
     assert h.find(search_path).is_some()
-    h.input(.Focus(hero.scene.id(search_path)))
+    h.input(.Focus(poraui.scene.id(search_path)))
     h.input(.Commit { text: "Fixture Project" })
     mput_draw(mut h)
     assert h.model.memory_page.state.visible_count == 1u64
@@ -398,7 +398,7 @@ test "memory catalog dialog desktop harness filters, edits, pins, adds and delet
     mput_draw(mut h)
     assert h.model.memory_page.state.active_scope == "project:missing-project"
     assert h.model.memory_page.state.visible_count == 1u64
-    h.input(.Focus(hero.scene.id(search_path)))
+    h.input(.Focus(poraui.scene.id(search_path)))
     h.input(.Commit { text: "zzzzzz" })
     mput_draw(mut h)
     assert h.model.memory_page.state.visible_count == 0u64
@@ -412,13 +412,13 @@ test "memory catalog dialog desktop harness filters, edits, pins, adds and delet
     assert h.model.memory_page.state.editor is .Some(_)
     assert h.model.memory_page.editor_text.value() == "Prefer explicit SQL migrations for schema changes."
     assert h.find("surface/memory-editor/place/panel").is_some()
-    assert h.scene.focused() == hero.scene.id("surface/memory-editor/place/panel/field/entry/input")
+    assert h.scene.focused() == poraui.scene.id("surface/memory-editor/place/panel/field/entry/input")
     assert h.speak("surface/memory-editor/place/panel/scope-field/label").contains("Scope")
     assert h.find("surface/memory-editor/place/panel/scope-field/scope/action").is_some()
     assert h.click("surface/memory-editor/place/panel/footer/cancel/action")
     mput_draw(mut h)
     assert h.model.memory_page.state.editor is .None
-    assert h.scene.focused() == hero.scene.id("$dialog/body/list-area/list/row/#1/content/actions/edit/action")
+    assert h.scene.focused() == poraui.scene.id("$dialog/body/list-area/list/row/#1/content/actions/edit/action")
     // Pin toggles and refreshes both list and status.
     assert h.click("$dialog/body/list-area/list/row/#1/content/actions/pin/action")
     mput_draw(mut h)
@@ -477,14 +477,14 @@ test "memory catalog dialog desktop harness filters, edits, pins, adds and delet
     mput_draw(mut h)
     assert h.speak("surface/memory-editor/place/panel/title/text").contains("Add a memory")
     let input_path = "surface/memory-editor/place/panel/field/entry/input"
-    assert h.scene.focused() == hero.scene.id(input_path)
-    h.input(.Focus(hero.scene.id(input_path)))
+    assert h.scene.focused() == poraui.scene.id(input_path)
+    h.input(.Focus(poraui.scene.id(input_path)))
     h.input(.Commit { text: "Use strict TypeScript checks" })
     mput_draw(mut h)
     assert h.model.memory_page.editor_text.value() == "Use strict TypeScript checks"
     assert h.click("surface/memory-editor/place/panel/pin-row/toggle/action")
     mput_draw(mut h)
-    h.input(.Focus(hero.scene.id(input_path)))
+    h.input(.Focus(poraui.scene.id(input_path)))
     h.input(.Key { key: .Enter, mods: ui.Mods { ctrl: true } })
     mput_draw(mut h)
     let .Some(add_req) = h.model.connection.take() else { assert false; return }
@@ -533,7 +533,7 @@ test "memory catalog dialog harness chunks 130 rows, shows more, spans search an
     assert h.find("$dialog/body/list-area/list/row/#0").is_some()
     assert h.find("$dialog/body/list-area/list/row/#124").is_none()
     let search_path = "$dialog/body/toolbar/search-cell/search-box/inner/field/search/edit"
-    h.input(.Focus(hero.scene.id(search_path)))
+    h.input(.Focus(poraui.scene.id(search_path)))
     h.input(.Commit { text: "#125" })
     mput_draw(mut h)
     assert h.find("$dialog/body/list-area/list/row/#0").is_some()
@@ -580,7 +580,7 @@ test "memory catalog dialog harness chunks 130 rows, shows more, spans search an
 
 test "memory settings compact browser navigates Desktop Settings rows and renders full width" {
     let model = provide { std.sys.Host } { mput_model(.Browser, mput_memory(true), mput_test_agent())? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.model.page = .Home
     h.model.open_options("general", false)
     h.model.update_memory_page()
@@ -655,7 +655,7 @@ test "memory catalog compact harness uses action sheet, search sheet and editor 
     assert h.model.memory_page.editor_text.value() == "Compact mobile memory"
     assert h.click("surface/memory-editor/place/panel/footer/cancel/action")
     mput_draw(mut h)
-    assert h.scene.focused() == hero.scene.id("$dialog/body/list-area/list/row/#0/content/menu/action")
+    assert h.scene.focused() == poraui.scene.id("$dialog/body/list-area/list/row/#0/content/menu/action")
     // Delete needs in-sheet confirmation; cancel stays in sheet, confirm deletes.
     assert h.click("$dialog/body/list-area/list/row/#0/content/menu/action")
     mput_draw(mut h)
@@ -688,7 +688,7 @@ test "memory catalog compact harness uses action sheet, search sheet and editor 
     assert h.find("surface/memory-search/place/panel").is_some()
     let sheet_search = "surface/memory-search/place/panel/content/search-box/inner/field/search/edit"
     assert h.find(sheet_search).is_some()
-    h.input(.Focus(hero.scene.id(sheet_search)))
+    h.input(.Focus(poraui.scene.id(sheet_search)))
     h.input(.Commit { text: "needs" })
     mput_draw(mut h)
     assert h.model.memory_page.state.query == "needs"
@@ -697,7 +697,7 @@ test "memory catalog compact harness uses action sheet, search sheet and editor 
 
 test "memory settings unavailable without operate scope shows the alert and issues no catalog read" {
     let model = provide { std.sys.Host } { mput_model(.Desktop, mput_memory(true), mput_test_agent())? }
-    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
     h.model.connection.scopes = 1u64
     h.model.open_options("memory", true)
     h.model.update_memory_page()

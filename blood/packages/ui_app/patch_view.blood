@@ -26,7 +26,7 @@ priv fn git_layout(s:Model,mut v:ui.View<Msg>,width:f32) {
         .Git(.Layout {revision,value:.Unified}),.Git(.Layout {revision,value:.Split}))
 }
 
-priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,phone:bool) {
+priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,phone:bool) {
     let patch=s.git.repo.patch
     let doc=patch.doc
     let layout=patch.layout(width,false)
@@ -59,7 +59,7 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
         },{mut v,move row=>note_markers(s,mut v,layout,row,width,metrics,t)},
         panel,{mut v=>note_editor(s,mut v,t)}) {mut v,gap=>
             app_button(s,mut v,"expand",s.catalog.text("Expand"),t,
-                hero.Button {variant:.Ghost,size:.Sm,full_width:true},
+                poraui.Button {variant:.Ghost,size:.Sm,full_width:true},
                 .Git(.ExpandGap {revision,gap,version:doc.revision}))
         }
         return
@@ -70,7 +70,7 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
         if row.gap is .Some(gap) {
             v.row_ix(i,ui.Box {}) {mut v=>
                 app_button(s,mut v,"expand",s.catalog.text("Expand"),t,
-                    hero.Button {variant:.Ghost,size:.Sm,full_width:true},
+                    poraui.Button {variant:.Ghost,size:.Sm,full_width:true},
                     .Git(.ExpandGap {revision:s.git.repo.revision,gap,version:doc.revision}))
             }
             continue
@@ -92,10 +92,10 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
     }
     if n<count {
         app_button(s,mut v,if phone {"more"} else {"continue"},s.catalog.text("Show more"),t,
-            hero.Button {variant:.Ghost,full_width:true},.Git(.ContinueDiff))
+            poraui.Button {variant:.Ghost,full_width:true},.Git(.ContinueDiff))
     } else if count==0 {
         let label=if phone {"Binary file or no diff available"} else {"No changes to display"}
-        hero.text(mut v,"empty",s.catalog.text(label),t,hero.Text {muted:true,size:12.0,width:.Fill})
+        poraui.text(mut v,"empty",s.catalog.text(label),t,poraui.Text {muted:true,size:12.0,width:.Fill})
     }
 }
 

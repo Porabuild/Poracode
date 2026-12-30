@@ -4,8 +4,8 @@ namespace ui_app
 @derive(Copy)
 priv struct CallLook {
     size: f32
-    ink: hero.core.RgbaColor
-    name: hero.core.RgbaColor
+    ink: poraui.core.RgbaColor
+    name: poraui.core.RgbaColor
 }
 
 /// Paths are shortened against the folder this thread works in.
@@ -56,10 +56,10 @@ fn call_mark(mark: state.CallMark) -> Lucide {
     }
 }
 
-priv fn call_text(mut v: ui.View<Msg>, key: str, text: str, width: f32, look: CallLook, ink: hero.core.RgbaColor,
+priv fn call_text(mut v: ui.View<Msg>, key: str, text: str, width: f32, look: CallLook, ink: poraui.core.RgbaColor,
     face: u8 = ui.FACE_MONO) {
     v.text_box(key, text, .Fixed(std.f32.max(1.0, width)), .Fixed(std.f32.ceil(look.size * 1.25)),
-        v.style(ui.Style { font: call_font(look.size, face), color: .Some(hero.ink(ink)) }))
+        v.style(ui.Style { font: call_font(look.size, face), color: .Some(poraui.ink(ink)) }))
 }
 
 /// Keep the end of a long path. The cut is made in the text itself because the
@@ -81,7 +81,7 @@ fn path_tail(s: Model, mut v: ui.View<Msg>, path: str, room: f32, font: ui.Font)
 
 priv fn call_dot(s: Model, mut v: ui.View<Msg>, look: CallLook) {
     let font = call_font(look.size, ui.FACE_REGULAR)
-    call_text(mut v, "dot", "·", advance(s, mut v, "·", font), look, hero.core.with_alpha(look.ink, 0.4), ui.FACE_REGULAR)
+    call_text(mut v, "dot", "·", advance(s, mut v, "·", font), look, poraui.core.with_alpha(look.ink, 0.4), ui.FACE_REGULAR)
 }
 
 /// The title and trailing fact of one row, inside at most `room` points.

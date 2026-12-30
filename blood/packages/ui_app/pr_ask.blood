@@ -19,7 +19,7 @@ pub enum PrAskAction {
 pub struct PrAskUi {
     pub session: state.PrAskSession = state.PrAskSession.new()
     pub transcript: AuxTranscript = AuxTranscript {}
-    pub doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub doc: poraui.TextAreaState = poraui.TextAreaState.new("")
     pub generation: u64 = 1
     pub synced_key: str = ""
     pub last_pr_rev: u64 = 0
@@ -115,7 +115,7 @@ pub fn Model.pr_ask_sync_now(mut s: Model) {
     s.pr_ask.last_open = s.pullreq.view().open
     if s.pr_ask.session.key != s.pr_ask.synced_key {
         s.pr_ask.synced_key = s.pr_ask.session.key.clone()
-        s.pr_ask.doc = hero.TextAreaState.new(s.pr_ask.session.draft.clone())
+        s.pr_ask.doc = poraui.TextAreaState.new(s.pr_ask.session.draft.clone())
         s.pr_ask.generation += 1
         s.pr_ask.pending_seq = 0
         s.pr_ask.pending_text = ""
@@ -164,7 +164,7 @@ pub fn Model.pr_ask_action(mut s: Model, action: PrAskAction, mut cmds: ui.Cmds<
                 let msg_id = "pr-ask-opt-${res.seq}"
                 s.pr_ask.pending_msg_id = msg_id.clone()
                 s.pr_ask.transcript.append_optimistic_user(msg_id, text, s.code_wrap)
-                s.pr_ask.doc = hero.TextAreaState.new("")
+                s.pr_ask.doc = poraui.TextAreaState.new("")
                 s.pr_ask.generation += 1
                 state.pr_ask_set_draft(mut s.pr_ask.session, "")
                 s.pr_ask_focus_prompt(mut cmds)
@@ -264,7 +264,7 @@ pub fn Model.reconcile_pr_ask(mut s: Model) {
                     let _ = s.pr_ask.transcript.timeline.remove_item(s.pr_ask.pending_msg_id)
                 }
                 if s.pr_ask.doc.value().is_empty() && !s.pr_ask.pending_text.is_empty() {
-                    s.pr_ask.doc = hero.TextAreaState.new(s.pr_ask.pending_text.clone())
+                    s.pr_ask.doc = poraui.TextAreaState.new(s.pr_ask.pending_text.clone())
                     s.pr_ask.generation += 1
                     state.pr_ask_set_draft(mut s.pr_ask.session, s.pr_ask.pending_text.clone())
                 }
