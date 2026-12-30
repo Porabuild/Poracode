@@ -2544,7 +2544,7 @@
   },
   "actions-dispatch-fields": {
     "complete": true,
-    "features": [],
+    "features": ["procedure:ghDispatchWorkflow"],
     "implementation": [
       "packages/protocol/gh_actions.blood",
       "packages/protocol/gh_actions_format.blood",
@@ -5861,7 +5861,7 @@
   },
   "catalog-walk-boundedcatalogcontroller-2": {
     "complete": true,
-    "features": [],
+    "features": ["event:remote-projects-changed", "event:remote-threads-changed"],
     "implementation": [
       "packages/state/catalog_walk.blood",
       "packages/state/catalog_walk_algorithm.blood",
@@ -6506,7 +6506,7 @@
   },
   "server-page-authority": {
     "complete": true,
-    "features": [],
+    "features": ["http:mcp-settings-read", "http:mcp-settings-command"],
     "implementation": [
       "packages/protocol/server_page.blood",
       "packages/protocol/server_page_bundled.blood",
@@ -6718,7 +6718,7 @@
   },
   "server-page-editor": {
     "complete": true,
-    "features": [],
+    "features": ["procedure:discoverExternalMcpServers"],
     "implementation": [
       "packages/protocol/server_page.blood",
       "packages/protocol/server_page_bundled.blood",
@@ -6779,7 +6779,7 @@
   },
   "server-page-checks": {
     "complete": true,
-    "features": [],
+    "features": ["http:mcp-settings-operation"],
     "implementation": [
       "packages/protocol/server_page.blood",
       "packages/protocol/server_page_bundled.blood",
@@ -9335,7 +9335,7 @@
     }
   },
   "child-runs-subagentoverlay-partial": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/child_runs.blood",
@@ -9396,8 +9396,8 @@
       "src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.test.tsx": {
         "digest": "feda6d934263541308add2f6822afe8e63436bd6f9096aa30251c0eb4b7a7297",
         "cases": [
-          1, 4, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-          48, 49, 51, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67
+          1, 4, 27, 28, 31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 51,
+          55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67
         ]
       }
     }
@@ -10332,7 +10332,7 @@
   },
   "device-and-host-thread_prefs": {
     "complete": true,
-    "features": [],
+    "features": ["catalog:settings:threads"],
     "implementation": [
       "packages/state/thread_prefs.blood",
       "packages/state/thread_prefs_actions.blood",
@@ -10698,7 +10698,7 @@
       "packages/ui_app/patch_view_tests.blood#context is fetched on demand for the selected side and stale source bytes cannot replace the original patch",
       "packages/ui_app/patch_view_tests.blood#reconnecting to the same host forgets the old Git projection and leaves a reused receipt for its new owner",
       "packages/ui_app/patch_view_tests.blood#large inline changes use a bounded dual-layout viewport and expose the last line without mounting the file",
-      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across layouts and context changes",
+      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across unified layout",
       "tests/repository-browser.test.mjs#one real Git patch toggles split and unified",
       "libs/poradiff/core/file_tests.blood#patch hydration",
       "libs/poradiff/ui/viewport_tests.blood#only visible code lines"
@@ -10736,7 +10736,7 @@
       "packages/ui_app/patch_view_tests.blood#context is fetched on demand for the selected side and stale source bytes cannot replace the original patch",
       "packages/ui_app/patch_view_tests.blood#reconnecting to the same host forgets the old Git projection and leaves a reused receipt for its new owner",
       "packages/ui_app/patch_view_tests.blood#large inline changes use a bounded dual-layout viewport and expose the last line without mounting the file",
-      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across layouts and context changes",
+      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across unified layout",
       "tests/repository-browser.test.mjs#one real Git patch toggles split and unified",
       "libs/poradiff/core/file_tests.blood#patch hydration",
       "libs/poradiff/ui/viewport_tests.blood#only visible code lines",
@@ -10770,7 +10770,7 @@
       "packages/ui_app/patch_view_tests.blood#context is fetched on demand for the selected side and stale source bytes cannot replace the original patch",
       "packages/ui_app/patch_view_tests.blood#reconnecting to the same host forgets the old Git projection and leaves a reused receipt for its new owner",
       "packages/ui_app/patch_view_tests.blood#large inline changes use a bounded dual-layout viewport and expose the last line without mounting the file",
-      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across layouts and context changes",
+      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across unified layout",
       "tests/repository-browser.test.mjs#one real Git patch toggles split and unified",
       "libs/poradiff/core/file_tests.blood#patch hydration",
       "libs/poradiff/ui/viewport_tests.blood#only visible code lines",
@@ -12192,7 +12192,7 @@
   },
   "pr-activity-reactionmodel": {
     "complete": true,
-    "features": [],
+    "features": ["procedure:forgeSetPrReaction"],
     "implementation": [
       "packages/protocol/pr_activity_decode.blood",
       "packages/protocol/pr_activity_models.blood",
@@ -12499,7 +12499,7 @@
   },
   "helpers-canonical": {
     "complete": true,
-    "features": [],
+    "features": ["catalog:settings:ai"],
     "implementation": [
       "packages/protocol/helper_models.blood",
       "packages/state/helper_models.blood",
@@ -12739,7 +12739,7 @@
   },
   "archive-actions": {
     "complete": true,
-    "features": [],
+    "features": ["http:thread-command", "catalog:settings:archived"],
     "implementation": [
       "packages/protocol/archive_prefs.blood",
       "packages/state/archive_prefs.blood",
@@ -14532,7 +14532,7 @@
   },
   "pwa-install": {
     "complete": true,
-    "features": [],
+    "features": ["pwa:src/renderer/pwa/install.ts"],
     "implementation": ["packages/app_web/browser/install.js"],
     "checks": [
       "tests/web_identity.test.mjs#captures the browser install prompt and replays it once",
@@ -15733,7 +15733,7 @@
   },
   "news-line": {
     "complete": true,
-    "features": [],
+    "features": ["component:newsLine"],
     "implementation": [
       "packages/app_web/browser/news.js",
       "packages/app_web/news.blood",
@@ -19531,7 +19531,7 @@
     }
   },
   "edit-actions-editContextMenu-1-covered": {
-    "complete": false,
+    "complete": true,
     "features": [],
     "implementation": [
       "packages/protocol/edit_actions.blood",
@@ -20227,7 +20227,7 @@
   },
   "bounded-reads-boundedHistory-1-covered": {
     "complete": true,
-    "features": [],
+    "features": ["http:thread-history", "http:thread-history-items"],
     "implementation": [
       "packages/protocol/bounded_reads.blood",
       "packages/state/bounded_reads.blood",
@@ -27730,7 +27730,7 @@
   },
   "reviewed-turn-queue": {
     "complete": true,
-    "features": [],
+    "features": ["procedure:getThreadFollowUpQueue"],
     "implementation": [
       "packages/state/pending_steer.blood",
       "packages/ui_app/pending_queue.blood",
@@ -27929,7 +27929,7 @@
   },
   "reviewed-device-hub": {
     "complete": true,
-    "features": [],
+    "features": ["http:thread-agent-vision"],
     "implementation": [
       "packages/state/device_vision.blood",
       "packages/ui_app/agent_vision.blood",
@@ -28050,7 +28050,15 @@
   },
   "reviewed-lanes": {
     "complete": true,
-    "features": [],
+    "features": [
+      "event:thread-follow-up-queue",
+      "procedure:editQueuedThreadFollowUp",
+      "procedure:pauseThreadFollowUps",
+      "procedure:removeQueuedThreadFollowUp",
+      "procedure:reorderQueuedThreadFollowUp",
+      "procedure:resumeThreadFollowUps",
+      "procedure:steerQueuedThreadFollowUp"
+    ],
     "implementation": [
       "packages/protocol/followup_queue.blood",
       "packages/state/followup_queue_controller.blood",
@@ -28122,7 +28130,12 @@
   },
   "reviewed-pending-hub": {
     "complete": true,
-    "features": [],
+    "features": [
+      "http:thread-steer-set",
+      "http:thread-steer-clear",
+      "event:thread-pending-steer",
+      "procedure:queueThreadFollowUp"
+    ],
     "implementation": [
       "packages/protocol/followup_queue.blood",
       "packages/state/pending_steer.blood",
@@ -28303,7 +28316,11 @@
   },
   "reviewed-vision-stream": {
     "complete": true,
-    "features": [],
+    "features": [
+      "ws-client:agent-vision-watch",
+      "ws-client:agent-vision-unwatch",
+      "ws-server:agent-vision-frame"
+    ],
     "implementation": [
       "packages/protocol/vision_stream.blood",
       "packages/state/vision_stream.blood"
@@ -28597,7 +28614,7 @@
   },
   "reviewed-b-notes_hub": {
     "complete": true,
-    "features": [],
+    "features": ["http:project-notes-read", "http:project-notes-write"],
     "implementation": [
       "packages/protocol/project_notes.blood",
       "packages/protocol/project_notes_doc.blood",
@@ -28972,7 +28989,7 @@
   },
   "m2c1-dock-goal-ui": {
     "complete": true,
-    "features": [],
+    "features": ["http:thread-goal"],
     "implementation": ["packages/ui_app/dock_goal.blood", "packages/state/dock_goal.blood"],
     "checks": [
       "packages/ui_app/dock_goal_tests.blood#renders goal details with the shared dock chrome in composer placement",
@@ -29043,7 +29060,7 @@
   },
   "m2c1-prompt-rail": {
     "complete": true,
-    "features": [],
+    "features": ["http:thread-history-prompts"],
     "implementation": [
       "packages/ui_app/prompt_rail.blood",
       "packages/ui_app/prompt_rail_state.blood",
@@ -29383,7 +29400,7 @@
   },
   "m2c2-harvest-root-experiment-authority": {
     "complete": true,
-    "features": [],
+    "features": ["http:experiment-state", "http:experiment-command"],
     "implementation": ["packages/state/experiments.blood", "packages/protocol/experiments.blood"],
     "checks": [
       "packages/state/experiments_tests.blood#experiment authority preserves a newer host snapshot when an older command acknowledgement arrives",
@@ -29495,7 +29512,7 @@
   },
   "m2c2-harvest-devices-surface-preview": {
     "complete": true,
-    "features": [],
+    "features": ["http:device-preview-open", "http:device-preview-close"],
     "implementation": ["packages/state/devices_surface_preview.blood"],
     "checks": [
       "packages/state/devices_surface_tests.blood#preview renders without a lease or stale error and never opens capture",
@@ -29514,7 +29531,18 @@
   },
   "m2c2-harvest-devices-surface-workspace": {
     "complete": true,
-    "features": [],
+    "features": [
+      "http:device-inventory",
+      "http:device-attach",
+      "http:device-detach",
+      "http:device-frame",
+      "http:device-inspect",
+      "http:device-action",
+      "http:device-adopt-session",
+      "http:device-create-duo",
+      "http:device-preview-open",
+      "http:device-preview-close"
+    ],
     "implementation": [
       "packages/state/devices_surface_authority.blood",
       "packages/state/devices_surface_controls.blood",
@@ -30009,7 +30037,7 @@
   },
   "m3a-harvest-d-task-progress-requests": {
     "complete": true,
-    "features": [],
+    "features": ["procedure:invokeThreadSessionAction"],
     "implementation": [
       "packages/protocol/task_progress.blood",
       "packages/state/task_progress.blood",
@@ -30278,7 +30306,7 @@
   },
   "m3a-harvest-e-side-chat": {
     "complete": true,
-    "features": [],
+    "features": ["http:thread-interrupt", "procedure:startThread"],
     "implementation": [
       "packages/state/side_chat_actions.blood",
       "packages/state/side_chat_context.blood",
@@ -30324,7 +30352,7 @@
   },
   "m3a-harvest-e-composer-mentions": {
     "complete": true,
-    "features": [],
+    "features": ["procedure:searchProjectFiles"],
     "implementation": ["packages/state/composer_mentions.blood"],
     "checks": [
       "packages/state/composer_mentions_tests.blood#the current worktree's threads come first, then other worktrees, then the newest",
@@ -30349,7 +30377,14 @@
   },
   "m3a-harvest-e-pullreq-checkout": {
     "complete": true,
-    "features": [],
+    "features": [
+      "procedure:gitAddWorktree",
+      "procedure:gitFetch",
+      "procedure:gitListBranches",
+      "procedure:gitProjectSnapshot",
+      "procedure:gitSwitchBranch",
+      "procedure:getGitStatus"
+    ],
     "implementation": [
       "packages/protocol/pullreq_checkout.blood",
       "packages/state/pullreq_checkout.blood"

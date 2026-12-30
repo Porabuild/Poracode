@@ -140,6 +140,7 @@ fn Model.open_context_menu(mut s: Model, target: MenuTarget, anchor: ui.Rect, or
     if (s.connection.phase != .Live && !local) || entries.is_empty() { return .None }
     s.composer.menu = .Closed
     s.project_context = ProjectContext {}
+    s.close_edit_menu()
     s.context_menu = ContextMenu {
         target: target.clone(), anchor, origin, entries: move entries
         owner: .Some(state.CatalogAuthority.capture(s.connection)), revision: s.connection.revision

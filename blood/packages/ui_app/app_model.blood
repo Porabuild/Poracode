@@ -45,6 +45,8 @@ pub enum Msg {
     ToggleTerminal
     ProjectContext {kind:ProjectContextAction,anchor:ui.Rect}
     ContextMenu(MenuEvent)
+    EditMenu(EditMenuEvent)
+    ChildRuns(ChildRunsEvent)
     Side(SideEvent)
     /// Ctrl+Tab: the next or previous recently viewed conversation.
     RecentChat(bool)
@@ -205,6 +207,9 @@ pub struct Model {
     pub git: GitPanel = GitPanel {}
     pub project_context:ProjectContext=ProjectContext {}
     pub context_menu:ContextMenu=ContextMenu {}
+    pub edit_menu:std.Box<state.EditActionsSession>=std.Box.new(state.EditActionsSession {})
+    pub metadata_cache:std.Box<state.MetadataOpsCache>=std.Box.new(state.metadata_ops_cache_new())
+    pub child_runs:std.Box<ChildRunsUi>=std.Box.new(child_runs_ui_new())
     pub side:SideList=SideList.new()
     pub row_sync:state.RowSync=state.RowSync.new()
     pub hold:Hold=Hold {}

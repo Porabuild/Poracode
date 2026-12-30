@@ -344,6 +344,42 @@ priv fn chat_window_remove_item_id(ids: Vec<str>, item_id: str) -> Vec<str> {
     move kept
 }
 
+priv fn chat_window_parse_ms_value(raw: str) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    if protocol.parse_ms(raw) is .Some(ms) && ms >= 0i64 { return .Some(ms.to_u64()) }
+    .None
+}
+
+priv fn chat_window_value_ms(value: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    if value.kind()? is .Number {
+        let parsed: Option<u64> = try value.as_u64()
+        if parsed is .Some(ms) { return .Some(ms) }
+    } else if value.kind()? is .Str {
+        let text_val = value.as_str()?
+        if chat_window_parse_ms_value(text_val) is .Some(ms) { return .Some(ms) }
+    }
+    .None
+}
+
+priv fn chat_window_payload_ms_strict(text: str, num_key: str, str_key: str) -> Option<u64>
+    fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { return .None }
+    if row.get_field(num_key)? is .Some(value) {
+        if chat_window_value_ms(value)? is .Some(ms) { return .Some(ms) }
+    }
+    if !str_key.is_empty() && (row.get_field(str_key)? is .Some(value)) {
+        if chat_window_value_ms(value)? is .Some(ms) { return .Some(ms) }
+    }
+    .None
+}
+
+priv fn chat_window_payload_ms(text: str, num_key: str, str_key: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let parsed: Option<Option<u64>> = try chat_window_payload_ms_strict(text, num_key, str_key)
+    parsed ?? .None
+}
+
 /// Active root delegated runs for the thread, including background Workflows
 /// observed live this session, using the shared child-run classifier.
 pub fn chat_window_active_agent_selection(
@@ -356,14 +392,57 @@ pub fn chat_window_active_agent_selection(
     let items: Vec<ChildRunItem> = []
     for id in thread.item_ids {
         let .Some(item) = thread.items.get_cloned(id) else { continue }
+        let started = chat_window_payload_ms(item.payload_json, "startedAtMs", "startedAt")
+        let completed = chat_window_payload_ms(item.payload_json, "completedAtMs", "completedAt")
+        if completed.is_none() {
+            completed = chat_window_payload_ms(item.payload_json, "finishedAtMs", "finishedAt")
+        }
         items.push(ChildRunItem {
             id: item.id.clone(),
             parent_item_id: item.parent_item_id.clone(),
             item_type: item.item_type.clone(),
             state: item.state.clone(),
             payload: chat_window_tool_payload(item),
-            observed_live: item.observed_live
+            observed_live: item.observed_live,
+            started_at_ms: started,
+            completed_at_ms: completed
         })
     }
+    child_run_select_active(items.view_of())
+}
+
+/// Project a live `Timeline`'s tool-call items into `ChildRunItem` records,
+/// preserving host-reported `started_at_ms` and `completed_at_ms` when present.
+pub fn child_run_items_from_timeline(tl: Timeline) -> Vec<ChildRunItem> {
+    let items: Vec<ChildRunItem> = []
+    for i in 0..tl.items.len() {
+        let item = tl.items[i]
+        if item.kind != "tool_call" { continue }
+        let started = chat_window_payload_ms(item.payload, "startedAtMs", "startedAt")
+        if started.is_none() { started = chat_window_parse_ms_value(item.turn_start) }
+        if started.is_none() { started = chat_window_parse_ms_value(item.timestamp) }
+        let completed = chat_window_payload_ms(item.payload, "completedAtMs", "completedAt")
+        if completed.is_none() {
+            completed = chat_window_payload_ms(item.payload, "finishedAtMs", "finishedAt")
+        }
+        if completed.is_none() { completed = chat_window_parse_ms_value(item.turn_end) }
+        items.push(ChildRunItem {
+            id: item.id.clone(),
+            parent_item_id: item.parent.clone(),
+            item_type: item.kind.clone(),
+            state: item.status.clone(),
+            payload: protocol.child_run_parse_tool_payload(item.payload),
+            observed_live: item.observed_live,
+            started_at_ms: started,
+            completed_at_ms: completed
+        })
+    }
+    move items
+}
+
+/// Active root delegated runs for a live `Timeline`, using the shared
+/// child-run classifier without requiring a separate `ChatWindowStore`.
+pub fn timeline_active_agent_selection(tl: Timeline) -> ChildRunActiveSelection {
+    let items = child_run_items_from_timeline(tl)
     child_run_select_active(items.view_of())
 }

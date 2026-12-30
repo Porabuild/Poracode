@@ -262,6 +262,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     terminal_hub_toast(s,mut v)
     if s.project_context_visible() {project_context_menu(s,mut v)}
     if s.context_menu_open() {context_menu(s,mut v)}
+    if s.edit_menu_open() {edit_menu(s,mut v)}
     if s.thread_removal.asking {thread_removal_dialog(s,mut v)}
     if s.group_removal.asking() {group_removal_dialog(s,mut v)}
     if s.side.confirm_done {done_removal(s,mut v)}

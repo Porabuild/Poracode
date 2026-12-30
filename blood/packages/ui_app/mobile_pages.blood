@@ -126,6 +126,7 @@ fn Model.mobile_apply_nav(mut s: Model, nav: state.MobileNavState) {
             if leaving==.Notes {s.close_project_notes()}
             if leaving == .Browser {s.browser.close(mut s.connection)}
             if leaving == .Terminal { s.terminal_open = false }
+            if leaving == .Subagent { s.child_runs_close_viewer() }
         }
     } else if nav.page!=.Settings && nav.page!=.Ports && nav.page!=.PullRequests &&
         nav.page!=.Schedules && nav.page!=.GithubActions {
@@ -219,7 +220,10 @@ fn Model.mobile_open_page(mut s: Model, page: state.MobileUtilityPage) {
             let thread_known = if context is .Some(entry) {
                 s.connection.workspace.threads.any { row => row.id == entry.thread_id }
             } else { false }
-            let _ = state.mobile_subagent_enter(mut s.mobile_pages.subagent, state.MobileSubagentOpen { context: context, item_present: false, thread_known: thread_known, hydration_pending: false, runtime_online: s.connection.phase == .Live });
+            let item_present = if context is .Some(entry) { s.child_runs_item_present(entry.thread_id, entry.parent_item_id) } else { false }
+            let hydration_pending = if context is .Some(entry) { s.child_runs_hydration_pending(entry.thread_id) } else { false }
+            let _ = state.mobile_subagent_enter(mut s.mobile_pages.subagent, state.MobileSubagentOpen { context: context.clone(), item_present, thread_known, hydration_pending, runtime_online: s.connection.phase == .Live });
+            if thread_known { if context is .Some(entry) { s.child_runs_open_viewer(entry) } }
         }
         .Settings => {
             s.close_navigation()
@@ -247,6 +251,7 @@ pub fn Model.mobile_back(mut s: Model) {
     let page = s.mobile_pages.page
     if page == .Subagent {
         if state.mobile_subagent_pop(mut s.mobile_pages.subagent) { return }
+        s.child_runs_close_viewer()
         let _ = state.mobile_subagent_dismiss(mut s.mobile_pages.subagent)
         s.mobile_pages.page = .None
         return
@@ -336,7 +341,9 @@ pub fn Model.mobile_action(mut s: Model, event: MobileEvent) {
             let thread_known = if context is .Some(entry) {
                 s.connection.workspace.threads.any { row => row.id == entry.thread_id }
             } else { false }
-            let _ = state.mobile_subagent_retry(mut s.mobile_pages.subagent, state.MobileSubagentRetryInput { thread_known: thread_known, hydration_pending: false })
+            let hydration_pending = if context is .Some(entry) { s.child_runs_hydration_pending(entry.thread_id) } else { false }
+            let _ = state.mobile_subagent_retry(mut s.mobile_pages.subagent, state.MobileSubagentRetryInput { thread_known, hydration_pending })
+            if thread_known { if context is .Some(entry) { s.child_runs_open_viewer(entry) } }
         }
         .HistoryPop { has_marker, depth, seq } => {
             let marker: Option<state.MobileHistoryMarker> = if has_marker {
@@ -552,27 +559,7 @@ priv fn mobile_subagent_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
         v.col("subagent", ui.Box {
             h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0),
         }) { mut v =>
-            let status = s.mobile_pages.subagent.status
-            if status == .MissingContext || status == .Unavailable || status == .Exhausted || !s.mobile_pages.subagent.active {
-                hero.text(mut v, "message", s.catalog.text("Subagent not found."), t, hero.Text {
-                    size: 13.0, muted: true, width: .Fill, align: .Center,
-                })
-                if s.mobile_pages.subagent.retryable {
-                    app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button {
-                        size: .Sm, variant: .Tertiary,
-                    }, .Mobile(.SubagentRetry))
-                }
-            } else if status == .WaitingHydration || status == .Loading {
-                v.describe_live_polite()
-                pixel_loader(s, mut v, "spinner", 16.0, t.muted, s.catalog.text("Loading"))
-            } else {
-                if s.mobile_pages.subagent.context is .Some(context) {
-                    v.describe(0u8, context.parent_item_id.clone())
-                    hero.text(mut v, "parent", context.parent_item_id, t, hero.Text {
-                        size: 13.0, width: .Fill, align: .Center,
-                    })
-                }
-            }
+            child_run_mobile_body(s, mut v, t)
         }
     }
 }

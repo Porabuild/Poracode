@@ -1,0 +1,145 @@
+namespace ui_app
+
+priv fn cr_ui_model(surface: Surface, placement: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.page = .Conversation
+    let tid = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline = state.Timeline.new(tid, m.connection.nonce)
+    m.connection.wall_ms = 1_700_000_020_000i64
+    m.prefs.local = "{\"threadDocksPlacement\":${std.json.encode(placement)}}"
+    m.prefs.revision += 1u64
+    move m
+}
+
+test "child runs dock keys map cleanly between plural dock ids and singular kind keys" {
+    assert child_run_dock_key(.Subagent) == "agents"
+    assert child_run_dock_key(.Crossagent) == "crossagents"
+    assert child_run_dock_key(.Workflow) == "workflows"
+    assert child_run_kind_from_dock_key("agents") == .Some(.Subagent)
+    assert child_run_kind_from_dock_key("crossagents") == .Some(.Crossagent)
+    assert child_run_kind_from_dock_key("workflows") == .Some(.Workflow)
+    assert child_run_kind_from_dock_key("subagent") == .Some(.Subagent)
+    assert child_run_kind_from_dock_key("crossagent") == .Some(.Crossagent)
+    assert child_run_kind_from_dock_key("workflow") == .Some(.Workflow)
+    assert child_run_kind_from_dock_key("unknown").is_none()
+    assert child_run_kind_from_singular("subagent") == .Some(.Subagent)
+    assert child_run_kind_from_singular("crossagent") == .Some(.Crossagent)
+    assert child_run_kind_from_singular("workflow") == .Some(.Workflow)
+    assert child_run_kind_from_singular("agents").is_none()
+    assert child_run_is_dock_key("agents") && child_run_is_dock_key("crossagents") &&
+        child_run_is_dock_key("workflows") && !child_run_is_dock_key("subagent")
+}
+
+test "child_run_items_from_timeline preserves timestamps and chat_window_tool_payload merges payload_json" {
+    let tl = state.Timeline.new("t-1", "00000000000000000000000000000001")
+    tl.append(state.Item {
+        id: "sub-1", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Task","status":"running","startedAt":1700000005000,"args":{"subagent_type":"Explore","description":"Scan"}}"#,
+    })?
+    tl.append(state.Item {
+        id: "xa-1", kind: "tool_call", status: "completed",
+        turn_start: "2026-10-19T15:22:30.000Z", turn_end: "2026-10-19T15:22:42.000Z",
+        payload: r#"{"name":"Task","status":"error","isCrossagent":true,"crossagentStatus":"cancelled","progress":{"durationMs":9000}}"#,
+    })?
+    tl.append(state.Item { id: "msg-1", kind: "assistant_message", status: "completed", text: "ignored" })?
+    let items = state.child_run_items_from_timeline(tl)
+    assert items.len() == 2
+    assert items[0].started_at_ms == .Some(1_700_000_005_000u64) && items[0].completed_at_ms.is_none()
+    assert items[1].started_at_ms.is_some() && items[1].completed_at_ms.is_some()
+    let timing = state.child_run_resolve_turn_timing(items[1].clone())
+    assert timing is .Some(tm) && state.child_run_timing_elapsed_ms(tm, 0u64) == 12_000u64
+    assert state.child_run_crossagent_outcome(items[1].clone()) == .Some(.Cancelled)
+    let active = state.timeline_active_agent_selection(tl)
+    assert active.item_ids == ["sub-1"] && active.has_active_native
+    let merged = state.chat_window_tool_payload(state.ChatWindowItem {
+        id: "xa-2", item_type: "tool_call", name: "ExplicitName", status: "error",
+        payload_json: r#"{"name":"ParsedName","isCrossagent":true,"crossagentStatus":"paused","subAgentStatus":"paused","progress":{"durationMs":4500}}"#,
+    })
+    assert merged.name == "ExplicitName" && merged.is_crossagent && merged.crossagent_status == "paused"
+    assert merged.subagent_status == "paused" && merged.progress_duration_ms == .Some(4500u64)
+}
+
+test "phone chips render active subagent, crossagent, and workflow chips and open their sheet" {
+    let model = provide { std.sys.Host } { cr_ui_model(.Browser, "right")? }
+    model.connection.timeline.append(state.Item {
+        id: "sub-1", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Task","status":"running","startedAt":1700000010000,"args":{"subagent_type":"Explore","description":"Audit"}}"#,
+    })?
+    model.connection.timeline.append(state.Item {
+        id: "xa-1", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Task","status":"running","isCrossagent":true,"progress":{"description":"Review"}}"#,
+    })?
+    model.connection.timeline.append(state.Item {
+        id: "wf-1", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Workflow","status":"running","title":"Pipeline"}"#,
+    })?
+    model.update_thread_docks()
+    model.reconcile_dock_items()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let chips = "surface/workspace/body/stage/chips"
+    assert h.find("$chips/subagent").is_some()
+    assert h.find("$chips/crossagent").is_some()
+    assert h.find("$chips/workflow").is_some()
+    assert h.speak("$chips/subagent/target").contains("1")
+    assert h.click("$chips/subagent/target")
+    h.redraw()
+    assert h.model.docks_ui.phone_chip == "subagent"
+    assert h.find("surface/workspace/body/stage/chip-panel/subagent-composer").is_some()
+    assert h.speak("surface/workspace/body/stage/chip-panel/subagent-composer/rows/active/#0/open/action").contains("10s")
+}
+
+test "dock_items_deadline and dock_items_tick stay idle with zero allocs when no child runs exist" {
+    let model = provide { std.sys.Host } { cr_ui_model(.Desktop, "right")? }
+    model.update_thread_docks()
+    model.reconcile_dock_items()
+    assert model.child_runs_deadline() == 0u64
+    let before = std.perf.heap_allocs()
+    assert model.child_runs_deadline() == 0u64
+    model.child_runs_tick(1_700_000_021_000u64)
+    assert std.perf.heap_allocs() == before
+    model.connection.timeline.append(state.Item {
+        id: "sub-live", kind: "tool_call", status: "started", observed_live: true,
+        payload: r#"{"name":"Task","status":"running","startedAt":1700000010000,"args":{"subagent_type":"Explore"}}"#,
+    })?
+    model.update_thread_docks()
+    assert model.dock_items_deadline() == 1_700_000_021_000u64
+    let available = model.dock_items_available_sections()
+    assert available.any { k => k == "agents" }
+}
+
+test "mobile_subagent_page gates loading, reveal, timing footer, and crossagent outcome" {
+    let model = provide { std.sys.Host } { cr_ui_model(.Browser, "right")? }
+    let tid = model.connection.workspace.threads[0].id.clone()
+    model.connection.timeline.loading = true
+    model.mobile_pages.subagent.context = .Some(state.mobile_subagent_context(tid, "xa-missing"))
+    model.mobile_action(.Open { page: .Subagent })
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/workspace/body/mobile-page/subagent/spinner").is_some()
+    assert h.find("surface/workspace/body/mobile-page/subagent/message").is_none()
+
+    h.model.connection.timeline.loading = false
+    h.model.connection.timeline.append(state.Item {
+        id: "xa-done", kind: "tool_call", status: "completed",
+        payload: r#"{"name":"Task","status":"success","isCrossagent":true,"crossagentStatus":"completed","startedAt":1700000000000,"completedAt":1700000015000}"#,
+    })?
+    h.model.update_thread_docks()
+    h.model.mobile_pages.subagent.context = .Some(state.mobile_subagent_context(tid, "xa-done"))
+    h.model.mobile_action(.Open { page: .Subagent })
+    h.redraw()
+    assert h.find("surface/workspace/body/mobile-page/subagent/spinner").is_some()
+    assert h.model.child_runs.view().subscriptions.source_attached()
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.child_runs_event(.IdleFired, mut cmds)
+    h.model.child_runs_event(.MarkdownReady, mut cmds)
+    h.model.child_runs_event(.SettleScroll, mut cmds)
+    h.redraw()
+    assert h.find("surface/workspace/body/mobile-page/subagent/parent").is_some()
+    assert h.speak("surface/workspace/body/mobile-page/subagent/footer/outcome").contains("Completed")
+    assert h.speak("surface/workspace/body/mobile-page/subagent/footer/timing").contains("15s")
+    h.model.mobile_action(.Back)
+    assert h.model.mobile_pages.page == .None
+    assert !h.model.child_runs.view().subscriptions.source_attached()
+}

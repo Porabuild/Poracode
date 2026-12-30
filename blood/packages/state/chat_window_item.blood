@@ -57,17 +57,29 @@ pub struct ChatWindowItem {
     pub streams: ChatWindowStreams = ChatWindowStreams {}
 }
 
-/// Project the item's tool fields into the shared delegated-run payload type.
+/// Project the item's tool fields into the shared delegated-run payload type,
+/// merging `payload_json` when present while preserving explicit struct fields.
 pub fn chat_window_tool_payload(item: ChatWindowItem) -> protocol.ChildRunToolPayload {
-    protocol.ChildRunToolPayload {
-        name: item.name.clone(),
-        title: item.title.clone(),
-        status: item.status.clone(),
-        server_id: item.server_id.clone(),
-        is_subagent: item.is_subagent,
-        is_crossagent: item.is_crossagent,
-        subagent_type: item.subagent_type.clone()
+    if item.payload_json.is_empty() {
+        return protocol.ChildRunToolPayload {
+            name: item.name.clone(),
+            title: item.title.clone(),
+            status: item.status.clone(),
+            server_id: item.server_id.clone(),
+            is_subagent: item.is_subagent,
+            is_crossagent: item.is_crossagent,
+            subagent_type: item.subagent_type.clone()
+        }
     }
+    let parsed = protocol.child_run_parse_tool_payload(item.payload_json)
+    if !item.name.is_empty() { parsed.name = item.name.clone() }
+    if !item.title.is_empty() { parsed.title = item.title.clone() }
+    if !item.status.is_empty() { parsed.status = item.status.clone() }
+    if !item.server_id.is_empty() { parsed.server_id = item.server_id.clone() }
+    if item.is_subagent { parsed.is_subagent = true }
+    if item.is_crossagent { parsed.is_crossagent = true }
+    if !item.subagent_type.is_empty() { parsed.subagent_type = item.subagent_type.clone() }
+    move parsed
 }
 
 /// Whether the item is a tool-like row that carries tool payload fields.

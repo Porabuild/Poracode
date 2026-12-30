@@ -126,7 +126,7 @@ priv fn docks_order_matches(a: [str], b: [str]) -> bool {
 
 priv fn docks_is_bubble_kind(kind: str) -> bool {
     kind == "goal" || kind == "plan" || kind == "backgroundTasks" ||
-        kind == "images" || kind == "artifacts"
+        kind == "images" || kind == "artifacts" || child_run_is_dock_key(kind)
 }
 
 priv fn docks_read_placement(local_json: str, settings_json: str) -> str {
@@ -227,6 +227,7 @@ pub fn Model.reconcile_dock_items(mut s: Model) {
             s.docks_ui.phone_chip = ""
             s.docks_refresh_goal_labels()
         }
+        s.child_runs_sync_thread("", now_ms)
         return
     }
     let thread_id = s.connection.timeline.thread.clone()
@@ -364,20 +365,24 @@ pub fn Model.reconcile_dock_items(mut s: Model) {
         }
     }
     if locale_changed { s.docks_ui.locale = s.catalog.locale.clone() }
+    s.child_runs_sync_thread(thread_id, now_ms)
 }
 
 pub fn Model.dock_items_deadline(s: Model) -> u64 {
-    if s.page != .Conversation || s.docks_ui.thread.is_empty() { return 0u64 }
+    let cr_due = s.child_runs_deadline()
+    if s.page != .Conversation || s.docks_ui.thread.is_empty() { return cr_due }
     let now_ms = s.docks_now_ms()
     let due = state.dock_tasks_next_deadline(s.connection, s.docks_ui.thread, now_ms)
     if s.docks_ui.goal is .Some(g) && g.status == "active" {
         let next = now_ms + 1000u64
         if due == 0u64 || next < due { due = next }
     }
+    if cr_due != 0u64 && (due == 0u64 || cr_due < due) { due = cr_due }
     due
 }
 
 pub fn Model.dock_items_tick(mut s: Model, now: u64) {
+    s.child_runs_tick(now)
     if s.page != .Conversation || s.docks_ui.thread.is_empty() { return }
     let wall_ms = if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { now }
     s.docks_ui.now_sec = wall_ms.to_f64() / 1000.0
@@ -400,6 +405,7 @@ pub fn Model.dock_items_available_sections(s: Model) -> Vec<str> {
         if s.docks_ui.plan_dock.is_some() { out.push("plan") }
         if s.docks_ui.tasks_proj.visible { out.push("backgroundTasks") }
     }
+    s.child_runs_push_available_sections(mut out)
     if s.docks_ui.media_proj.total > 0u64 { out.push("images") }
     if !s.docks_ui.artifacts_split.files.is_empty() { out.push("files") }
     if !s.docks_ui.artifacts_split.artifacts.is_empty() { out.push("artifacts") }
@@ -411,6 +417,12 @@ pub fn Model.dock_items_render_section(s: Model, mut v: ui.View<Msg>, kind: str,
         "goal" => if s.docks_ui.placement == "right" { dock_goal_section(s, mut v, from); return true }
         "plan" => if s.docks_ui.placement == "right" { dock_plan_section(s, mut v, from); return true }
         "backgroundTasks" => if s.docks_ui.placement == "right" { dock_tasks_section(s, mut v, from); return true }
+        "agents" | "crossagents" | "workflows" => if s.docks_ui.placement == "right" {
+            if child_run_kind_from_dock_key(kind) is .Some(cr_kind) {
+                child_run_dock_section(s, mut v, cr_kind, .Right, from)
+                return true
+            }
+        }
         "images" => { dock_images_section(s, mut v, width, from); return true }
         "files" => { dock_files_section(s, mut v, from); return true }
         "artifacts" => { dock_artifacts_section(s, mut v, from); return true }

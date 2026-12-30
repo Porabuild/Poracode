@@ -15,6 +15,7 @@ import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
 import { newsLine } from "./news.js";
 import { unsentDrafts } from "./unsent-drafts.js";
+import { metadataCache } from "./metadata-cache.js";
 import { browserKeybindings } from "./keybindings.js";
 import { feedbackBridge } from "./feedback.js";
 import { speechSetup } from "./speech-setup.js";
@@ -559,6 +560,54 @@ export function bridge(exports, handle, guard, reserve) {
           return JSON.parse(decoder.decode(bytes));
         } finally {
           bytes.fill(0);
+        }
+      });
+    },
+    metadataCacheAvailable(ok) {
+      return !!guard(() => exports.poracode_metadata_cache_available(handle, ok));
+    },
+    metadataCacheEffects() {
+      return guard(() => {
+        const n = exports.poracode_metadata_cache_effects(handle, 0, 0) >>> 0;
+        if (!n || n > 16777216) return [];
+        const ptr = reserve(n);
+        if (exports.poracode_metadata_cache_effects(handle, ptr, n) !== n) return [];
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      });
+    },
+    metadataCacheReply(mode, effectId, value) {
+      const bytes =
+        mode === 5
+          ? new Uint8Array()
+          : encoder.encode(typeof value === "string" ? value : JSON.stringify(value));
+      return !!transfer(bytes, (ptr, n) =>
+        exports.poracode_metadata_cache_reply(handle, mode, BigInt(effectId), ptr, n),
+      );
+    },
+    metadataCachePump(host, name) {
+      const hostBytes = encoder.encode(host);
+      const nameBytes = encoder.encode(name);
+      return !!guard(() => {
+        const total = hostBytes.byteLength + nameBytes.byteLength;
+        const ptr = reserve(Math.max(1, total));
+        const view = () => new Uint8Array(exports.memory.buffer, ptr, total);
+        view().set(hostBytes, 0);
+        view().set(nameBytes, hostBytes.byteLength);
+        try {
+          return exports.poracode_metadata_cache_pump(
+            handle,
+            ptr,
+            hostBytes.byteLength,
+            ptr + hostBytes.byteLength,
+            nameBytes.byteLength,
+          );
+        } finally {
+          view().fill(0);
         }
       });
     },
@@ -1179,6 +1228,7 @@ export async function transport(port, redraw, options) {
   const updates = releases(port, redraw, bounded);
   const news = newsLine(port, redraw, bounded);
   const drafts = unsentDrafts(port, redraw);
+  const metadata = metadataCache(port, redraw);
   const feedback = feedbackBridge(port, redraw, bounded);
   const speech = speechSetup(port);
   const localFiles = selectedFiles(port, redraw);
@@ -1286,6 +1336,7 @@ export async function transport(port, redraw, options) {
       updates.frame();
       news.frame();
       drafts.frame();
+      metadata.frame();
       keybindings.frame();
       feedback.frame();
       speech.frame();
@@ -1340,6 +1391,7 @@ export async function transport(port, redraw, options) {
     close() {
       closed = true;
       drafts.close();
+      metadata.close();
       notices.close();
       navigation.close();
       push.close();

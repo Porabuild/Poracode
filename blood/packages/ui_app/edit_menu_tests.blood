@@ -1,0 +1,139 @@
+/// Guarded unit tests for edit context-menu owner fencing, mutual exclusion,
+/// capability overrides, and non-DOM effect routing inside `ui_app`.
+namespace ui_app
+
+priv const EM_CAPS: str = r#"{"conversationSnapshots":{"versions":[1]}}"#
+
+priv const EM_AGENT_JSON: str = r#"{"kind":"agent-a","installed":true,"label":"Agent A","capabilities":{"presentationMode":"gui","modes":["agent"],"models":[{"id":"fast-1","label":"Fast 1"}],"efforts":["low"]}}"#
+
+priv fn em_test_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.connection.scopes = protocol.ALL_SCOPES
+    if m.connection.descriptor is .Some(host) {
+        let next = host.clone()
+        next.capabilities_raw = EM_CAPS.clone()
+        m.connection.descriptor = .Some(move next)
+    }
+    m.connection.providers = [state.agent(std.json.Cursor.new(EM_AGENT_JSON))?]
+    m.connection.refresh_picker()?
+    m.connection.workspace.threads[0].provider = "agent-a"
+    m.connection.workspace.threads[0].presentation = "gui"
+    m.connection.workspace.threads[0].config = r#"{"model":"fast-1","mode":"agent"}"#
+    m.page = .Conversation
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    m.composer.switch("thread:thread-fixture-001")
+    m.composer.current.selection = state.Selection { provider: "agent-a", presentation: "gui", model: "fast-1", mode: "agent" }
+    m.reconcile()
+    move m
+}
+
+priv fn em_input_quote(thread_id: str, text: str) -> protocol.EditContextInput {
+    protocol.EditContextInput {
+        x: 24.0,
+        y: 32.0,
+        thread_pane_id: thread_id.clone(),
+        selection: protocol.EditSelectionSnapshot {
+            present: true,
+            range_count: true,
+            collapsed: false,
+            text: text.clone(),
+            has_anchor: true,
+            has_focus: true,
+            anchor_inside_thread: true,
+            focus_inside_thread: true,
+        },
+        capabilities: protocol.EditClientCapabilities {
+            has_bridge: true,
+            native_shell: true,
+            bridge_show_emoji_panel: true,
+            native_browser_web_contents: true,
+        },
+    }
+}
+
+priv fn em_input_link(raw_href: str) -> protocol.EditContextInput {
+    protocol.EditContextInput {
+        x: 16.0,
+        y: 20.0,
+        link: .Some(protocol.EditLinkSnapshot { raw_href: raw_href.clone(), resolved_href: "" }),
+        capabilities: protocol.EditClientCapabilities {
+            has_bridge: true,
+            native_shell: true,
+            native_browser_web_contents: true,
+        },
+    }
+}
+
+test "edit menu binds owner, rejects invalid owner, and fences stale epoch" {
+    let m = provide { std.sys.Host } { em_test_model(.Desktop)? }
+    m.connection.epoch = 0
+    assert !m.open_edit_menu(em_input_link("https://example.com/a"))
+    assert !m.edit_menu_open()
+
+    m.connection.epoch = 7
+    assert m.open_edit_menu(em_input_link("https://example.com/a"))
+    assert m.edit_menu_open()
+    let caps = m.edit_menu.view().request.clone()
+    let .Some(req) = caps else { assert false; return }
+    assert !req.capabilities.bridge_show_emoji_panel
+    assert !req.capabilities.native_browser_web_contents
+
+    m.connection.epoch = 8
+    assert !m.edit_menu_open()
+    let cmds = ui.Cmds.new<Msg>()
+    assert !m.edit_menu_run(protocol.EDIT_ACTION_COPY_LINK, mut cmds)
+}
+
+test "edit menu and entity context menu are mutually exclusive" {
+    let m = provide { std.sys.Host } { em_test_model(.Desktop)? }
+    let tid = m.connection.workspace.threads[0].id.clone()
+    assert m.open_context_menu(.Thread { id: tid }, ui.Rect.zero(), ui.Id.none()).is_some()
+    assert m.context_menu_open()
+    assert !m.edit_menu_open()
+
+    assert m.open_edit_menu(em_input_link("https://example.com/b"))
+    assert m.edit_menu_open()
+    assert !m.context_menu_open()
+
+    let tid2 = m.connection.workspace.threads[0].id.clone()
+    assert m.open_context_menu(.Thread { id: tid2 }, ui.Rect.zero(), ui.Id.none()).is_some()
+    assert m.context_menu_open()
+    assert !m.edit_menu_open()
+}
+
+test "edit menu routes EnqueueComposer, WriteClipboard, OpenInSystemBrowser, AddSelectionToSideChat, and ToastDanger" {
+    let m = provide { std.sys.Host } { em_test_model(.Desktop)? }
+    let tid = m.connection.timeline.thread.clone()
+    let cmds = ui.Cmds.new<Msg>()
+
+    assert m.open_edit_menu(em_input_quote(tid.clone(), "Quoted snippet"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_ADD_TO_CHAT, mut cmds)
+    assert m.composer.inbox.contains(tid)
+
+    assert m.open_edit_menu(em_input_link("https://Example.COM:443/docs/../guide"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_COPY_LINK, mut cmds)
+    assert m.selection.source == "https://example.com/guide"
+
+    assert m.open_edit_menu(em_input_link("https://example.com/open"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER, mut cmds)
+    let saw_open = false
+    for effect in m.edit_menu.view().effects {
+        if effect is .OpenInSystemBrowser { url, method, .. } {
+            assert url == "https://example.com/open" && method == "openExternalNative"
+            saw_open = true
+        }
+    }
+    assert saw_open
+
+    assert m.open_edit_menu(em_input_quote(tid.clone(), "Side chat quote"))
+    assert m.edit_menu_run(protocol.EDIT_ACTION_ADD_TO_SIDE_CHAT, mut cmds)
+    assert m.side_chat_has_entry() || !m.command_feedback.is_empty()
+
+    {
+        let sess = m.edit_menu.view_of_mut()
+        state.edit_actions_push_danger(mut sess[0], "Link failed")
+    }
+    m.edit_menu_route_effects(mut cmds)
+    assert m.command_feedback == "Link failed"
+}

@@ -1,0 +1,319 @@
+/// Browser Wasm bridge for the shared edit context-menu engine.
+/// JSON input is bounded and owner/capability enforcement stays in `ui_app`.
+namespace app_web
+
+priv const EDIT_MENU_MAX_INPUT: u64 = 262144u64
+priv const EDIT_MENU_MAX_ACTION: u64 = 64u64
+priv const EDIT_MENU_MAX_OUTPUT: u64 = 4194304u64
+
+priv fn em_str(cur: std.json.Cursor, key: str, fallback: str) -> str {
+    cur.str_or(key, fallback) catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn em_bool(cur: std.json.Cursor, key: str, fallback: bool) -> bool {
+    cur.bool_or(key, fallback) catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn em_u64(cur: std.json.Cursor, key: str, fallback: u64) -> u64 {
+    cur.u64_or(key, fallback) catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn em_f64(cur: std.json.Cursor, key: str, fallback: f64) -> f64 {
+    let val: Option<std.json.Cursor> = cur.get_field(key) catch { std.json.Bad { .. } => return fallback }
+    let .Some(node) = val else { return fallback }
+    node.as_f64() catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn em_opt_str(cur: std.json.Cursor, key: str) -> Option<str> {
+    let val: Option<std.json.Cursor> = cur.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(node) = val else { return .None }
+    if (node.kind() catch { std.json.Bad { .. } => return .None }) is .Str {
+        let text = node.as_str() catch { std.json.Bad { .. } => return .None }
+        if !text.is_empty() { return .Some(text) }
+    }
+    .None
+}
+
+priv fn em_obj(cur: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let val: Option<std.json.Cursor> = cur.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(node) = val else { return .None }
+    if (node.kind() catch { std.json.Bad { .. } => return .None }) is .Object {
+        return .Some(node)
+    }
+    .None
+}
+
+priv fn parse_edit_controller(cur: std.json.Cursor) -> protocol.EditControllerSnapshot {
+    protocol.EditControllerSnapshot {
+        registered: em_bool(cur, "registered", false),
+        can_undo: em_bool(cur, "can_undo", false),
+        can_redo: em_bool(cur, "can_redo", false),
+        has_content: em_bool(cur, "has_content", false),
+        has_voice: em_bool(cur, "has_voice", false),
+        voice_can_toggle: em_bool(cur, "voice_can_toggle", false),
+        voice_active: em_bool(cur, "voice_active", false),
+    }
+}
+
+priv fn parse_edit_candidate(cur: std.json.Cursor) -> protocol.EditEditableCandidate {
+    let controller = if em_obj(cur, "controller") is .Some(ctrl) {
+        parse_edit_controller(ctrl)
+    } else {
+        protocol.EditControllerSnapshot {}
+    }
+    protocol.EditEditableCandidate {
+        key: em_str(cur, "key", ""),
+        kind: em_str(cur, "kind", "input"),
+        field_kind: em_str(cur, "field_kind", "input"),
+        input_type: em_str(cur, "input_type", "text"),
+        value: em_str(cur, "value", ""),
+        text: em_str(cur, "text", ""),
+        html: em_str(cur, "html", ""),
+        start: em_u64(cur, "start", 0u64),
+        end: em_u64(cur, "end", 0u64),
+        direction: em_str(cur, "direction", "none"),
+        contenteditable: em_str(cur, "contenteditable", "true"),
+        connected: em_bool(cur, "connected", true),
+        disabled: em_bool(cur, "disabled", false),
+        read_only: em_bool(cur, "read_only", false),
+        aria_disabled: em_bool(cur, "aria_disabled", false),
+        aria_readonly: em_bool(cur, "aria_readonly", false),
+        focused: em_bool(cur, "focused", false),
+        history_query_available: em_bool(cur, "history_query_available", false),
+        history_undo_enabled: em_bool(cur, "history_undo_enabled", false),
+        history_redo_enabled: em_bool(cur, "history_redo_enabled", false),
+        controller,
+    }
+}
+
+priv fn parse_edit_selection(cur: std.json.Cursor) -> protocol.EditSelectionSnapshot {
+    protocol.EditSelectionSnapshot {
+        present: em_bool(cur, "present", false),
+        range_count: em_bool(cur, "range_count", false),
+        collapsed: em_bool(cur, "collapsed", true),
+        text: em_str(cur, "text", ""),
+        has_anchor: em_bool(cur, "has_anchor", false),
+        has_focus: em_bool(cur, "has_focus", false),
+        anchor_inside_editable: em_bool(cur, "anchor_inside_editable", false),
+        end_inside_editable: em_bool(cur, "end_inside_editable", false),
+        anchor_inside_thread: em_bool(cur, "anchor_inside_thread", false),
+        focus_inside_thread: em_bool(cur, "focus_inside_thread", false),
+        range_start: em_u64(cur, "range_start", 0u64),
+        range_end: em_u64(cur, "range_end", 0u64),
+    }
+}
+
+priv fn parse_edit_live(cur: std.json.Cursor) -> protocol.EditEditableState {
+    protocol.EditEditableState {
+        key: em_str(cur, "key", ""),
+        kind: em_str(cur, "kind", "input"),
+        field_kind: em_str(cur, "field_kind", "input"),
+        input_type: em_str(cur, "input_type", "text"),
+        value: em_str(cur, "value", ""),
+        html: em_str(cur, "html", ""),
+        connected: em_bool(cur, "connected", true),
+        disabled: em_bool(cur, "disabled", false),
+        read_only: em_bool(cur, "read_only", false),
+        aria_disabled: em_bool(cur, "aria_disabled", false),
+        aria_readonly: em_bool(cur, "aria_readonly", false),
+        contenteditable: em_str(cur, "contenteditable", "true"),
+        start: em_u64(cur, "start", 0u64),
+        end: em_u64(cur, "end", 0u64),
+        direction: em_str(cur, "direction", "none"),
+        selection_inside: em_bool(cur, "selection_inside", false),
+        focused: em_bool(cur, "focused", false),
+    }
+}
+
+priv fn parse_edit_input(raw: str) -> Option<protocol.EditContextInput> {
+    let root = std.json.Cursor.new(raw)
+    if !((root.kind() catch { std.json.Bad { .. } => return .None }) is .Object) { return .None }
+    let editable: Option<protocol.EditEditableCandidate> = if em_obj(root, "editable") is .Some(ed) {
+        .Some(parse_edit_candidate(ed))
+    } else {
+        .None
+    }
+    let link: Option<protocol.EditLinkSnapshot> = if em_obj(root, "link") is .Some(ln) {
+        .Some(protocol.EditLinkSnapshot {
+            raw_href: em_str(ln, "raw_href", ""),
+            resolved_href: em_str(ln, "resolved_href", ""),
+            review_thread_id: em_opt_str(ln, "review_thread_id"),
+        })
+    } else {
+        .None
+    }
+    let selection = if em_obj(root, "selection") is .Some(sel) {
+        parse_edit_selection(sel)
+    } else {
+        protocol.EditSelectionSnapshot {}
+    }
+    .Some(protocol.EditContextInput {
+        x: em_f64(root, "x", 0.0),
+        y: em_f64(root, "y", 0.0),
+        default_prevented: em_bool(root, "default_prevented", false),
+        target_present: em_bool(root, "target_present", true),
+        foreign_surface: em_bool(root, "foreign_surface", false),
+        chrome_control: em_bool(root, "chrome_control", false),
+        user_select: em_str(root, "user_select", ""),
+        webkit_user_select: em_str(root, "webkit_user_select", ""),
+        text_block_is_root: em_bool(root, "text_block_is_root", false),
+        text_block_text: em_str(root, "text_block_text", ""),
+        thread_pane_id: em_str(root, "thread_pane_id", ""),
+        menu_generation: em_u64(root, "menu_generation", 0u64),
+        page_selection_handle: em_str(root, "page_selection_handle", ""),
+        select_all_root_handle: em_str(root, "select_all_root_handle", ""),
+        editable,
+        link,
+        selection,
+        platform: em_str(root, "platform", "unknown"),
+    })
+}
+
+priv fn encode_edit_effect(effect: state.EditActionEffect) -> str {
+    match effect {
+        .Command { ticket, command, value, has_value } =>
+            "{\"type\":\"Command\",\"ticket\":${ticket},\"command\":${std.json.encode(command)},\"value\":${std.json.encode(value)},\"has_value\":${has_value}}"
+        .WriteClipboard { text } =>
+            "{\"type\":\"WriteClipboard\",\"text\":${std.json.encode(text)}}"
+        .ReadClipboard { ticket } =>
+            "{\"type\":\"ReadClipboard\",\"ticket\":${ticket}}"
+        .FocusEditable { key } =>
+            "{\"type\":\"FocusEditable\",\"key\":${std.json.encode(key)}}"
+        .RestoreInputSelection { key, start, end, direction } =>
+            "{\"type\":\"RestoreInputSelection\",\"key\":${std.json.encode(key)},\"start\":${start},\"end\":${end},\"direction\":${std.json.encode(direction)}}"
+        .RestoreRichSelection { key, start, end } =>
+            "{\"type\":\"RestoreRichSelection\",\"key\":${std.json.encode(key)},\"start\":${start},\"end\":${end}}"
+        .CollapseRichSelection { key, offset } =>
+            "{\"type\":\"CollapseRichSelection\",\"key\":${std.json.encode(key)},\"offset\":${offset}}"
+        .RestorePageSelection { generation, handle, text } =>
+            "{\"type\":\"RestorePageSelection\",\"generation\":${generation},\"handle\":${std.json.encode(handle)},\"text\":${std.json.encode(text)}}"
+        .ReplaceInputRange { key, start, end, insert, value, caret } =>
+            "{\"type\":\"ReplaceInputRange\",\"key\":${std.json.encode(key)},\"start\":${start},\"end\":${end},\"insert\":${std.json.encode(insert)},\"value\":${std.json.encode(value)},\"caret\":${caret}}"
+        .SelectAllInput { key, start, end } =>
+            "{\"type\":\"SelectAllInput\",\"key\":${std.json.encode(key)},\"start\":${start},\"end\":${end}}"
+        .SelectRichContents { key } =>
+            "{\"type\":\"SelectRichContents\",\"key\":${std.json.encode(key)}}"
+        .SelectPageContents { generation, handle, text } =>
+            "{\"type\":\"SelectPageContents\",\"generation\":${generation},\"handle\":${std.json.encode(handle)},\"text\":${std.json.encode(text)}}"
+        .ControllerUndo { key } =>
+            "{\"type\":\"ControllerUndo\",\"key\":${std.json.encode(key)}}"
+        .ControllerRedo { key } =>
+            "{\"type\":\"ControllerRedo\",\"key\":${std.json.encode(key)}}"
+        .ControllerDeleteSelection { key, start, end } =>
+            "{\"type\":\"ControllerDeleteSelection\",\"key\":${std.json.encode(key)},\"start\":${start},\"end\":${end}}"
+        .ControllerPastePlainText { key, text } =>
+            "{\"type\":\"ControllerPastePlainText\",\"key\":${std.json.encode(key)},\"text\":${std.json.encode(text)}}"
+        .ControllerClear { key } =>
+            "{\"type\":\"ControllerClear\",\"key\":${std.json.encode(key)}}"
+        .ControllerToggleVoice { key } =>
+            "{\"type\":\"ControllerToggleVoice\",\"key\":${std.json.encode(key)}}"
+        .DeleteRichRange { key, start, end, value, input_type } =>
+            "{\"type\":\"DeleteRichRange\",\"key\":${std.json.encode(key)},\"start\":${start},\"end\":${end},\"value\":${std.json.encode(value)},\"input_type\":${std.json.encode(input_type)}}"
+        .InsertRichText { key, start, end, text, value, input_type } =>
+            "{\"type\":\"InsertRichText\",\"key\":${std.json.encode(key)},\"start\":${start},\"end\":${end},\"text\":${std.json.encode(text)},\"value\":${std.json.encode(value)},\"input_type\":${std.json.encode(input_type)}}"
+        .ClearRichContent { key, input_type } =>
+            "{\"type\":\"ClearRichContent\",\"key\":${std.json.encode(key)},\"input_type\":${std.json.encode(input_type)}}"
+        .DispatchPasteEvent { ticket, key, text } =>
+            "{\"type\":\"DispatchPasteEvent\",\"ticket\":${ticket},\"key\":${std.json.encode(key)},\"text\":${std.json.encode(text)}}"
+        .ShowEmojiPanel { ticket } =>
+            "{\"type\":\"ShowEmojiPanel\",\"ticket\":${ticket}}"
+        .OpenInAppBrowser { ticket, url, activate, reveal } =>
+            "{\"type\":\"OpenInAppBrowser\",\"ticket\":${ticket},\"url\":${std.json.encode(url)},\"activate\":${activate},\"reveal\":${reveal}}"
+        .OpenInSystemBrowser { ticket, url, method } =>
+            "{\"type\":\"OpenInSystemBrowser\",\"ticket\":${ticket},\"url\":${std.json.encode(url)},\"method\":${std.json.encode(method)}}"
+        .OpenReviewPullRequest { url, thread_id } =>
+            "{\"type\":\"OpenReviewPullRequest\",\"url\":${std.json.encode(url)},\"thread_id\":${std.json.encode(thread_id)}}"
+        .AddSelectionToSideChat { ticket, thread_id, text } =>
+            "{\"type\":\"AddSelectionToSideChat\",\"ticket\":${ticket},\"thread_id\":${std.json.encode(thread_id)},\"text\":${std.json.encode(text)}}"
+        .EnqueueComposer { thread_id, text } =>
+            "{\"type\":\"EnqueueComposer\",\"thread_id\":${std.json.encode(thread_id)},\"text\":${std.json.encode(text)}}"
+        .FocusComposer { thread_id } =>
+            "{\"type\":\"FocusComposer\",\"thread_id\":${std.json.encode(thread_id)}}"
+        .ToastDanger { message } =>
+            "{\"type\":\"ToastDanger\",\"message\":${std.json.encode(message)}}"
+    }
+}
+
+@export("poracode_edit_menu_open")
+pub fn edit_menu_open(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() == 0 || bytes.len() > EDIT_MENU_MAX_INPUT { return false }
+    let .Ok(raw) = try std.text.from_utf8_slice(bytes) else { return false }
+    let .Some(input) = parse_edit_input(raw) else { return false }
+    if !s.model.open_edit_menu(input) { return false }
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_edit_menu_run")
+pub fn edit_menu_run(handle: u64, action_bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if action_bytes.len() == 0 || action_bytes.len() > EDIT_MENU_MAX_ACTION { return false }
+    let .Ok(action_id) = try std.text.from_utf8_slice(action_bytes) else { return false }
+    let cmds = ui.Cmds.new<ui_app.Msg>()
+    if !s.model.edit_menu_run(action_id, mut cmds) { return false }
+    invalidate_frame(mut s)
+    true
+}
+
+@export("poracode_edit_menu_effects")
+pub fn edit_menu_effects(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let cmds = ui.Cmds.new<ui_app.Msg>()
+    s.model.edit_menu_route_effects(mut cmds)
+    if s.model.edit_menu.view().effects.is_empty() { return 0u32 }
+    let payload = "["
+    let first = true
+    for effect in s.model.edit_menu.view().effects {
+        if !first { payload.push(",") }
+        first = false
+        payload.push(encode_edit_effect(effect))
+    }
+    payload.push("]")
+    if payload.len() > EDIT_MENU_MAX_OUTPUT { return 0u32 }
+    if out.len() >= payload.len() {
+        for i in 0..payload.len() { out[i] = payload.byte(i) }
+        let sess = s.model.edit_menu.view_of_mut()
+        let _ = state.edit_actions_take_effects(mut sess[0])
+    }
+    payload.len().to_u32()
+}
+
+/// Completes one async edit action continuation:
+/// 1 = command, 2 = clipboard read, 3 = paste event, 4 = host call.
+@export("poracode_edit_menu_complete")
+pub fn edit_menu_complete(handle: u64, kind: u32, ticket: u64, ok: bool, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > EDIT_MENU_MAX_INPUT { return false }
+    let text = if bytes.len() == 0 {
+        ""
+    } else {
+        let .Ok(decoded) = try std.text.from_utf8_slice(bytes) else { return false }
+        decoded
+    }
+    let done = false
+    {
+        let sess = s.model.edit_menu.view_of_mut()
+        done = match kind {
+            1u32 => state.edit_actions_complete_command(mut sess[0], ticket, ok)
+            2u32 => state.edit_actions_complete_clipboard(mut sess[0], ticket, text)
+            3u32 => {
+                let root = std.json.Cursor.new(text)
+                if !((root.kind() catch { std.json.Bad { .. } => return false }) is .Object) {
+                    return false
+                }
+                state.edit_actions_complete_paste_event(mut sess[0], ticket, ok, parse_edit_live(root))
+            }
+            4u32 => state.edit_actions_complete_host(mut sess[0], ticket, text)
+            _ => false
+        }
+    }
+    let cmds = ui.Cmds.new<ui_app.Msg>()
+    s.model.edit_menu_route_effects(mut cmds)
+    if done { invalidate_frame(mut s) }
+    done
+}

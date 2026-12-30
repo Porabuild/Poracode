@@ -3,6 +3,7 @@
 
 # UPSTREAM(blood/web-multiline): window decodes typed editor, placeholder and private field bits.
 def window(source, replace):
+    source = 'import { editMenuPort } from "./edit-context-menu.js";\n' + source
     source = replace(source,"function readControls(buffer, count, nameBytes)","function readControls(buffer, count, nameBytes, textBytes)")
     source = replace(source,"readControls(buffer, nctrl, nnames)","readControls(buffer, nctrl, nnames, ntext)")
     source = replace(source,"      if (at + len > nameBytes || vat + vlen > nameBytes) throw Error('Invalid name range')","""
@@ -12,6 +13,12 @@ def window(source, replace):
         secondary: field && !!(reserved & 1024),
         placeholder: placeholder ? decoder.decode(new Uint8Array(buffer, planes.text.ptr + vat, vlen)) : '',
         value: placeholder ? '' : decoder.decode(new Uint8Array(buffer, planes.names.ptr + vat, vlen)),""")
+    source = replace(source, "    get dead() { return dead },", """
+    editMenu: editMenuPort(e, handle, guard, (size) => {
+      ensurePlane(planes.input, size)
+      return planes.input.ptr
+    }),
+    get dead() { return dead },""")
     source = replace(source, "      const padWord = d.getUint32(A11Y.pad, true)", """
       const padWord = d.getUint32(A11Y.pad, true)
       const field = d.getUint8(A11Y.role) === 8""")
@@ -54,7 +61,7 @@ def window(source, replace):
 
 
 def host(source, replace):
-    source = 'import { installHolds } from "./compact.js";\nimport { fieldHitClip } from "./field-hit.js";\n' + source
+    source = 'import { installHolds } from "./compact.js";\nimport { installEditContextMenu } from "./edit-context-menu.js";\nimport { fieldHitClip } from "./field-hit.js";\n' + source
     # Refresh the name when one dialog directly replaces another, and
     # keep the host fallback for untitled sheets and caller-named layers.
     source = replace(source, "      const focusMoved = nextFocus !== prevFocus", """
@@ -66,6 +73,8 @@ def host(source, replace):
       const focusMoved = nextFocus !== prevFocus""")
     source = replace(source, "    const hasTabIndex =", """
     cleanups.push(installHolds(surface, ui.port, () => {releasePointer();send(ev.cancel)}, () => send()))
+    editMenu = installEditContextMenu(surface, ui.editMenu, () => send())
+    cleanups.push(() => editMenu?.close())
     const hasTabIndex =""")
     source = replace(source, "const name = c.name || c.value", "const name = input ? c.name : c.name || c.value")
     source = replace(source, "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable)) || c.value === 'Collapsed'",
@@ -241,6 +250,7 @@ def host(source, replace):
       }""")
     # UPSTREAM(blood/web-semantic-roles): host exposes headings, alerts and progress images from the passive labels.
     source = replace(source, "  function send(type = 0,", """
+    let editMenu = null
     const regions=new Map()
     const names = document.createElement('div')
     names.className = 'semantic-text'
@@ -273,6 +283,7 @@ def host(source, replace):
   function send(type = 0,""")
     return replace(source, "      sync(frame, type === ev.down)", """
       sync(frame, type === ev.down)
+      editMenu?.drain()
       for(const [index,group] of radioGroups.entries()){
         const members=frame.controls.filter(c=>c.radioGroup===index+1)
         group.hidden=members.length===0

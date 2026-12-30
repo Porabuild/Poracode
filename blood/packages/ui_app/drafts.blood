@@ -315,6 +315,8 @@ pub fn Model.reconcile(mut s: Model) {
     let _ = s.older.step(mut s.connection)
     if s.composer.host != s.connection.host_id {
         s.leave_drafts()
+        let metadata_cache = s.metadata_cache.view_of_mut()
+        let _ = state.metadata_ops_cache_purge_host(mut metadata_cache[0], s.composer.host)
         s.media.clear(mut s.connection)
         s.additions=state.ToolMenu {learning:state.ThreadLearning {serial:s.additions.learning.serial+1}}
         s.navigation = Navigation {}

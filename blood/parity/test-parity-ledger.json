@@ -6283,8 +6283,8 @@
         "25": ["edit-actions-editContextMenu-1-covered"],
         "26": ["edit-actions-editContextMenu-1-covered"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 26,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/effortLabel.test.ts",
@@ -13537,12 +13537,9 @@
         "4": ["child-runs-subagentoverlay-partial"],
         "27": ["child-runs-subagentoverlay-partial"],
         "28": ["child-runs-subagentoverlay-partial"],
-        "29": ["child-runs-subagentoverlay-partial", "m3a-harvest-d-child-runs-terminal-partition"],
-        "30": ["child-runs-subagentoverlay-partial", "m3a-harvest-d-child-runs-terminal-partition"],
         "31": ["child-runs-subagentoverlay-partial"],
         "32": ["child-runs-subagentoverlay-partial"],
         "33": ["child-runs-subagentoverlay-partial"],
-        "34": ["child-runs-subagentoverlay-partial", "m3a-harvest-d-child-runs-terminal-partition"],
         "35": ["child-runs-subagentoverlay-partial"],
         "36": ["child-runs-subagentoverlay-partial"],
         "37": ["child-runs-subagentoverlay-partial"],
@@ -13579,9 +13576,12 @@
         "72": ["child-runs-subagentoverlay"],
         "73": ["child-runs-subagentoverlay"],
         "74": ["child-runs-subagentoverlay"],
-        "75": ["child-runs-subagentoverlay"]
+        "75": ["child-runs-subagentoverlay"],
+        "29": ["m3a-harvest-d-child-runs-terminal-partition"],
+        "30": ["m3a-harvest-d-child-runs-terminal-partition"],
+        "34": ["m3a-harvest-d-child-runs-terminal-partition"]
       },
-      "verifiedCases": 11,
+      "verifiedCases": 47,
       "status": "partial"
     },
     {

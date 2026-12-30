@@ -49,13 +49,13 @@
     },
     {
       "id": "catalog:settings:ai",
-      "status": "partial",
-      "proofs": ["helper-settings"]
+      "status": "verified",
+      "proofs": ["helper-settings", "helpers-canonical"]
     },
     {
       "id": "catalog:settings:archived",
-      "status": "partial",
-      "proofs": ["archive-manage", "preference-pages"]
+      "status": "verified",
+      "proofs": ["archive-actions", "archive-manage", "preference-pages"]
     },
     {
       "id": "catalog:settings:changelog",
@@ -109,8 +109,8 @@
     },
     {
       "id": "catalog:settings:threads",
-      "status": "partial",
-      "proofs": ["preference-pages"]
+      "status": "verified",
+      "proofs": ["device-and-host-thread_prefs", "preference-pages"]
     },
     {
       "id": "catalog:settings:usage",
@@ -276,8 +276,8 @@
     {
       "id": "component:newsLine",
       "source": "src/renderer/components/newsLine",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["news-line", "news-open-destinations"]
     },
     {
       "id": "component:pdf",
@@ -480,13 +480,13 @@
     },
     {
       "id": "event:remote-projects-changed",
-      "status": "partial",
-      "proofs": ["project-broadcast"]
+      "status": "verified",
+      "proofs": ["catalog-walk-boundedcatalogcontroller-2", "project-broadcast"]
     },
     {
       "id": "event:remote-threads-changed",
-      "status": "partial",
-      "proofs": ["catalog-pages"]
+      "status": "verified",
+      "proofs": ["catalog-pages", "catalog-walk-boundedcatalogcontroller-2"]
     },
     {
       "id": "event:remote-user-notification",
@@ -515,13 +515,13 @@
     },
     {
       "id": "event:thread-follow-up-queue",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
     },
     {
       "id": "event:thread-pending-steer",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
     },
     {
       "id": "event:thread-reset",
@@ -1132,57 +1132,57 @@
       "id": "http:device-action",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/actions",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-adopt-session",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/adopt",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-attach",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-create-duo",
       "method": "POST",
       "path": "/api/devices/duo",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-detach",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/detach",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-frame",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/frame",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-inspect",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/accessibility",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-inventory",
       "method": "GET",
       "path": "/api/devices",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-preview-android-api",
@@ -1202,8 +1202,8 @@
       "id": "http:device-preview-close",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/close",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-preview", "m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-preview-ios-api",
@@ -1230,8 +1230,8 @@
       "id": "http:device-preview-open",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-devices-surface-preview", "m2c2-harvest-devices-surface-workspace"]
     },
     {
       "id": "http:device-preview-renew",
@@ -1377,15 +1377,15 @@
       "id": "http:experiment-command",
       "method": "POST",
       "path": "/api/experiments/{experimentId}/command",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-root-experiment-authority"]
     },
     {
       "id": "http:experiment-state",
       "method": "GET",
       "path": "/api/experiments",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c2-harvest-root-experiment-authority"]
     },
     {
       "id": "http:file-media",
@@ -1475,22 +1475,22 @@
       "id": "http:mcp-settings-command",
       "method": "POST",
       "path": "/api/settings/mcp-servers/command",
-      "status": "partial",
-      "proofs": ["composer-server-scope", "server-page-manager"]
+      "status": "verified",
+      "proofs": ["composer-server-scope", "server-page-authority", "server-page-manager"]
     },
     {
       "id": "http:mcp-settings-operation",
       "method": "POST",
       "path": "/api/settings/mcp-servers/operation",
-      "status": "partial",
-      "proofs": ["server-page-probe"]
+      "status": "verified",
+      "proofs": ["server-page-checks", "server-page-probe"]
     },
     {
       "id": "http:mcp-settings-read",
       "method": "GET",
       "path": "/api/settings/mcp-servers",
-      "status": "partial",
-      "proofs": ["composer-server-scope", "server-page-manager"]
+      "status": "verified",
+      "proofs": ["composer-server-scope", "server-page-authority", "server-page-manager"]
     },
     {
       "id": "http:memory-catalog",
@@ -1641,15 +1641,15 @@
       "id": "http:project-notes-read",
       "method": "GET",
       "path": "/api/projects/{projectId}/notes",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-b-notes_hub"]
     },
     {
       "id": "http:project-notes-write",
       "method": "POST",
       "path": "/api/projects/{projectId}/notes",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-b-notes_hub"]
     },
     {
       "id": "http:project-settings",
@@ -1799,8 +1799,8 @@
       "id": "http:thread-agent-vision",
       "method": "GET",
       "path": "/api/threads/{threadId}/agent-vision",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-device-hub"]
     },
     {
       "id": "http:thread-checkpoint-revert",
@@ -1820,8 +1820,9 @@
       "id": "http:thread-command",
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
-      "status": "partial",
+      "status": "verified",
       "proofs": [
+        "archive-actions",
         "archive-manage",
         "chat",
         "fork-conversation",
@@ -1833,15 +1834,20 @@
       "id": "http:thread-goal",
       "method": "POST",
       "path": "/api/threads/{threadId}/goal",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c1-dock-goal-ui"]
     },
     {
       "id": "http:thread-history",
       "method": "GET",
       "path": "/api/threads/{threadId}/history",
-      "status": "partial",
-      "proofs": ["chat", "fork-conversation", "snapshot-thread-activation"]
+      "status": "verified",
+      "proofs": [
+        "bounded-reads-boundedHistory-1-covered",
+        "chat",
+        "fork-conversation",
+        "snapshot-thread-activation"
+      ]
     },
     {
       "id": "http:thread-history-changes",
@@ -1868,22 +1874,22 @@
       "id": "http:thread-history-items",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/items",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["bounded-reads-boundedHistory-1-covered"]
     },
     {
       "id": "http:thread-history-prompts",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/prompts",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m2c1-prompt-rail"]
     },
     {
       "id": "http:thread-interrupt",
       "method": "POST",
       "path": "/api/threads/{threadId}/interrupt",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-side-chat"]
     },
     {
       "id": "http:thread-item-presentations",
@@ -1959,15 +1965,15 @@
       "id": "http:thread-steer-clear",
       "method": "POST",
       "path": "/api/threads/{threadId}/steer/clear",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
     },
     {
       "id": "http:thread-steer-set",
       "method": "POST",
       "path": "/api/threads/{threadId}/steer/set",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
     },
     {
       "id": "http:thread-transfer-command",
@@ -2244,14 +2250,14 @@
     {
       "id": "procedure:discoverExternalMcpServers",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["server-page-discovery"]
+      "status": "verified",
+      "proofs": ["server-page-discovery", "server-page-editor"]
     },
     {
       "id": "procedure:editQueuedThreadFollowUp",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
     },
     {
       "id": "procedure:ensureThreadRunning",
@@ -2478,8 +2484,8 @@
     {
       "id": "procedure:forgeSetPrReaction",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-pending-pr-activity"]
+      "status": "verified",
+      "proofs": ["pr-activity-reactionmodel", "review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeSubmitPrReview",
@@ -2562,8 +2568,8 @@
     {
       "id": "procedure:getGitStatus",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["git-review", "review-checkout"]
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
     },
     {
       "id": "procedure:getLatestAgentVersion",
@@ -2592,8 +2598,8 @@
     {
       "id": "procedure:getThreadFollowUpQueue",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-turn-queue"]
     },
     {
       "id": "procedure:ghCancelWorkflowRun",
@@ -2628,8 +2634,8 @@
     {
       "id": "procedure:ghDispatchWorkflow",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["actions-tree"]
+      "status": "verified",
+      "proofs": ["actions-dispatch-fields", "actions-tree"]
     },
     {
       "id": "procedure:ghGetPrChecks",
@@ -2778,8 +2784,8 @@
     {
       "id": "procedure:gitAddWorktree",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["git-review", "review-checkout"]
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
     },
     {
       "id": "procedure:gitCommit",
@@ -2796,8 +2802,8 @@
     {
       "id": "procedure:gitFetch",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["review-checkout"]
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-pullreq-checkout", "review-checkout"]
     },
     {
       "id": "procedure:gitFinishMerge",
@@ -2826,8 +2832,8 @@
     {
       "id": "procedure:gitListBranches",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["project-options", "review-checkout"]
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-pullreq-checkout", "project-options", "review-checkout"]
     },
     {
       "id": "procedure:gitListWorktrees",
@@ -2844,8 +2850,8 @@
     {
       "id": "procedure:gitProjectSnapshot",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["git-review", "review-checkout"]
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
     },
     {
       "id": "procedure:gitPruneWorktrees",
@@ -2910,8 +2916,8 @@
     {
       "id": "procedure:gitSwitchBranch",
       "scope": "session:operate",
-      "status": "partial",
-      "proofs": ["git-review", "review-checkout"]
+      "status": "verified",
+      "proofs": ["git-review", "m3a-harvest-e-pullreq-checkout", "review-checkout"]
     },
     {
       "id": "procedure:gitSync",
@@ -3006,8 +3012,8 @@
     {
       "id": "procedure:invokeThreadSessionAction",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m3a-harvest-d-task-progress-requests"]
     },
     {
       "id": "procedure:listAcpRegistry",
@@ -3108,8 +3114,8 @@
     {
       "id": "procedure:pauseThreadFollowUps",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
     },
     {
       "id": "procedure:pluginAccounts",
@@ -3132,8 +3138,8 @@
     {
       "id": "procedure:queueThreadFollowUp",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-pending-hub"]
     },
     {
       "id": "procedure:readAbsoluteFile",
@@ -3222,8 +3228,8 @@
     {
       "id": "procedure:removeQueuedThreadFollowUp",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
     },
     {
       "id": "procedure:renameProjectEntry",
@@ -3234,8 +3240,8 @@
     {
       "id": "procedure:reorderQueuedThreadFollowUp",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
     },
     {
       "id": "procedure:resolveAgentAccount",
@@ -3270,8 +3276,8 @@
     {
       "id": "procedure:resumeThreadFollowUps",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
     },
     {
       "id": "procedure:rollbackThreadConversation",
@@ -3288,8 +3294,8 @@
     {
       "id": "procedure:searchProjectFiles",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-composer-mentions"]
     },
     {
       "id": "procedure:searchProjectTree",
@@ -3318,14 +3324,14 @@
     {
       "id": "procedure:startThread",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["m3a-harvest-e-side-chat"]
     },
     {
       "id": "procedure:steerQueuedThreadFollowUp",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-lanes"]
     },
     {
       "id": "procedure:subagentSubscribe",
@@ -3442,8 +3448,8 @@
         "promptInstall",
         "useCanInstall"
       ],
-      "status": "partial",
-      "proofs": ["pwa-install-integration"]
+      "status": "verified",
+      "proofs": ["pwa-install", "pwa-install-integration"]
     },
     {
       "id": "pwa:src/renderer/pwa/portForward.ts",
@@ -5565,13 +5571,13 @@
     },
     {
       "id": "ws-client:agent-vision-unwatch",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-vision-stream"]
     },
     {
       "id": "ws-client:agent-vision-watch",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-vision-stream"]
     },
     {
       "id": "ws-client:browser-input",
@@ -5630,8 +5636,8 @@
     },
     {
       "id": "ws-server:agent-vision-frame",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["reviewed-vision-stream"]
     },
     {
       "id": "ws-server:browser-frame",
