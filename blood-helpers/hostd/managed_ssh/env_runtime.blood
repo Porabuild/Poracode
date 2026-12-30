@@ -1,0 +1,353 @@
+namespace hostd_managed_ssh
+
+pub const SSH_EXISTING_TUNNEL_READY_MS: u64 = 2000
+pub const SSH_TUNNEL_READY_MS: u64 = 20000
+pub const SSH_ENDPOINT_ATTEMPT_MS: i32 = 1000
+pub const SSH_ENDPOINT_POLL_MS: u64 = 200
+
+pub struct SshConnectionConfig {
+    pub id: str
+    pub target: str
+    pub port: Option<u16> = .None
+    pub identity_file: Option<str> = .None
+    pub authentication: Option<str> = .None
+    pub host_key_fingerprint: Option<str> = .None
+}
+
+pub struct ConnectPayload {
+    pub connection: SshConnectionConfig
+    pub issue_pairing_credential: bool = false
+    pub upgrade: bool = false
+}
+
+pub struct LaunchOutcome {
+    pub remote_port: u16
+    pub owner_runtime_hash: str
+}
+
+pub enum EnvError {
+    HostKeyMismatch
+    Explained(str)
+    Plain { name: str, message: str }
+    BootstrapRefused {
+        code: str
+        owner_app_version: Option<str>
+        owner_protocol_version: Option<u64>
+    }
+}
+
+pub fn EnvError.to_wire_json(err: EnvError) -> str {
+    match err {
+        .HostKeyMismatch => "{\"name\":\"Error\",\"message\":\"The SSH host key fingerprint does not match the pinned fingerprint.\"}",
+        .Explained(msg) => "{\"name\":\"Error\",\"message\":${hostd_core.json_escape(msg)}}",
+        .Plain { name, message } => "{\"name\":${hostd_core.json_escape(name)},\"message\":${hostd_core.json_escape(message)}}",
+        .BootstrapRefused { code, owner_app_version, owner_protocol_version } => {
+            let obj = hostdb.J.object()
+            obj.set_text("name", "SshBootstrapRefusedError")
+            obj.set_text("message", "SSH bootstrap refused: $code.")
+            obj.set_text("code", code)
+            if owner_app_version is .Some(v) { obj.set_text("ownerAppVersion", v) }
+            if owner_protocol_version is .Some(pv) { obj.set("ownerProtocolVersion", .Int(pv.to_i64())) }
+            obj.serde()
+        }
+    }
+}
+
+pub fn valid_host_key_fingerprint(value: str) -> bool {
+    if !value.starts_with("SHA256:") { return false }
+    let rest = value[7..value.len()].clone()
+    if rest.len() != 43 { return false }
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 43 || b == 47
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn parse_connect_payload(raw: hostdb.J) -> Result<ConnectPayload, EnvError> {
+    if !raw.is_object() { return .Err(.Plain { name: "ZodError", message: "Connect payload must be an object." }) }
+    let .Some(conn) = raw.get("connection") else {
+        return .Err(.Plain { name: "ZodError", message: "Missing connection configuration." })
+    }
+    if !conn.is_object() { return .Err(.Plain { name: "ZodError", message: "Missing connection configuration." }) }
+    let id = conn.owned_at("id") ?? ""
+    if !valid_uuid_str(id) { return .Err(.Plain { name: "ZodError", message: "Invalid connection id." }) }
+    let label = (conn.owned_at("label") ?? "").trim()
+    if label.is_empty() || label.len() > 100 {
+        return .Err(.Plain { name: "ZodError", message: "Invalid connection label." })
+    }
+    let target = (conn.owned_at("target") ?? "").trim()
+    if !valid_ssh_target(target) {
+        return .Err(.Plain { name: "ZodError", message: "Enter an SSH host, alias, or user@host." })
+    }
+    let port: Option<u16> = match conn.get("port") {
+        .None | .Some(.Null) => .None,
+        .Some(_) => {
+            let p = conn.unsigned_at("port") ?? 0
+            if p < 1 || p > 65535 {
+                return .Err(.Plain { name: "ZodError", message: "Invalid SSH port." })
+            }
+            .Some(p.to_u16())
+        }
+    }
+    let identity_file: Option<str> = match conn.get("identityFile") {
+        .None | .Some(.Null) => .None,
+        .Some(v) => {
+            let s = (v.as_str() ?? "").trim()
+            if s.is_empty() || s.len() > 4096 {
+                return .Err(.Plain { name: "ZodError", message: "Invalid identityFile." })
+            }
+            .Some(s)
+        }
+    }
+    let authentication: Option<str> = match conn.get("authentication") {
+        .None | .Some(.Null) => .None,
+        .Some(v) => {
+            let s = v.as_str() ?? ""
+            if s != "system" && s != "password" && s != "private-key" {
+                return .Err(.Plain { name: "ZodError", message: "Invalid authentication mode." })
+            }
+            .Some(s.to_owned())
+        }
+    }
+    let host_key_fp: Option<str> = match conn.get("hostKeyFingerprint") {
+        .None | .Some(.Null) => .None,
+        .Some(v) => {
+            let s = v.as_str() ?? ""
+            if !valid_host_key_fingerprint(s) {
+                return .Err(.Plain { name: "ZodError", message: "Enter a valid SHA-256 SSH host key fingerprint." })
+            }
+            .Some(s.to_owned())
+        }
+    }
+    let issue_pairing: bool = match raw.get("issuePairingCredential") {
+        .None | .Some(.Null) => false,
+        .Some(.Bool(b)) => b,
+        .Some(_) => return .Err(.Plain { name: "ZodError", message: "Invalid issuePairingCredential flag." }),
+    }
+    .Ok(ConnectPayload {
+        connection: SshConnectionConfig {
+            id,
+            target,
+            port,
+            identity_file,
+            authentication,
+            host_key_fingerprint: host_key_fp,
+        },
+        issue_pairing_credential: issue_pairing,
+        upgrade: raw.bool_at("upgrade") == .Some(true),
+    })
+}
+
+priv fn find_obs_by_fingerprint(obs: hostdb.J, pinned_fp: str) -> Option<hostdb.J> {
+    if !obs.is_array() { return .None }
+    for i in 0..obs.len() {
+        if obs.at(i) is .Some(item) && item.owned_at("fingerprint") == .Some(pinned_fp.clone()) {
+            return .Some(item.to_owned())
+        }
+    }
+    .None
+}
+
+// Never fall back to cached system trust when a live scan returned a mismatch
+// or was cancelled.
+pub fn select_host_key_with_fallback(
+    pinned_fp: str,
+    probe_result: Result<hostdb.J, EnvError>,
+    cached_observations: Option<hostdb.J>
+) -> Result<hostdb.J, EnvError> {
+    match probe_result {
+        .Ok(obs) => {
+            if find_obs_by_fingerprint(obs, pinned_fp) is .Some(matched) { .Ok(matched) }
+            else if obs.is_array() && obs.len() > 0 { .Err(.HostKeyMismatch) }
+            else {
+                match cached_observations {
+                    .Some(cached) => match find_obs_by_fingerprint(cached, pinned_fp) {
+                        .Some(m) => .Ok(m),
+                        .None => .Err(.HostKeyMismatch),
+                    },
+                    .None => .Err(.Plain { name: "Error", message: "The SSH host did not offer a usable host key." }),
+                }
+            }
+        },
+        .Err(.HostKeyMismatch) => .Err(.HostKeyMismatch),
+        .Err(.Plain { name, message }) => {
+            if name == "AbortError" { return .Err(.Plain { name: name.clone(), message: message.clone() }) }
+            match cached_observations {
+                .Some(cached) => match find_obs_by_fingerprint(cached, pinned_fp) {
+                    .Some(m) => .Ok(m),
+                    .None => .Err(.Plain { name: name.clone(), message: message.clone() }),
+                },
+                .None => .Err(.Plain { name: name.clone(), message: message.clone() }),
+            }
+        },
+        .Err(.Explained(msg)) => .Err(.Explained(msg.clone())),
+        .Err(.BootstrapRefused { code, owner_app_version, owner_protocol_version }) => {
+            .Err(.BootstrapRefused {
+                code: code.clone(),
+                owner_app_version: owner_app_version.clone(),
+                owner_protocol_version,
+            })
+        },
+    }
+}
+
+pub fn parse_last_json_object(stdout: str) -> Result<hostdb.J, EnvError> {
+    let lines = stdout.split("\n")
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let trimmed = lines[i].trim()
+        if trimmed.is_empty() { continue }
+        let val = hostdb.parse_json(trimmed) catch { hostdb.Unreadable { .. } => continue }
+        if val.is_object() { return .Ok(val) }
+    }
+    .Err(.Plain { name: "Error", message: "Poracode Helper returned an invalid response." })
+}
+
+pub fn parse_remote_launch_outcome(stdout: str) -> Result<LaunchOutcome, EnvError> {
+    let reply = parse_last_json_object(stdout)?
+    if reply.unsigned_at("poracodeLaunchProtocol") != .Some(1) {
+        return .Err(.Plain { name: "Error", message: "Poracode Helper returned an invalid response." })
+    }
+    match reply.owned_at("outcome") {
+        .Some("ready") => {
+            let port = reply.unsigned_at("remotePort") ?? 0
+            let hash = reply.owned_at("ownerRuntimeHash") ?? ""
+            if port < 1 || port > 65535 || hash.is_empty() || hash.len() > 128 {
+                return .Err(.Plain { name: "Error", message: "Poracode Helper returned an invalid response." })
+            }
+            .Ok(LaunchOutcome { remote_port: port.to_u16(), owner_runtime_hash: hash })
+        },
+        .Some("refused") => {
+            let code = reply.owned_at("code") ?? ""
+            let valid = match code {
+                "owner-unverified" | "owner-unresponsive" | "owner-incompatible" |
+                "owner-conflict" | "owner-busy" | "drain-timeout" | "launch-failed" => true,
+                _ => false,
+            }
+            if !valid {
+                return .Err(.Plain { name: "Error", message: "Poracode Helper returned an invalid response." })
+            }
+            let app_ver: Option<str> = match reply.owned_at("ownerAppVersion") {
+                .Some(s) => if s.is_empty() { .None } else { .Some(s) },
+                .None => .None,
+            }
+            let proto_ver: Option<u64> = match reply.unsigned_at("ownerProtocolVersion") {
+                .Some(v) => if v > 0 { .Some(v) } else { .None },
+                .None => .None,
+            }
+            .Err(.BootstrapRefused { code, owner_app_version: app_ver, owner_protocol_version: proto_ver })
+        },
+        _ => .Err(.Plain { name: "Error", message: "Poracode Helper returned an invalid response." }),
+    }
+}
+
+pub fn parse_pairing_credential(stdout: str) -> Result<str, EnvError> {
+    let reply = parse_last_json_object(stdout)?
+    let url = (reply.owned_at("pairingUrl") ?? "").trim()
+    let hash_idx = url.find("#") catch { NotFound { .. } => {
+        return .Err(.Plain { name: "Error", message: "Poracode Helper returned an invalid response." })
+    } }
+    let frag = url[hash_idx + 1..url.len()].clone()
+    let query = if (try frag.find("?")) is .Ok(qi) { frag[qi + 1..frag.len()].clone() } else { frag }
+    for pair in query.split("&") {
+        if pair.starts_with("token=") {
+            let tok = pair[6..pair.len()].trim()
+            if !tok.is_empty() { return .Ok(tok) }
+        }
+    }
+    .Err(.Plain { name: "Error", message: "Poracode Helper returned an invalid response." })
+}
+
+pub fn reserve_loopback_port() -> Result<u16, EnvError> needs { hostd_transport.NetNative } {
+    let fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if fd < 0 {
+        return .Err(.Plain { name: "Error", message: "Could not reserve a local SSH tunnel port." })
+    }
+    let port = hostd_transport.NetNative.tcp_port(fd)
+    hostd_transport.NetNative.tcp_close(fd)
+    if port <= 0 {
+        return .Err(.Plain { name: "Error", message: "Could not reserve a local SSH tunnel port." })
+    }
+    .Ok(port.to_u16())
+}
+
+pub fn ssh_tunnel_argv(
+    ssh_params: hostdb.J,
+    target: str,
+    local_port: u16,
+    remote_port: u16
+) -> Result<Vec<str>, EnvError> {
+    let args = match ssh_base_args(ssh_params, false) {
+        .Ok(a) => a,
+        .Err(m) => return .Err(.Plain { name: "Error", message: m }),
+    }
+    args.push("-o"); args.push("ExitOnForwardFailure=yes")
+    args.push("-o"); args.push("ServerAliveInterval=15")
+    args.push("-o"); args.push("ServerAliveCountMax=3")
+    args.push("-N")
+    args.push("-L"); args.push("127.0.0.1:$local_port:127.0.0.1:$remote_port")
+    args.push(target.clone())
+    .Ok(args)
+}
+
+pub fn open_ssh_tunnel(
+    ssh_command: str,
+    ssh_params: hostdb.J,
+    target: str,
+    local_port: u16,
+    remote_port: u16,
+    move cancel_flag: std.sync.Shared<std.sync.Mutex<bool>>
+) -> Result<i64, EnvError>
+    needs { TunnelNative, hostd_transport.NetNative, std.sys.Clock } {
+    defer std.sync.Shared.release_mutex(move cancel_flag)
+    if (cancel_flag.with_mutex { mut c => c }) {
+        return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
+    }
+    let args = ssh_tunnel_argv(ssh_params, target, local_port, remote_port)?
+    let packed = match pack_argv(ssh_command, args) {
+        .Ok(p) => p,
+        .Err(m) => return .Err(.Plain { name: "Error", message: m }),
+    }
+    let handle = TunnelNative.spawn(packed)
+    if handle == 0 || handle == -1 {
+        return .Err(.Plain { name: "Error", message: "Unable to start $ssh_command." })
+    }
+    let deadline = hostd_core.now_unix_ms() + SSH_TUNNEL_READY_MS
+    loop {
+        if (cancel_flag.with_mutex { mut c => c }) {
+            TunnelNative.kill(handle)
+            TunnelNative.close(handle)
+            return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
+        }
+        let exit_code: i32 = 0
+        let waited = TunnelNative.try_wait(handle, mut exit_code)
+        if waited != 0 {
+            let err_text = tunnel_stderr_text(handle)
+            TunnelNative.close(handle)
+            let msg = if err_text.is_empty() { "SSH tunnel exited with status $exit_code." } else { err_text }
+            return .Err(.Plain { name: "Error", message: msg })
+        }
+        let (probe_code, _) = run_ssh_probe(local_port)
+        if probe_code == 0 {
+            return .Ok(handle)
+        }
+        if hostd_core.now_unix_ms() >= deadline {
+            TunnelNative.kill(handle)
+            TunnelNative.close(handle)
+            return .Err(.Plain { name: "Error", message: "Timed out waiting for SSH tunnel on 127.0.0.1:$local_port." })
+        }
+        let step_end = std.num.min(deadline, hostd_core.now_unix_ms() + SSH_ENDPOINT_POLL_MS)
+        while hostd_core.now_unix_ms() < step_end {
+            if (cancel_flag.with_mutex { mut c => c }) {
+                TunnelNative.kill(handle)
+                TunnelNative.close(handle)
+                return .Err(.Plain { name: "AbortError", message: "The SSH operation was cancelled." })
+            }
+            let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 20)
+        }
+    }
+}

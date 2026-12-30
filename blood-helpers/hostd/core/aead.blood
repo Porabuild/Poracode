@@ -25,6 +25,10 @@ pub shareable extern service SignalNative {
     fn pid() -> u32 = "pc_hd_os_pid"
     fn stdin_poll_eof(timeout_ms: i32) -> i32 = "pc_hd_os_stdin_poll_eof"
     fn write_private(path: [u8], data: [u8]) -> i32 = "pc_hd_os_write_private"
+    fn install_noop_ctrl() -> i32 = "pc_hd_os_install_noop_ctrl"
+    fn env_keys(mut out: [u8]) -> i64 = "pc_hd_os_env_keys"
+    fn unset_env(name: [u8]) -> i32 = "pc_hd_os_unset_env"
+    fn stdin_read(mut buf: [u8]) -> i64 = "pc_hd_os_stdin_read"
 }
 
 pub struct SealedBox { pub ciphertext: Vec<u8>, pub tag: Vec<u8> }

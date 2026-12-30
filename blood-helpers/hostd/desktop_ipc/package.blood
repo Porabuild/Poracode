@@ -9,8 +9,16 @@ Package {
         Dep { name: "hostd_db", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "hostd_transport", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_media", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "hostd_agent_profiles", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "hostd_managed_ssh", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_http_v3", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
-    test_caps: [.Env, .Fs, .Clock]
+    ffi: Ffi {
+        symbols: ["pc_hd_detach_crash_ports"]
+        common: Link {
+            c_sources: ["crash_ports.c"]
+        }
+    }
+    test_caps: [.Env, .Fs, .Clock, .Net]
 }

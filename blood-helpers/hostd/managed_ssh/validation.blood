@@ -118,7 +118,7 @@ pub fn ssh_base_args(params: hostdb.J, scp: bool) -> Result<Vec<str>, str> {
             return .Err("A pinned SSH host key requires a known-hosts trust policy.")
         }
     }
-    if params.get("port").is_some() {
+    if params.get("port") is .Some(pv) && !pv.is_null() {
         let p = params.unsigned_at("port") ?? 0
         if p < 1 || p > 65535 { return .Err("Invalid SSH port.") }
         args.push(if scp { "-P" } else { "-p" })
@@ -168,7 +168,16 @@ priv fn valid_key_type_chars(value: str) -> bool {
 
 pub fn fingerprint_key_blob(blob: str) -> Option<str> needs { oscrypto.Native } {
     if blob.is_empty() { return .None }
-    let key = (try std.enc.base64_decode_vec(std.bytes.of_str(blob), .Standard)).ok()?
+    for i in 0..blob.len() {
+        let b = blob.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 43 || b == 47 || b == 61
+        if !ok { return .None }
+    }
+    let key = match (try std.enc.base64_decode_vec(std.bytes.of_str(blob), .Standard)).ok() {
+        .Some(k) => k,
+        .None => (try std.enc.base64_decode_vec(std.bytes.of_str(blob), .StandardNoPad)).ok()?,
+    }
     if key.is_empty() { return .None }
     let digest = oscrypto.sha256(key)?
     let enc = std.enc.base64_str(digest, .StandardNoPad)

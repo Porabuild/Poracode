@@ -111,7 +111,7 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.forwards)
     std.sync.Shared.release_mutex(move ctx.env_media)
     std.sync.Shared.release_mutex(move ctx.cross_host_relay)
-    std.sync.Shared.release_mutex(move ctx.managed_ssh)
+    std.sync.Shared.release_mutex_with(move ctx.managed_ssh) { move ssh => ssh.release() }
     std.sync.Shared.release_mutex(move ctx.removals)
     std.sync.Shared.release_mutex(move ctx.unsaved_settlements)
     match move ctx.app_controls {

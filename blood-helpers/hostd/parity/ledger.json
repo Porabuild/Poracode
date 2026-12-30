@@ -658,16 +658,18 @@
     {
       "id": "invariant:windows_desktop_profile_owner",
       "description": "Windows-desktop poracode-profile-owner binary acquires profile lease and serves bounded generation-checked stdio requests",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/profile_owner/profile_owner_tests.blood::handle_owner_request checks generation and rejects unknown ops",
+      "mutationVerified": true,
+      "evidence": "M5_profile_owner_gen_check killed; standalone poracode-profile-owner built"
     },
     {
       "id": "invariant:windows_desktop_shell_listener",
       "description": "Windows-desktop poracode-shell-listener binary matches Rust contract",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "blood-helpers/hostd/shell_listener/shell_listener_tests.blood::shell_bind_allowed enforces count, tls, and host/port rules",
+      "mutationVerified": true,
+      "evidence": "M6_shell_listener_tls_or_port killed; standalone poracode-shell-listener built"
     }
   ],
   "helloCapabilities": [
@@ -941,9 +943,10 @@
     {
       "id": "hello_capability:ssh-environment-v1",
       "name": "ssh-environment-v1",
-      "status": "implemented",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/env_tests.blood::ssh environment worker refuses duplicate requestId and fences cancel by generation + blood-helpers/hostd/scripts/diff_phase2e2.py::exercise_ssh_environment_session",
+      "mutationVerified": true,
+      "evidence": "M8_ssh_env_dup_request_id killed; diff_phase2e2.py OK"
     },
     {
       "id": "hello_capability:upgrade-admission-v1",
@@ -1678,9 +1681,10 @@
       "id": "cli:--ssh-environment-v1",
       "flag": "--ssh-environment-v1",
       "source": "native/hostd/src/main.rs",
-      "status": "implemented",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/env_tests.blood::ssh environment worker refuses duplicate requestId and fences cancel by generation + blood-helpers/hostd/scripts/diff_phase2e2.py::exercise_ssh_environment_session",
+      "mutationVerified": true,
+      "evidence": "M8_ssh_env_dup_request_id killed; diff_phase2e2.py OK"
     },
     {
       "id": "cli:--ssh-owner-status",
@@ -1814,9 +1818,10 @@
       "id": "cli:--upgrade-config",
       "flag": "--upgrade-config",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/managed_ssh/env_tests.blood::launchSha256 binds listener config and refuses overrides + blood-helpers/hostd/scripts/diff_phase2e2.py::exercise_upgrade_config",
+      "mutationVerified": true,
+      "evidence": "M7_launch_sha256_override_guard killed; diff_phase2e2.py exact 64-hex SHA-256 parity"
     },
     {
       "id": "cli:--upgrade-plan",
@@ -4885,128 +4890,146 @@
     {
       "id": "desktop_ipc_native_op:agent-vision",
       "name": "agent-vision",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:browser-command",
       "name": "browser-command",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:browser-input",
       "name": "browser-input",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:browser-refresh",
       "name": "browser-refresh",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:browser-state",
       "name": "browser-state",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:browser-watch-start",
       "name": "browser-watch-start",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:browser-watch-stop",
       "name": "browser-watch-stop",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:check-for-update",
       "name": "check-for-update",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:cross-host-thread-read",
       "name": "cross-host-thread-read",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:dispatch-thread-command",
       "name": "dispatch-thread-command",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:experiment-workflow",
       "name": "experiment-workflow",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:install-update",
       "name": "install-update",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:local-ports",
       "name": "local-ports",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:memory-sync",
       "name": "memory-sync",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:notify-user",
       "name": "notify-user",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:open-thread",
       "name": "open-thread",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:provider-login",
       "name": "provider-login",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     },
     {
       "id": "desktop_ipc_native_op:thread-transfer",
       "name": "thread-transfer",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "envelope.blood + native_requests.blood + desktop_ipc_v19_tests.blood"
     }
   ],
   "desktopIpcRpcIdentifiers": [

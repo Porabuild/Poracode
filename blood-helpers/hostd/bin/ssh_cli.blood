@@ -60,11 +60,23 @@ pub fn run_ssh_probe_cli(port: u16) -> u8 needs { std.sys.Stdio, hostd_transport
 
 pub fn run_ssh_submode(flag: str, args: Vec<str>) -> Option<u8>
     needs {
-        std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock,
+        std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks,
         hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
         hostd_core.FsNative, hostd_core.SignalNative,
-        hostd_transport.NetNative, hostd_managed_ssh.ProcNative
+        hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative
     } {
+    if flag == "--upgrade-config" {
+        let opts = hostd_core.parse_serve_args(args) catch {
+            hostd_core.CliError { message } => {
+                hostd_core.log_stderr(message)
+                return .Some(1)
+            }
+        }
+        return .Some(match hostd_managed_ssh.compute_launch_sha256(opts) {
+            .Some(sha) => println_safe(sha),
+            .None => { hostd_core.log_stderr("Unsupported automatic restart configuration."); 1 }
+        })
+    }
     if flag == "--ssh-transport" {
         if args.is_empty() { return .Some(hostd_managed_ssh.serve_transport(false)) }
         if args.len() == 1 && args[0] == "--cancel-on-stdin-eof" {
@@ -174,8 +186,9 @@ pub fn maybe_start_host_control(
     opts: hostd_core.ServeOptions,
     launch: HostControlLaunch
 ) -> Result<Option<hostd_managed_ssh.HostControlHandle>, str>
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_transport.NetNative } {
+    needs { std.sys.Env, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_transport.NetNative } {
     if !opts.host_control { return .Ok(.None) }
+    let launch_sha = hostd_managed_ssh.compute_launch_sha256(opts)
     let cfg = hostd_managed_ssh.HostControlConfig {
         base_dir: launch.root.clone(),
         database_path: launch.db_path.clone(),
@@ -191,7 +204,7 @@ pub fn maybe_start_host_control(
             root: opts.build_root.clone() ?? launch.root.clone(),
             layout_kind: opts.build_layout_kind.clone() ?? "prefix",
         },
-        launch_sha256: .None,
+        launch_sha256: launch_sha,
     }
     .Ok(.Some(hostd_managed_ssh.start_host_control(move cfg)?))
 }

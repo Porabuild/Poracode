@@ -1,0 +1,32 @@
+namespace hostd_managed_ssh
+
+pub shareable extern service TunnelNative {
+    fn spawn(cmd_and_args: [u8]) -> i64 = "pc_hd_tunnel_spawn"
+    fn try_wait(handle: i64, mut exit_code: i32) -> i32 = "pc_hd_tunnel_try_wait"
+    fn stderr_tail(handle: i64, mut out: [u8]) -> i64 = "pc_hd_tunnel_stderr_tail"
+    fn kill(handle: i64) = "pc_hd_tunnel_kill"
+    fn close(handle: i64) = "pc_hd_tunnel_close"
+}
+
+pub fn pack_argv(command: str, args: Vec<str>) -> Result<std.bytes.Bytes, str> {
+    if command.is_empty() || command.contains("\0") { return .Err("Invalid SSH command.") }
+    let argc = 1 + args.len()
+    if argc > 512 { return .Err("Too many SSH command arguments.") }
+    let packed = std.bytes.Bytes.new()
+    packed.push_u32_le(argc.to_u32())
+    packed.push_u32_le(command.len().to_u32())
+    packed.push_str(command)
+    for a in args {
+        if a.contains("\0") { return .Err("SSH command argument contains a NUL byte.") }
+        packed.push_u32_le(a.len().to_u32())
+        packed.push_str(a)
+    }
+    .Ok(packed)
+}
+
+pub fn tunnel_stderr_text(handle: i64) -> str needs { TunnelNative } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = TunnelNative.stderr_tail(handle, mut buf.items.slice_mut(0, 65536))
+    if n <= 0 { return "" }
+    std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]).trim()
+}

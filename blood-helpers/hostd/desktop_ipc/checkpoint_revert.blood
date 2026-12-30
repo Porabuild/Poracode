@@ -1,0 +1,75 @@
+namespace hostd_desktop_ipc
+
+// Exact 16 thread-exclusive supervisor methods serialized with revert-checkpoint.
+pub const THREAD_EXCLUSIVE_PROCEDURES: [str; 16] = [
+    "startThread",
+    "ensureThreadRunning",
+    "sendThreadInput",
+    "controlThreadGoal",
+    "rollbackThreadConversation",
+    "createRevertAnchor",
+    "restoreToRevertAnchor",
+    "setPendingSteer",
+    "clearPendingSteer",
+    "queueThreadFollowUp",
+    "removeQueuedThreadFollowUp",
+    "reorderQueuedThreadFollowUp",
+    "editQueuedThreadFollowUp",
+    "steerQueuedThreadFollowUp",
+    "pauseThreadFollowUps",
+    "resumeThreadFollowUps",
+]
+
+pub fn is_thread_exclusive_procedure(proc_type: str) -> bool {
+    for p in THREAD_EXCLUSIVE_PROCEDURES {
+        if p == proc_type { return true }
+    }
+    false
+}
+
+pub fn checkpoint_files_intact(frozen: hostdb.J, current: hostdb.J) -> bool {
+    frozen.serde() == current.serde()
+}
+
+pub struct CheckpointRevertRequest {
+    pub thread_id: str
+    pub checkpoint_item_id: str
+    pub operation_key: str
+}
+
+// Validates checkpoint revert admission against embedded SQLite and runs the
+// durable DB phase transitions; provider anchor/rollback steps plug into
+// Phase 3 supervisor_host.
+pub fn validate_and_begin_checkpoint_revert(
+    ctx: hostd_http_v3.ServerContext,
+    req: CheckpointRevertRequest,
+    now_ms: u64
+) -> Result<hostdb.J, str> needs { hostdb.Engine } {
+    let ctx_params = hostdb.J.object()
+    ctx_params.set_text("threadId", req.thread_id)
+    ctx_params.set_text("checkpointItemId", req.checkpoint_item_id)
+    let cp = match (ctx.db.with_mutex { mut db => db.exec_op_code("read_checkpoint_context", move ctx_params) }) {
+        .Ok(v) => v,
+        .Err((_, m)) => return .Err(m),
+    }
+    if cp.bool_at("inherited") == .Some(true) {
+        return .Err("INHERITED_FORK_HISTORY")
+    }
+    let status = cp.owned_at("status") ?? ""
+    if status == "working" || status == "launching" {
+        return .Err("THREAD_TURN_ACTIVE")
+    }
+    let begin_p = hostdb.J.object()
+    begin_p.set_text("threadId", req.thread_id)
+    begin_p.set_text("checkpointItemId", req.checkpoint_item_id)
+    begin_p.set_text("operationKey", req.operation_key)
+    begin_p.set("now", .Int(now_ms.to_i64()))
+    match (ctx.db.with_mutex { mut db => db.exec_op_code("begin_checkpoint_revert", move begin_p) }) {
+        .Ok(v) => .Ok(v),
+        .Err((_, m)) => .Err(m),
+    }
+}
+
+pub fn map_revert_provider_error(timed_out: bool) -> str {
+    if timed_out { "providerAmbiguous" } else { "providerFailed" }
+}

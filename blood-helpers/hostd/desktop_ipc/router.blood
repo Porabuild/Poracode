@@ -1,0 +1,163 @@
+namespace hostd_desktop_ipc
+
+pub struct DesktopHostRouter {
+    pub initialized: bool = false
+    pub disposed: bool = false
+    pub base_dir: str = ""
+    pub db_path: str = ""
+    pub native_requests: NativeRequestManager = NativeRequestManager.new()
+    pub event_bridge: EventBridgeState = EventBridgeState.new()
+    pub activity: NativeThreadActivityProjection = NativeThreadActivityProjection.new()
+    pub presence: DesktopPresenceState = DesktopPresenceState {}
+    pub cu_hook: ComputerUseRpcHook = ComputerUseRpcHook {}
+    pub remote_access: DesktopRemoteAccessController = DesktopRemoteAccessController.new("http://127.0.0.1:0", "ws://127.0.0.1:0/ws", "stable", .None)
+    pub db_opts: DbRpcOptions = DbRpcOptions {}
+}
+
+pub fn DesktopHostRouter.new(local_http_url: str, ws_url: str) -> DesktopHostRouter {
+    DesktopHostRouter {
+        remote_access: DesktopRemoteAccessController.new(local_http_url, ws_url, "stable", .None),
+    }
+}
+
+pub struct RouteResult {
+    pub frames: Vec<str> = []
+    pub close_conn: bool = false
+}
+
+pub fn DesktopHostRouter.handle_dispose(mut r: DesktopHostRouter, ctx: hostd_http_v3.ServerContext)
+    needs { hostd_managed_ssh.TunnelNative } {
+    if r.disposed { return }
+    r.disposed = true
+    r.native_requests.set_attached(false)
+    ctx.managed_ssh.with_mutex { mut ssh => ssh.begin_shutdown() }
+    let _ = r.native_requests.cancel_all("Backend host is disposing.")
+    ctx.managed_ssh.with_mutex { mut ssh => ssh.clean_shutdown() }
+    ctx.shutdown.with_mutex { mut s => { s = true } }
+}
+
+pub fn DesktopHostRouter.handle_v19_message(
+    mut r: DesktopHostRouter,
+    ctx: hostd_http_v3.ServerContext,
+    raw: str,
+    now_ms: u64
+) -> RouteResult
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    let req = match parse_host_request(raw) {
+        .Ok(parsed) => parsed,
+        .Err(pe) => {
+            let frames: Vec<str> = [format_outbound_error(pe.message)]
+            if pe.reply_id is .Some(rid) {
+                frames.push(format_reply_err(rid, pe.message))
+            }
+            let fatal = pe.kind is .Json || pe.kind is .VersionMismatch
+            return RouteResult { frames, close_conn: fatal }
+        }
+    }
+    let id = req.id
+    match req.op {
+        .Initialize { payload } => {
+            if r.initialized {
+                return RouteResult { frames: [format_reply_err(id, "Backend host is already initialized.")] }
+            }
+            let base_dir = payload.owned_at("baseDir") ?? ""
+            let db_path = payload.owned_at("dbPath") ?? ""
+            let desktop = payload.copy_at("desktop")
+            let data_fence = desktop.owned_at("dataFencePath")
+            let reply_data = if desktop.get("localControl") is .Some(lc) && lc.is_object() {
+                match verify_desktop_host_control_grant(lc.clone(), base_dir, data_fence, .None) {
+                    .Ok(verified) => verified.serde(),
+                    .Err(msg) => return RouteResult { frames: [format_reply_err(id, msg)] },
+                }
+            } else { "null" }
+            if desktop.get("environmentAssets") is .Some(assets) && assets.is_object() {
+                if (ctx.managed_ssh.with_mutex { mut ssh => ssh.configure_from_assets(assets.clone()) }) is .Err(msg) {
+                    return RouteResult { frames: [format_reply_err(id, msg)] }
+                }
+            }
+            r.base_dir = base_dir
+            r.db_path = db_path
+            r.native_requests.set_attached(true)
+            r.initialized = true
+            RouteResult { frames: [format_reply_ok(id, reply_data)] }
+        },
+        .StartSupervisor { .. } => {
+            RouteResult { frames: [format_reply_ok(id, "null")] }
+        },
+        .RestartSupervisor { .. } => {
+            RouteResult { frames: [format_supervisor_reset(), format_reply_ok(id, "null")] }
+        },
+        .CallSupervisor { proc_type, .. } => {
+            RouteResult { frames: [format_reply_err(id, "Unknown supervisor procedure: $proc_type")] }
+        },
+        .CallDatabase { name, payload } => {
+            match dispatch_db_rpc(ctx, name, payload, r.db_opts, now_ms) {
+                .Ok(outcome) => {
+                    let frames: Vec<str> = []
+                    if outcome.emit_projection_changed {
+                        frames.push(format_native_event("{\"type\":\"database-projection-changed\"}"))
+                    }
+                    frames.push(format_reply_ok(id, outcome.data_json))
+                    RouteResult { frames }
+                },
+                .Err(err) => RouteResult { frames: [format_reply_err(id, err.to_message())] },
+            }
+        },
+        .RevertCheckpoint { thread_id, checkpoint_item_id, operation_key } => {
+            let creq = CheckpointRevertRequest { thread_id, checkpoint_item_id, operation_key }
+            match validate_and_begin_checkpoint_revert(ctx, creq, now_ms) {
+                .Ok(res) => RouteResult { frames: [format_reply_ok(id, res.serde())] },
+                .Err(msg) => RouteResult { frames: [format_reply_err(id, msg)] },
+            }
+        },
+        .CallService { name, payload } => {
+            match dispatch_service_rpc(ctx, mut r.presence, r.cu_hook, mut r.remote_access, name, payload, now_ms) {
+                .Ok(data_json) => RouteResult { frames: [format_reply_ok(id, data_json)] },
+                .Err(msg) => RouteResult { frames: [format_reply_err(id, msg)] },
+            }
+        },
+        .ResolveNativeRequest { request_id, ok, data, error } => {
+            let _ = r.native_requests.resolve(request_id, ok, data.serde(), error)
+            RouteResult { frames: [format_reply_ok(id, "null")] }
+        },
+        .BrowserEvent { .. } => {
+            RouteResult { frames: [] }
+        },
+        .Dispose => {
+            r.handle_dispose(ctx)
+            RouteResult { frames: [format_reply_ok(id, "null")], close_conn: true }
+        },
+    }
+}
+
+pub fn serve_desktop_v19_connection(
+    conn: hostd_transport.Conn,
+    expected_token: Option<str>,
+    ctx: hostd_http_v3.ServerContext,
+    mut router: DesktopHostRouter
+) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    defer conn.close()
+    let cfg = desktop_handshake_config(expected_token, conn.is_pipe)
+    let .Some(hello_bytes) = encode_json_frame(local_hello_frame(cfg.local_role)) else { return }
+    if !conn.write_all(hello_bytes) { return }
+    let deadline: Option<u64> = if cfg.enforce_deadline { .Some(hostd_core.now_unix_ms() + 5000) } else { .None }
+    let .Some(peer_hello) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_HELLO_BYTES, deadline) else { return }
+    if !verify_peer_hello_with_config(peer_hello, cfg) { return }
+    if !conn.is_pipe {
+        let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
+        let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
+    }
+    while true {
+        if (ctx.shutdown.with_mutex { mut s => s }) { return }
+        let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else {
+            router.handle_dispose(ctx)
+            return
+        }
+        let outcome = router.handle_v19_message(ctx, msg, hostd_core.now_unix_ms())
+        for frame_json in outcome.frames {
+            let .Some(frame) = encode_json_frame(frame_json) else { return }
+            if !conn.write_all(frame) { return }
+        }
+        if outcome.close_conn { return }
+    }
+}

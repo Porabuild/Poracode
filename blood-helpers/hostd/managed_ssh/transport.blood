@@ -72,6 +72,7 @@ priv fn handle_archive_upload(params: hostdb.J, cancel_on_eof: bool) -> Result<h
     let archive_sha = params.owned_at("archiveSha256") ?? return .Err("Missing archiveSha256.")
     let target = params.owned_at("target") ?? return .Err("Missing target.")
     let parent = std.path.parent_in(std.path.host_flavor(), archive_path) ?? "."
+    let _ = verify_cached_identity(CachedIdentityCheck { archive_path: archive_path.clone(), cache_dir: parent.clone(), hash, expected_sha256: archive_sha.clone() })?
     let staged = verified_upload_copy(archive_path, archive_sha, parent)?
     defer { let _ = try { std.sys.Fs.remove(staged)?; true } catch { std.sys.IoError { .. } => false } }
     let cmd = params.owned_at("scpCommand") ?? default_scp_cmd()
@@ -128,6 +129,7 @@ priv fn handle_runtime_install(params: hostdb.J, cancel_on_eof: bool) -> Result<
         let out = hostdb.J.object(); out.set("installed", .Bool(false))
         return .Ok(out)
     }
+    let _ = verify_cached_identity(CachedIdentityCheck { archive_path: archive_path.clone(), cache_dir: cache_dir.clone(), hash: hash.clone(), expected_sha256: archive_sha.clone() })?
     let staged = verified_upload_copy(archive_path, archive_sha, cache_dir)?
     defer { let _ = try { std.sys.Fs.remove(staged)?; true } catch { std.sys.IoError { .. } => false } }
     let prep_args = ssh_base_args(params, false)?
@@ -176,11 +178,18 @@ priv fn handle_write_known_hosts(params: hostdb.J) -> Result<hostdb.J, str>
 
 pub fn dispatch_ssh_op(op: str, params: hostdb.J) -> Result<hostdb.J, str>
     needs { std.sys.Env, std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostdb.Zlib, ProcNative } {
-    dispatch_ssh_op_with_cancel(op, params, false)
+    let home_key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    dispatch_ssh_op_with_home(op, params, false, std.sys.Env.var(home_key))
 }
 
 pub fn dispatch_ssh_op_with_cancel(op: str, params: hostdb.J, cancel_on_eof: bool) -> Result<hostdb.J, str>
     needs { std.sys.Env, std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostdb.Zlib, ProcNative } {
+    let home_key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    dispatch_ssh_op_with_home(op, params, cancel_on_eof, std.sys.Env.var(home_key))
+}
+
+pub fn dispatch_ssh_op_with_home(op: str, params: hostdb.J, cancel_on_eof: bool, home_dir: Option<str>) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests, hostd_core.SignalNative, hostdb.Zlib, ProcNative } {
     let timeout_ms = std.num.clamp(params.unsigned_at("timeoutMs") ?? 15000u64, 1u64, 60000u64)
     match op {
         "host.ssh.bundle.build" => build_bundle(params),
@@ -235,12 +244,24 @@ pub fn dispatch_ssh_op_with_cancel(op: str, params: hostdb.J, cancel_on_eof: boo
             let lookup = params.owned_at("lookupName") ?? return .Err("Missing lookupName.")
             if !valid_ssh_host_arg(lookup) { return .Err("Invalid SSH lookup name.") }
             let obs = hostdb.J.array()
-            let home_key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
-            if std.sys.Env.var(home_key) is .Some(home) {
+            if home_dir is .Some(home) {
                 let kh = std.path.join(std.path.join(home, ".ssh"), "known_hosts")
                 let args: Vec<str> = ["-F", lookup.clone(), "-f", kh]
                 if run_command(cmd, args, RunCommandOpts { timeout_ms, cancel_on_eof, max_output: PROBE_PROC_OUTPUT }) is .Ok(output) {
-                    if parse_keys(output) is .Ok(parsed) { obs = parsed }
+                    if parse_keys(output) is .Ok(parsed) {
+                        for i in 0..parsed.len() {
+                            if parsed.at(i) is .Some(k) {
+                                let fp = k.owned_at("fingerprint") ?? ""
+                                let kt = k.owned_at("keyType") ?? ""
+                                let dup = for j in 0..obs.len() {
+                                    if obs.at(j) is .Some(ex) && ex.owned_at("fingerprint") == .Some(fp.clone()) && ex.owned_at("keyType") == .Some(kt.clone()) {
+                                        break true
+                                    }
+                                } else { false }
+                                if !dup { obs.push(k.to_owned()) }
+                            }
+                        }
+                    }
                 }
             }
             let out = hostdb.J.object()

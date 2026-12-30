@@ -1,0 +1,407 @@
+namespace hostd_desktop_ipc
+
+pub const BACKEND_DATABASE_PROCEDURE_NAMES: [str; 27] = [
+    "dbGetProjects",
+    "dbGetThreads",
+    "dbGetState",
+    "dbSetState",
+    "dbUpsertProject",
+    "dbUpsertThread",
+    "dbDeleteThread",
+    "dbDeleteProject",
+    "dbSyncAll",
+    "dbSyncChanges",
+    "dbGetThreadRuntimeItems",
+    "dbGetThreadRuntimeItemsPage",
+    "dbGetThreadPromptIndex",
+    "dbGetThreadsPage",
+    "dbGetLatestThreadGoalItem",
+    "dbTruncateThreadRuntimeAfter",
+    "dbReplaceThreadRuntimeItems",
+    "dbGetThreadCompletedTurns",
+    "dbReplaceThreadCompletedTurns",
+    "dbReplaceThreadRuntimeSnapshot",
+    "dbGetThreadContextUsage",
+    "dbGetThreadTokenUsage",
+    "dbGetProjectNotes",
+    "dbSetProjectNotes",
+    "memoryCommand",
+    "getScheduleRuns",
+    "appendUsageEvents",
+]
+
+pub const BACKEND_DATABASE_HOST_ONLY_PROCEDURE_NAMES: [str; 1] = [
+    "dbGetTraySnapshot",
+]
+
+pub fn is_database_wire_procedure(name: str) -> bool {
+    if name == "dbGetTraySnapshot" { return true }
+    for p in BACKEND_DATABASE_PROCEDURE_NAMES {
+        if p == name { return true }
+    }
+    false
+}
+
+pub fn is_direct_renderer_database_procedure(name: str) -> bool {
+    if name == "dbDeleteThread" { return false }
+    for p in BACKEND_DATABASE_PROCEDURE_NAMES {
+        if p == name { return true }
+    }
+    false
+}
+
+@derive(Copy)
+pub struct DbRpcOptions {
+    pub allow_wholesale_runtime_replace: bool = false
+}
+
+pub struct DbRpcOutcome {
+    pub data_json: str
+    pub emit_projection_changed: bool = false
+}
+
+pub enum DbRpcError {
+    UnknownProcedure(str)
+    InvalidPayload(str)
+    Refused(str)
+    BlockedByCheckpointRevert { blocked_ids: Vec<str>, operation_keys: Vec<str> }
+    Db { code: str, message: str }
+}
+
+pub fn DbRpcError.to_message(err: DbRpcError) -> str {
+    match err {
+        .UnknownProcedure(n) => "Unknown database procedure: $n",
+        .InvalidPayload(m) => m.clone(),
+        .Refused(m) => m.clone(),
+        .BlockedByCheckpointRevert { blocked_ids, .. } => {
+            "Blocked by active checkpoint revert (${blocked_ids.len()} item(s))."
+        },
+        .Db { message, .. } => message.clone(),
+    }
+}
+
+priv fn check_blocked_receipt(move res: hostdb.J) -> Result<hostdb.J, DbRpcError> {
+    if res.array_at("blockedIds") is .Some(arr) && arr.len() > 0 {
+        let ids: Vec<str> = []
+        let keys: Vec<str> = []
+        for item in arr {
+            if item.as_str() is .Some(s) { ids.push(s.to_owned()) }
+        }
+        if res.array_at("operationKeys") is .Some(karr) {
+            for k in karr {
+                if k.as_str() is .Some(s) { keys.push(s.to_owned()) }
+            }
+        }
+        return .Err(.BlockedByCheckpointRevert { blocked_ids: ids, operation_keys: keys })
+    }
+    .Ok(res)
+}
+
+priv fn run_db(
+    ctx: hostd_http_v3.ServerContext,
+    op: str,
+    move params: hostdb.J
+) -> Result<hostdb.J, DbRpcError> needs { hostdb.Engine } {
+    match (ctx.db.with_mutex { mut db => db.exec_op_code(op, move params) }) {
+        .Ok(val) => .Ok(val),
+        .Err((code, message)) => .Err(.Db { code, message }),
+    }
+}
+
+priv fn publish_bus(ctx: hostd_http_v3.ServerContext, ev_type: str, payload_json: str) {
+    let _ = ctx.bus.with_mutex { mut b => b.publish(ev_type, payload_json) }
+}
+
+priv fn dispatch_memory_command(
+    ctx: hostd_http_v3.ServerContext,
+    payload: hostdb.J,
+    now_ms: u64
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine } {
+    let action = payload.owned_at("action") ?? ""
+    match action {
+        "status" => .Err(.Refused("Memory status requires durable service hook.")),
+        "list" => {
+            let p = payload.clone()
+            let res = run_db(ctx, "read_memory_entries", move p)?
+            .Ok(DbRpcOutcome { data_json: res.serde() })
+        },
+        "save" => {
+            if payload.get("entry") is .None {
+                return .Err(.InvalidPayload("memoryCommand save requires entry."))
+            }
+            let p = payload.clone()
+            p.set("now", .Int(now_ms.to_i64()))
+            let res = run_db(ctx, "save_user_memory", move p)?
+            publish_bus(ctx, "memory-entry-upserted", res.serde())
+            .Ok(DbRpcOutcome { data_json: res.serde() })
+        },
+        "delete" => {
+            let id = payload.owned_at("id") ?? ""
+            if id.is_empty() { return .Err(.InvalidPayload("memoryCommand delete requires id.")) }
+            let p = hostdb.J.object()
+            p.set_text("id", id)
+            p.set("deletedAt", .Int(now_ms.to_i64()))
+            p.set("recordTombstone", .Bool(true))
+            let _ = run_db(ctx, "delete_memory_entry", move p)?
+            publish_bus(ctx, "memory-entry-deleted", "{\"id\":${hostd_core.json_escape(id)}}")
+            .Ok(DbRpcOutcome { data_json: "{\"ok\":true}" })
+        },
+        "thread-mode" => {
+            let tid = payload.owned_at("threadId") ?? ""
+            let mode = payload.owned_at("mode") ?? ""
+            if tid.is_empty() || mode.is_empty() {
+                return .Err(.InvalidPayload("memoryCommand thread-mode requires threadId and mode."))
+            }
+            let p = hostdb.J.object()
+            p.set_text("threadId", tid)
+            p.set_text("mode", mode)
+            let _ = run_db(ctx, "set_memory_thread_state", move p)?
+            .Ok(DbRpcOutcome { data_json: "{\"mode\":${hostd_core.json_escape(mode)}}" })
+        },
+        "suggestions" => {
+            let p = payload.clone()
+            let res = run_db(ctx, "read_memory_suggestions", move p)?
+            .Ok(DbRpcOutcome { data_json: res.serde() })
+        },
+        "suggestion" => .Err(.Refused("Memory suggestion decision requires durable service hook.")),
+        "undo" => {
+            let p = payload.clone()
+            if p.get("now").is_none() { p.set("now", .Int(now_ms.to_i64())) }
+            let res = run_db(ctx, "undo_memory_dream", move p)?
+            .Ok(DbRpcOutcome { data_json: res.serde() })
+        },
+        "dream" => .Err(.Refused("Memory dream requires durable service hook.")),
+        "sync-export" => {
+            let p = payload.clone()
+            p.set("state", .Null)
+            let res = run_db(ctx, "sync_memory", move p)?
+            let out_json = if res.get("state") is .Some(s) { s.serde() } else { res.serde() }
+            .Ok(DbRpcOutcome { data_json: out_json })
+        },
+        "sync-merge" => {
+            let p = payload.clone()
+            let res = run_db(ctx, "sync_memory", move p)?
+            .Ok(DbRpcOutcome { data_json: res.serde() })
+        },
+        _ => .Err(.InvalidPayload("Unknown memoryCommand action: $action")),
+    }
+}
+
+pub fn dispatch_db_rpc(
+    ctx: hostd_http_v3.ServerContext,
+    name: str,
+    payload: hostdb.J,
+    opts: DbRpcOptions,
+    now_ms: u64
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine } {
+    if !is_database_wire_procedure(name) {
+        return .Err(.UnknownProcedure(name.clone()))
+    }
+    match name {
+        "dbGetProjects" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_projects", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetThreads" => {
+            let p = hostdb.J.object()
+            let r = run_db(ctx, "read_threads", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetTraySnapshot" => {
+            let p = hostdb.J.object()
+            let r = run_db(ctx, "read_tray_snapshot", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetState" => {
+            let key = match payload {
+                .Str(s) => s.clone(),
+                _ => payload.owned_at("key") ?? "",
+            }
+            if key.is_empty() { return .Err(.InvalidPayload("dbGetState requires key.")) }
+            let p = hostdb.J.object()
+            let keys = hostdb.J.array(); keys.push(.Str(key.clone()))
+            p.set("keys", move keys)
+            let r = run_db(ctx, "read_state_keys", move p)?
+            let val_json = if r.get(key) is .Some(v) { v.serde() } else { "null" }
+            .Ok(DbRpcOutcome { data_json: val_json })
+        },
+        "dbSetState" => {
+            let key = payload.owned_at("key") ?? ""
+            let .Some(val) = payload.owned_at("value") else {
+                return .Err(.InvalidPayload("dbSetState requires string value."))
+            }
+            if key.is_empty() { return .Err(.InvalidPayload("dbSetState requires non-empty key.")) }
+            let p = hostdb.J.object(); p.set_text("key", key); p.set_text("value", val)
+            let _ = run_db(ctx, "set_state", move p)?
+            .Ok(DbRpcOutcome { data_json: "null" })
+        },
+        "dbUpsertProject" => {
+            let id = payload.owned_at("id") ?? ""
+            if id.is_empty() { return .Err(.InvalidPayload("dbUpsertProject requires id.")) }
+            let p = hostdb.J.object(); p.set("project", payload.clone()); p.set("sortOrder", .Int(0))
+            let _ = run_db(ctx, "upsert_project", move p)?
+            publish_bus(ctx, "remote-projects-changed", "{}")
+            .Ok(DbRpcOutcome { data_json: "null", emit_projection_changed: true })
+        },
+        "dbUpsertThread" => {
+            let id = payload.owned_at("id") ?? ""
+            if id.is_empty() { return .Err(.InvalidPayload("dbUpsertThread requires id.")) }
+            let p = hostdb.J.object(); p.set("thread", payload.clone()); p.set("sortOrder", .Int(0)); p.set("replica", .Bool(true))
+            let _ = run_db(ctx, "upsert_thread", move p)?
+            publish_bus(ctx, "remote-threads-changed", "{}")
+            .Ok(DbRpcOutcome { data_json: "null", emit_projection_changed: true })
+        },
+        "dbDeleteThread" => {
+            let tid = payload.owned_at("threadId") ?? ""
+            if tid.is_empty() { return .Err(.InvalidPayload("dbDeleteThread requires threadId.")) }
+            let p = hostdb.J.object(); p.set_text("threadId", tid)
+            let r = check_blocked_receipt(run_db(ctx, "delete_thread_reviewed", move p)?)?
+            let _ = r
+            publish_bus(ctx, "remote-threads-changed", "{}")
+            .Ok(DbRpcOutcome { data_json: "null", emit_projection_changed: true })
+        },
+        "dbDeleteProject" => {
+            let pid = payload.owned_at("projectId") ?? ""
+            if pid.is_empty() { return .Err(.InvalidPayload("dbDeleteProject requires projectId.")) }
+            let p = hostdb.J.object(); p.set_text("projectId", pid)
+            let r = check_blocked_receipt(run_db(ctx, "delete_project_reviewed", move p)?)?
+            let _ = r
+            publish_bus(ctx, "remote-projects-changed", "{}")
+            .Ok(DbRpcOutcome { data_json: "null", emit_projection_changed: true })
+        },
+        "dbSyncAll" => {
+            let p = payload.clone()
+            let r = check_blocked_receipt(run_db(ctx, "sync_all", move p)?)?
+            publish_bus(ctx, "remote-projects-changed", "{}")
+            publish_bus(ctx, "remote-threads-changed", "{}")
+            let out_j = if r.get("repaired") is .Some(rep) { rep.serde() } else { "null" }
+            .Ok(DbRpcOutcome { data_json: out_j, emit_projection_changed: true })
+        },
+        "dbSyncChanges" => {
+            let p = payload.clone()
+            let proj_changed = (p.array_at("projects") is .Some(a) && a.len() > 0)
+                || (p.array_at("deletedProjectIds") is .Some(a) && a.len() > 0)
+            let thr_changed = (p.array_at("threads") is .Some(a) && a.len() > 0)
+                || (p.array_at("deletedThreadIds") is .Some(a) && a.len() > 0)
+            let ord_changed = p.get("projectOrder").is_some() || p.get("threadOrder").is_some()
+            let _ = check_blocked_receipt(run_db(ctx, "sync_changes", move p)?)?
+            if proj_changed { publish_bus(ctx, "remote-projects-changed", "{}") }
+            if thr_changed { publish_bus(ctx, "remote-threads-changed", "{}") }
+            .Ok(DbRpcOutcome { data_json: "null", emit_projection_changed: proj_changed || thr_changed || ord_changed })
+        },
+        "dbGetThreadRuntimeItems" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_thread_runtime_items", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetThreadRuntimeItemsPage" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_thread_runtime_page", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetThreadPromptIndex" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_prompt_index", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetThreadsPage" => {
+            let p = hostdb.J.object(); p.set("query", payload.clone())
+            let r = run_db(ctx, "read_threads_page", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetLatestThreadGoalItem" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_latest_thread_goal", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbTruncateThreadRuntimeAfter" => {
+            let tid = payload.owned_at("threadId") ?? ""
+            let p = payload.clone()
+            let r = run_db(ctx, "truncate_thread_runtime_after", move p)?
+            if r.owned_at("activeStatus") is .Some(st) && !st.is_empty() {
+                return .Err(.Refused("Cannot truncate runtime while thread is $st."))
+            }
+            let ev = hostdb.J.object()
+            ev.set_text("threadId", tid)
+            let inner = hostdb.J.object()
+            inner.set_text("type", "runtime.truncated")
+            if r.get("removedCompletedTurnAnchors") is .Some(rem) { inner.set("removedCompletedTurnAnchors", rem.to_owned()) }
+            ev.set("event", move inner)
+            publish_bus(ctx, "thread-runtime-event", ev.serde())
+            .Ok(DbRpcOutcome { data_json: "null" })
+        },
+        "dbReplaceThreadRuntimeItems" | "dbReplaceThreadCompletedTurns" | "dbReplaceThreadRuntimeSnapshot" => {
+            if !opts.allow_wholesale_runtime_replace {
+                return .Err(.Refused("Wholesale runtime replacement is refused on this host."))
+            }
+            let op_name = match name {
+                "dbReplaceThreadRuntimeItems" => "replace_thread_runtime_items",
+                "dbReplaceThreadCompletedTurns" => "replace_thread_completed_turns",
+                _ => "replace_thread_runtime_snapshot",
+            }
+            let p = payload.clone()
+            let _ = run_db(ctx, op_name, move p)?
+            .Ok(DbRpcOutcome { data_json: "null" })
+        },
+        "dbGetThreadCompletedTurns" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_completed_turns", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetThreadContextUsage" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_context_usage", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetThreadTokenUsage" => {
+            let p = payload.clone()
+            let r = run_db(ctx, "read_token_usage", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbGetProjectNotes" => {
+            let p = payload.clone(); p.set("requireProject", .Bool(false))
+            let r = run_db(ctx, "read_project_notes", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "dbSetProjectNotes" => {
+            if payload.get("replacement").is_some() {
+                let p = payload.clone()
+                let r = run_db(ctx, "compare_and_set_project_notes", move p)?
+                if r.owned_at("status") != .Some("conflict") {
+                    publish_bus(ctx, "project-notes-updated", r.serde())
+                }
+                .Ok(DbRpcOutcome { data_json: r.serde() })
+            } else {
+                let p = payload.clone()
+                let _ = run_db(ctx, "set_project_notes", move p)?
+                let rp = hostdb.J.object()
+                rp.set_text("projectId", payload.owned_at("projectId") ?? "")
+                rp.set("requireProject", .Bool(false))
+                let updated = run_db(ctx, "read_project_notes", move rp)?
+                publish_bus(ctx, "project-notes-updated", updated.serde())
+                .Ok(DbRpcOutcome { data_json: "null" })
+            }
+        },
+        "memoryCommand" => dispatch_memory_command(ctx, payload, now_ms),
+        "getScheduleRuns" => {
+            let sid = payload.owned_at("id") ?? ""
+            if sid.is_empty() { return .Err(.InvalidPayload("getScheduleRuns requires id.")) }
+            let p = hostdb.J.object(); p.set_text("scheduleId", sid)
+            if payload.get("limit") is .Some(lim) { p.set("limit", lim.to_owned()) }
+            let r = run_db(ctx, "read_schedule_runs", move p)?
+            .Ok(DbRpcOutcome { data_json: r.serde() })
+        },
+        "appendUsageEvents" => {
+            let .Some(arr) = payload.array_at("events") else {
+                return .Err(.InvalidPayload("appendUsageEvents requires events array."))
+            }
+            let count = arr.len()
+            let p = payload.clone()
+            let _ = run_db(ctx, "append_usage_events", move p)?
+            publish_bus(ctx, "usage-events-appended", "{\"count\":$count}")
+            .Ok(DbRpcOutcome { data_json: "null" })
+        },
+        _ => .Err(.UnknownProcedure(name.clone())),
+    }
+}

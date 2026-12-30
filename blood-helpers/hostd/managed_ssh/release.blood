@@ -12,15 +12,31 @@ pub struct Release {
 
 pub fn valid_release_version(version: str) -> bool {
     if version.is_empty() || version.len() > 64 { return false }
-    let first = version.byte(0)
-    if !(first >= 48 && first <= 57) { return false }
-    for i in 0..version.len() {
-        let b = version.byte(i)
-        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
-            b == 46 || b == 43 || b == 45
-        if !ok { return false }
+    let core = version.clone()
+    let pre: Option<str> = .None
+    if (try version.find("-")) is .Ok(dash) {
+        core = version[0..dash].clone()
+        pre = .Some(version[dash + 1..version.len()].clone())
     }
-    !version.contains("..")
+    let parts = core.split(".")
+    if parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 { return false }
+        }
+    }
+    if pre is .Some(p) {
+        if p.is_empty() { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+                b == 46 || b == 45
+            if !ok { return false }
+        }
+    }
+    true
 }
 
 pub fn Release.with_base_url(version: str, base_url: str) -> Result<Release, str> {
@@ -66,7 +82,11 @@ pub fn Release.url(r: Release, file: str) -> str {
 pub fn package_target(raw: str) -> Result<str, str> {
     match raw.trim() {
         "linux-x64" | "linux-arm64" | "darwin-x64" | "darwin-arm64" => .Ok(raw.trim()),
-        _ => .Err("This SSH machine's operating system or processor is not supported.")
+        "unsupported-system" => .Err("Poracode can run over SSH on Linux and macOS only."),
+        "unsupported-processor" => .Err("Poracode has no package for the processor in this SSH machine."),
+        "unsupported-musl" => .Err("Poracode needs a glibc-based Linux. This SSH machine uses musl, as Alpine does."),
+        "unsupported-tar" => .Err("Install tar on the SSH machine, then connect again."),
+        _ => .Err("The SSH machine did not report which Poracode package it needs.")
     }
 }
 

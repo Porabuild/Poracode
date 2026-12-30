@@ -1,0 +1,98 @@
+namespace hostd_profile_owner
+
+// Matches SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
+// (no SQLITE_OPEN_CREATE).
+pub const SQLITE_OPEN_RW_NOFOLLOW: i32 = 0x01008002
+
+priv fn normalize_sqlite_path(path: str) -> str {
+    if std.os.target() is .MacOs {
+        if path.starts_with("/var/") { return "/private$path" }
+        if path.starts_with("/tmp/") { return "/private$path" }
+    }
+    path.clone()
+}
+
+pub fn checkpoint_plain_root_database(data_root: str) -> Result<(), str>
+    needs { hostd_core.FsNative, hostdb.Sqlite } {
+    let flavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, data_root) {
+        return .Err("Desktop promotion root must be absolute.")
+    }
+    let .Some(file_name) = (try std.path.file_name_in(flavor, data_root)).ok() else {
+        return .Err("Desktop promotion root has an invalid name.")
+    }
+    if !file_name.ends_with(hostd_db.HOST_V1_SUFFIX) {
+        return .Err("Desktop promotion root is not a mapped .host-v1 sibling.")
+    }
+    let ns_name = file_name[0..file_name.len() - hostd_db.HOST_V1_SUFFIX.len()].clone()
+    if ns_name.is_empty() || ns_name == "." || ns_name == ".." {
+        return .Err("Desktop promotion namespace name is invalid.")
+    }
+    let .Some(parent) = (try std.path.parent_in(flavor, data_root)).ok() else {
+        return .Err("Desktop promotion root has no parent.")
+    }
+    let ns_dir = std.path.join(parent, ns_name)
+    match hostd_core.lstat_info(ns_dir) {
+        .Ok(.None) => return .Ok(()),
+        .Ok(.Some(meta)) => {
+            if !meta.is_dir() {
+                return .Err("Legacy desktop namespace must be a real directory.")
+            }
+        },
+        .Err(()) => return .Err("Cannot inspect legacy desktop namespace."),
+    }
+    let db_path = std.path.join(ns_dir, "state.sqlite")
+    let db_meta = match hostd_core.lstat_info(db_path) {
+        .Ok(.None) => return .Ok(()),
+        .Ok(.Some(meta)) => {
+            if !meta.is_file() {
+                return .Err("Legacy desktop state.sqlite must be a regular file.")
+            }
+            meta
+        },
+        .Err(()) => return .Err("Cannot inspect legacy desktop database."),
+    }
+    // Verify via O_NOFOLLOW open and dev/ino match before SQLite opens it.
+    let probe_fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(db_path), hostd_core.OPEN_READ | hostd_core.OPEN_WRITE)
+    if probe_fd < 0 {
+        return .Err("Cannot open legacy desktop database.")
+    }
+    let fmeta = hostd_core.fstat_info(probe_fd)
+    let _ = hostd_core.FsNative.close(probe_fd)
+    let .Some(fm) = fmeta else {
+        return .Err("Cannot open legacy desktop database.")
+    }
+    if !fm.is_file() || fm.dev != db_meta.dev || fm.ino != db_meta.ino {
+        return .Err("Legacy desktop state.sqlite must be a regular file.")
+    }
+    let db = hostdb.Db.open(normalize_sqlite_path(db_path), SQLITE_OPEN_RW_NOFOLLOW) catch {
+        hostdb.Fault { message, .. } => return .Err("Cannot open legacy desktop database: $message")
+    }
+    defer db.close()
+    db.batch("PRAGMA busy_timeout = 0;") catch {
+        hostdb.Fault { message, .. } => return .Err("Cannot configure legacy desktop database: $message")
+    }
+    let rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)", []) catch {
+        hostdb.Fault { message, .. } => return .Err("Cannot checkpoint legacy desktop database WAL: $message")
+    }
+    defer rows.end()
+    let has_row = rows.next() catch {
+        hostdb.Fault { message, .. } => return .Err("Cannot checkpoint legacy desktop database WAL: $message")
+    }
+    if !has_row {
+        return .Err("Cannot checkpoint legacy desktop database WAL: no row returned.")
+    }
+    let busy = rows.int(0) catch {
+        hostdb.Fault { message, .. } => return .Err("Cannot checkpoint legacy desktop database WAL: $message")
+    }
+    let log_frames = rows.int(1) catch {
+        hostdb.Fault { message, .. } => return .Err("Cannot checkpoint legacy desktop database WAL: $message")
+    }
+    let ckpt_frames = rows.int(2) catch {
+        hostdb.Fault { message, .. } => return .Err("Cannot checkpoint legacy desktop database WAL: $message")
+    }
+    if busy != 0 || (log_frames >= 0 && ckpt_frames < log_frames) {
+        return .Err("Legacy desktop database WAL checkpoint was busy or incomplete.")
+    }
+    .Ok(())
+}

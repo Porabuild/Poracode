@@ -6,6 +6,33 @@ pub const FRAMED_IPC_MAX_FRAME_BYTES: u64 = 16777216
 pub const FRAMED_IPC_MAX_HELLO_BYTES: u64 = 16384
 pub const FRAME_KIND_JSON: u8 = framing.FRAME_KIND_JSON
 
+pub struct HandshakeConfig {
+    pub local_role: str
+    pub accepted_peer_roles: Vec<str>
+    pub expected_token: Option<str>
+    pub enforce_deadline: bool
+}
+
+// Rust --desktop-ipc (Electron main) sends role="supervisor" and accepts "host"|"main".
+pub fn desktop_handshake_config(expected_token: Option<str>, is_pipe: bool) -> HandshakeConfig {
+    HandshakeConfig {
+        local_role: "supervisor",
+        accepted_peer_roles: ["host", "main"],
+        expected_token: expected_token.clone(),
+        enforce_deadline: !is_pipe,
+    }
+}
+
+// Helper --framed-ipc sends role="host" and accepts "main"|"supervisor".
+pub fn helper_handshake_config(expected_token: str) -> HandshakeConfig {
+    HandshakeConfig {
+        local_role: "host",
+        accepted_peer_roles: ["main", "supervisor"],
+        expected_token: .Some(expected_token.clone()),
+        enforce_deadline: true,
+    }
+}
+
 pub fn encode_json_frame(payload: str) -> Option<Vec<u8>> {
     let limit = framing.FrameLimit { max_bytes: FRAMED_IPC_MAX_FRAME_BYTES }
     let bytes = framing.encode_json_frame(limit, std.bytes.of_str(payload)) catch {
@@ -27,7 +54,7 @@ priv fn read_exact_polled(
             if (shutdown.with_mutex { mut s => s }) { return false }
         }
         if deadline_ms is .Some(dl) && hostd_core.now_unix_ms() >= dl { return false }
-        let mask = hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 100)
+        let mask = hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 50)
         if mask < 0 { return false }
         if mask == 0 { continue }
         let n = conn.read(mut out.items.slice_mut(got, total))
@@ -64,22 +91,37 @@ pub fn read_json_frame(conn: hostd_transport.Conn) -> Option<str> needs { hostd_
     read_json_frame_polled(conn, .None, FRAMED_IPC_MAX_FRAME_BYTES, .None)
 }
 
-pub fn host_hello_frame() -> str {
-    "{\"kind\":\"hello\",\"protocolVersion\":$FRAMED_IPC_PROTOCOL_VERSION,\"role\":\"host\"}"
+pub fn local_hello_frame(role: str) -> str {
+    "{\"kind\":\"hello\",\"protocolVersion\":$FRAMED_IPC_PROTOCOL_VERSION,\"role\":${hostd_core.json_escape(role)}}"
 }
 
-pub fn verify_peer_hello(raw: str, expected_token: str) -> bool needs { oscrypto.Native } {
-    if expected_token.is_empty() { return false }
+pub fn host_hello_frame() -> str {
+    local_hello_frame("host")
+}
+
+pub fn verify_peer_hello_with_config(raw: str, cfg: HandshakeConfig) -> bool needs { oscrypto.Native } {
     let doc = wire.parse(std.bytes.of_str(raw)) catch { std.json.Bad { .. } => return false }
     if !doc.is_object() { return false }
     if wire.string(doc, "kind") != "hello" { return false }
     if hostd_core.json_u64(doc, "protocolVersion") != .Some(FRAMED_IPC_PROTOCOL_VERSION) { return false }
     let role = wire.string(doc, "role")
-    if role != "main" && role != "supervisor" { return false }
-    let presented = wire.string(doc, "token")
-    !presented.is_empty() && hostd_transport.constant_eq(expected_token, presented)
+    let role_ok = for allowed in cfg.accepted_peer_roles {
+        if allowed == role { break true }
+    } else { false }
+    if !role_ok { return false }
+    if cfg.expected_token is .Some(expected) {
+        if expected.is_empty() { return false }
+        let presented = wire.string(doc, "token")
+        return !presented.is_empty() && hostd_transport.constant_eq(expected, presented)
+    }
+    true
 }
 
+pub fn verify_peer_hello(raw: str, expected_token: str) -> bool needs { oscrypto.Native } {
+    verify_peer_hello_with_config(raw, helper_handshake_config(expected_token))
+}
+
+// Legacy helper --framed-ipc dialect (keeps media_ops.blood intact).
 pub fn handle_desktop_message(ctx: hostd_http_v3.ServerContext, raw: str) -> str
     needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     let parsed = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => {
@@ -159,7 +201,7 @@ pub fn serve_desktop_connection(
     if !verify_peer_hello(peer_hello, token) { return }
     if !conn.is_pipe {
         let _ = hostd_transport.NetNative.tcp_set_read_timeout(conn.fd, 0)
-        let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 15000)
+        let _ = hostd_transport.NetNative.tcp_set_write_timeout(conn.fd, 5000)
     }
     while true {
         if (ctx.shutdown.with_mutex { mut s => s }) { return }

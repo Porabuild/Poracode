@@ -1,0 +1,113 @@
+namespace hostd_profile_owner
+
+pub const DESKTOP_OWNER_REQUEST_MAX_BYTES: u64 = 16384
+
+pub fn validate_registry(version: str, digest: str) -> Result<(), str> needs { oscrypto.Native } {
+    let expected_ver = std.text.show(hostdb.migrations.LATEST_SCHEMA_VERSION)
+    let expected_dig = hostdb.migrations.registry_digest()
+    if version != expected_ver || digest != expected_dig {
+        return .Err("managed host database registry mismatch")
+    }
+    .Ok(())
+}
+
+pub fn classify_acquire_error(message: str) -> str {
+    if message.contains("data custody held") || message.contains("data lease") {
+        "data-busy"
+    } else if message.contains("held by another owner") {
+        "owner-busy"
+    } else {
+        "invalid-profile"
+    }
+}
+
+pub fn handle_owner_request(root: str, generation: str, raw_line: [u8]) -> Result<str, str>
+    needs { hostd_core.FsNative, hostdb.Sqlite } {
+    let text = std.text.from_utf8_slice(raw_line) catch {
+        std.Malformed { .. } => return .Err("invalid desktop owner request")
+    }
+    let req = hostdb.parse_json(text) catch {
+        hostdb.Unreadable { .. } => return .Err("invalid desktop owner request")
+    }
+    let res: Result<(), str> = if req.str_at("generation") != .Some(generation) {
+        .Err("desktop owner generation mismatch")
+    } else if req.str_at("op") == .Some("checkpointPlainRootDatabase") {
+        checkpoint_plain_root_database(root)
+    } else {
+        .Err("unknown desktop owner operation")
+    }
+    match res {
+        .Ok(()) => .Ok("{\"ok\":true}"),
+        .Err(err) => .Ok("{\"ok\":false,\"error\":${hostd_core.json_escape(err)}}"),
+    }
+}
+
+priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn log_err(msg: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str("poracode-profile-owner: $msg\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn run_owner_loop(root: str, generation: str) -> Result<(), str>
+    needs { std.sys.Stdio, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    if !write_line("{\"generation\":${hostd_core.json_escape(generation)}}") {
+        return .Err("failed to write desktop owner generation")
+    }
+    let reader = hostd_core.StdinLineReader.new()
+    loop {
+        match reader.read_line_strict(DESKTOP_OWNER_REQUEST_MAX_BYTES) {
+            .Eof => return .Ok(()),
+            .Overflow => return .Err("desktop owner request exceeds its size limit"),
+            .IoErr => return .Err("failed to read desktop owner request"),
+            .Line(bytes) => {
+                let reply = handle_owner_request(root, generation, bytes)?
+                if !write_line(reply) { return .Err("failed to write desktop owner reply") }
+            }
+        }
+    }
+}
+
+pub fn run_with_args(args: Vec<str>) -> Result<(), str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+    let _ = hostd_core.clear_host_environment()
+    hostd_core.install_noop_console_handler()?
+    if args.len() != 4 || args[0] != "--own-desktop-v2" {
+        return .Err("expected --own-desktop-v2, root, schema version and registry digest")
+    }
+    let root = args[1].clone()
+    validate_registry(args[2], args[3])?
+    let lease = hostd_db.OwnerLease.acquire(root, root, hostd_core.now_unix_ms(), hostd_core.SignalNative.pid()) catch {
+        e => {
+            let msg = match e { .Busy { message } | .Io { message } | .Sqlite { message } => message }
+            let code = classify_acquire_error(msg)
+            let _ = write_line("{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(msg)}}")
+            return .Err(msg)
+        }
+    }
+    let generation = lease.owner_generation.clone()
+    let outcome = run_owner_loop(root, generation)
+    lease.release()
+    outcome
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        hostdb.Sqlite, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative
+    } {
+        let args: Vec<str> = []
+        for raw in std.os.args_bytes() {
+            args.push(raw.to_str() catch { std.Malformed { .. } => {
+                log_err("an argument is not valid UTF-8")
+                return 1
+            } })
+        }
+        match run_with_args(args) {
+            .Ok(()) => 0,
+            .Err(msg) => { log_err(msg); 1 }
+        }
+    }
+}

@@ -89,7 +89,7 @@ priv fn filter_settings_j(parsed: hostdb.J) -> hostdb.J {
     view
 }
 
-priv fn filter_settings_view(raw_json: str) -> str {
+pub fn filter_settings_view(raw_json: str) -> str {
     let parsed = hostdb.parse_json(raw_json) catch { hostdb.Unreadable { .. } => return "{}" }
     filter_settings_j(parsed).serde()
 }

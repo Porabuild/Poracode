@@ -1,0 +1,358 @@
+namespace hostd_managed_ssh
+
+pub const SSH_RUNTIME_MANIFEST_VERSION: u64 = 6
+pub const RUNTIME_CAPTURE_PROTOCOL_VERSION: u64 = 1
+pub const MAX_MANIFEST_BYTES: u64 = 262144
+pub const MAX_HOSTD_BYTES: u64 = 134217728
+pub const MAX_FILE_BYTES: u64 = 8388608
+pub const MAX_FILES: u64 = 4096
+pub const MAX_DEPTH: u64 = 64
+pub const RUNTIME_SOURCE_HASH_UNBUILT: str = "PORACODE_RUNTIME_SOURCE_HASH_UNBUILT____________________________"
+
+pub fn safe_archive_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 { return false }
+    let first = name.byte(0)
+    let first_ok = (first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+    if !first_ok { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 46 || b == 95 || b == 45
+        if !ok { return false }
+    }
+    !name.contains("..")
+}
+
+pub fn read_preassembled_source_hash(main_bundle_dir: str) -> str needs { std.sys.Fs } {
+    let path = std.path.join(main_bundle_dir, "server.ssh-runtime-manifest.json")
+    let .Some(raw) = hostd_core.read_private_text(path, MAX_MANIFEST_BYTES) else {
+        return RUNTIME_SOURCE_HASH_UNBUILT
+    }
+    let doc = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return RUNTIME_SOURCE_HASH_UNBUILT
+    }
+    let sh = doc.owned_at("sourceHash") ?? ""
+    if doc.unsigned_at("version") == .Some(SSH_RUNTIME_MANIFEST_VERSION)
+        && doc.owned_at("entry") == .Some("server")
+        && valid_lower_hex_sha256(sh) {
+        sh
+    } else {
+        RUNTIME_SOURCE_HASH_UNBUILT
+    }
+}
+
+priv fn safe_bundle_rel_path(rel: str) -> bool {
+    if rel.is_empty() || rel.len() > 512 || rel.starts_with("/") || rel.starts_with("\\") { return false }
+    if rel.contains("\\") || rel.contains("\0") { return false }
+    for seg in rel.split("/") {
+        if seg.is_empty() || seg == "." || seg == ".." || seg == "node_modules" { return false }
+    }
+    true
+}
+
+pub struct BuildManifestsResult {
+    pub source_hash: str
+    pub manifest_digest: str
+    pub files: Vec<str>
+}
+
+pub fn read_runtime_build_manifests(main_bundle_dir: str) -> Result<BuildManifestsResult, str>
+    needs { std.sys.Fs, oscrypto.Native, oscrypto.Digests } {
+    let specs: [(str, str, str); 3] = [
+        ("server", "server.cjs", "commonjs"),
+        ("sidecarEntry", "sidecarEntry.cjs", "commonjs"),
+        ("cursorSdkWorker", "cursorSdkWorker.mjs", "module"),
+    ]
+    let expected_source_hash: Option<str> = .None
+    let seen_files: Set<str> = Set.new()
+    let files: Vec<str> = []
+    let hasher = oscrypto.Digests.open()
+    if hasher == 0 { return .Err("SHA-256 unavailable.") }
+    let hasher_open = true
+    defer {
+        if hasher_open {
+            let empty = Vec.filled<u8>(0, 0)
+            let _ = oscrypto.Digests.end(hasher, mut empty.items.slice_mut(0, 0))
+        }
+    }
+    for (entry_name, entry_file, expected_format) in specs {
+        let m_name = "$entry_name.ssh-runtime-manifest.json"
+        let m_path = std.path.join(main_bundle_dir, m_name)
+        let .Some(raw_bytes) = hostd_core.read_regular_bounded(m_path, MAX_MANIFEST_BYTES) else {
+            return .Err("Missing SSH runtime build manifest: $m_name.")
+        }
+        let raw_text = std.text.from_utf8_slice(raw_bytes) catch {
+            std.Malformed { .. } => return .Err("Invalid SSH runtime build manifest: $m_name.")
+        }
+        let doc = hostdb.parse_json(raw_text) catch {
+            hostdb.Unreadable { .. } => return .Err("Invalid SSH runtime build manifest: $m_name.")
+        }
+        if !doc.is_object() { return .Err("Invalid SSH runtime build manifest: $m_name.") }
+        if doc.unsigned_at("version") != .Some(SSH_RUNTIME_MANIFEST_VERSION) {
+            return .Err("Unsupported SSH runtime manifest version in $m_name.")
+        }
+        if doc.owned_at("entry") != .Some(entry_name.clone()) {
+            return .Err("SSH runtime manifest entry mismatch in $m_name.")
+        }
+        if doc.unsigned_at("captureProtocolVersion") != .Some(RUNTIME_CAPTURE_PROTOCOL_VERSION) {
+            return .Err("Unsupported captureProtocolVersion in $m_name.")
+        }
+        if doc.unsigned_at("settingsServiceVersion") != .Some(0) {
+            return .Err("Unsupported settingsServiceVersion in $m_name.")
+        }
+        if doc.owned_at("format") is .Some(fmt) && fmt != expected_format {
+            return .Err("SSH runtime manifest format mismatch in $m_name.")
+        }
+        let sh = doc.owned_at("sourceHash") ?? ""
+        if !valid_lower_hex_sha256(sh) {
+            return .Err("Invalid sourceHash in $m_name.")
+        }
+        match expected_source_hash {
+            .None => { expected_source_hash = .Some(sh.clone()) },
+            .Some(prev) => {
+                if prev != sh { return .Err("SSH runtime manifest sourceHash mismatch in $m_name.") }
+            }
+        }
+        let has_entry = false
+        if doc.array_at("files") is .Some(arr) {
+            for item in arr {
+                let .Some(fv) = item.as_str() else { return .Err("Invalid file entry in $m_name.") }
+                let rel = fv.to_owned()
+                if !safe_bundle_rel_path(rel) {
+                    return .Err("Invalid file path in $m_name: $rel.")
+                }
+                if rel == entry_file { has_entry = true }
+                if !seen_files.contains(rel) {
+                    seen_files.insert(rel.clone())
+                    files.push(rel)
+                }
+            }
+        } else {
+            return .Err("Missing files list in $m_name.")
+        }
+        if !has_entry {
+            return .Err("SSH runtime manifest $m_name omits required entry $entry_file.")
+        }
+        let _ = oscrypto.Digests.add(hasher, std.bytes.of_str(m_name))
+        let zero = Vec.filled<u8>(1, 0)
+        let _ = oscrypto.Digests.add(hasher, zero)
+        let _ = oscrypto.Digests.add(hasher, raw_bytes)
+        let _ = oscrypto.Digests.add(hasher, zero)
+    }
+    let sum = Vec.filled<u8>(32, 0)
+    hasher_open = false
+    if oscrypto.Digests.end(hasher, mut sum.items.slice_mut(0, 32)) != 1 {
+        return .Err("SHA-256 unavailable.")
+    }
+    .Ok(BuildManifestsResult {
+        source_hash: expected_source_hash ?? RUNTIME_SOURCE_HASH_UNBUILT,
+        manifest_digest: std.enc.hex_str(sum),
+        files,
+    })
+}
+
+pub fn server_has_electron(source: str) -> bool {
+    source.contains("require(\"electron\")")
+        || source.contains("require('electron')")
+        || source.contains("import(\"electron\")")
+        || source.contains("import('electron')")
+}
+
+pub fn verify_linux_elf_hostd(bytes: [u8], target: str) -> bool {
+    if bytes.len() < 64 || bytes.len() > MAX_HOSTD_BYTES { return false }
+    if bytes[0] != 127 || bytes[1] != 69 || bytes[2] != 76 || bytes[3] != 70 { return false }
+    if bytes[4] != 2 || bytes[5] != 1 || bytes[6] != 1 { return false }
+    let e_machine = bytes[18].to_u16() | (bytes[19].to_u16() << 8)
+    match target {
+        "linux-x64" => e_machine == 62,
+        "linux-arm64" => e_machine == 183,
+        _ => false,
+    }
+}
+
+priv fn cmp_utf16_order(a: str, b: str) -> i32 {
+    let lim = std.num.min(a.len(), b.len())
+    for i in 0..lim {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab < bb { return -1 }
+        if ab > bb { return 1 }
+    }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+
+priv fn collect_sorted_tree(
+    root: str,
+    rel_prefix: str,
+    depth: u64,
+    mut out: Vec<(str, str)>
+) -> Result<(), str> needs { std.sys.Fs, hostd_core.FsNative } {
+    if depth > MAX_DEPTH { return .Err("SSH runtime directory exceeds maximum depth.") }
+    let dir = if rel_prefix.is_empty() { root.clone() } else { std.path.join(root, rel_prefix) }
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => return .Err("Unable to list SSH runtime directory $dir.")
+    }
+    let names: Vec<str> = []
+    for ent in entries {
+        let n = ent.name.clone()
+        if n == "." || n == ".." || n.is_empty() { continue }
+        names.push(n)
+    }
+    // Sort siblings before descending so "nested/entry" precedes "nested.json".
+    let i: u64 = 1
+    while i < names.len() {
+        let cur = names[i].clone()
+        let j = i
+        while j > 0 && cmp_utf16_order(names[j - 1], cur) > 0 {
+            names[j] = names[j - 1].clone()
+            j -= 1
+        }
+        names[j] = cur
+        i += 1
+    }
+    for name in names {
+        let child_rel = if rel_prefix.is_empty() { name.clone() } else { "$rel_prefix/$name" }
+        let full = std.path.join(root, child_rel)
+        let st = match hostd_core.lstat_info(full) {
+            .Ok(.Some(s)) => s,
+            _ => return .Err("Unable to stat SSH runtime path $child_rel."),
+        }
+        if st.is_symlink() {
+            return .Err("SSH runtime directory cannot contain symlinks: $child_rel.")
+        }
+        if st.is_dir() {
+            collect_sorted_tree(root, child_rel, depth + 1, mut out)?
+        } else if st.is_file() {
+            if out.len() >= MAX_FILES { return .Err("SSH runtime directory exceeds maximum file count.") }
+            out.push((child_rel, full))
+        }
+    }
+    .Ok(())
+}
+
+pub fn hash_tree_entries(root: str) -> Result<str, str>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native, oscrypto.Digests } {
+    let entries: Vec<(str, str)> = []
+    collect_sorted_tree(root, "", 0, mut entries)?
+    let hasher = oscrypto.Digests.open()
+    if hasher == 0 { return .Err("SHA-256 unavailable.") }
+    let hasher_open = true
+    defer {
+        if hasher_open {
+            let empty = Vec.filled<u8>(0, 0)
+            let _ = oscrypto.Digests.end(hasher, mut empty.items.slice_mut(0, 0))
+        }
+    }
+    let zero = Vec.filled<u8>(1, 0)
+    for (rel, full) in entries {
+        let .Some(bytes) = hostd_core.read_regular_bounded(full, MAX_FILE_BYTES) else {
+            return .Err("Unable to read SSH runtime file $rel.")
+        }
+        if oscrypto.Digests.add(hasher, std.bytes.of_str(rel)) != 1
+            || oscrypto.Digests.add(hasher, zero) != 1
+            || oscrypto.Digests.add(hasher, bytes) != 1
+            || oscrypto.Digests.add(hasher, zero) != 1 {
+            return .Err("SHA-256 unavailable.")
+        }
+    }
+    let sum = Vec.filled<u8>(32, 0)
+    hasher_open = false
+    if oscrypto.Digests.end(hasher, mut sum.items.slice_mut(0, 32)) != 1 {
+        return .Err("SHA-256 unavailable.")
+    }
+    .Ok(std.enc.hex_str(sum))
+}
+
+pub fn hash_tar_entries(entries: Vec<TarEntry>) -> Result<str, str>
+    needs { oscrypto.Native, oscrypto.Digests } {
+    let hasher = oscrypto.Digests.open()
+    if hasher == 0 { return .Err("SHA-256 unavailable.") }
+    let hasher_open = true
+    defer {
+        if hasher_open {
+            let empty = Vec.filled<u8>(0, 0)
+            let _ = oscrypto.Digests.end(hasher, mut empty.items.slice_mut(0, 0))
+        }
+    }
+    let zero = Vec.filled<u8>(1, 0)
+    for e in entries {
+        if oscrypto.Digests.add(hasher, std.bytes.of_str(e.path)) != 1
+            || oscrypto.Digests.add(hasher, zero) != 1
+            || oscrypto.Digests.add(hasher, e.data) != 1
+            || oscrypto.Digests.add(hasher, zero) != 1 {
+            return .Err("SHA-256 unavailable.")
+        }
+    }
+    let sum = Vec.filled<u8>(32, 0)
+    hasher_open = false
+    if oscrypto.Digests.end(hasher, mut sum.items.slice_mut(0, 32)) != 1 {
+        return .Err("SHA-256 unavailable.")
+    }
+    .Ok(std.enc.hex_str(sum))
+}
+
+pub struct CachedIdentityCheck {
+    pub archive_path: str
+    pub cache_dir: str
+    pub hash: str
+    pub expected_sha256: str
+}
+
+pub fn verify_cached_identity(check: CachedIdentityCheck) -> Result<(), str>
+    needs { hostd_core.FsNative, oscrypto.Native } {
+    if !valid_lower_hex_sha256(check.hash) || !valid_lower_hex_sha256(check.expected_sha256) {
+        return .Err("Invalid SSH runtime cache identity.")
+    }
+    let expected_path = std.path.join(check.cache_dir, "${check.hash}.tar.gz")
+    if check.archive_path != expected_path { return .Ok(()) }
+    let (actual_sha, _) = sha256_hex_file(check.archive_path, MAX_UPLOAD_ARCHIVE_BYTES)?
+    if actual_sha != check.expected_sha256 {
+        return .Err("Cached SSH runtime archive checksum mismatch.")
+    }
+    .Ok(())
+}
+
+pub fn read_bundle_manifest(cache_dir: str, key: str, signature: str) -> Option<(str, str)>
+    needs { std.sys.Fs, hostd_core.FsNative, oscrypto.Native } {
+    let manifest_path = std.path.join(cache_dir, "bundle-manifest.json")
+    let raw = hostd_core.read_private_text(manifest_path, MAX_MANIFEST_BYTES)?
+    let doc = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => return .None }
+    if doc.owned_at("key") != .Some(key.clone()) { return .None }
+    if !signature.is_empty() && doc.owned_at("signature") != .Some(signature.clone()) { return .None }
+    let hash = doc.owned_at("hash")?
+    let archive_sha = doc.owned_at("archiveSha256")?
+    if !valid_lower_hex_sha256(hash) || !valid_lower_hex_sha256(archive_sha) { return .None }
+    let archive_path = std.path.join(cache_dir, "$hash.tar.gz")
+    match sha256_hex_file(archive_path, MAX_UPLOAD_ARCHIVE_BYTES) {
+        .Ok((actual, _)) => if actual == archive_sha { .Some((hash, archive_sha)) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+pub struct BundleManifestEntry {
+    pub cache_dir: str
+    pub key: str
+    pub signature: str
+    pub hash: str
+    pub archive_sha: str
+}
+
+pub fn write_bundle_manifest(entry: BundleManifestEntry) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let doc = hostdb.J.object()
+    doc.set_text("key", entry.key)
+    doc.set_text("signature", entry.signature)
+    doc.set_text("hash", entry.hash)
+    doc.set_text("archiveSha256", entry.archive_sha)
+    let path = std.path.join(entry.cache_dir, "bundle-manifest.json")
+    hostd_core.replace_private_text(path, "${doc.serde()}\n") catch {
+        std.sys.IoError { .. } => return .Err("Failed to write SSH bundle manifest.")
+    }
+    .Ok(())
+}
+
+pub fn archive_entry_mode(data: [u8]) -> u32 {
+    if data.len() >= 4 && data[0] == 127 && data[1] == 69 && data[2] == 76 && data[3] == 70 { return 493 }
+    if data.len() >= 2 && data[0] == 35 && data[1] == 33 { return 493 }
+    420
+}

@@ -1,0 +1,412 @@
+namespace hostd_desktop_ipc
+
+pub const BACKEND_SETTINGS_PROCEDURE_NAMES: [str; 10] = [
+    "getSharedSettings",
+    "setSharedSettings",
+    "settingsTransactionMutate",
+    "settingsTransactionSnapshot",
+    "setAgentSecretSetting",
+    "removeCrossagentRoutingOverride",
+    "removeCrossagentMemoryEntry",
+    "updateCrossagentMemoryEntryTags",
+    "setProfileEnvironment",
+    "createProfile",
+]
+
+pub const BACKEND_SERVICE_PROCEDURE_NAMES: [str; 50] = [
+    "getSharedSettings",
+    "setSharedSettings",
+    "settingsTransactionMutate",
+    "settingsTransactionSnapshot",
+    "setAgentSecretSetting",
+    "removeCrossagentRoutingOverride",
+    "removeCrossagentMemoryEntry",
+    "updateCrossagentMemoryEntryTags",
+    "setProfileEnvironment",
+    "createProfile",
+    "getRemoteAccessPairing",
+    "getManagedLoopbackBootstrap",
+    "refreshRemoteAccessPairing",
+    "setRemoteAccessEnabled",
+    "setRemoteAccessLanEnabled",
+    "getRemoteAccessTailscaleStatus",
+    "setRemoteAccessTailscaleHttps",
+    "startTailscale",
+    "setRemoteAccessAdvertisedUrl",
+    "revokeRemoteAccessSession",
+    "publishRemoteGitSummaries",
+    "getAutomationsSnapshot",
+    "getScheduleRunInbox",
+    "updateScheduleRunState",
+    "cancelScheduleRun",
+    "getSchedules",
+    "createSchedule",
+    "updateSchedule",
+    "deleteSchedule",
+    "runScheduleNow",
+    "getPrWatch",
+    "checkPrWatch",
+    "upsertPrWatch",
+    "upsertForgePrWatch",
+    "deletePrWatch",
+    "syncPrWatchAgent",
+    "getProfileCoreStats",
+    "getProfileTokenStats",
+    "getProfileDevices",
+    "getProfileIdentity",
+    "setProfileIdentity",
+    "updateStatusChanged",
+    "setRendererWindowPresent",
+    "sshDiscoverHosts",
+    "sshConnect",
+    "sshDisconnect",
+    "interruptComputerUse",
+    "getLockedComputerUseStatus",
+    "prepareLockedComputerUseUninstall",
+    "refreshLockedComputerUseStatus",
+]
+
+pub fn is_service_procedure(name: str) -> bool {
+    for p in BACKEND_SERVICE_PROCEDURE_NAMES {
+        if p == name { return true }
+    }
+    false
+}
+
+@derive(Copy)
+pub struct LockedComputerUseStatus {
+    pub platform_supported: bool = false
+    pub installed: bool = false
+    pub needs_repair: bool = false
+    pub signed: bool = false
+    pub paused: bool = false
+    pub active: bool = false
+}
+
+pub fn LockedComputerUseStatus.to_json(st: LockedComputerUseStatus) -> str {
+    "{\"platformSupported\":${st.platform_supported},\"installed\":${st.installed},\"needsRepair\":${st.needs_repair},\"signed\":${st.signed},\"paused\":${st.paused},\"active\":${st.active}}"
+}
+
+// Coordination hook for Phase 2D-3 (@lane-a-devices-cu):
+// 1. interruptComputerUse { threadIds?: string[] } -> null
+// 2. getLockedComputerUseStatus {} -> LockedComputerUseStatus
+// 3. prepareLockedComputerUseUninstall {} -> LockedComputerUseStatus
+// 4. refreshLockedComputerUseStatus {} -> LockedComputerUseStatus
+@derive(Copy)
+pub struct ComputerUseRpcHook {
+    pub available: bool = false
+    pub status: LockedComputerUseStatus = LockedComputerUseStatus {}
+}
+
+pub struct DesktopPresenceState {
+    pub renderer_window_present: bool = false
+    pub update_status_json: str = "null"
+    pub git_supplemental_json: Option<str> = .None
+}
+
+pub fn validate_cu_thread_ids(payload: hostdb.J) -> Result<Vec<str>, str> {
+    let ids: Vec<str> = []
+    match payload.get("threadIds") {
+        .None | .Some(.Null) => .Ok(ids),
+        .Some(.Arr(arr)) => {
+            for item in arr {
+                match item {
+                    .Str(s) => {
+                        if s.is_empty() {
+                            return .Err("interruptComputerUse threadIds entries must be non-empty strings.")
+                        }
+                        ids.push(s.clone())
+                    },
+                    _ => return .Err("interruptComputerUse threadIds entries must be non-empty strings."),
+                }
+            }
+            .Ok(ids)
+        },
+        .Some(_) => .Err("interruptComputerUse threadIds must be an array of strings."),
+    }
+}
+
+priv fn settings_write_err_msg(e: hostd_db.SettingsWriteErr) -> str {
+    match e {
+        .Conflict(v) => "Settings revision conflict (current version: $v).",
+        .PrivacyForbidden => "Privacy settings cannot be modified here.",
+        .Io(m) | .Invalid(m) => m.clone(),
+    }
+}
+
+priv fn db_service_call(ctx: hostd_http_v3.ServerContext, op: str, move params: hostdb.J) -> Result<str, str>
+    needs { hostdb.Engine } {
+    match (ctx.db.with_mutex { mut db => db.exec_op_code(op, move params) }) {
+        .Ok(val) => .Ok(val.serde()),
+        .Err((_, msg)) => .Err(msg),
+    }
+}
+
+pub fn dispatch_service_rpc(
+    ctx: hostd_http_v3.ServerContext,
+    mut presence: DesktopPresenceState,
+    cu_hook: ComputerUseRpcHook,
+    mut ra: DesktopRemoteAccessController,
+    name: str,
+    payload: hostdb.J,
+    now_ms: u64
+) -> Result<str, str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, oscrypto.Native, oscrypto.Digests, hostdb.Engine, hostdb.Zlib, hostd_core.CryptoNative, hostd_core.FsNative, hostd_core.SignalNative, hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative } {
+    if !is_service_procedure(name) {
+        return .Err("Unknown service procedure: $name")
+    }
+    match name {
+        // --- Settings (10) ---
+        "getSharedSettings" => {
+            let raw = ctx.settings.with_mutex { mut sa => {
+                ctx.db.with_mutex { mut db => sa.read(mut db) }
+            } }?
+            let (json_text, _) = raw
+            .Ok(json_text)
+        },
+        "setSharedSettings" => {
+            let .Some(s_view) = payload.get("settings") else { return .Err("setSharedSettings requires settings.") }
+            let next_doc = s_view.to_owned()
+            let exp_rev = payload.int_at("expectedRevision")
+            let res = ctx.settings.with_mutex { mut sa => {
+                ctx.db.with_mutex { mut db => sa.write_full(mut db, next_doc, exp_rev, true) }
+            } }
+            match res {
+                .Ok((saved, ver)) => {
+                    let filtered = hostd_http_v3.filter_settings_view(saved)
+                    let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
+                    .Ok(saved)
+                },
+                .Err(e) => .Err(settings_write_err_msg(e)),
+            }
+        },
+        "settingsTransactionSnapshot" => {
+            let raw = ctx.settings.with_mutex { mut sa => {
+                ctx.db.with_mutex { mut db => sa.read(mut db) }
+            } }?
+            let (contents, seq) = raw
+            .Ok("{\"authorityId\":${hostd_core.json_escape(ctx.owner_generation)},\"settings\":$contents,\"sequence\":$seq,\"documentVersion\":$seq,\"revisions\":{},\"counters\":{},\"contents\":${hostd_core.json_escape(contents)}}")
+        },
+        "settingsTransactionMutate" => {
+            let patch = payload.copy_at("patch")
+            if !patch.is_object() { return .Err("settingsTransactionMutate requires Phase 3 full transaction hook.") }
+            let res = ctx.settings.with_mutex { mut sa => {
+                ctx.db.with_mutex { mut db => sa.patch_object(mut db, patch, true) }
+            } }
+            match res {
+                .Ok((saved, ver)) => {
+                    let filtered = hostd_http_v3.filter_settings_view(saved)
+                    let _ = ctx.bus.with_mutex { mut b => b.publish("settings-changed", "{\"sequence\":$ver,\"settings\":$filtered}") }
+                    .Ok(saved)
+                },
+                .Err(e) => .Err(settings_write_err_msg(e)),
+            }
+        },
+        "setAgentSecretSetting" => {
+            let key = payload.owned_at("key") ?? (payload.owned_at("field") ?? "")
+            if key.is_empty() { return .Err("setAgentSecretSetting requires key.") }
+            match payload.get("value") {
+                .Some(.Null) => .Ok("{\"storedValue\":null}"),
+                .Some(.Str(_)) => {
+                    let plaintext = payload.owned_at("value") ?? ""
+                    let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
+                        ctx.root, ctx.secret_storage_key, ctx.host_mode == "desktop"
+                    )?
+                    let sealed = kr.seal(plaintext)?
+                    .Ok("{\"storedValue\":${hostd_core.json_escape(sealed)}}")
+                },
+                _ => .Err("setAgentSecretSetting value must be a string or null."),
+            }
+        },
+        "removeCrossagentRoutingOverride" => {
+            let .Some(tags) = payload.array_at("tags") else { return .Err("tags array is required.") }
+            if tags.is_empty() { return .Err("tags array must not be empty.") }
+            .Err("removeCrossagentRoutingOverride requires Phase 3 settings transaction hook.")
+        },
+        "removeCrossagentMemoryEntry" | "updateCrossagentMemoryEntryTags" => {
+            .Err("$name requires Phase 3 settings transaction hook.")
+        },
+        "setProfileEnvironment" | "createProfile" => {
+            let cmd = if name == "createProfile" {
+                let p = payload.clone()
+                p.set_text("op", "create")
+                p
+            } else {
+                let p = payload.clone()
+                p.set_text("op", "setEnvironment")
+                p
+            }
+            let cur_raw = ctx.settings.with_mutex { mut sa => {
+                ctx.db.with_mutex { mut db => sa.read(mut db) }
+            } }?
+            let (settings_text, ver) = cur_raw
+            let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
+                ctx.root, ctx.secret_storage_key, ctx.host_mode == "desktop"
+            )?
+            match hostd_agent_profiles.apply_profile_command_json(settings_text, cmd, true, kr) {
+                .Ok((next_raw, reply_json)) => {
+                    let next_doc = hostdb.parse_json(next_raw) catch {
+                        hostdb.Unreadable { .. } => return .Err("Failed to parse updated settings.")
+                    }
+                    let wres = ctx.settings.with_mutex { mut sa => {
+                        ctx.db.with_mutex { mut db => sa.write_full(mut db, next_doc, .Some(ver), true) }
+                    } }
+                    match wres {
+                        .Ok(_) => .Ok(reply_json),
+                        .Err(e) => .Err(settings_write_err_msg(e)),
+                    }
+                },
+                .Err(pe) => .Err(pe.message),
+            }
+        },
+        // --- Remote Access & Pairing (10) ---
+        "getRemoteAccessPairing" => {
+            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+            .Ok(ra.pairing_json(sessions))
+        },
+        "getManagedLoopbackBootstrap" => {
+            let tok = ctx.auth.with_mutex { mut a => a.mint_pairing(hostd_transport.operator_scopes(), .Some("loopback-bootstrap"), now_ms, .Some(60000)) }
+            match tok {
+                .Some(t) => .Ok("{\"endpoint\":${hostd_core.json_escape(ra.local_http_base_url)},\"pairingUrl\":${hostd_core.json_escape(build_pairing_url(ra.local_http_base_url, .None, t, ra.tls_fingerprint))}}"),
+                .None => .Err("Failed to mint loopback bootstrap pairing."),
+            }
+        },
+        "refreshRemoteAccessPairing" => {
+            let preset = payload.owned_at("preset") ?? "operator"
+            let scopes = if preset == "viewer" { hostd_transport.viewer_scopes() } else { hostd_transport.operator_scopes() }
+            let tok = ctx.auth.with_mutex { mut a => a.mint_pairing(scopes, .Some("desktop-refresh"), now_ms, .None) }
+            match tok {
+                .Some(t) => {
+                    ra.set_pairing(t, now_ms + hostd_transport.PAIRING_TTL_MS)
+                    let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+                    let info = ra.pairing_json(sessions)
+                    let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
+                    .Ok(info)
+                },
+                .None => .Err("Failed to refresh pairing token."),
+            }
+        },
+        "setRemoteAccessEnabled" => {
+            let .Some(en) = payload.bool_at("enabled") else { return .Err("enabled boolean is required.") }
+            ra.enabled = en
+            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+            let info = ra.pairing_json(sessions)
+            let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
+            .Ok(info)
+        },
+        "setRemoteAccessLanEnabled" => {
+            let .Some(en) = payload.bool_at("enabled") else { return .Err("enabled boolean is required.") }
+            ra.lan_enabled = en
+            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+            let info = ra.pairing_json(sessions)
+            let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
+            .Ok(info)
+        },
+        "getRemoteAccessTailscaleStatus" => {
+            .Ok("{\"enabled\":${ra.tailscale_https},\"daemon\":\"not-installed\",\"serveActive\":false}")
+        },
+        "setRemoteAccessTailscaleHttps" => {
+            let .Some(en) = payload.bool_at("enabled") else { return .Err("enabled boolean is required.") }
+            ra.tailscale_https = en
+            .Ok("{\"enabled\":$en,\"daemon\":\"not-installed\",\"serveActive\":false}")
+        },
+        "startTailscale" => {
+            .Ok("{\"ok\":false,\"message\":\"Start the Tailscale daemon with: sudo systemctl start tailscaled\"}")
+        },
+        "setRemoteAccessAdvertisedUrl" => {
+            let .Some(url) = payload.owned_at("url") else { return .Err("url string is required.") }
+            ra.advertised_url = normalize_advertised_url_input(url)?
+            let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+            .Ok(ra.pairing_json(sessions))
+        },
+        "revokeRemoteAccessSession" => {
+            let sid = payload.owned_at("sessionId") ?? ""
+            if sid.is_empty() { return .Err("sessionId is required.") }
+            let revoked = ctx.auth.with_mutex { mut a => a.revoke_session(sid, now_ms) }
+            if revoked {
+                let _ = ctx.bus.with_mutex { mut b => b.publish("auth-session-revoked", "{\"sessionId\":${hostd_core.json_escape(sid)}}") }
+                let sessions = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+                let info = ra.pairing_json(sessions)
+                let _ = ctx.bus.with_mutex { mut b => b.publish("remote-access-pairing-changed", "{\"info\":$info}") }
+            }
+            .Ok("{\"revoked\":$revoked}")
+        },
+        // --- Git Summaries (1) ---
+        "publishRemoteGitSummaries" => {
+            let s = payload.copy_at("summaries")
+            presence.git_supplemental_json = .Some(s.serde())
+            .Ok("null")
+        },
+        // --- Automations & Schedules (9) ---
+        "getAutomationsSnapshot" => db_service_call(ctx, "read_automations_snapshot", payload.clone()),
+        "getScheduleRunInbox" => db_service_call(ctx, "read_schedule_inbox", payload.clone()),
+        "updateScheduleRunState" => db_service_call(ctx, "update_schedule_run_state", payload.clone()),
+        "getSchedules" => db_service_call(ctx, "read_schedules", payload.clone()),
+        "cancelScheduleRun" | "createSchedule" | "updateSchedule" | "deleteSchedule" | "runScheduleNow" => {
+            .Err("$name requires Phase 3 durable service hook.")
+        },
+        // --- PR Watch (6) ---
+        "getPrWatch" => {
+            let pid = payload.owned_at("projectId") ?? ""
+            let pr_num = payload.unsigned_at("prNumber") ?? 0
+            if pid.is_empty() || pr_num == 0 { return .Err("projectId and positive prNumber are required.") }
+            db_service_call(ctx, "read_pr_watch", payload.clone())
+        },
+        "upsertPrWatch" => db_service_call(ctx, "upsert_pr_watch", payload.clone()),
+        "deletePrWatch" => {
+            let pid = payload.owned_at("projectId") ?? ""
+            let pr_num = payload.unsigned_at("prNumber") ?? 0
+            if pid.is_empty() || pr_num == 0 { return .Err("projectId and positive prNumber are required.") }
+            let _ = db_service_call(ctx, "delete_pr_watch", payload.clone())?
+            .Ok("null")
+        },
+        "checkPrWatch" | "upsertForgePrWatch" | "syncPrWatchAgent" => {
+            .Err("$name requires Phase 3 durable service hook.")
+        },
+        // --- Profile (5) ---
+        "getProfileCoreStats" => db_service_call(ctx, "read_profile_core_stats", payload.clone()),
+        "getProfileTokenStats" => db_service_call(ctx, "read_profile_token_stats", payload.clone()),
+        "getProfileIdentity" => .Ok("{\"desktopId\":${hostd_core.json_escape(ctx.desktop_id)},\"label\":${hostd_core.json_escape(ctx.label)}}"),
+        "getProfileDevices" | "setProfileIdentity" => .Err("$name requires Phase 3 profile_service hook."),
+        // --- Desktop Presence & Update Status (2) ---
+        "updateStatusChanged" => {
+            let st_j = payload.copy_at("status")
+            presence.update_status_json = st_j.serde()
+            let _ = ctx.bus.with_mutex { mut b => b.publish("host-update-status-changed", presence.update_status_json) }
+            .Ok("null")
+        },
+        "setRendererWindowPresent" => {
+            let .Some(present) = payload.bool_at("present") else { return .Err("present boolean is required.") }
+            presence.renderer_window_present = present
+            if !present { presence.git_supplemental_json = .None }
+            .Ok("null")
+        },
+        // --- Managed SSH (3) ---
+        "sshDiscoverHosts" => {
+            let res = ctx.managed_ssh.with_mutex { mut ssh => ssh.discover_hosts() }?
+            .Ok(res.serde())
+        },
+        "sshConnect" => {
+            let res = ctx.managed_ssh.with_mutex { mut ssh => ssh.connect_rpc(payload.clone()) }
+            match res {
+                .Ok(val) => .Ok(val.serde()),
+                .Err(err) => .Err(err.to_wire_json()),
+            }
+        },
+        "sshDisconnect" => {
+            let cid = (payload.owned_at("connectionId") ?? "").trim()
+            if cid.is_empty() { return .Err("connectionId must be a non-empty string.") }
+            ctx.managed_ssh.with_mutex { mut ssh => ssh.disconnect(cid) }?
+            .Ok("null")
+        },
+        // --- Computer Use (4) ---
+        "interruptComputerUse" => {
+            let _ = validate_cu_thread_ids(payload)?
+            .Ok("null")
+        },
+        "getLockedComputerUseStatus" | "prepareLockedComputerUseUninstall" | "refreshLockedComputerUseStatus" => {
+            .Ok(cu_hook.status.to_json())
+        },
+        _ => .Err("Unknown service procedure: $name"),
+    }
+}

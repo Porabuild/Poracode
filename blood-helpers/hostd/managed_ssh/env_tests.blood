@@ -1,0 +1,235 @@
+namespace hostd_managed_ssh
+
+test "launchSha256 binds listener config and refuses overrides" {
+    provide { oscrypto.Native } {
+        let base = hostd_core.ServeOptions {
+            root: .Some("/tmp/r"),
+            host: "127.0.0.1",
+            port: 4123,
+            session_ttl_ms: .Some(60000),
+        }
+        let s1 = compute_launch_sha256_from_inputs(base, false, .None, .None, .None)
+        assert s1 is .Some(h1) && h1.len() == 64
+
+        let diff_port = hostd_core.ServeOptions {
+            root: .Some("/tmp/r"),
+            host: "127.0.0.1",
+            port: 4124,
+            session_ttl_ms: .Some(60000),
+        }
+        let s2 = compute_launch_sha256_from_inputs(diff_port, false, .None, .None, .None)
+        assert s2 != s1
+
+        let diff_ttl = hostd_core.ServeOptions {
+            root: .Some("/tmp/r"),
+            host: "127.0.0.1",
+            port: 4123,
+            session_ttl_ms: .Some(30000),
+        }
+        assert compute_launch_sha256_from_inputs(diff_ttl, false, .None, .None, .None) != s1
+
+        let with_ipc = hostd_core.ServeOptions { root: .Some("/tmp/r"), framed_ipc: true }
+        assert compute_launch_sha256_from_inputs(with_ipc, false, .None, .None, .None).is_none()
+        let with_sup = hostd_core.ServeOptions { root: .Some("/tmp/r"), supervisor_framed_addr: .Some("127.0.0.1:9") }
+        assert compute_launch_sha256_from_inputs(with_sup, false, .None, .None, .None).is_none()
+        let with_desktop = hostd_core.ServeOptions { root: .Some("/tmp/r"), desktop_ipc: true }
+        assert compute_launch_sha256_from_inputs(with_desktop, false, .None, .None, .None).is_none()
+        let with_hook = hostd_core.ServeOptions { root: .Some("/tmp/r"), hook_ingress: true }
+        assert compute_launch_sha256_from_inputs(with_hook, false, .None, .None, .None).is_none()
+        assert compute_launch_sha256_from_inputs(base, true, .None, .None, .None).is_none()
+        assert compute_launch_sha256_from_inputs(base, false, .Some("relative/cert.pem"), .None, .None).is_none()
+
+        let expected_json = "[\"127.0.0.1\",4123,null,null,null,60000]"
+        let expected_hex = std.enc.hex_str(oscrypto.sha256(std.bytes.of_str(expected_json)) ?? [])
+        assert s1 == .Some(expected_hex)
+    }
+}
+
+test "ssh environment worker refuses duplicate requestId and fences cancel by generation" {
+    let st = EnvWorkerState.new()
+    assert st.admit_op("req-1", 1, .Some("conn-a")) is .Ok(())
+    match st.admit_op("req-1", 1, .Some("conn-a")) {
+        .Err(msg) => assert msg == "Duplicate SSH utility request id.",
+        .Ok(()) => assert false,
+    }
+    assert !st.cancel_op("req-1", 2)
+    assert !st.is_op_cancelled("req-1", 1)
+    assert st.cancel_op("req-1", 1)
+    assert st.is_op_cancelled("req-1", 1)
+    st.finish_op("req-1", 1)
+    assert st.admit_op("req-1", 2, .None) is .Ok(())
+    let drained = st.drain_tunnels()
+    assert drained.is_empty()
+    assert st.admit_op("req-2", 2, .None) is .Err(_)
+}
+
+test "ssh host key fallback never bypasses mismatch or abort" {
+    let fp_good = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let obs_good = hostdb.parse_json("[{\"fingerprint\":\"$fp_good\",\"keyType\":\"ssh-ed25519\",\"keyBlob\":\"AAAA\"}]")?
+    let obs_bad = hostdb.parse_json("[{\"fingerprint\":\"SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\",\"keyType\":\"ssh-ed25519\",\"keyBlob\":\"BBBB\"}]")?
+
+    match select_host_key_with_fallback(fp_good, .Ok(obs_bad), .Some(obs_good.clone())) {
+        .Err(.HostKeyMismatch) => (),
+        _ => assert false,
+    }
+    match select_host_key_with_fallback(fp_good, .Err(.HostKeyMismatch), .Some(obs_good.clone())) {
+        .Err(.HostKeyMismatch) => (),
+        _ => assert false,
+    }
+    match select_host_key_with_fallback(fp_good, .Err(.Plain { name: "AbortError", message: "cancelled" }), .Some(obs_good.clone())) {
+        .Err(.Plain { name, .. }) => assert name == "AbortError",
+        _ => assert false,
+    }
+    match select_host_key_with_fallback(fp_good, .Err(.Plain { name: "Error", message: "probe failed" }), .Some(obs_good)) {
+        .Ok(m) => assert m.owned_at("fingerprint") == .Some(fp_good),
+        _ => assert false,
+    }
+}
+
+test "ssh connect payload, launch outcome, and pairing credential validation" {
+    let fp = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let ok_j = hostdb.parse_json("{\"connection\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"label\":\"Dev\",\"target\":\"alice@devbox\",\"port\":null,\"hostKeyFingerprint\":\"$fp\"},\"issuePairingCredential\":true}")?
+    match parse_connect_payload(ok_j) {
+        .Ok(p) => assert p.connection.port.is_none() && p.issue_pairing_credential,
+        .Err(_) => assert false,
+    }
+    let bad_fp = hostdb.parse_json("{\"connection\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"label\":\"Dev\",\"target\":\"alice@devbox\",\"hostKeyFingerprint\":\"SHA256:short\"}}")?
+    assert parse_connect_payload(bad_fp) is .Err(_)
+
+    let ready = "noise\n{\"poracodeLaunchProtocol\":1,\"outcome\":\"ready\",\"remotePort\":45123,\"ownerRuntimeHash\":\"abc\"}\n"
+    match parse_remote_launch_outcome(ready) {
+        .Ok(o) => assert o.remote_port == 45123 && o.owner_runtime_hash == "abc",
+        .Err(_) => assert false,
+    }
+    let refused = "{\"poracodeLaunchProtocol\":1,\"outcome\":\"refused\",\"code\":\"owner-busy\",\"ownerProtocolVersion\":17}"
+    match parse_remote_launch_outcome(refused) {
+        .Err(.BootstrapRefused { code, owner_protocol_version, .. }) => {
+            assert code == "owner-busy" && owner_protocol_version == .Some(17)
+        },
+        _ => assert false,
+    }
+    let bad_proto = "{\"poracodeLaunchProtocol\":2,\"outcome\":\"ready\",\"remotePort\":1,\"ownerRuntimeHash\":\"x\"}"
+    assert parse_remote_launch_outcome(bad_proto) is .Err(_)
+
+    let pair = "{\"pairingUrl\":\"http://127.0.0.1:4100/#token=tok_abc&fp=sha256:123\"}"
+    match parse_pairing_credential(pair) {
+        .Ok(tok) => assert tok == "tok_abc",
+        .Err(_) => assert false,
+    }
+}
+
+test "bundle read_archive, manifests v6, electron guard, and depth-first hash_tree" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, oscrypto.Digests, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-ssh-stage-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        let src_hash = std.enc.hex_str(Vec.filled<u8>(32, 17))
+        let other_hash = std.enc.hex_str(Vec.filled<u8>(32, 34))
+        let miss_params = hostdb.J.object()
+        miss_params.set_text("archiveDir", std.path.join(tmp.path(), "absent"))
+        miss_params.set_text("sourceHash", src_hash)
+        miss_params.set_text("version", "0.2.0")
+        match read_archive(miss_params) {
+            .Ok(r) => assert r.get("bundle") is .Some(.Null),
+            .Err(_) => assert false,
+        }
+
+        let arch_dir = std.path.join(tmp.path(), "arch")
+        std.sys.Fs.make_dir_all(arch_dir)?
+        let gz_data = gzip_bytes(std.bytes.of_str("payload"))
+        let .Ok(gz) = gz_data else { assert false; return }
+        std.sys.Fs.write(std.path.join(arch_dir, "runtime.tar.gz"), gz)?
+        let arch_sha = std.enc.hex_str(oscrypto.sha256(gz) ?? [])
+        let manifest_stale = "{\"formatVersion\":1,\"sourceHash\":\"$other_hash\",\"archive\":\"runtime.tar.gz\",\"hash\":\"$src_hash\",\"archiveSha256\":\"$arch_sha\"}"
+        std.sys.Fs.write(std.path.join(arch_dir, "manifest.json"), std.bytes.of_str(manifest_stale))?
+        let stale_params = hostdb.J.object()
+        stale_params.set_text("archiveDir", arch_dir)
+        stale_params.set_text("sourceHash", src_hash)
+        stale_params.set_text("version", "0.2.0")
+        match read_archive(stale_params) {
+            .Ok(r) => assert r.get("bundle") is .Some(.Null) && r.owned_at("staleReason").is_some(),
+            .Err(_) => assert false,
+        }
+
+        let manifest_ok = "{\"formatVersion\":1,\"sourceHash\":\"$src_hash\",\"archive\":\"runtime.tar.gz\",\"hash\":\"$src_hash\",\"archiveSha256\":\"$arch_sha\"}"
+        std.sys.Fs.write(std.path.join(arch_dir, "manifest.json"), std.bytes.of_str(manifest_ok))?
+        match read_archive(stale_params) {
+            .Ok(r) => assert r.copy_at("bundle").owned_at("archiveSha256") == .Some(arch_sha.clone()),
+            .Err(_) => assert false,
+        }
+
+        // Depth-first tree hashing orders "nested/entry" before "nested.json".
+        let tree_dir = std.path.join(tmp.path(), "tree")
+        std.sys.Fs.make_dir_all(std.path.join(tree_dir, "nested"))?
+        std.sys.Fs.write(std.path.join(tree_dir, "nested/entry"), std.bytes.of_str("entry"))?
+        std.sys.Fs.write(std.path.join(tree_dir, "nested.json"), std.bytes.of_str("{}"))?
+        let df_bytes = std.bytes.Bytes.new()
+        df_bytes.push_str("nested/entry"); df_bytes.push_byte(0); df_bytes.push_str("entry"); df_bytes.push_byte(0)
+        df_bytes.push_str("nested.json"); df_bytes.push_byte(0); df_bytes.push_str("{}"); df_bytes.push_byte(0)
+        let exp_tree = std.enc.hex_str(oscrypto.sha256(df_bytes) ?? [])
+        match hash_tree_entries(tree_dir) {
+            .Ok(actual) => assert actual == exp_tree,
+            .Err(_) => assert false,
+        }
+
+        // Electron guard & v5 manifest rejection.
+        assert server_has_electron("const e = require(\"electron\");")
+        assert server_has_electron("await import('electron')")
+        assert !server_has_electron("console.log('ok')")
+
+        let bad_dir = std.path.join(tmp.path(), "bad-man")
+        std.sys.Fs.make_dir_all(bad_dir)?
+        let v5 = "{\"version\":5,\"entry\":\"server\",\"captureProtocolVersion\":1,\"settingsServiceVersion\":0,\"sourceHash\":\"$src_hash\",\"files\":[\"server.cjs\"]}"
+        std.sys.Fs.write(std.path.join(bad_dir, "server.ssh-runtime-manifest.json"), std.bytes.of_str(v5))?
+        assert read_runtime_build_manifests(bad_dir) is .Err(_)
+
+        // Bundle cache write & verified identity check.
+        let cache_dir = std.path.join(tmp.path(), "bcache")
+        let b_params = hostdb.J.object()
+        b_params.set_text("cacheDir", cache_dir)
+        b_params.set_text("packageJson", "{\"name\":\"poracode-ssh-runtime\"}\n")
+        b_params.set_text("key", "[\"native-hosts-v1\",6,\"$src_hash\"]")
+        b_params.set_text("signature", "sig-1")
+        let .Ok(built) = build_bundle(b_params) else { assert false; return }
+        let b_hash = built.owned_at("hash") ?? ""
+        let b_sha = built.owned_at("archiveSha256") ?? ""
+        let b_path = built.owned_at("archivePath") ?? ""
+        assert valid_lower_hex_sha256(b_hash) && valid_lower_hex_sha256(b_sha)
+        assert verify_cached_identity(CachedIdentityCheck { archive_path: b_path.clone(), cache_dir: cache_dir.clone(), hash: b_hash.clone(), expected_sha256: b_sha }) is .Ok(())
+        assert verify_cached_identity(CachedIdentityCheck { archive_path: b_path, cache_dir, hash: b_hash, expected_sha256: other_hash }) is .Err(_)
+        match build_bundle(b_params) {
+            .Ok(hit) => assert hit.bool_at("cached") == .Some(true),
+            .Err(_) => assert false,
+        }
+
+        // Strict semver & target error messages & null port.
+        assert valid_release_version("1.2.3")
+        assert valid_release_version("1.2.3-nightly.4")
+        assert !valid_release_version("2.0")
+        assert !valid_release_version("2.0.0-")
+        assert !valid_release_version("2.0.0+meta")
+        match package_target("unsupported-musl") {
+            .Err(m) => assert m.contains("glibc-based Linux"),
+            _ => assert false,
+        }
+        let null_port = hostdb.parse_json("{\"target\":\"host\",\"port\":null}")?
+        assert ssh_base_args(null_port, false) is .Ok(_)
+        assert validate_environment_config_json("{\"mainBundleDir\":\"/a\",\"agentPluginsDir\":\"/b\",\"wslHelpersDir\":\"/c\",\"cacheDir\":\"/d\",\"bundledSkillsDir\":\"\"}") is .Err(_)
+        assert parse_ssh_config_hosts("Host alpha#notcomment beta # comment\n").len() == 2
+    }
+}
+
+test "tunnel_proc spawns, polls, kills, and closes isolated process" {
+    provide { TunnelNative, std.sys.Clock.Live } {
+        if std.os.target() is .Windows { return }
+        let .Ok(packed) = pack_argv("sh", ["-c", "echo tunnel-err >&2; sleep 10"]) else { assert false; return }
+        let h = TunnelNative.spawn(packed)
+        assert h != 0 && h != -1
+        let code: i32 = 0
+        assert TunnelNative.try_wait(h, mut code) == 0
+        TunnelNative.kill(h)
+        assert TunnelNative.try_wait(h, mut code) != 0
+        let _ = tunnel_stderr_text(h)
+        TunnelNative.close(h)
+    }
+}

@@ -13,9 +13,13 @@ Package {
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
     ffi: Ffi {
-        symbols: ["pc_hd_proc_run"]
+        symbols: [
+            "pc_hd_proc_run",
+            "pc_hd_tunnel_spawn", "pc_hd_tunnel_try_wait",
+            "pc_hd_tunnel_stderr_tail", "pc_hd_tunnel_kill", "pc_hd_tunnel_close"
+        ]
         common: Link {
-            c_sources: ["proc_exec.c"]
+            c_sources: ["proc_exec.c", "tunnel_proc.c"]
         }
     }
     test_caps: [.Env, .Fs, .Clock, .Net, .Scheduler, .Process]

@@ -123,6 +123,7 @@ test "parse_ssh_config_hosts ignores comments wildcards negations and sorts uniq
         assert a2.owned_at("alias") == .Some("zed")
 
         let svc = ManagedSshService.new()
+        defer svc.release()
         assert !svc.is_configured()
         assert svc.discover_hosts() is .Err(_)
         svc.begin_shutdown()
