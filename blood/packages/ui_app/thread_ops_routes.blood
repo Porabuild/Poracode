@@ -39,6 +39,14 @@ pub struct ExtractContextInput {
     pub discovered_at: str = ""
 }
 
+pub struct GenerateTitleInput {
+    pub agent_kind: str = ""
+    pub project_path: str = ""
+    pub project_kind: str = "posix"
+    pub prompt: str = ""
+    pub language: str = ""
+}
+
 pub struct ThreadOpsRoutesUi {
     pub search_token: u64 = 0
     pub truncate_token: u64 = 0
@@ -49,6 +57,7 @@ pub struct ThreadOpsRoutesUi {
     pub link_meta_token: u64 = 0
     pub rollback_token: u64 = 0
     pub stage_input_token: u64 = 0
+    pub generate_title_token: u64 = 0
     pub search_entries: Vec<ConversationSearchEntry> = []
     pub search_indexing: bool = false
     pub search_next_cursor: Option<str> = .None
@@ -60,6 +69,7 @@ pub struct ThreadOpsRoutesUi {
     pub last_link_url: str = ""
     pub last_rollback_ok: bool = false
     pub last_stage_input_ok: bool = false
+    pub generated_title: str = ""
     pub last_error: str = ""
 }
 
@@ -71,7 +81,7 @@ priv fn ops_has_pending(o: ThreadOpsRoutesUi) -> bool {
     o.search_token != 0 || o.truncate_token != 0 || o.extract_token != 0 ||
         o.cancel_extract_token != 0 || o.session_actions_token != 0 ||
         o.bg_tasks_token != 0 || o.link_meta_token != 0 ||
-        o.rollback_token != 0 || o.stage_input_token != 0
+        o.rollback_token != 0 || o.stage_input_token != 0 || o.generate_title_token != 0
 }
 
 priv fn ops_parse_search(data: str) -> (Vec<ConversationSearchEntry>, bool, Option<str>) fails { std.json.Bad } {
@@ -199,6 +209,16 @@ fn transcript_ops_routes_sync(mut tv: TranscriptView, mut c: state.Connection) {
         o[0].stage_input_token = 0
         o[0].last_stage_input_ok = r.ok()
     }
+    if o[0].generate_title_token != 0 && c.receipt(o[0].generate_title_token) is .Some(r) {
+        o[0].generate_title_token = 0
+        if r.ok() {
+            let parsed: Option<str> = try std.json.Cursor.new(r.data).str_or("title", "")
+            o[0].generated_title = parsed ?? ""
+            o[0].last_error = ""
+        } else {
+            o[0].last_error = r.error.clone()
+        }
+    }
 }
 
 /// Retract all in-flight thread route requests on teardown or disconnect.
@@ -210,7 +230,7 @@ fn transcript_ops_routes_dispose(mut tv: TranscriptView, mut c: state.Connection
         o[0].search_token, o[0].truncate_token, o[0].extract_token,
         o[0].cancel_extract_token, o[0].session_actions_token,
         o[0].bg_tasks_token, o[0].link_meta_token,
-        o[0].rollback_token, o[0].stage_input_token
+        o[0].rollback_token, o[0].stage_input_token, o[0].generate_title_token
     ] {
         if tok != 0 { let _ = c.retract(tok) }
     }
@@ -350,6 +370,24 @@ pub fn Model.transcript_stage_thread_input(mut s: Model, thread_id: str, prompt:
     let rt = b[0].runtime.view_of_mut()
     let o = rt[0].ops_routes.view_of_mut()
     o[0].stage_input_token = tok
+    tok
+}
+
+/// Generate a concise title for a new thread prompt (`procedure:generateTitle`).
+pub fn Model.transcript_generate_title(mut s: Model, input: GenerateTitleInput) -> u64 {
+    if input.agent_kind.is_empty() || input.project_path.is_empty() || input.prompt.is_empty() { return 0 }
+    let kind = if input.project_kind.is_empty() { "posix" } else { input.project_kind.clone() }
+    let body = "{\"agentKind\":${std.json.encode(input.agent_kind)},\"projectLocation\":{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(input.project_path)}},\"prompt\":${std.json.encode(input.prompt)}"
+    if !input.language.is_empty() {
+        body.push(",\"language\":${std.json.encode(input.language)}")
+    }
+    body.push("}")
+    let issued: Option<u64> = try s.connection.call("generateTitle", body)
+    let tok = issued ?? 0
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let o = rt[0].ops_routes.view_of_mut()
+    o[0].generate_title_token = tok
     tok
 }
 

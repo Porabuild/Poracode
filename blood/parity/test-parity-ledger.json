@@ -8527,9 +8527,13 @@
         "shows the new-session note only when the relaunch condition otherwise holds",
         "does not show the note when the live config already has Crossagents"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-session-relaunch"],
+        "2": ["crew-session-relaunch"],
+        "3": ["crew-session-relaunch"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/useSavedCrewLead.test.tsx",
@@ -8544,9 +8548,17 @@
         "waits until the draft can follow",
         "an explicit pick keeps the local-edit latch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-saved-lead"],
+        "2": ["crew-saved-lead"],
+        "3": ["crew-saved-lead"],
+        "4": ["crew-saved-lead"],
+        "5": ["crew-saved-lead"],
+        "6": ["crew-saved-lead"],
+        "7": ["crew-saved-lead"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/devices/DeviceWorkspace.test.tsx",
@@ -19372,9 +19384,14 @@
         "keeps an evicted URL alive until its last tile releases it",
         "bounds the source text retained by data URLs"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-image-thumb-and-dock-cache"],
+        "2": ["lane-a-thread-image-thumb-and-dock-cache"],
+        "3": ["lane-a-thread-image-thumb-and-dock-cache"],
+        "4": ["lane-a-thread-image-thumb-and-dock-cache"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/imageThumbDownsample.test.ts",
@@ -19790,9 +19807,15 @@
         "rescans after an own-thread mutable update even when the inner map is reused",
         "stays conservative when a hinted predecessor was never observed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-image-thumb-and-dock-cache"],
+        "2": ["lane-a-thread-image-thumb-and-dock-cache"],
+        "3": ["lane-a-thread-image-thumb-and-dock-cache"],
+        "4": ["lane-a-thread-image-thumb-and-dock-cache"],
+        "5": ["lane-a-thread-image-thumb-and-dock-cache"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadDraftViewHelpers.test.ts",
@@ -20231,9 +20254,15 @@
         "merges index items newest-first and excludes stale generations",
         "skips markdown parsing on thousands of bracketed non-link markers while keeping link and html video matches"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-a-thread-videos"],
+        "2": ["lane-a-thread-videos"],
+        "3": ["lane-a-thread-videos"],
+        "4": ["lane-a-thread-videos"],
+        "5": ["lane-a-thread-videos"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/useBrowserAttachInboxDrain.test.tsx",
@@ -24501,9 +24530,18 @@
         "keeps the carry for an error-status page row — a live runtime can still own it",
         "treats a done page row as still session-eligible, not retired"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "2": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "3": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "4": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "5": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "6": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "7": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "8": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/managedRootCatalog/rootCatalogSeqLedger.test.ts",
@@ -24514,9 +24552,13 @@
         "records each thread in a shared runtime batch before catalog arbitration",
         "does not carry pre-restart catalog guards into a replacement activation"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "2": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "3": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/managedRootCatalog/rootCatalogUncertainRetention.integration.test.ts",
@@ -24711,9 +24753,14 @@
         "always gives a catalog kind its receipt identity, declared or not",
         "refuses locally (no request) when the desktop's own server is not connected"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "2": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "3": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "4": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/managedRootCatalog/threadRemoval.integration.test.ts",
@@ -27095,9 +27142,12 @@
         "reports the overflow and re-baselines a thread the bound re-admits",
         "clears its overflow once the connection goes down"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "2": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/pairedThreadDelete.test.ts",
@@ -27124,9 +27174,13 @@
         "exposes an open until it settles",
         "keeps the newer open when an older one for the same thread settles"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "2": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "3": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/projectCache.test.ts",
@@ -27138,9 +27192,14 @@
         "removes one host without rewriting an unchanged cache",
         "excludes live connection machinery from persisted store state"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "2": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "3": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"],
+        "4": ["lane-c-root-catalog-rows-seq-and-remote-project-cache"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/projectSync.test.ts",
@@ -36644,9 +36703,11 @@
       "domain": "src/renderer/views/SettingsOverlay",
       "digest": "2a9800712baf9c7f2b5332fcedaf99424e6d715e6469606acc47cf10a65b1eee",
       "cases": ["does not create its own scroll container"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-form-scroll-owner"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.remoteSettings.test.tsx",
@@ -37079,9 +37140,13 @@
         "scopes a remote machine to the paired host's matching environment",
         "keeps surfacing this device's auth problems while a remote machine is selected"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-machine-scoped-statuses"],
+        "2": ["settings-machine-scoped-statuses"],
+        "3": ["settings-machine-scoped-statuses"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.native.test.ts",

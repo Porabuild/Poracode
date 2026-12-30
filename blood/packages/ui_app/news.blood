@@ -138,3 +138,20 @@ pub fn Model.news_action(mut s:Model,action:NewsAction,mut cmds:ui.Cmds<Msg>) {
         _=>()
     }
 }
+
+/// Projects the highest-pressure active provider quota fact for the news line
+/// using the connected host's usage snapshots and provider catalog.
+pub fn Model.news_quota_fact(s: Model) -> Option<state.QuotaFact> {
+    let settings = std.json.Cursor.new(s.connection.settings)
+    let disabled: Vec<str> = if (settings.opt_field("usage") ?? .None) is .Some(usage) {
+        state.strings(usage, "disabledProviders") ?? Vec.new<str>()
+    } else { [] }
+    state.quota_fact(s.connection.usage, disabled, s.connection.providers)
+}
+
+/// Projects activity insights (streak, weekly prompts, top model, active hour,
+/// longest task) from the host-projected personal activity snapshot.
+pub fn Model.news_insight_facts(s: Model, stats: Option<state.PersonalStats>) -> Vec<state.Insight> {
+    if !news_setting(s, "newsLineActivity") { return [] }
+    state.insight_facts(stats)
+}

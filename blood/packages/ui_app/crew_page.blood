@@ -71,6 +71,20 @@ pub struct CrewPage {
     pub routing_filter_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub guide_doc: hero.TextAreaState = hero.TextAreaState.new("")
     pub guide_rev: u64 = 0
+    pub relaunch: state.CrewSessionRelaunchTracker = state.CrewSessionRelaunchTracker {}
+    pub saved_lead: state.SavedCrewLeadTracker = state.SavedCrewLeadTracker {}
+}
+
+pub fn Model.crew_session_relaunch_check(mut s: Model, input: state.CrewSessionRelaunchInput) -> state.CrewSessionRelaunchOutcome {
+    s.crew_page.relaunch.step(input, .Some(s.catalog.clone()))
+}
+
+pub fn Model.crew_reconcile_saved_lead(
+    mut s: Model,
+    input: state.SavedCrewLeadSyncInput,
+    mut latch: state.SavedCrewLeadLatch,
+) -> Option<state.SavedCrewLeadOutcome> {
+    s.crew_page.saved_lead.reconcile(input, mut latch)
 }
 
 pub fn crew_page_local_owner(s: Model) -> bool {

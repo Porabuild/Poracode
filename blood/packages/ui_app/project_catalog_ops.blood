@@ -9,6 +9,7 @@ pub struct ProjectCatalogOpsUi {
     pub walk: state.CatalogWalk = state.CatalogWalk {}
     pub group_store: state.GroupIndexStore = state.group_index_store()
     pub settings: state.ProjectSettings = state.ProjectSettings.new()
+    pub root_ops: state.RootCatalogOpsState = state.root_catalog_ops_state_new()
     pub commands_active: bool = false
     pub browse_active: bool = false
     pub reorder_active: bool = false
@@ -33,6 +34,7 @@ pub fn ProjectCatalogOpsUi.reset(mut p: ProjectCatalogOpsUi, mut c: state.Connec
         p.reorder.dispose(mut c, mut p.walk)
         p.reorder_active = false
     }
+    p.root_ops.reset()
 }
 
 pub fn ProjectCatalogOpsUi.update(mut p: ProjectCatalogOpsUi, mut c: state.Connection) {
@@ -104,4 +106,28 @@ pub fn Model.host_group_mark_used(mut s: Model, project_id: str, at: f64) -> str
 
 pub fn host_group_offline_notice(names: str) -> str {
     state.project_sync_offline_notice(names)
+}
+
+pub fn Model.host_root_record_seq(
+    mut s: Model,
+    seq: u64,
+    thread_ids: Vec<str>,
+    space: state.HostSequenceSpace,
+) {
+    let ops = s.host_remote_ops.view_of_mut()
+    ops[0].catalog.root_ops.seq_ledger.record(seq, thread_ids, space)
+}
+
+pub fn Model.host_root_project_command_opts(
+    s: Model,
+    kind: str,
+    supports_bounded: bool,
+    command_id: str,
+) -> state.RootProjectCommandOptions {
+    state.resolve_root_project_command_options(state.RootProjectCommandQuery {
+        connected: s.connection.phase == .Live,
+        kind: kind.clone(),
+        supports_bounded_results: supports_bounded,
+        command_id: command_id.clone(),
+    })
 }

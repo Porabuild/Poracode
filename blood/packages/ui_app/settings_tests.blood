@@ -69,3 +69,14 @@ test "desktop settings keep the split pane as a window narrows and the browser r
         }
     }
 }
+
+test "settings detail page keeps one outer scroll container without nested form scrollers" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.open_options("general", false)
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 844.0, true)
+    h.redraw()
+    assert h.find("surface/settings/detail/page").is_some()
+    assert h.find("surface/settings/detail/page/language").is_some()
+    assert h.find("surface/settings/detail/page/scroll").is_none()
+    assert h.find("surface/settings/detail/page/language/scroll").is_none()
+}

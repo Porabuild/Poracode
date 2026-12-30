@@ -1,0 +1,369 @@
+/// Exact 1:1 behavioral parity tests for `imageThumbCache.test.ts` (4/4),
+/// `threadDockCache.test.ts` (5/5, both goal & plan), and `threadVideos.test.ts` (5/5).
+namespace state
+
+// ---- imageThumbCache.test.ts (4/4) ----
+
+test "keys thumbnails by source and request" {
+    let cache = image_thumb_cache_new()
+    let thumb = cache.store("a.png", "160", "blob:a")
+    assert cache.peek("a.png", "160") is .Some(id) && id == thumb
+    assert cache.url_of(thumb) is .Some(u) && u == "blob:a"
+    assert cache.peek("a.png", "96") is .None
+    assert cache.peek("b.png", "160") is .None
+}
+
+test "evicts the least recently shown source and revokes its URL" {
+    let cache = image_thumb_cache_new()
+    let _ = cache.store("first.png", "160", "blob:first")
+    let _ = cache.store("second.png", "160", "blob:second")
+    let .Some(first_id) = cache.peek("first.png", "160") else { assert false; return }
+    cache.retain(first_id)
+    cache.release(first_id)
+    let i = 0u64
+    while i < 95 {
+        let _ = cache.store("$i.png", "160", "blob:$i")
+        i += 1
+    }
+    assert cache.peek("first.png", "160") is .Some(_)
+    assert cache.peek("second.png", "160") is .None
+    assert cache.revoked_urls.len() == 1
+    assert cache.revoked_urls[0] == "blob:second"
+}
+
+test "keeps an evicted URL alive until its last tile releases it" {
+    let cache = image_thumb_cache_new()
+    let id = cache.store("a.png", "160", "blob:a")
+    cache.retain(id)
+    cache.clear()
+    assert cache.revoked_urls.len() == 0
+    cache.release(id)
+    assert cache.revoked_urls.len() == 1
+    assert cache.revoked_urls[0] == "blob:a"
+}
+
+test "bounds the source text retained by data URLs" {
+    let cache = image_thumb_cache_new()
+    let chunk = "x"
+    let d = 0u64
+    while d < 20 {
+        chunk.push(chunk.clone())
+        d += 1
+    }
+    // chunk is 1 MiB (1,048,576 bytes); repeat 20x -> 20 MiB
+    let big = ""
+    let r = 0u64
+    while r < 20 {
+        big.push(chunk)
+        r += 1
+    }
+    let src_a = "a$big"
+    let src_b = "b$big"
+    let _ = cache.store(src_a.clone(), "160", "blob:a")
+    let _ = cache.store(src_b.clone(), "160", "blob:b")
+    assert cache.revoked_urls.len() == 1
+    assert cache.revoked_urls[0] == "blob:a"
+    assert cache.peek(src_b, "160") is .Some(_)
+}
+
+// ---- threadDockCache.test.ts (5/5, both goal and plan) ----
+
+priv fn test_make_dock_control(kind: str, label: str) -> DockRuntimeItem {
+    if kind == "goal" {
+        return DockRuntimeItem { id: "control", kind: "goal", objective: label.clone(), status: "active" }
+    }
+    DockRuntimeItem {
+        id: "control",
+        kind: "plan",
+        steps: [DockStep { text: label.clone(), status: "in_progress" }],
+    }
+}
+
+priv fn test_dock_matches(ctrl: Option<DockControl>, kind: str, label: str) -> bool {
+    let .Some(c) = ctrl else { return false }
+    if kind == "goal" { return c.objective == label }
+    c.steps.len() == 1 && c.steps[0].text == label && c.steps[0].status == "in_progress"
+}
+
+priv fn test_stable_dock_store(thread_id: str, control: DockRuntimeItem, size: u64) -> (str, DockThreadStore) {
+    let store = DockThreadStore { outer_id: 1, inner_id: 1 }
+    let i = 0u64
+    let last_id = ""
+    while i < size {
+        let id = "$thread_id:item-$i"
+        store.ids.push(id.clone())
+        let _ = store.items.insert(id.clone(), DockRuntimeItem { id: id.clone(), kind: "assistant_message" })
+        last_id = move id
+        i += 1
+    }
+    let ctrl = control.clone()
+    ctrl.id = last_id.clone()
+    let _ = store.items.insert(last_id.clone(), move ctrl)
+    (move last_id, move store)
+}
+
+test "does not visit history for non-runtime store updates" {
+    let kinds: Vec<str> = ["goal", "plan"]
+    for kind in kinds {
+        let cache = thread_dock_cache_new()
+        let tid = "dock-unchanged-$kind"
+        let store = DockThreadStore { outer_id: 1, inner_id: 1 }
+        let i = 0u64
+        while i < 500 {
+            let id = "message-$i"
+            store.ids.push(id.clone())
+            let _ = store.items.insert(id.clone(), DockRuntimeItem { id: move id, kind: "assistant_message" })
+            i += 1
+        }
+        assert cache.select(kind, tid, mut store) is .None
+        assert store.reads > 0
+        store.reads = 0
+        let k = 0u64
+        while k < 50 {
+            assert cache.select(kind, tid, mut store) is .None
+            k += 1
+        }
+        assert store.reads == 0
+        store.outer_id = 2
+        assert cache.select(kind, tid, mut store) is .None
+        assert store.reads > 0
+        store.reads = 0
+        let m = 0u64
+        while m < 50 {
+            assert cache.select(kind, tid, mut store) is .None
+            m += 1
+        }
+        assert store.reads == 0
+    }
+}
+
+test "invalidates when the reducer reuses the inner item index" {
+    let kinds: Vec<str> = ["goal", "plan"]
+    for kind in kinds {
+        let cache = thread_dock_cache_new()
+        let tid = "dock-mutable-$kind"
+        let store = DockThreadStore { outer_id: 1, inner_id: 1, ids: ["control"] }
+        let _ = store.items.insert("control", test_make_dock_control(kind, "First"))
+        let .Some(first) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert test_dock_matches(.Some(first.clone()), kind, "First")
+
+        let _ = store.items.insert("control", test_make_dock_control(kind, "Second"))
+        store.outer_id = 2
+        let .Some(second) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert second.version != first.version
+        assert test_dock_matches(.Some(second), kind, "Second")
+    }
+}
+
+test "keeps zero visible-history reads across 50 hinted background updates" {
+    let kinds: Vec<str> = ["goal", "plan"]
+    for kind in kinds {
+        let cache = thread_dock_cache_new()
+        let tid = "dock-hinted-$kind"
+        let (_, store) = test_stable_dock_store(tid, test_make_dock_control(kind, "First"), 500)
+        let .Some(first) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert test_dock_matches(.Some(first.clone()), kind, "First")
+
+        store.reads = 0
+        let step = 0u64
+        while step < 50 {
+            let prev = store.outer_id
+            let next = prev + 1
+            cache.record_changes(prev, next, ["$tid:background"])
+            store.outer_id = next
+            let .Some(cur) = cache.select(kind, tid, mut store) else { assert false; return }
+            assert cur.version == first.version
+            step += 1
+        }
+        assert store.reads == 0
+    }
+}
+
+test "rescans after an own-thread mutable update even when the inner map is reused" {
+    let kinds: Vec<str> = ["goal", "plan"]
+    for kind in kinds {
+        let cache = thread_dock_cache_new()
+        let tid = "dock-own-mutable-$kind"
+        let (control_id, store) = test_stable_dock_store(tid, test_make_dock_control(kind, "First"), 200)
+        let .Some(first) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert test_dock_matches(.Some(first.clone()), kind, "First")
+
+        let prev = store.outer_id
+        let next = prev + 1
+        let updated = test_make_dock_control(kind, "Second")
+        updated.id = control_id.clone()
+        let _ = store.items.insert(control_id, move updated)
+        cache.record_changes(prev, next, [tid.clone()])
+        store.outer_id = next
+
+        store.reads = 0
+        let .Some(second) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert second.version != first.version
+        assert test_dock_matches(.Some(second), kind, "Second")
+        assert store.reads > 0
+    }
+}
+
+test "stays conservative when a hinted predecessor was never observed" {
+    let kinds: Vec<str> = ["goal", "plan"]
+    for kind in kinds {
+        let cache = thread_dock_cache_new()
+        let tid = "dock-missed-$kind"
+        let bg = "$tid:background"
+        let (_, store) = test_stable_dock_store(tid, test_make_dock_control(kind, "First"), 200)
+        let .Some(first) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert test_dock_matches(.Some(first.clone()), kind, "First")
+
+        cache.record_changes(1, 2, [bg.clone()])
+        cache.record_changes(2, 3, [bg.clone()])
+        store.outer_id = 3
+        store.reads = 0
+        let .Some(observed) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert observed.version == first.version
+        assert store.reads > 0
+
+        cache.record_changes(3, 4, [bg.clone()])
+        store.outer_id = 4
+        store.reads = 0
+        let .Some(next) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert next.version == first.version
+        assert store.reads == 0
+
+        store.outer_id = 5
+        store.reads = 0
+        let .Some(unhinted) = cache.select(kind, tid, mut store) else { assert false; return }
+        assert unhinted.version == first.version
+        assert store.reads > 0
+    }
+}
+
+// ---- threadVideos.test.ts (5/5) ----
+
+priv fn test_video_msg(id: str, text: str) -> VideoRuntimeItem {
+    VideoRuntimeItem {
+        id: id.clone(),
+        kind: "assistant_message",
+        state: "completed",
+        blocks: [RevertedContentBlock { kind: "text", text: text.clone() }],
+    }
+}
+
+test "collects video attachments, markdown video links, HTML video sources, and completed tool videos newest first without duplicates" {
+    let attached = VideoRuntimeItem {
+        id: "user",
+        kind: "user_message",
+        state: "completed",
+        blocks: [
+            RevertedContentBlock { kind: "file", path: "/E:/work/clip.mp4", name: "User clip", mime_type: "video/mp4" },
+            RevertedContentBlock { kind: "file", path: "/E:/work/notes.pdf", name: "Notes", mime_type: "application/pdf" },
+        ],
+    }
+    let tool = VideoRuntimeItem {
+        id: "tool",
+        kind: "mcp_tool_call",
+        state: "completed",
+        tool_status: "success",
+        tool_resources: [
+            VideoToolResource {
+                kind: "resource_link",
+                uri: "file:///tmp/tool-recording.webm",
+                name: "Tool clip",
+                mime_type: "video/webm",
+            },
+        ],
+    }
+    let collected = collect_runtime_thread_videos(
+        [
+            attached.clone(),
+            test_video_msg("a1", "[Old](recordings/first.mp4) [Dup](/E:/work/clip.mp4) ![NonVideo](shot.png)"),
+            tool,
+            test_video_msg(
+                "a2",
+                "<video src=\"https://example.com/demo.mp4\" title=\"Demo stream\"></video>\n\n<video><source src=\"captures/second.mov\" title=\"Capture 2\" /></video>\n\n[Latest][ref]\n\n[ref]: recordings/first.mp4",
+            ),
+        ],
+        ThreadVideoResolvers { project_root: "E:/work/project" },
+    )
+    assert collected.len() == 5
+    assert collected[0].target == "E:/work/project/recordings/first.mp4"
+    assert collected[0].name == "Latest"
+    assert collected[0].src == "poracode-local://local/E:/work/project/recordings/first.mp4"
+    assert !collected[0].external
+
+    assert collected[1].target == "E:/work/project/captures/second.mov"
+    assert collected[1].name == "Capture 2"
+    assert collected[1].mime_type == "video/*"
+
+    assert collected[2].target == "https://example.com/demo.mp4"
+    assert collected[2].name == "Demo stream"
+    assert collected[2].external
+    assert collected[2].mime_type == "video/*"
+
+    assert collected[3].target == "/tmp/tool-recording.webm"
+    assert collected[3].name == "Tool clip"
+    assert collected[3].src == "poracode-local://local/tmp/tool-recording.webm"
+    assert collected[3].mime_type == "video/webm"
+
+    assert collected[4].target == "E:/work/clip.mp4"
+    assert collected[4].name == "Dup"
+
+    let only_user = collect_runtime_thread_videos([attached], ThreadVideoResolvers {})
+    assert only_user.len() == 1
+    assert only_user[0].target == "E:/work/clip.mp4"
+    assert only_user[0].name == "User clip"
+    assert only_user[0].mime_type == "video/mp4"
+}
+
+test "ignores non-video links, code blocks, HTML comments, unsafe schemes, unfinished and delegated items" {
+    let streaming = test_video_msg("b", "[Streaming](partial.mp4)")
+    streaming.state = "updated"
+    let child = test_video_msg("c", "[Child](child.mp4)")
+    child.parent_item_id = "tool"
+    let items: Vec<VideoRuntimeItem> = [
+        test_video_msg(
+            "a",
+            "`[Code](code.mp4)`\n\n```md\n<video src=\"code-block.mp4\"></video>\n```\n\n<!-- <video src=\"hidden.mp4\"></video> -->\n\n[Pdf](report.pdf) [Unsafe](javascript:evil.mp4)",
+        ),
+        move streaming,
+        move child,
+    ]
+    assert collect_runtime_thread_videos(items, ThreadVideoResolvers {}).len() == 0
+}
+
+test "collects source tags only inside videos, including when markdown splits the HTML nodes" {
+    let html = "<audio><source src=\"audio.mp3\" /></audio>\n<picture><source src=\"image.webp\" /></picture>\n<video>\n\n<source src=\"recording.webm\" />\n\n</video>\n<source src=\"orphan.mp4\" />"
+    let found = collect_runtime_thread_videos([test_video_msg("html", html)], ThreadVideoResolvers {})
+    assert found.len() == 1
+    assert found[0].name == "recording.webm"
+}
+
+test "merges index items newest-first and excludes stale generations" {
+    let newer = test_video_msg("newer", "[Newer](newer.mp4)")
+    let older = test_video_msg("older", "[Older](older.mp4)")
+    let fresh = VideoHistoryIndexEntry { status: "complete", items: [older.clone()], generation: 7 }
+    let merged = select_runtime_thread_videos([newer.clone()], .Some(move fresh), 7, ThreadVideoResolvers {})
+    assert merged.len() == 2
+    assert merged[0].name == "Newer"
+    assert merged[1].name == "Older"
+
+    let stale = VideoHistoryIndexEntry { status: "complete", items: [older], generation: 8 }
+    let filtered = select_runtime_thread_videos([newer], .Some(move stale), 7, ThreadVideoResolvers {})
+    assert filtered.len() == 1
+    assert filtered[0].name == "Newer"
+}
+
+test "skips markdown parsing on thousands of bracketed non-link markers while keeping link and html video matches" {
+    let load = ""
+    let i = 0u64
+    while i < 10000 {
+        if i > 0 { load.push(" ") }
+        load.push("[slw-t1-text-$i] xxxxxxxxxx")
+        i += 1
+    }
+    assert collect_runtime_thread_videos([test_video_msg("brackets", load)], ThreadVideoResolvers {}).len() == 0
+
+    let ref_msg = test_video_msg("ref", "Watch [Clip][v]\n\n[v]: demo.mp4")
+    let found = collect_runtime_thread_videos([ref_msg], ThreadVideoResolvers {})
+    assert found.len() == 1
+    assert found[0].name == "Clip"
+}

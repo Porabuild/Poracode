@@ -51,3 +51,25 @@ pub fn Model.port_action(mut s:Model,event:PortsAction) {
 pub fn Model.port_result(mut s:Model,id:u64,kind:state.PortEffectKind,ok:bool) {
     if s.ports.finish(s.connection,id,kind,ok) {s.reconcile_ports()}
 }
+
+pub struct PortForwardEnter {
+    pub forward_id: str = ""
+    pub forward_token: str = ""
+}
+
+/// Validates and enqueues a `GET /forward/{forwardId}/enter?fwt=...` entry
+/// request (`http:forward-enter`) for opening a forwarded port session.
+pub fn Model.port_forward_enter_request(
+    mut s: Model,
+    req: PortForwardEnter,
+) -> bool {
+    if req.forward_id.is_empty() || req.forward_id.contains("/") || req.forward_id.contains("..") ||
+        req.forward_token.is_empty() {
+        return false
+    }
+    let path = "/forward/${protocol.encode_param(req.forward_id)}/enter?fwt=${protocol.encode_param(req.forward_token)}"
+    if (try s.connection.enqueue("forward-enter", state.Command { path })) is .Err(_) {
+        return false
+    }
+    true
+}

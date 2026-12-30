@@ -1428,8 +1428,8 @@
       "id": "http:forward-enter",
       "method": "GET",
       "path": "/forward/{forwardId}/enter",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-c-port-forward-enter-and-reachability-zero"]
     },
     {
       "id": "http:healthz",
@@ -2541,8 +2541,8 @@
     {
       "id": "procedure:generateTitle",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["lane-a-procedure-generate-title"]
     },
     {
       "id": "procedure:getAgentConfigDefaults",

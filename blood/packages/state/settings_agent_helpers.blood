@@ -274,3 +274,67 @@ pub fn auth_row_key(status: AgentAuthStatus) -> str {
     if status.variants.len() == 1 { return "$env_key:${status.variants[0].id}" }
     move env_key
 }
+
+pub struct MachineScopeRef {
+    pub remote: bool = false
+    pub desktop_id: str = ""
+    pub wsl_distro: str = ""
+}
+
+pub struct MachineAgentStatus {
+    pub kind: str
+    pub label: str
+    pub host_id: str = ""
+    pub env_kind: str = "windows"
+    pub env_distro: str = ""
+    pub installed: bool = true
+    pub auth_state: str = "authenticated"
+}
+
+pub struct MachineScopedStatuses {
+    pub scoped: Vec<MachineAgentStatus> = []
+    pub others_needing_attention: Vec<str> = []
+}
+
+priv fn machine_env_matches(status: MachineAgentStatus, scope: MachineScopeRef) -> bool {
+    if scope.wsl_distro.is_empty() {
+        return status.env_kind != "wsl"
+    }
+    status.env_kind == "wsl" && status.env_distro == scope.wsl_distro
+}
+
+priv fn local_machine_attention_key(status: MachineAgentStatus) -> str {
+    if status.env_kind == "wsl" && !status.env_distro.is_empty() {
+        return "local/wsl:${status.env_distro}"
+    }
+    "local/native"
+}
+
+/// Scope one agent's detected statuses to the selected local or remote machine
+/// environment while surfacing other local environments that still need sign-in.
+pub fn machine_scoped_statuses(
+    agent_kind: str,
+    scope: MachineScopeRef,
+    local_statuses: Vec<MachineAgentStatus>,
+    remote_statuses: Vec<MachineAgentStatus>,
+) -> MachineScopedStatuses {
+    let scoped: Vec<MachineAgentStatus> = []
+    let others: Vec<str> = []
+    let source = if scope.remote { remote_statuses } else { local_statuses }
+    for status in source {
+        if status.kind != agent_kind { continue }
+        if scope.remote && status.host_id != scope.desktop_id { continue }
+        if machine_env_matches(status, scope) {
+            scoped.push(status.clone())
+        }
+    }
+    for status in local_statuses {
+        if status.kind != agent_kind || !status.installed { continue }
+        if !scope.remote && machine_env_matches(status, scope) { continue }
+        if status.auth_state == "missing" {
+            let key = local_machine_attention_key(status)
+            if !others.contains(key.clone()) { others.push(move key) }
+        }
+    }
+    MachineScopedStatuses { scoped: move scoped, others_needing_attention: move others }
+}

@@ -1,0 +1,208 @@
+namespace state
+
+/// Tracks one-shot Crew session relaunch requests and computes the restart note
+/// when a thread's saved Crew binding is not yet active on the live runtime.
+pub struct CrewSessionRelaunchInput {
+    pub thread_id: str
+    pub has_binding: bool = false
+    pub fingerprint: str = ""
+    pub presentation_mode: str = "gui"
+    pub status: str = "idle"
+    pub has_launch_config: bool = false
+    pub launch_has_crossagent_mcp: bool = false
+    pub mcp_scope_gui: str = "launch"
+    pub has_pending_steer: bool = false
+    pub has_queued_follow_up: bool = false
+    pub open_runtime_request: bool = false
+    pub active_sub_agent: bool = false
+    pub has_session_ref: bool = false
+}
+
+pub struct CrewSessionRelaunchOutcome {
+    pub should_unload: bool = false
+    pub keep_side_panels: bool = false
+    pub note: Option<str> = .None
+}
+
+pub struct CrewSessionRelaunchTracker {
+    pub requested: Set<str> = Set.new<str>()
+}
+
+pub fn CrewSessionRelaunchTracker.step(
+    mut t: CrewSessionRelaunchTracker,
+    input: CrewSessionRelaunchInput,
+    catalog: Option<Catalog> = .None,
+) -> CrewSessionRelaunchOutcome {
+    let relaunch_condition =
+        input.has_binding &&
+        input.presentation_mode == "gui" &&
+        input.status == "idle" &&
+        input.has_launch_config &&
+        !input.launch_has_crossagent_mcp &&
+        input.mcp_scope_gui == "launch" &&
+        !input.has_pending_steer &&
+        !input.has_queued_follow_up &&
+        !input.open_runtime_request &&
+        !input.active_sub_agent
+    if !relaunch_condition {
+        return CrewSessionRelaunchOutcome {}
+    }
+    if !input.has_session_ref {
+        let msg = if catalog is .Some(cat) {
+            cat.text("Helpers join when this chat restarts.").to_owned()
+        } else {
+            "Helpers join when this chat restarts."
+        }
+        return CrewSessionRelaunchOutcome { note: .Some(move msg) }
+    }
+    let key = "${input.thread_id}:${input.fingerprint}"
+    if !t.requested.insert(move key) {
+        return CrewSessionRelaunchOutcome {}
+    }
+    CrewSessionRelaunchOutcome { should_unload: true, keep_side_panels: true }
+}
+
+/// Result of attempting to apply a saved Crew's lead selection to a draft.
+@derive(Copy, Eq)
+pub enum SavedCrewLeadStatus { Applied, Refused, Unavailable }
+
+pub struct SavedCrewLeadPick {
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub presentation_mode: str = "gui"
+    pub runtime_variant: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+    pub context_size: str = ""
+    pub suppress_failure_toast: bool = false
+    pub binding: protocol.CrewPolicyBinding = protocol.CrewPolicyBinding { version: protocol.CREW_POLICY_LEGACY_VERSION }
+}
+
+pub struct SavedCrewLeadOutcome {
+    pub status: SavedCrewLeadStatus = .Unavailable
+    pub pick: Option<SavedCrewLeadPick> = .None
+}
+
+pub struct SavedCrewLeadProvider {
+    pub kind: str
+    pub runtime_variant: str = ""
+    pub can_lead: bool = true
+    pub models: Vec<str> = []
+}
+
+pub struct SavedCrewLeadSyncInput {
+    pub saved: Option<protocol.CrewPolicySaved> = .None
+    pub lead: Option<protocol.CrewPolicySelection> = .None
+    pub providers: Vec<SavedCrewLeadProvider> = []
+    pub presentation_mode: str = "gui"
+    pub can_follow: bool = true
+}
+
+pub struct SavedCrewLeadTracker {
+    pub applied_id: str = ""
+    pub applied_updated_at: Option<u64> = .None
+    pub applied_mode: str = ""
+    pub has_applied: bool = false
+}
+
+priv fn saved_crew_binding(saved: protocol.CrewPolicySaved) -> protocol.CrewPolicyBinding {
+    protocol.crew_policy_pin_version(protocol.CrewPolicyBinding {
+        version: protocol.CREW_POLICY_LEGACY_VERSION
+        crew_id: .Some(saved.id.clone())
+        name: if saved.name.is_empty() { .None } else { .Some(saved.name.clone()) }
+        policy: saved.policy.clone()
+        roles: saved.roles.clone()
+    })
+}
+
+priv fn saved_crew_lead_matches(lead: protocol.CrewPolicySelection, saved: protocol.CrewPolicySaved) -> bool {
+    lead.agent_kind == saved.lead.agent_kind &&
+    lead.model == saved.lead.model &&
+    lead.effort == saved.lead.effort &&
+    lead.fast == saved.lead.fast &&
+    lead.runtime_variant == saved.lead.runtime_variant &&
+    lead.context_size == saved.lead.context_size
+}
+
+@derive(Copy)
+pub struct SavedCrewLeadLatch {
+    pub has_local_edit: bool = false
+    pub restored: bool = false
+    pub commit_ok: bool = true
+}
+
+/// Apply a saved Crew to the draft's lead/roster. `restore == true` marks an
+/// automatic restore (clearing the local-edit latch and suppressing failure
+/// toasts); `restore == false` is an explicit user pick.
+pub fn SavedCrewLeadTracker.apply(
+    saved: protocol.CrewPolicySaved,
+    providers: Vec<SavedCrewLeadProvider>,
+    presentation_mode: str,
+    restore: bool,
+    mut latch: SavedCrewLeadLatch,
+) -> SavedCrewLeadOutcome {
+    let matched: Option<SavedCrewLeadProvider> = .None
+    let wanted_model = saved.lead.model.clone()
+    for provider in providers {
+        if provider.kind != saved.lead.agent_kind || !provider.can_lead { continue }
+        if saved.lead.runtime_variant is .Some(rv) && !rv.is_empty() && provider.runtime_variant != rv {
+            continue
+        }
+        if provider.models.contains(wanted_model) {
+            matched = .Some(provider.clone())
+            break
+        }
+    }
+    let .Some(target) = matched else {
+        return SavedCrewLeadOutcome { status: .Unavailable }
+    }
+    let pick = SavedCrewLeadPick {
+        agent_kind: saved.lead.agent_kind.clone()
+        model: saved.lead.model.clone()
+        presentation_mode: presentation_mode.clone()
+        runtime_variant: target.runtime_variant.clone()
+        effort: if saved.lead.effort is .Some(e) { e.clone() } else { "" }
+        fast: saved.lead.fast ?? false
+        context_size: if saved.lead.context_size is .Some(cs) { cs.clone() } else { "" }
+        suppress_failure_toast: restore
+        binding: saved_crew_binding(saved)
+    }
+    if restore {
+        latch.has_local_edit = false
+        if latch.commit_ok { latch.restored = true }
+    }
+    SavedCrewLeadOutcome {
+        status: if latch.commit_ok { .Applied } else { .Refused }
+        pick: .Some(move pick)
+    }
+}
+
+/// Reconcile automatic saved-crew lead restoration: restores once per
+/// `(saved.id, saved.updated_at, presentation_mode)` while `can_follow` holds
+/// and no local edit latch is set.
+pub fn SavedCrewLeadTracker.reconcile(
+    mut t: SavedCrewLeadTracker,
+    input: SavedCrewLeadSyncInput,
+    mut latch: SavedCrewLeadLatch,
+) -> Option<SavedCrewLeadOutcome> {
+    let .Some(saved) = input.saved else { return .None }
+    let .Some(lead) = input.lead else { return .None }
+    if !input.can_follow || latch.has_local_edit { return .None }
+    if t.has_applied &&
+        t.applied_id == saved.id &&
+        t.applied_updated_at == saved.updated_at &&
+        t.applied_mode == input.presentation_mode {
+        return .None
+    }
+    if saved_crew_lead_matches(lead, saved) { return .None }
+    let outcome = SavedCrewLeadTracker.apply(
+        saved, input.providers, input.presentation_mode, true, mut latch,
+    )
+    if outcome.status != .Unavailable {
+        t.has_applied = true
+        t.applied_id = saved.id.clone()
+        t.applied_updated_at = saved.updated_at
+        t.applied_mode = input.presentation_mode.clone()
+    }
+    .Some(move outcome)
+}

@@ -108,3 +108,94 @@ pub fn Model.handoff_select_resume_plan(mut s: Model, thread_id: str) -> Option<
     hu[0].last_resume_plan = sel.plan.clone()
     sel.plan
 }
+
+/// Apply current workspace catalog threads into the live `InputStatusState`
+/// preserving resident carry state and skipping `preserve_ids`.
+pub fn Model.handoff_sync_catalog_rows(mut s: Model, preserve_ids: Vec<str>) -> state.InputStatusApplyResult {
+    let rows: Vec<state.InputStatusThread> = []
+    for row in s.connection.workspace.threads {
+        rows.push(handoff_status_thread_row(row))
+    }
+    let hu = s.handoff_ui.view_of_mut()
+    let tracker = hu[0].status_tracker.view_of_mut()
+    state.input_status_apply_catalog_rows(mut tracker[0], rows, preserve_ids)
+}
+
+/// Merge authoritative remote host thread rows into `InputStatusState`.
+pub fn Model.handoff_sync_remote_rows(
+    mut s: Model,
+    rows: Vec<state.InputStatusThread>,
+) -> state.InputStatusApplyResult {
+    let hu = s.handoff_ui.view_of_mut()
+    let tracker = hu[0].status_tracker.view_of_mut()
+    state.input_status_sync_remote_rows(mut tracker[0], rows)
+}
+
+/// Issue a connection-bound authoritative `thread-history` reconciliation read.
+pub fn Model.handoff_refresh_status_authority(mut s: Model, owner: str, thread_id: str) -> bool {
+    let hu = s.handoff_ui.view_of_mut()
+    let read = std.mem.replace(mut hu[0].status_authority_read, state.InputStatusAuthorityRead.new())
+    let book = std.mem.replace(mut hu[0].status_authority_book, state.InputStatusAuthorityBook.new())
+    let ok = state.input_status_authority_refresh(mut read, mut s.connection, mut book, owner, thread_id)
+    hu[0].status_authority_read = move read
+    hu[0].status_authority_book = move book
+    ok
+}
+
+fn handoff_status_authority_poll_inner(mut hu: HandoffUi, mut c: state.Connection, now_iso: str) {
+    if !hu.status_authority_read.pending { return }
+    let owner = hu.status_authority_read.owner.clone()
+    let read = std.mem.replace(mut hu.status_authority_read, state.InputStatusAuthorityRead.new())
+    let book = std.mem.replace(mut hu.status_authority_book, state.InputStatusAuthorityBook.new())
+    let tracker = hu.status_tracker.view_of_mut()
+    let _ = state.input_status_authority_poll_apply(mut read, mut c, mut book, mut tracker[0], owner, now_iso)
+    hu.status_authority_read = move read
+    hu.status_authority_book = move book
+}
+
+fn handoff_status_authority_dispose_inner(mut hu: HandoffUi, mut c: state.Connection) {
+    let owner = hu.status_authority_read.owner.clone()
+    if !owner.is_empty() {
+        let read = std.mem.replace(mut hu.status_authority_read, state.InputStatusAuthorityRead.new())
+        let book = std.mem.replace(mut hu.status_authority_book, state.InputStatusAuthorityBook.new())
+        state.input_status_authority_dispose(mut read, mut c, mut book, owner)
+        hu.status_authority_read = move read
+        hu.status_authority_book = move book
+    }
+}
+
+/// Poll and apply the settled authoritative status snapshot for `owner`.
+pub fn Model.handoff_poll_status_authority(mut s: Model, owner: str) -> bool {
+    let now_iso = protocol.iso_from_ms(s.connection.wall_ms)
+    let hu = s.handoff_ui.view_of_mut()
+    let read = std.mem.replace(mut hu[0].status_authority_read, state.InputStatusAuthorityRead.new())
+    let book = std.mem.replace(mut hu[0].status_authority_book, state.InputStatusAuthorityBook.new())
+    let ok = {
+        let tracker = hu[0].status_tracker.view_of_mut()
+        state.input_status_authority_poll_apply(mut read, mut s.connection, mut book, mut tracker[0], owner, now_iso)
+    }
+    hu[0].status_authority_read = move read
+    hu[0].status_authority_book = move book
+    ok
+}
+
+/// Cancel or retract an in-flight authoritative status read for `owner`.
+pub fn Model.handoff_cancel_status_authority(mut s: Model, owner: str) -> bool {
+    let hu = s.handoff_ui.view_of_mut()
+    let read = std.mem.replace(mut hu[0].status_authority_read, state.InputStatusAuthorityRead.new())
+    let book = std.mem.replace(mut hu[0].status_authority_book, state.InputStatusAuthorityBook.new())
+    let ok = state.input_status_authority_cancel(mut read, mut s.connection, mut book, owner)
+    hu[0].status_authority_read = move read
+    hu[0].status_authority_book = move book
+    ok
+}
+
+pub fn Model.handoff_retract_status_authority(mut s: Model, owner: str) -> bool {
+    let hu = s.handoff_ui.view_of_mut()
+    let read = std.mem.replace(mut hu[0].status_authority_read, state.InputStatusAuthorityRead.new())
+    let book = std.mem.replace(mut hu[0].status_authority_book, state.InputStatusAuthorityBook.new())
+    let ok = state.input_status_authority_retract(mut read, mut s.connection, mut book, owner)
+    hu[0].status_authority_read = move read
+    hu[0].status_authority_book = move book
+    ok
+}

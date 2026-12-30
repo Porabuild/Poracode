@@ -46,6 +46,8 @@ pub struct HandoffUi {
     pub last_budget: u64 = 0
     pub last_error: str = ""
     pub status_tracker: std.Box<state.InputStatusState> = std.Box.new(state.InputStatusState.new())
+    pub status_authority_book: state.InputStatusAuthorityBook = state.InputStatusAuthorityBook.new()
+    pub status_authority_read: state.InputStatusAuthorityRead = state.InputStatusAuthorityRead.new()
     pub active_submission: Option<state.InputStatusSubmission> = .None
     pub resume_cache: std.Box<state.ContextRowsResumeCache> = std.Box.new(state.ContextRowsResumeCache.new())
     pub last_resume_plan: Option<state.ContextRowsResumePlan> = .None
@@ -172,6 +174,7 @@ pub fn Model.reset_handoff(mut s: Model) {
     let hu = s.handoff_ui.view_of_mut()
     state.handoff_outcome_input_reset(mut hu[0].input, mut s.connection)
     state.handoff_outcome_reconcile_dispose(mut hu[0].input.reconcile, mut s.connection)
+    handoff_status_authority_dispose_inner(mut hu[0], mut s.connection)
     composer_drafts_ops_reset(mut hu[0], mut s.connection)
     hu[0] = handoff_ui_new()
 }
@@ -188,7 +191,8 @@ pub fn Model.update_handoff(mut s: Model) {
             !hu.input.effects.checkpoints.is_empty() ||
             !hu.input.effects.touched_threads.is_empty() ||
             hu.drafts.view().move_host.pending.is_some() ||
-            !hu.drafts.view().move_host.queue.is_empty()
+            !hu.drafts.view().move_host.queue.is_empty() ||
+            hu.status_authority_read.pending
     }
     if !has_work { return }
     let now_ms = handoff_now_ms(s)
@@ -206,6 +210,7 @@ pub fn Model.update_handoff(mut s: Model) {
             hu[0].last_error = ""
         }
         handoff_input_status_reconcile(mut hu[0], protocol.iso_from_ms(s.connection.wall_ms))
+        handoff_status_authority_poll_inner(mut hu[0], mut s.connection, protocol.iso_from_ms(s.connection.wall_ms))
         composer_drafts_ops_sync(mut hu[0], mut s.connection)
     }
     if want_catalog_refresh && s.connection.phase == .Live {

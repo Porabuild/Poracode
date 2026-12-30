@@ -1,0 +1,177 @@
+namespace state
+
+// ── useCrewSessionRelaunch (3 exact 1:1 tests) ───────────────────────────────
+
+priv fn relaunch_input(has_session_ref: bool, launch_has_crossagent_mcp: bool) -> CrewSessionRelaunchInput {
+    CrewSessionRelaunchInput {
+        thread_id: "thread-1"
+        has_binding: true
+        fingerprint: "v1:crew-only:builder"
+        presentation_mode: "gui"
+        status: "idle"
+        has_launch_config: true
+        launch_has_crossagent_mcp
+        mcp_scope_gui: "launch"
+        has_session_ref
+    }
+}
+
+test "useCrewSessionRelaunch unloads once per thread and Crew fingerprint only when all safety gates are clear" {
+    let tracker = CrewSessionRelaunchTracker {}
+    let first = tracker.step(relaunch_input(true, false))
+    assert first.should_unload && first.keep_side_panels && first.note.is_none()
+    let second = tracker.step(relaunch_input(true, false))
+    assert !second.should_unload && second.note.is_none()
+    // Safety gates block unload for a fresh fingerprint when busy or steering.
+    let blocked = relaunch_input(true, false)
+    blocked.fingerprint = "v1:crew-only:reviewer"
+    blocked.has_pending_steer = true
+    assert !tracker.step(blocked).should_unload
+}
+
+test "useCrewSessionRelaunch shows the new-session note only when the relaunch condition otherwise holds" {
+    let tracker = CrewSessionRelaunchTracker {}
+    let res = tracker.step(relaunch_input(false, false))
+    assert !res.should_unload && res.note == .Some("Helpers join when this chat restarts.")
+}
+
+test "useCrewSessionRelaunch does not show the note when the live config already has Crossagents" {
+    let tracker = CrewSessionRelaunchTracker {}
+    let res = tracker.step(relaunch_input(false, true))
+    assert !res.should_unload && res.note.is_none()
+}
+
+// ── useSavedCrewLead (7 exact 1:1 tests) ─────────────────────────────────────
+
+priv fn test_saved_crew(updated_at: u64 = 1, runtime_variant: str = "") -> protocol.CrewPolicySaved {
+    let rv: Option<str> = if runtime_variant.is_empty() { .None } else { .Some(runtime_variant.clone()) }
+    protocol.CrewPolicySaved {
+        id: "crew-hook"
+        name: "Night shift"
+        lead: protocol.CrewPolicySelection {
+            agent_kind: "alpha", model: "model-5.4", effort: .Some("high"), runtime_variant: move rv
+        }
+        roles: [protocol.CrewPolicyRole {
+            id: "builder", label: "Builder"
+            selection: protocol.CrewPolicySelection { agent_kind: "alpha", model: "model-5.4-mini" }
+        }]
+        policy: "crew-only"
+        updated_at: .Some(updated_at)
+    }
+}
+
+priv fn test_remembered_lead() -> protocol.CrewPolicySelection {
+    protocol.CrewPolicySelection { agent_kind: "alpha", model: "model-5.4-mini", effort: .Some("low") }
+}
+
+priv fn test_lead_providers() -> Vec<SavedCrewLeadProvider> {
+    [SavedCrewLeadProvider { kind: "alpha", can_lead: true, models: ["model-5.4"] }]
+}
+
+test "useSavedCrewLead applies the saved crew through the pick path and reports it applied" {
+    let tracker = SavedCrewLeadTracker {}
+    let latch = SavedCrewLeadLatch {}
+    let res = tracker.reconcile(SavedCrewLeadSyncInput {
+        saved: .Some(test_saved_crew()), lead: .Some(test_remembered_lead())
+        providers: test_lead_providers(), presentation_mode: "gui", can_follow: true
+    }, mut latch)
+    let .Some(outcome) = res else { assert false; return }
+    assert outcome.status == .Applied && !latch.has_local_edit && latch.restored
+    let .Some(pick) = outcome.pick else { assert false; return }
+    assert pick.agent_kind == "alpha" && pick.model == "model-5.4" && pick.effort == "high"
+    assert !pick.fast && pick.suppress_failure_toast && pick.binding.crew_id == .Some("crew-hook")
+}
+
+test "useSavedCrewLead restores the requested runtime or uses the runtime offering an older saved model" {
+    let providers: Vec<SavedCrewLeadProvider> = [
+        SavedCrewLeadProvider { kind: "beta", runtime_variant: "acp", can_lead: true, models: ["other-model"] }
+        SavedCrewLeadProvider { kind: "beta", runtime_variant: "sdk", can_lead: true, models: ["shared-model"] }
+    ]
+    let crew = test_saved_crew(1, "sdk")
+    crew.lead.agent_kind = "beta"
+    crew.lead.model = "shared-model"
+    let latch = SavedCrewLeadLatch {}
+    let tracker = SavedCrewLeadTracker {}
+    let .Some(first) = tracker.reconcile(SavedCrewLeadSyncInput {
+        saved: .Some(crew.clone()), lead: .Some(test_remembered_lead())
+        providers: providers.clone(), presentation_mode: "gui", can_follow: true
+    }, mut latch) else { assert false; return }
+    assert first.status == .Applied
+    let .Some(p1) = first.pick else { assert false; return }
+    assert p1.runtime_variant == "sdk" && p1.suppress_failure_toast
+
+    // Legacy saved crew without runtimeVariant resolves to the runtime that offers shared-model.
+    let legacy = crew.clone()
+    legacy.lead.runtime_variant = .None
+    let leg_out = SavedCrewLeadTracker.apply(legacy, providers, "gui", false, mut latch)
+    assert leg_out.status == .Applied
+    let .Some(p2) = leg_out.pick else { assert false; return }
+    assert p2.runtime_variant == "sdk"
+
+    // Requesting a runtime that does not offer the model reports Unavailable.
+    let bad = crew
+    bad.lead.runtime_variant = .Some("acp")
+    assert SavedCrewLeadTracker.apply(bad, providers, "gui", false, mut latch).status == .Unavailable
+}
+
+test "useSavedCrewLead reports a lead that is not offered without picking" {
+    let tracker = SavedCrewLeadTracker {}
+    let latch = SavedCrewLeadLatch {}
+    let .Some(out) = tracker.reconcile(SavedCrewLeadSyncInput {
+        saved: .Some(test_saved_crew()), lead: .Some(test_remembered_lead())
+        providers: [], presentation_mode: "gui", can_follow: true
+    }, mut latch) else { assert false; return }
+    assert out.status == .Unavailable && out.pick.is_none() && !latch.restored
+    assert SavedCrewLeadTracker.apply(test_saved_crew(), [], "gui", false, mut latch).status == .Unavailable
+}
+
+test "useSavedCrewLead reports a refused pick and leaves the draft unedited" {
+    let tracker = SavedCrewLeadTracker {}
+    let latch = SavedCrewLeadLatch { commit_ok: false }
+    let input = SavedCrewLeadSyncInput {
+        saved: .Some(test_saved_crew()), lead: .Some(test_remembered_lead())
+        providers: test_lead_providers(), presentation_mode: "gui", can_follow: true
+    }
+    let .Some(first) = tracker.reconcile(input, mut latch) else { assert false; return }
+    assert first.status == .Refused && !latch.has_local_edit && !latch.restored
+    // Second render with the same saved crew version must not retry.
+    assert tracker.reconcile(input, mut latch).is_none()
+}
+
+test "useSavedCrewLead restores once per saved crew and follows a later version" {
+    let tracker = SavedCrewLeadTracker {}
+    let latch = SavedCrewLeadLatch {}
+    let input = SavedCrewLeadSyncInput {
+        saved: .Some(test_saved_crew(1)), lead: .Some(test_remembered_lead())
+        providers: test_lead_providers(), presentation_mode: "gui", can_follow: true
+    }
+    assert tracker.reconcile(input, mut latch).is_some()
+    assert tracker.reconcile(input, mut latch).is_none()
+    let newer = input
+    newer.saved = .Some(test_saved_crew(2))
+    let .Some(next) = tracker.reconcile(newer, mut latch) else { assert false; return }
+    assert next.status == .Applied
+}
+
+test "useSavedCrewLead waits until the draft can follow" {
+    let tracker = SavedCrewLeadTracker {}
+    let latch = SavedCrewLeadLatch {}
+    let input = SavedCrewLeadSyncInput {
+        saved: .Some(test_saved_crew()), lead: .Some(test_remembered_lead())
+        providers: test_lead_providers(), presentation_mode: "gui", can_follow: false
+    }
+    assert tracker.reconcile(input, mut latch).is_none()
+    input.can_follow = true
+    let .Some(ready) = tracker.reconcile(input, mut latch) else { assert false; return }
+    assert ready.status == .Applied
+}
+
+test "useSavedCrewLead an explicit pick keeps the local-edit latch" {
+    let latch = SavedCrewLeadLatch { has_local_edit: true, restored: false, commit_ok: true }
+    let out = SavedCrewLeadTracker.apply(
+        test_saved_crew(), test_lead_providers(), "gui", false, mut latch,
+    )
+    assert out.status == .Applied && latch.has_local_edit && !latch.restored
+    let .Some(pick) = out.pick else { assert false; return }
+    assert !pick.suppress_failure_toast && pick.effort == "high" && !pick.fast
+}

@@ -86,7 +86,21 @@ priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
         auth_state: agent.auth.clone()
         variants: move auth_variants
     }
-    let needs_login = state.status_needs_interactive_login(auth_status)
+    let local_rows: Vec<state.MachineAgentStatus> = []
+    for item in s.connection.providers {
+        local_rows.push(state.MachineAgentStatus {
+            kind: item.kind.clone(), label: item.name.clone()
+            env_kind: item.environment.clone(), env_distro: item.distro.clone()
+            installed: item.installed, auth_state: item.auth.clone()
+        })
+    }
+    let machine_view = state.machine_scoped_statuses(
+        agent.kind,
+        state.MachineScopeRef { wsl_distro: agent.distro.clone() },
+        local_rows,
+        [],
+    )
+    let needs_login = state.status_needs_interactive_login(auth_status) || !machine_view.others_needing_attention.is_empty()
     let can_logout = state.status_has_authenticated_logout(auth_status, .None)
     let default_unsigned = !state.unsigned_interactive_runtimes(auth_status).is_empty()
     let row_key = state.auth_row_key(auth_status)

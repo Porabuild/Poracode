@@ -214,3 +214,40 @@ test "authRowKey separates sibling runtime rows that share one environment" {
     let acp_key = auth_row_key(status_for_runtime_variant(current, "acp"))
     assert cli_key != acp_key && cli_key == auth_row_key(status_for_runtime_variant(current, "cli"))
 }
+
+// ── useMachineScopedStatuses (3 exact 1:1 tests) ─────────────────────────────
+
+priv fn test_machine_local_statuses() -> Vec<MachineAgentStatus> {
+    [
+        MachineAgentStatus { kind: "alpha", label: "Local Alpha", env_kind: "windows" }
+        MachineAgentStatus { kind: "beta", label: "Local Beta", env_kind: "windows" }
+        MachineAgentStatus { kind: "alpha", label: "Local Alpha Ubuntu", env_kind: "wsl", env_distro: "Ubuntu" }
+        MachineAgentStatus { kind: "alpha", label: "Local Alpha Debian", env_kind: "wsl", env_distro: "Debian", auth_state: "missing" }
+    ]
+}
+
+priv fn test_machine_remote_statuses() -> Vec<MachineAgentStatus> {
+    [
+        MachineAgentStatus { kind: "alpha", label: "Host Alpha", host_id: "studio", env_kind: "windows" }
+        MachineAgentStatus { kind: "alpha", label: "Host Alpha Ubuntu", host_id: "studio", env_kind: "wsl", env_distro: "Ubuntu" }
+        MachineAgentStatus { kind: "alpha", label: "Host Alpha Debian", host_id: "studio", env_kind: "wsl", env_distro: "Debian" }
+    ]
+}
+
+test "useMachineScopedStatuses scopes a local machine to its own environment of the agent" {
+    let res = machine_scoped_statuses("alpha", MachineScopeRef {}, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert res.scoped.len() == 1 && res.scoped[0].label == "Local Alpha"
+    assert res.others_needing_attention == ["local/wsl:Debian"]
+}
+
+test "useMachineScopedStatuses scopes a remote machine to the paired host's matching environment" {
+    let native = machine_scoped_statuses("alpha", MachineScopeRef { remote: true, desktop_id: "studio" }, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert native.scoped.len() == 1 && native.scoped[0].label == "Host Alpha"
+    let wsl = machine_scoped_statuses("alpha", MachineScopeRef { remote: true, desktop_id: "studio", wsl_distro: "Ubuntu" }, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert wsl.scoped.len() == 1 && wsl.scoped[0].label == "Host Alpha Ubuntu"
+}
+
+test "useMachineScopedStatuses keeps surfacing this device's auth problems while a remote machine is selected" {
+    let res = machine_scoped_statuses("alpha", MachineScopeRef { remote: true, desktop_id: "studio" }, test_machine_local_statuses(), test_machine_remote_statuses())
+    assert res.others_needing_attention == ["local/wsl:Debian"]
+}

@@ -11,6 +11,8 @@ pub struct TranscriptRuntimeUi {
     pub switch_pane: state.PaneFocusPanelState = state.PaneFocusPanelState {}
     pub ops_routes: std.Box<ThreadOpsRoutesUi> = std.Box.new(thread_ops_routes_new())
     pub slices: std.Box<state.ThreadSlicesState> = std.Box.new(state.thread_slices_new())
+    pub media_cache: std.Box<state.ThreadMediaCacheState> = std.Box.new(state.thread_media_cache_new())
+    pub mirror_inputs: std.Box<MirrorInputsUi> = std.Box.new(mirror_inputs_ui_new())
 }
 
 pub fn transcript_runtime_new() -> TranscriptRuntimeUi {
@@ -256,4 +258,78 @@ pub fn Model.transcript_parse_path_ref_url(s: Model, href: str) -> Option<state.
 pub fn Model.transcript_user_prompt_preview(s: Model, blocks: Vec<state.RevertedContentBlock>) -> Option<str> {
     let _ = s.connection.epoch
     state.build_user_prompt_preview(blocks)
+}
+
+/// Store, peek, retain, release, or clear page-side image thumbnails through
+/// the live transcript media cache.
+pub fn Model.transcript_thumb_store(mut s: Model, src: str, request: str, url: str) -> u64 {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.store(src, request, url)
+}
+
+pub fn Model.transcript_thumb_peek(mut s: Model, src: str, request: str) -> Option<u64> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.peek(src, request)
+}
+
+pub fn Model.transcript_thumb_retain(mut s: Model, id: u64) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.retain(id)
+}
+
+pub fn Model.transcript_thumb_release(mut s: Model, id: u64) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.release(id)
+}
+
+pub fn Model.transcript_thumb_clear(mut s: Model) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].thumbs.clear()
+}
+
+/// Select cached goal or plan dock state for `thread_id` and record snapshot hints.
+pub fn Model.transcript_select_dock_state(
+    mut s: Model,
+    dock_kind: str,
+    thread_id: str,
+    mut store: state.DockThreadStore,
+) -> Option<state.DockControl> {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].dock.select(dock_kind, thread_id, mut store)
+}
+
+pub fn Model.transcript_record_dock_hint(
+    mut s: Model,
+    prev_outer_id: u64,
+    next_outer_id: u64,
+    changed_threads: Vec<str>,
+) {
+    let b = s.transcript.bounded.view_of_mut()
+    let rt = b[0].runtime.view_of_mut()
+    let mc = rt[0].media_cache.view_of_mut()
+    mc[0].dock.record_changes(prev_outer_id, next_outer_id, changed_threads)
+}
+
+/// Collect and merge thread videos across live runtime items and history index.
+pub fn Model.transcript_select_videos(
+    s: Model,
+    live_items: Vec<state.VideoRuntimeItem>,
+    entry: Option<state.VideoHistoryIndexEntry>,
+    active_generation: u64,
+    resolvers: state.ThreadVideoResolvers,
+) -> Vec<state.CollectedThreadVideo> {
+    let _ = s.connection.epoch
+    state.select_runtime_thread_videos(live_items, entry, active_generation, resolvers)
 }

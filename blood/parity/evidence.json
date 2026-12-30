@@ -37392,5 +37392,220 @@
         "cases": [1, 2]
       }
     }
+  },
+  "lane-a-thread-image-thumb-and-dock-cache": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_media_cache.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_media_and_dock_cache_tests.blood#keys thumbnails by source and request",
+      "packages/state/thread_media_and_dock_cache_tests.blood#evicts the least recently shown source and revokes its URL",
+      "packages/state/thread_media_and_dock_cache_tests.blood#keeps an evicted URL alive until its last tile releases it",
+      "packages/state/thread_media_and_dock_cache_tests.blood#bounds the source text retained by data URLs",
+      "packages/state/thread_media_and_dock_cache_tests.blood#does not visit history for non-runtime store updates",
+      "packages/state/thread_media_and_dock_cache_tests.blood#invalidates when the reducer reuses the inner item index",
+      "packages/state/thread_media_and_dock_cache_tests.blood#keeps zero visible-history reads across 50 hinted background updates",
+      "packages/state/thread_media_and_dock_cache_tests.blood#rescans after an own-thread mutable update even when the inner map is reused",
+      "packages/state/thread_media_and_dock_cache_tests.blood#stays conservative when a hinted predecessor was never observed",
+      "packages/ui_app/thread_media_and_dock_cache_ui_tests.blood#transcript runtime wires image thumb cache, dock snapshot hints, and video collection"
+    ],
+    "suites": {
+      "src/renderer/components/thread/imageThumbCache.test.ts": {
+        "digest": "2ff72b240530789631ff144fd6ee8121e523f65a57f63a52786e82c2c950dbde",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/components/thread/threadDockCache.test.ts": {
+        "digest": "333f1f8e9eaf5f9c1c458c8b279ab30d3c89ff20c2705fec174911d71cea4079",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-a-thread-videos": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_videos.blood",
+      "packages/ui_app/transcript_runtime_ui.blood"
+    ],
+    "checks": [
+      "packages/state/thread_media_and_dock_cache_tests.blood#collects video attachments, markdown video links, HTML video sources, and completed tool videos newest first without duplicates",
+      "packages/state/thread_media_and_dock_cache_tests.blood#ignores non-video links, code blocks, HTML comments, unsafe schemes, unfinished and delegated items",
+      "packages/state/thread_media_and_dock_cache_tests.blood#collects source tags only inside videos, including when markdown splits the HTML nodes",
+      "packages/state/thread_media_and_dock_cache_tests.blood#merges index items newest-first and excludes stale generations",
+      "packages/state/thread_media_and_dock_cache_tests.blood#skips markdown parsing on thousands of bracketed non-link markers while keeping link and html video matches",
+      "packages/ui_app/thread_media_and_dock_cache_ui_tests.blood#transcript runtime wires image thumb cache, dock snapshot hints, and video collection"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadVideos.test.ts": {
+        "digest": "42a0de86dd11ca75a9fc1690ef163748b5e6293351199f3d8b41cfe3c80cd08b",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "lane-a-procedure-generate-title": {
+    "complete": true,
+    "features": ["procedure:generateTitle"],
+    "implementation": ["packages/protocol/remote.blood", "packages/ui_app/thread_ops_routes.blood"],
+    "checks": [
+      "packages/ui_app/sprint_reachability_and_title_tests.blood#generateTitle validates v3 schema, parses generated title, and fails closed on empty inputs"
+    ],
+    "suites": {}
+  },
+  "lane-c-root-catalog-rows-seq-and-remote-project-cache": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/root_catalog_ops.blood",
+      "packages/ui_app/project_catalog_ops.blood"
+    ],
+    "checks": [
+      "packages/state/root_catalog_ops_tests.blood#root catalog keeps local launching status when host row lands before creation is marked",
+      "packages/state/root_catalog_ops_tests.blood#root catalog applies an inactive host status when no launch is pending",
+      "packages/state/root_catalog_ops_tests.blood#root catalog carries a resident inventory through a page refresh that omits the field",
+      "packages/state/root_catalog_ops_tests.blood#root catalog lets an explicit page inventory win over the resident one",
+      "packages/state/root_catalog_ops_tests.blood#root catalog does not carry inventory to a page owned by a new session or provider",
+      "packages/state/root_catalog_ops_tests.blood#root catalog does not resurrect inventory on an inactive or archived page row",
+      "packages/state/root_catalog_ops_tests.blood#root catalog keeps inventory carry for an error-status page row",
+      "packages/state/root_catalog_ops_tests.blood#root catalog treats a done page row as still session-eligible",
+      "packages/state/root_catalog_ops_tests.blood#root catalog seq ledger feeds from loopback space only never desktop-internal ipc space",
+      "packages/state/root_catalog_ops_tests.blood#root catalog seq ledger records each thread in a shared runtime batch",
+      "packages/state/root_catalog_ops_tests.blood#root catalog seq ledger does not carry pre-restart guards into replacement activation",
+      "packages/state/root_catalog_ops_tests.blood#root project command declares bounded result mode with explicit command id when advertised",
+      "packages/state/root_catalog_ops_tests.blood#root project command keeps complete legacy request when bounded results are unadvertised",
+      "packages/state/root_catalog_ops_tests.blood#root project command always gives catalog kinds a receipt identity declared or not",
+      "packages/state/root_catalog_ops_tests.blood#root project command refuses locally when desktop server is not connected",
+      "packages/state/root_catalog_ops_tests.blood#remote project cache persists only offline sidebar fields and skips unchanged writes",
+      "packages/state/root_catalog_ops_tests.blood#remote project cache handles pre-upgrade entries without icon and preserves omitted vs none",
+      "packages/state/root_catalog_ops_tests.blood#remote project cache removes one host without rewriting an unchanged cache",
+      "packages/state/root_catalog_ops_tests.blood#remote project cache keeps persisted offline rows isolated from live runtime machinery",
+      "packages/state/root_catalog_ops_tests.blood#paired item interests reports overflow and re-baselines a thread re-admitted when a slot frees",
+      "packages/state/root_catalog_ops_tests.blood#paired item interests clears its overflow once the connection goes down",
+      "packages/state/root_catalog_ops_tests.blood#pending remote thread opens only waits for current thread local lookup and releases on failure",
+      "packages/state/root_catalog_ops_tests.blood#pending remote thread opens exposes an open until it settles",
+      "packages/state/root_catalog_ops_tests.blood#pending remote thread opens keeps newer open when older one for same thread settles"
+    ],
+    "suites": {
+      "src/renderer/state/managedRootCatalog/rootCatalogRows.test.ts": {
+        "digest": "76c3b5e5500dbe7820f60aa0b3e31b1175c4a3892f8a1e8c964a1da4a21daac6",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/state/managedRootCatalog/rootCatalogSeqLedger.test.ts": {
+        "digest": "9963c2838db07f194005ed3c639c9d88d714a23730169ed4c3bf786194abfa22",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/state/managedRootCatalog/rootProjectCommandResults.test.ts": {
+        "digest": "8de527a2fb84fdfd152103e82697d40d12e7ada4882a33e44b65efa3a67b7999",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/state/remoteServers/projectCache.test.ts": {
+        "digest": "eb97402613f7389f3aa80677d03130acdfcd35ac15ab2f844b37353e1d7c80bf",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/state/remoteServers/pairedItemInterests.test.ts": {
+        "digest": "5d6a8510bd8a3bdcf7ab7b0d762b1ed5d41d4caf23d2dac8c5a66e5b96a4d40a",
+        "cases": [1, 2]
+      },
+      "src/renderer/state/remoteServers/pendingRemoteThreadOpens.test.ts": {
+        "digest": "268ee9b5815d5a27f29b57e14df87dba3eef7ee9e046d1eceee66503d9868536",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "lane-c-port-forward-enter-and-reachability-zero": {
+    "complete": true,
+    "features": ["http:forward-enter"],
+    "implementation": [
+      "packages/ui_app/ports.blood",
+      "packages/ui_app/news.blood",
+      "packages/ui_app/thread_info.blood",
+      "packages/state/insights.blood",
+      "packages/state/project_notes_preview_state.blood"
+    ],
+    "checks": [
+      "packages/ui_app/forward_and_insights_tests.blood#port_forward_enter_request validates forwardId and fwt token and enqueues forward-enter route",
+      "packages/ui_app/forward_and_insights_tests.blood#news insights and quota fact surface activity facts and urgent provider quota pressure",
+      "packages/ui_app/forward_and_insights_tests.blood#project notes tool hover preview renders first note line and open todo count via project_notes_preview"
+    ]
+  },
+  "crew-session-relaunch": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_session_relaunch.blood",
+      "packages/ui_app/crew_page.blood"
+    ],
+    "checks": [
+      "packages/state/crew_session_relaunch_tests.blood#useCrewSessionRelaunch unloads once per thread and Crew fingerprint only when all safety gates are clear",
+      "packages/state/crew_session_relaunch_tests.blood#useCrewSessionRelaunch shows the new-session note only when the relaunch condition otherwise holds",
+      "packages/state/crew_session_relaunch_tests.blood#useCrewSessionRelaunch does not show the note when the live config already has Crossagents"
+    ],
+    "suites": {
+      "src/renderer/components/crew/useCrewSessionRelaunch.test.tsx": {
+        "digest": "bcb7bc784b59504d6f6a9a95bd9f12a7d6f963b629ecaadfb6ffd21924bcf89d",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "crew-saved-lead": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_session_relaunch.blood",
+      "packages/ui_app/crew_page.blood"
+    ],
+    "checks": [
+      "packages/state/crew_session_relaunch_tests.blood#useSavedCrewLead applies the saved crew through the pick path and reports it applied",
+      "packages/state/crew_session_relaunch_tests.blood#useSavedCrewLead restores the requested runtime or uses the runtime offering an older saved model",
+      "packages/state/crew_session_relaunch_tests.blood#useSavedCrewLead reports a lead that is not offered without picking",
+      "packages/state/crew_session_relaunch_tests.blood#useSavedCrewLead reports a refused pick and leaves the draft unedited",
+      "packages/state/crew_session_relaunch_tests.blood#useSavedCrewLead restores once per saved crew and follows a later version",
+      "packages/state/crew_session_relaunch_tests.blood#useSavedCrewLead waits until the draft can follow",
+      "packages/state/crew_session_relaunch_tests.blood#useSavedCrewLead an explicit pick keeps the local-edit latch"
+    ],
+    "suites": {
+      "src/renderer/components/crew/useSavedCrewLead.test.tsx": {
+        "digest": "e67a7dac01cd93270ff9a8cc12b641a73a7d617882c43d9ab2c74082c7cd3842",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "settings-machine-scoped-statuses": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/settings_agent_helpers.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/settings_agent_helpers_tests.blood#useMachineScopedStatuses scopes a local machine to its own environment of the agent",
+      "packages/state/settings_agent_helpers_tests.blood#useMachineScopedStatuses scopes a remote machine to the paired host's matching environment",
+      "packages/state/settings_agent_helpers_tests.blood#useMachineScopedStatuses keeps surfacing this device's auth problems while a remote machine is selected"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/machineScope/useMachineScopedStatuses.test.ts": {
+        "digest": "462b8391ecf865e010e50e0f6733c754b3fb9512fa78f501757def225b1ff23a",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "settings-form-scroll-owner": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood"
+    ],
+    "checks": [
+      "packages/ui_app/settings_tests.blood#settings detail page keeps one outer scroll container without nested form scrollers"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/SettingsForm.test.tsx": {
+        "digest": "2a9800712baf9c7f2b5332fcedaf99424e6d715e6469606acc47cf10a65b1eee",
+        "cases": [1]
+      }
+    }
   }
 }

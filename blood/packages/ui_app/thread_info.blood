@@ -466,9 +466,21 @@ pub fn tool_preview_body(s: Model, mut v: ui.View<Msg>, tool: str, width: f32) {
         }
         "notes" => {
             hero.text(mut v, "title", s.catalog.text("Notes"), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-            let name = if s.dock_project() is .Some(project) { project.name.clone() } else { "" }
+            let (proj_id, name) = if s.dock_project() is .Some(project) {
+                (project.id.clone(), project.name.clone())
+            } else { ("", "") }
             if !name.is_empty() {
                 hero.text(mut v, "project", name, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+            if !proj_id.is_empty() {
+                let preview = state.project_notes_preview(s.notes.store, proj_id)
+                if preview.note_line is .Some(line) && !line.is_empty() {
+                    hero.text(mut v, "note-line", line, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                }
+                if preview.open_count > 0u64 {
+                    let count_line = "${preview.open_count} open todos"
+                    hero.text(mut v, "todo-count", count_line, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                }
             }
         }
         "devices" => {
