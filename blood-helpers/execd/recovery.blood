@@ -242,13 +242,15 @@ priv fn handle_reconcile_scope(mut d: Daemon, c: Command)
     needs { Platform, Sqlite } fails { StoreError } {
     if !d.store.recovery || !d.opened || c.auth != d.offered { fail .Corrupt }
     let key = lower(c.execution.generation)
-    if d.streams.active.contains(key) {
-        let mismatch = false
-        let is_orphan = false
-        if d.streams.active.get_view(key) is .Some(live) {
-            is_orphan = live.orphan
-            mismatch = !same_execution(live.exec, c.execution)
-        }
+    let active_hit = false
+    let mismatch = false
+    let is_orphan = false
+    if d.streams.active.get_view(key) is .Some(live) {
+        active_hit = true
+        is_orphan = live.orphan
+        mismatch = !same_execution(live.exec, c.execution)
+    }
+    if active_hit {
         let state = if mismatch {
             "missing"
         } else if is_orphan {
