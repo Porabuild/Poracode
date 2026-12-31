@@ -165,11 +165,26 @@ pub fn dispatch_service_rpc(
             .Ok(json_text)
         },
         "setSharedSettings" => {
-            let .Some(s_view) = payload.get("settings") else { return .Err("setSharedSettings requires settings.") }
-            let next_doc = s_view.to_owned()
+            // The desktop compatibility call accepts a whole snapshot, either
+            // directly or wrapped with an optimistic revision.
+            let next_doc = if payload.has("settings") { payload.copy_at("settings") } else { payload.clone() }
+            if !next_doc.is_object() { return .Err("settings must be a JSON object") }
             let exp_rev = payload.int_at("expectedRevision")
+            next_doc.drop("expectedRevision")
+            next_doc.drop(hostd_db.SETTINGS_DOCUMENT_VERSION_KEY)
             let res = ctx.settings.with_mutex { mut sa => {
-                ctx.db.with_mutex { mut db => sa.write_full(mut db, next_doc, exp_rev, true) }
+                ctx.db.with_mutex { mut db => {
+                    match sa.read(mut db) {
+                        .Err(msg) => Result.Err(hostd_db.SettingsWriteErr.Io(msg)),
+                        .Ok((raw, _)) => {
+                            let saved = hostdb.parse_json(raw) catch {
+                                hostdb.Unreadable { .. } => return Result.Err(hostd_db.SettingsWriteErr.Invalid("Invalid saved settings."))
+                            }
+                            hostd_http_v3.keep_desktop_managed_settings(saved, mut next_doc)
+                            sa.write_full(mut db, next_doc, exp_rev, true)
+                        },
+                    }
+                } }
             } }
             match res {
                 .Ok((saved, ver)) => {
@@ -225,9 +240,7 @@ pub fn dispatch_service_rpc(
                 ctx.db.with_mutex { mut db => sa.read(mut db) }
             } }?
             let (settings_text, ver) = cur_raw
-            let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
-                ctx.root, ctx.secret_storage_key, ctx.host_mode == "desktop"
-            )?
+            let kr = ctx.load_keyring()?
             match hostd_agent_profiles.apply_profile_command_json(settings_text, cmd, true, kr) {
                 .Ok((next_raw, reply_json)) => {
                     let next_doc = hostdb.parse_json(next_raw) catch {

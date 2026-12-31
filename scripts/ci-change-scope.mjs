@@ -7,7 +7,7 @@ const CLASSIFIER_PATH = /^scripts\/ci-(?:change-scope|pr-evidence)\.mjs$/u;
 const ANDROID_PATH = /^android\//u;
 const IOS_PATH = /^ios\//u;
 const KNOWN_PATH =
-  /^(?:docs\/|[^/]+\.md$|\.(?:agents|claude|github|husky)\/|\.(?:editorconfig|env\.example|envrc|gitattributes|gitignore|nvmrc|oxfmtrc\.json|oxlintrc(?:\.type-aware)?\.json|vercelignore)$|(?:android|blood-helpers|branding|build|chrome-extension|ios|native|packages|packaging|patches|protocol|public|resources|scripts|src|tests|tui|website)\/|(?:LICENSE|bun\.lock|bunfig\.toml|index\.html|lingui\.config\.ts|lint-staged\.config\.js|package\.json|postcss\.config\.mjs|skills-lock\.json|tsconfig\.json|tsdown\.config\.ts|turbo\.json|vercel\.json|vite\.config\.ts|vitest(?:\.(?:browser|integration|perf))?\.config\.ts)$)/u;
+  /^(?:docs\/|[^/]+\.md$|\.(?:agents|claude|github|husky)\/|\.(?:editorconfig|env\.example|envrc|gitattributes|gitignore|nvmrc|oxfmtrc\.json|oxlintrc(?:\.type-aware)?\.json|vercelignore)$|(?:android|blood|blood-helpers|branding|build|chrome-extension|ios|native|packages|packaging|patches|protocol|public|resources|scripts|src|tests|tui|website)\/|(?:LICENSE|bun\.lock|bunfig\.toml|index\.html|lingui\.config\.ts|lint-staged\.config\.js|package\.json|postcss\.config\.mjs|skills-lock\.json|tsconfig\.json|tsdown\.config\.ts|turbo\.json|vercel\.json|vite\.config\.ts|vitest(?:\.(?:browser|integration|perf))?\.config\.ts)$)/u;
 
 const JS_TOOLCHAIN_PATH =
   /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|scripts\/renderer-fast-test-files\.(?:mjs|d\.mts)$|\.github\/actions\/setup-bun\/)/u;
@@ -29,9 +29,9 @@ export const SHARED_RENDERER_ONLY_FILES = ["src/shared/paneLayout.ts", "src/shar
 const SHARED_RENDERER_ONLY_PATH = new Set(SHARED_RENDERER_ONLY_FILES);
 
 const NATIVE_CONTRACT_PATH =
-  /^(?:protocol\/remote\/v3\/|src\/shared\/|tests\/native-e2e\/(?:harness\/operation-map\.json|operationMap\.test\.ts)$|android\/gradle|scripts\/remote-v3-|\.github\/workflows\/native-ci\.yml$)/u;
+  /^(?:blood\/(?:packages\/protocol\/remote\.blood|contracts\/v3\.schema)$|protocol\/remote\/v3\/|src\/shared\/|tests\/native-e2e\/(?:harness\/operation-map\.json|operationMap\.test\.ts)$|android\/gradle|scripts\/remote-v3-|\.github\/workflows\/native-ci\.yml$)/u;
 const NATIVE_IRRELEVANT_PATH =
-  /^(?:branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|website\/|tui\/|native\/locked-computer-use\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
+  /^(?:blood\/(?!(?:packages\/protocol\/remote\.blood|contracts\/v3\.schema)$)|branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|website\/|tui\/|native\/locked-computer-use\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
 const NATIVE_ANDROID_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|package\.json$|tests\/native-e2e\/harness\/|scripts\/(?:generate-android-themes|generate-native-custom-themes|native-e2e\.mjs$|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
 // On PRs, `package.json`-only changes (for example adding an npm script) defer
@@ -52,6 +52,8 @@ const NATIVE_IOS_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|public\/notification\.mp3$|scripts\/generate-native-custom-themes|\.github\/workflows\/native-ci\.yml$)/u;
 
 const BLOOD_PACKAGING_PATHS = [
+  /^blood\/(?:scripts\/desktop\.py|tests\/test_desktop_helpers\.py|packages\/shell_desktop\/registry\.blood)$/u,
+  /^native\/hostd\/src\/remote_settings_defaults\.json$/u,
   /^blood-helpers\//u,
   /^(?:native\/computer-use-helper\/|scripts\/prepare-computer-use-helper\.mjs$|src\/shared\/contracts\/computerUse\.ts$)/u,
   /^build\/(?:blood-helpers\.cjs|after-pack\.cjs)$/u,

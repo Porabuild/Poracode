@@ -47,9 +47,7 @@ pub fn handle_set_agent_secret_setting(
     let stored: Option<str> = if raw_value.is_empty() {
         .None
     } else {
-        let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
-            ctx.root, ctx.secret_storage_key, ctx.host_mode == "desktop"
-        )?
+        let kr = ctx.load_keyring()?
         .Some(kr.seal(raw_value)?)
     }
     let exp_rev = parse_expected_rev(payload)

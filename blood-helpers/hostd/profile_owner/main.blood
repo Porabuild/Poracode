@@ -46,10 +46,6 @@ priv fn write_line(line: str) -> bool needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; true } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn log_err(msg: str) needs { std.sys.Stdio } {
-    let _ = try { std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str("poracode-profile-owner: $msg\n"))?; true } catch { std.sys.IoError { .. } => false }
-}
-
 pub fn run_owner_loop(root: str, generation: str) -> Result<(), str>
     needs { std.sys.Stdio, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
     if !write_line("{\"generation\":${hostd_core.json_escape(generation)}}") {
@@ -69,14 +65,6 @@ pub fn run_owner_loop(root: str, generation: str) -> Result<(), str>
     }
 }
 
-pub fn derive_profile_namespace(root: str) -> str {
-    if root.ends_with(hostd_db.HOST_V1_SUFFIX) {
-        root[0..root.len() - hostd_db.HOST_V1_SUFFIX.len()].clone()
-    } else {
-        root.clone()
-    }
-}
-
 pub fn run_with_args(args: Vec<str>) -> Result<(), str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
     let _ = hostd_core.clear_host_environment()
@@ -85,9 +73,8 @@ pub fn run_with_args(args: Vec<str>) -> Result<(), str>
         return .Err("expected --own-desktop-v2, root, schema version and registry digest")
     }
     let root = args[1].clone()
-    let profile_ns = derive_profile_namespace(root)
     validate_registry(args[2], args[3])?
-    let lease = hostd_db.OwnerLease.acquire(root, profile_ns, hostd_core.now_unix_ms(), hostd_core.SignalNative.pid()) catch {
+    let lease = hostd_db.DesktopNamespace.acquire(root) catch {
         e => {
             let msg = match e { .Busy { message } | .Io { message } | .Sqlite { message } => message }
             let code = classify_acquire_error(msg)
@@ -95,31 +82,7 @@ pub fn run_with_args(args: Vec<str>) -> Result<(), str>
             return .Err(msg)
         }
     }
-    // Release the exclusive data fence immediately (matching Rust profile.into_desktop_namespace())
-    // so --delegated-owner can open state.sqlite while this helper holds only the namespace lease.
-    lease.release_data_fence()
-    let generation = lease.owner_generation.clone()
-    let outcome = run_owner_loop(root, generation)
-    lease.release()
+    let outcome = run_owner_loop(root, lease.generation)
+    hostd_db.DesktopNamespace.release(move lease)
     outcome
-}
-
-pub fn main() -> u8 {
-    provide {
-        std.sys.Host,
-        hostdb.Sqlite, oscrypto.Native,
-        hostd_core.SignalNative, hostd_core.FsNative
-    } {
-        let args: Vec<str> = []
-        for raw in std.os.args_bytes() {
-            args.push(raw.to_str() catch { std.Malformed { .. } => {
-                log_err("an argument is not valid UTF-8")
-                return 1
-            } })
-        }
-        match run_with_args(args) {
-            .Ok(()) => 0,
-            .Err(msg) => { log_err(msg); 1 }
-        }
-    }
 }

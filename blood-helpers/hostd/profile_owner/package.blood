@@ -1,6 +1,5 @@
 Package {
     name: "hostd_profile_owner"
-    entry: "hostd_profile_owner.main"
     deps: [
         Dep { name: "oscrypto", caps: [], allow_ffi: true }
         Dep { name: "hello", caps: [.Env, .Clock, .Process, .Fs], allow_ffi: true }
@@ -9,8 +8,5 @@ Package {
         Dep { name: "hostd_db", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process]
-    ffi: Ffi {
-        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
-    }
     test_caps: [.Env, .Fs, .Clock, .Scheduler]
 }

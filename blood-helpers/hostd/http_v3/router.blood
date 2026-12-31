@@ -283,6 +283,13 @@ priv fn route_request_inner(ctx: ServerContext, req: hostd_transport.HttpRequest
     }
     if dispatch_v1_crud(ctx, req, path, now_ms) is .Some(v1r) { return v1r }
     if dispatch_legacy_reads(ctx, req, path, now_ms) is .Some(lrr) { return lrr }
+    if path == "/api/agent-statuses" && req.method == "GET" {
+        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+        // Match the native session route when no supervisor bridge is attached.
+        // An unavailable inventory must not abort the client's workspace sync.
+        let stamp = hostd_core.json_escape(hostd_core.now_iso(now_ms))
+        return hostd_transport.json_response(200, "{\"windows\":[],\"wsl\":[],\"updatedAt\":$stamp}", req.keep_alive)
+    }
     if path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
     if path == "/api/settings/mcp-servers" && req.method == "GET" {
         return handle_mcp_settings_read(ctx, req, now_ms)

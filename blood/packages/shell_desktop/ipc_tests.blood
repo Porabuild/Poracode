@@ -39,3 +39,13 @@ test "packaged Windows executable resolves adjacent helpers even from a foreign 
     assert std.path.normalize_in(.Windows, nested) == "C:\\App Folder\\locales\\en.json"
     assert std.path.parent_in(.Posix, "/apps/Poracode")? == "/apps"
 }
+
+test "standalone Blood desktop points hostd at the verified sibling resources" {
+    let env = desktop_helper_env("/app path/libexec/resources", [
+        ("PATH", "/bin"), ("poracode_helper_resources", "old"), ("PORACODE_DESKTOP_HELPER_BACKEND", "rust")
+    ])
+    assert env.len() == 3
+    assert env.contains("PATH=/bin")
+    assert env.contains("PORACODE_HELPER_RESOURCES=/app path/libexec/resources")
+    assert env.contains("PORACODE_DESKTOP_HELPER_BACKEND=blood")
+}

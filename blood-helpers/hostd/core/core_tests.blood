@@ -29,6 +29,8 @@ test "cli parser handles core modes and serve flags" {
         },
         _ => assert false
     }
+    assert parse_serve_args(["--desktop-ipc", "--root", "/tmp/x"])?.host_mode == "desktop"
+    assert parse_serve_args(["--desktop-ipc", "--host-mode", "helper", "--root", "/tmp/x"])?.host_mode == "desktop"
     assert (try parse_args(["--serve"])).is_err()
     assert (try parse_args(["--serve", "--root", "/tmp/x", "--port", "99999"])).is_err()
     assert (try parse_args(["--read-schema-version"])).is_err()

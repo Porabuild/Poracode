@@ -342,7 +342,7 @@ pub fn handle_app_controls_mcp_http(
         devices: ctx.devices.share(),
         root: ctx.root.clone(),
         app_version: ctx.app_version.clone(),
-        secret_storage_key: ctx.secret_storage_key.clone(),
+        secret_storage_key: ctx.storage_key(),
     }
     let resp = ac_shared.with_mutex { mut st => {
         hostd_app_controls.handle_http_request_with_scope(

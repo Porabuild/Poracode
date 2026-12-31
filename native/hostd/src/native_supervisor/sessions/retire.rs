@@ -72,8 +72,17 @@ impl ThreadSessionService {
     /// it has to stop itself.
     fn stop_pending_start(&self, thread_id: &str) {
         let mut state = lock_unpoisoned(&self.inner.state);
-        if state.pending_starts.contains_key(thread_id) {
+        // An exit racing explicit close must not schedule a new conversation.
+        if let Some(term) = state
+            .sessions
+            .get_mut(thread_id)
+            .and_then(|s| s.terminal.as_mut())
+        {
+            term.resume = None;
+        }
+        if state.is_starting(thread_id) {
             state.stopped_starts.insert(thread_id.to_owned());
+            self.inner.agent_started.notify_all();
         }
     }
 
@@ -157,8 +166,7 @@ impl ThreadSessionService {
         let sequence = {
             let state = lock_unpoisoned(&self.inner.state);
             let active_runtime = state.sessions.contains_key(thread_id)
-                || (state.pending_starts.contains_key(thread_id)
-                    && !state.stopped_starts.contains(thread_id));
+                || (state.is_starting(thread_id) && !state.stopped_starts.contains(thread_id));
             if active_runtime {
                 return;
             }

@@ -1,0 +1,26 @@
+namespace ui_app
+
+@derive(Copy)
+priv struct WordmarkFixture {}
+
+impl ui.App<Msg> for WordmarkFixture {
+    fn draw(_s: WordmarkFixture, mut v: ui.View<Msg>) {
+        v.col("preview", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            wordmark(mut v, poraui.theme.Theme.dark(), 100.0)
+        }
+    }
+
+    fn on(mut _s: WordmarkFixture, _event: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "welcome wordmark reserves both complete words and centers the painted heading" {
+    let h = poraui.scene.Harness.open<WordmarkFixture, Msg>(WordmarkFixture {}, 680.0, 200.0, true)
+    h.redraw()
+    let .Some(name) = h.find("preview/title/art/name") else { assert false; return }
+    let .Some(suffix) = h.find("preview/title/art/suffix") else { assert false; return }
+    // Geist Bold and Semibold at the largest welcome size, before tracking.
+    assert name.w >= 230.9 && suffix.w >= 239.5
+    assert name.x + name.w < suffix.x
+    assert std.f32.abs(name.x + suffix.x + suffix.w - 680.0) <= 1.0
+    assert h.speak("preview/title/heading").contains("Poracode")
+}

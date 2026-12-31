@@ -259,6 +259,12 @@ def win_hostd_deps(prefix, work):
     run("nmake", "install_dev", cwd=ssl, **ssl_env)
 
 
+def verify_macos_hostd(binary):
+    # Some Apple lipo versions parse a second architecture as another input.
+    for arch in ("arm64", "x86_64"):
+        run("lipo", str(binary), "-verify_arch", arch)
+
+
 def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
     """Build Blood poracode-hostd (+ Win32 desktop role binaries) into blood-helpers/bin/."""
     ws_script = WORKSPACE / "hostd/scripts/workspace.py"
@@ -288,7 +294,7 @@ def build_hostd(*, native=None, intel=None, musl_prefix=None, curl_prefix=None):
             merged = universal_dir / "poracode-hostd"
             run("lipo", "-create", str(arm_bin), str(x64_bin), "-output", str(merged))
             merged.chmod(0o755)
-            run("lipo", str(merged), "-verify_arch", "arm64", "x86_64")
+            verify_macos_hostd(merged)
             run("codesign", "--force", "--sign", "-", str(merged))
             for arch in ("arm64", "x86_64"):
                 thinned = Path(directory) / f"poracode-hostd-{arch}"
@@ -335,6 +341,8 @@ def verify_hostd():
     rust_bin = target / triple / "ci-release" / f"poracode-hostd{ext}"
     blood_bin = (WORKSPACE / "bin/darwin-universal/poracode-hostd") if sys.platform == "darwin" else (WORKSPACE / "bin" / f"poracode-hostd{ext}")
     run(sys.executable, "-B", str(WORKSPACE / "hostd/scripts/verify_hostd.py"), "--static-only", cwd=ROOT)
+    run(sys.executable, "-B", str(WORKSPACE / "hostd/scripts/test_desktop_owner.py"),
+        PORACODE_HOSTD_BIN=str(blood_bin), cwd=ROOT)
     run(sys.executable, "-B", str(WORKSPACE / "hostd/scripts/diff_phase1.py"),
         "--rust", str(rust_bin), "--blood", str(blood_bin), cwd=ROOT)
 

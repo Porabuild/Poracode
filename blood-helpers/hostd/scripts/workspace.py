@@ -425,7 +425,7 @@ def build_release(
             if win_roles:
                 members = set(hostd_members())
                 for pkg, entry, name in (
-                    ("profile_owner", "hostd_profile_owner.main", "poracode-profile-owner"),
+                    ("profile_owner_bin", "hostd_profile_owner_bin.main", "poracode-profile-owner"),
                     ("shell_listener", "hostd_shell_listener.main", "poracode-shell-listener"),
                 ):
                     if pkg not in members:

@@ -1,0 +1,89 @@
+namespace hostd_db
+
+// The shell prepares the root only after admission. Never create its manifest,
+// database or owner record in the namespace helper.
+pub struct DesktopNamespace {
+    priv owner: hostdb.Db
+    pub generation: str
+}
+
+// Allow the last backend to finish draining while holding the namespace.
+priv fn desktop_writer(root: str) -> hostdb.Db
+    needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostdb.Sqlite } fails { OwnershipError } {
+    for attempt in 0..3 {
+        match try lock_namespace_sibling(root, DATA_DB_FILE) {
+            .Ok(.Some(db)) => return db,
+            .Ok(.None) => fail OwnershipError.Busy { message: "expected a mapped host profile" },
+            .Err(.Busy { message }) => {
+                if !message.contains("held by another owner") { fail OwnershipError.Busy { message } }
+                if attempt < 2 { std.sys.Clock.sleep(std.time.millis(500)) }
+            },
+            .Err(e) => fail e
+        }
+    }
+    fail OwnershipError.Busy { message: "data custody held by another owner" }
+}
+
+pub fn DesktopNamespace.acquire(root: str) -> DesktopNamespace
+    needs { std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostdb.Sqlite, oscrypto.Native } fails { OwnershipError } {
+    if !std.path.is_abs_in(std.path.host_flavor(), root) {
+        fail OwnershipError.Busy { message: "expected an absolute host profile" }
+    }
+    assert_root_usable(root)?
+    let .Some(gen) = oscrypto.uuid() else {
+        fail OwnershipError.Io { message: "failed to generate owner generation UUID" }
+    }
+    let .Some(owner) = lock_namespace_sibling(root, OWNER_DB_FILE)? else {
+        fail OwnershipError.Busy { message: "expected a mapped host profile" }
+    }
+    errdefer rollback_and_close(owner)
+    let fence = desktop_writer(root)?
+    errdefer rollback_and_close(fence)
+    if publish_epoch(owner, "owner_epoch", gen) is .Err(e) { fail e }
+    if publish_epoch(fence, "fence_epoch", gen) is .Err(e) { fail e }
+    commit_and_close(fence)
+    DesktopNamespace { owner, generation: gen }
+}
+
+pub fn DesktopNamespace.release(move lease: DesktopNamespace) needs { hostdb.Sqlite } {
+    commit_and_close(lease.owner)
+}
+
+// The delegated process owns only the two writer fences. They remain locked
+// even if the namespace helper exits before the backend drains.
+pub fn OwnerLease.delegated(root: str, opts: hostd_core.ServeOptions) -> OwnerLease
+    needs { std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Sqlite, oscrypto.Native }
+    fails { OwnershipError } {
+    assert_root_usable(root)?
+    require_host_root_manifest(root, opts.profile_namespace)?
+    let standalone = !root.ends_with(HOST_V1_SUFFIX) && opts.profile_namespace == "default"
+        && opts.data_fence.is_none() && opts.owner_generation.is_none()
+    let .Some(gen) = (if standalone { oscrypto.uuid() } else { opts.owner_generation.clone() }) else {
+        fail OwnershipError.Busy { message: "missing desktop owner generation" }
+    }
+    let writer: Option<hostdb.Db> = .None
+    errdefer rollback_sibling_pair(.None, writer)
+    if !standalone {
+        let ns = opts.profile_namespace
+        if !hostd_core.valid_uuid_ir(gen) || root != "$ns$HOST_V1_SUFFIX"
+            || opts.data_fence != .Some("$ns$DATA_DB_FILE") {
+            fail OwnershipError.Busy { message: "invalid delegated desktop profile" }
+        }
+        let .Some(outer) = lock_namespace_sibling(root, DATA_DB_FILE)? else {
+            fail OwnershipError.Busy { message: "expected a mapped host profile" }
+        }
+        writer = .Some(outer)
+        let expected = outer.text("SELECT generation FROM fence_epoch", []) catch {
+            f => fail OwnershipError.Sqlite { message: f.message.clone() }
+        }
+        if expected != gen { fail OwnershipError.Busy { message: "desktop owner generation mismatch" } }
+    }
+    let inner = open_exclusive_lease(std.path.join(root, DATA_DB_FILE), "data")?
+    errdefer rollback_and_close(inner)
+    let id = host_root_id_hex(root)?
+    let epoch = next_fencing_epoch(root)?
+    OwnerLease {
+        root: root.clone(), owner_db: .None, data_db: .Some(inner), sibling_writer_db: writer,
+        owner_generation: gen.clone(), fencing_epoch: epoch, host_root_id_hex: id,
+    }
+}

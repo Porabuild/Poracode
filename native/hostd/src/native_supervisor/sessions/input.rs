@@ -35,7 +35,7 @@ impl ThreadSessionService {
             interrupting,
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
-            let starting = guard.pending_starts.contains_key(thread_id);
+            let starting = guard.is_starting(thread_id);
             let Some(session) = guard
                 .sessions
                 .get_mut(thread_id)
@@ -404,13 +404,14 @@ impl ThreadSessionService {
         ) = {
             let mut guard = lock_unpoisoned(&self.inner.state);
             let queue_ev = guard.pause_follow_ups(thread_id);
-            if guard.pending_starts.contains_key(thread_id)
+            if guard.is_starting(thread_id)
                 && guard.sessions.get(thread_id).is_none_or(|session| {
                     session.presentation_mode == PresentationMode::Gui
                         && session.active_turn_id.is_none()
                 })
             {
                 guard.stopped_starts.insert(thread_id.to_owned());
+                self.inner.agent_started.notify_all();
                 drop(guard);
                 if let Some(qev) = queue_ev {
                     self.inner.events.publish(qev);

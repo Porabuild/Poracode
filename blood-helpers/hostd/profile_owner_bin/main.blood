@@ -1,0 +1,25 @@
+namespace hostd_profile_owner_bin
+
+priv fn log_err(msg: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_err_bytes_no_sigpipe(std.bytes.of_str("poracode-profile-owner: $msg\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        hostdb.Sqlite, oscrypto.Native,
+        hostd_core.SignalNative, hostd_core.FsNative
+    } {
+        let args: Vec<str> = []
+        for raw in std.os.args_bytes() {
+            args.push(raw.to_str() catch { std.Malformed { .. } => {
+                log_err("an argument is not valid UTF-8")
+                return 1
+            } })
+        }
+        match hostd_profile_owner.run_with_args(args) {
+            .Ok(()) => 0,
+            .Err(msg) => { log_err(msg); 1 }
+        }
+    }
+}

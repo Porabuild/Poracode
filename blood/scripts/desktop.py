@@ -1,4 +1,4 @@
-"""Resolve the same Rust helpers and storage registry as the host launcher."""
+"""Resolve the selected native helpers and storage registry as the host launcher."""
 import hashlib
 import json
 import os
@@ -7,6 +7,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -45,9 +46,33 @@ def stage_helpers(dest):
     suffix = ".exe" if os.name == "nt" else ""
     target_dir = "darwin-universal" if system == "darwin" else target
     helpers = dest / "libexec"
-    helpers.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        stage = Path(tmp) / "libexec"
+        stage.mkdir()
+        resources = RESOURCES
+        if os.environ.get("PORACODE_HELPER_BACKEND") == "blood":
+            resources = stage / "resources" / "blood-helpers"
+            source = RESOURCES / "blood-helpers"
+            if source.is_symlink() or any(path.is_symlink() for path in source.rglob("*")):
+                raise ValueError("Blood helper resources must be regular files")
+            shutil.copytree(source, resources)
+            subprocess.run(["node", "scripts/prepare-blood-helpers.mjs", "--check", resources.resolve()],
+                           cwd=REPO, check=True)
+        copy_launchers(stage, resources, target, target_dir, suffix)
+        previous = Path(tmp) / "previous"
+        if helpers.exists():
+            helpers.rename(previous)
+        try:
+            stage.rename(helpers)
+        except OSError:
+            if previous.exists():
+                previous.rename(helpers)
+            raise
+
+
+def copy_launchers(helpers, resources, target, target_dir, suffix):
     for name in ("hostd", "credstore", "execd"):
-        folder = RESOURCES / name
+        folder = resources / name
         binary = "poracode-" + name + suffix
         if name == "execd":
             manifest = json.loads((folder / "manifest.json").read_text())
@@ -59,9 +84,7 @@ def stage_helpers(dest):
             src = folder / target_dir / binary
         if not src.is_file():
             raise SystemExit(f"Run node scripts/prepare-{name}.mjs --host-only to stage {target}")
-        temp = helpers / (binary + ".staging")
-        shutil.copy2(src, temp)
-        temp.replace(helpers / binary)
+        shutil.copy2(src, helpers / binary)
 
 
 if __name__ == "__main__":

@@ -73,7 +73,8 @@ priv fn validate_profile_id(id: str) -> Result<str, str> {
 
 priv fn load_keyring(svc: HostAdminService) -> Result<hostd_agent_profiles.SecretKeyring, str>
     needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
-    hostd_agent_profiles.SecretKeyring.load_with_policy(svc.base_dir, svc.secret_storage_key, svc.require_desktop_key)
+    let key = svc.settings.with_mutex { mut sa => sa.storage_key(svc.secret_storage_key) }
+    hostd_agent_profiles.SecretKeyring.load_with_policy(svc.base_dir, key, svc.require_desktop_key)
 }
 
 priv fn refuse_stored_ciphertext(value: str) -> Result<(), str> {

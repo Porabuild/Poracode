@@ -54,6 +54,7 @@ resources/service-launcher/
 resources/pty-job-owner/
 resources/execd/
 resources/blood-helpers/
+resources/blood-frontend/
 resources/hostdb-writer/
 resources/credstore/
 resources/hostd/

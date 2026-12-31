@@ -63,6 +63,7 @@ pub fn DesktopHostRouter.handle_v19_message(
             let base_dir = payload.owned_at("baseDir") ?? ""
             let db_path = payload.owned_at("dbPath") ?? ""
             let desktop = payload.copy_at("desktop")
+            let supervisor = payload.copy_at("supervisor")
             let data_fence = desktop.owned_at("dataFencePath")
             let reply_data = if desktop.get("localControl") is .Some(lc) && lc.is_object() {
                 match verify_desktop_host_control_grant(lc.clone(), base_dir, data_fence, .None) {
@@ -70,10 +71,27 @@ pub fn DesktopHostRouter.handle_v19_message(
                     .Err(msg) => return RouteResult { frames: [format_reply_err(id, msg)] },
                 }
             } else { "null" }
+            let environment: Option<hostd_managed_ssh.EnvironmentConfig> = .None
             if desktop.get("environmentAssets") is .Some(assets) && assets.is_object() {
-                if (ctx.managed_ssh.with_mutex { mut ssh => ssh.configure_from_assets(assets.clone()) }) is .Err(msg) {
+                environment = match hostd_managed_ssh.desktop_environment_config(base_dir, supervisor, assets.to_owned()) {
+                    .Ok(valid) => .Some(move valid),
+                    .Err(msg) => return RouteResult { frames: [format_reply_err(id, msg)] },
+                }
+            }
+            if supervisor.str_at("secretStorageKey") is .Some(incoming_key) && !incoming_key.trim().is_empty() {
+                let key = incoming_key.trim()
+                if !paths_match(base_dir, ctx.root) {
+                    return RouteResult { frames: [format_reply_err(id, "Desktop credential context mismatch.")] }
+                }
+                if hostd_agent_profiles.SecretKeyring.load_with_policy(ctx.root, .Some(key.clone()), true) is .Err(msg) {
                     return RouteResult { frames: [format_reply_err(id, msg)] }
                 }
+                if !(ctx.settings.with_mutex { mut sa => sa.bind_desktop_key(key) }) {
+                    return RouteResult { frames: [format_reply_err(id, "Desktop storage key already set.")] }
+                }
+            }
+            if environment is .Some(config) {
+                ctx.managed_ssh.with_mutex { mut ssh => { ssh.config = .Some(config.clone()) } }
             }
             r.base_dir = base_dir
             r.db_path = db_path

@@ -528,6 +528,10 @@ impl LiveThreadSession {
 #[derive(Default)]
 struct SessionsState {
     pending_starts: HashMap<String, String>,
+    /// A rejected CLI has exited, but its replacement has not yet been admitted.
+    rejected_resumes: HashMap<String, ExecutionGeneration>,
+    #[cfg(test)]
+    relaunch_waiter: Option<std::sync::mpsc::Sender<()>>,
     /// Delegated children holding a place under the session limit.
     delegated: HashSet<String>,
     sessions: BTreeMap<String, LiveThreadSession>,
@@ -574,6 +578,10 @@ impl ThreadSessionInner {
 }
 
 impl SessionsState {
+    fn is_starting(&self, thread_id: &str) -> bool {
+        self.pending_starts.contains_key(thread_id) || self.rejected_resumes.contains_key(thread_id)
+    }
+
     fn index_session_ref(&mut self, thread_id: &str, prev_id: Option<&str>, next_id: Option<&str>) {
         if let Some(prev) = prev_id
             && self
@@ -648,7 +656,11 @@ impl Drop for AgentStartGuard<'_> {
         {
             let mut state = lock_unpoisoned(&self.0.state);
             state.pending_starts.remove(&self.1);
-            state.stopped_starts.remove(&self.1);
+            // The replacement worker must observe a close even when it wakes
+            // after the original launch releases its admission.
+            if !state.rejected_resumes.contains_key(&self.1) {
+                state.stopped_starts.remove(&self.1);
+            }
         }
         self.0.agent_started.notify_all();
     }
@@ -1212,6 +1224,14 @@ impl ThreadSessionService {
             }
             guard.follow_up_queues.clear();
             guard.retained_terminals.clear();
+            for id in std::mem::take(&mut guard.rejected_resumes).into_keys() {
+                if guard.pending_starts.contains_key(&id) {
+                    guard.stopped_starts.insert(id);
+                } else {
+                    guard.stopped_starts.remove(&id);
+                }
+            }
+            self.inner.agent_started.notify_all();
             companions = std::mem::take(&mut guard.companions);
             guard.controlled_executions.clear();
             guard.retired_executions.clear();

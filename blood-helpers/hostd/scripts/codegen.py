@@ -164,6 +164,9 @@ def build_contract_schemas_blood() -> str:
     catalog = json.loads(TOOL_PRESENTATION_CATALOG.read_text(encoding="utf-8"))
     encoded_catalog = json.dumps(catalog, separators=(",", ":"), sort_keys=True)
     lines.append(f"pub const CLIENT_TOOL_PRESENTATION_CATALOG: str = {blood_escape(encoded_catalog)}")
+    defaults = json.loads(REMOTE_SETTINGS_KEYS_PATH.with_name("remote_settings_defaults.json").read_text(encoding="utf-8"))
+    encoded_defaults = json.dumps(defaults, separators=(",", ":"), sort_keys=True)
+    lines.append(f"pub const REMOTE_SETTINGS_DEFAULTS: str = {blood_escape(encoded_defaults)}")
     remote_keys = json.loads(REMOTE_SETTINGS_KEYS_PATH.read_text(encoding="utf-8"))
     if not isinstance(remote_keys, list) or not all(isinstance(k, str) for k in remote_keys):
         raise ValueError("Invalid remote_settings_keys.json")

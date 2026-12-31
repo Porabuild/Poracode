@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use super::*;
 
+mod rejected_resume;
+
 pub(super) struct FakeCli {
     pub(super) path: std::path::PathBuf,
     _dir: TempDir,

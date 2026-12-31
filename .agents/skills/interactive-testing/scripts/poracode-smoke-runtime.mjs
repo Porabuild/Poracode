@@ -110,7 +110,7 @@ export async function prepareSmokeRuntime({
   return runtime;
 }
 
-export async function sourceFiles(repoRoot) {
+export async function sourceFiles(repoRoot, env = process.env) {
   const { stdout: listed } = await execute(
     "git",
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...SOURCE_PATHS],
@@ -119,10 +119,20 @@ export async function sourceFiles(repoRoot) {
   // An explicitly staged experimental build must be frozen and fingerprinted
   // with the session, just like its other runtime inputs.
   const files = new Set(listed.split("\0").filter((name) => name && !TEST_FILE_RE.test(name)));
-  if (process.env.PORACODE_INCLUDE_BLOOD_HELPERS === "1") {
+  const bloodResources = [];
+  if (
+    env.PORACODE_INCLUDE_BLOOD_HELPERS === "1" ||
+    env.PORACODE_HELPER_BACKEND === "blood" ||
+    env.PORACODE_CHANNEL === "nightly"
+  ) {
+    bloodResources.push("resources/blood-helpers");
+  }
+  if (bloodResources.length || env.PORACODE_FRONTEND === "blood")
+    bloodResources.push("resources/blood-frontend");
+  if (bloodResources.length) {
     const { stdout } = await execute(
       "git",
-      ["ls-files", "--others", "-z", "--", "resources/blood-helpers"],
+      ["ls-files", "--others", "-z", "--", ...bloodResources],
       { cwd: repoRoot },
     );
     for (const file of stdout.split("\0")) if (file) files.add(file);

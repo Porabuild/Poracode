@@ -16,7 +16,7 @@ pub enum OwnershipError {
 
 pub struct OwnerLease {
     pub root: str
-    pub owner_db: hostdb.Db
+    pub owner_db: Option<hostdb.Db>
     pub data_db: Option<hostdb.Db>
     sibling_owner_db: Option<hostdb.Db> = .None
     sibling_writer_db: Option<hostdb.Db> = .None
@@ -391,7 +391,7 @@ pub fn OwnerLease.acquire(root: str, profile_namespace: str, now_ms: u64, pid: u
     }
     OwnerLease {
         root: root.clone(),
-        owner_db,
+        owner_db: .Some(owner_db),
         data_db: .Some(data_db),
         sibling_owner_db: sib_owner,
         sibling_writer_db: sib_writer,
@@ -417,8 +417,11 @@ pub fn OwnerLease.release_data_fence(mut lease: OwnerLease) needs { hostdb.Sqlit
 pub fn OwnerLease.release(mut lease: OwnerLease) needs { std.sys.Fs, hostdb.Sqlite } {
     if lease.released { return }
     lease.release_data_fence()
-    remove_quiet(std.path.join(lease.root, OWNER_JSON_FILE))
-    commit_and_close(lease.owner_db)
+    if lease.owner_db is .Some(owner) {
+        remove_quiet(std.path.join(lease.root, OWNER_JSON_FILE))
+        commit_and_close(owner)
+        lease.owner_db = .None
+    }
     if lease.sibling_owner_json is .Some(sp) {
         remove_quiet(sp)
         lease.sibling_owner_json = .None
