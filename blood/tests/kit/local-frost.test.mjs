@@ -22,7 +22,10 @@ async function loadUpstreamFrost() {
   );
   void stage;
   const mod = await import(pathToFileURL(join(dir, "frost.js")).href);
-  return { syncLocalFrost: mod.syncLocalFrost, cleanup: () => rm(dir, { recursive: true, force: true }) };
+  return {
+    syncLocalFrost: mod.syncLocalFrost,
+    cleanup: () => rm(dir, { recursive: true, force: true }),
+  };
 }
 
 function plane() {

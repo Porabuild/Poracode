@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "inputs": "2fc576800787818673e2c2033c587b562633ac6e87f6376bda38f944b957baec",
+  "inputs": "a252710e7814cb435ebdea998e826258e863087eb2a205289b9dba4bb0656516",
   "comparisons": [
     {
       "key": "kit-tokens/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9917232343099747,
       "maxSwatchDelta": 1,
@@ -20,7 +20,7 @@
     {
       "key": "kit-tokens/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9913763486787127,
       "maxSwatchDelta": 1,
@@ -35,7 +35,7 @@
     {
       "key": "kit-tokens/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9998466628883601,
       "maxSwatchDelta": 1,
@@ -50,13 +50,13 @@
     {
       "key": "kit-tokens/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999790414978343,
       "maxSwatchDelta": 1,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 1,
+      "absoluteContrastFindings": 2,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -65,7 +65,7 @@
     {
       "key": "kit-tokens/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999969920469722,
       "maxSwatchDelta": 1,
@@ -80,13 +80,13 @@
     {
       "key": "kit-tokens/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999992237085615,
       "maxSwatchDelta": 1,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 1,
+      "absoluteContrastFindings": 2,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -95,13 +95,13 @@
     {
       "key": "kit-tokens/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999703250593004,
       "maxSwatchDelta": 0,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 6,
+      "absoluteContrastFindings": 9,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -110,7 +110,7 @@
     {
       "key": "kit-tokens/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999380498730023,
       "maxSwatchDelta": 1,
@@ -125,13 +125,13 @@
     {
       "key": "kit-tokens/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": 0,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 7,
+      "absoluteContrastFindings": 9,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -140,7 +140,7 @@
     {
       "key": "kit-tokens/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": 1,
@@ -155,7 +155,7 @@
     {
       "key": "kit-buttons/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9989833128875595,
       "maxSwatchDelta": null,
@@ -165,13 +165,12 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
         }
       ],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 3,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -180,7 +179,7 @@
     {
       "key": "kit-buttons/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9978532462284483,
       "maxSwatchDelta": null,
@@ -190,7 +189,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -205,7 +203,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9997813610276032,
       "maxSwatchDelta": null,
@@ -215,13 +213,12 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
         }
       ],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -230,7 +227,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998102226720648,
       "maxSwatchDelta": null,
@@ -240,7 +237,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -255,7 +251,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.999852787778862,
       "maxSwatchDelta": null,
@@ -265,7 +261,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -280,7 +275,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998271398817805,
       "maxSwatchDelta": null,
@@ -290,7 +285,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -305,7 +299,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.999801093983093,
       "maxSwatchDelta": null,
@@ -315,7 +309,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -330,7 +323,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9997899841136498,
       "maxSwatchDelta": null,
@@ -340,7 +333,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -355,7 +347,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998280359425599,
       "maxSwatchDelta": null,
@@ -365,7 +357,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -380,7 +371,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998066491888622,
       "maxSwatchDelta": null,
@@ -390,7 +381,6 @@
           "source": "ref",
           "label": "Commit options",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "grouped-trigger-identical-press"
@@ -405,69 +395,9 @@
     {
       "key": "kit-buttons/composer/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9899392947275083,
-      "maxSwatchDelta": null,
-      "stateChecks": 14,
-      "referenceFindings": [],
-      "absoluteContrastFindings": 2,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-buttons/composer/electron/light/1280x800/metal",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 3,
-      "fgIoU": 0.9901429107404754,
-      "maxSwatchDelta": null,
-      "stateChecks": 14,
-      "referenceFindings": [],
-      "absoluteContrastFindings": 4,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/webgpu",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 3,
-      "fgIoU": 0.999727241732015,
-      "maxSwatchDelta": null,
-      "stateChecks": 14,
-      "referenceFindings": [],
-      "absoluteContrastFindings": 2,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-buttons/composer/desktop-pwa/light/1280x800/webgpu",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 3,
-      "fgIoU": 0.9996846151879096,
-      "maxSwatchDelta": null,
-      "stateChecks": 14,
-      "referenceFindings": [],
-      "absoluteContrastFindings": 5,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/canvas",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 3,
-      "fgIoU": 0.9997357654278896,
       "maxSwatchDelta": null,
       "stateChecks": 14,
       "referenceFindings": [],
@@ -478,9 +408,69 @@
       "stateExit": 0
     },
     {
+      "key": "kit-buttons/composer/electron/light/1280x800/metal",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 3,
+      "fgIoU": 0.9901429107404754,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 5,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/webgpu",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 3,
+      "fgIoU": 0.999727241732015,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 3,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/desktop-pwa/light/1280x800/webgpu",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 3,
+      "fgIoU": 0.9996846151879096,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 6,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/canvas",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 3,
+      "fgIoU": 0.9997357654278896,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 4,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
       "key": "kit-buttons/composer/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9997698543263125,
       "maxSwatchDelta": null,
@@ -495,7 +485,7 @@
     {
       "key": "kit-buttons/composer/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -505,7 +495,30 @@
           "source": "ref",
           "label": "Add attachment or capability",
           "passed": 6,
-          "inset": "PASS",
+          "failed": ["HOVER_LIVENESS"],
+          "status": 2,
+          "referenceIssue": "compact-add-identical-hover"
+        }
+      ],
+      "absoluteContrastFindings": 7,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-buttons/composer/mobile-pwa/light/390x844/webgpu",
+      "dpr": 3,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 3,
+      "fgIoU": 0.9998920035077261,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [
+        {
+          "source": "ref",
+          "label": "Add attachment or capability",
+          "passed": 6,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-add-identical-hover"
@@ -518,34 +531,9 @@
       "stateExit": 0
     },
     {
-      "key": "kit-buttons/composer/mobile-pwa/light/390x844/webgpu",
-      "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 3,
-      "fgIoU": 0.9998920035077261,
-      "maxSwatchDelta": null,
-      "stateChecks": 14,
-      "referenceFindings": [
-        {
-          "source": "ref",
-          "label": "Add attachment or capability",
-          "passed": 6,
-          "inset": "PASS",
-          "failed": ["HOVER_LIVENESS"],
-          "status": 2,
-          "referenceIssue": "compact-add-identical-hover"
-        }
-      ],
-      "absoluteContrastFindings": 2,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
       "key": "kit-buttons/composer/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9999654845111744,
       "maxSwatchDelta": null,
@@ -555,13 +543,12 @@
           "source": "ref",
           "label": "Add attachment or capability",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-add-identical-hover"
         }
       ],
-      "absoluteContrastFindings": 6,
+      "absoluteContrastFindings": 7,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -570,7 +557,7 @@
     {
       "key": "kit-buttons/composer/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9998056247867272,
       "maxSwatchDelta": null,
@@ -580,13 +567,12 @@
           "source": "ref",
           "label": "Add attachment or capability",
           "passed": 6,
-          "inset": "PASS",
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-add-identical-hover"
         }
       ],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -595,7 +581,7 @@
     {
       "key": "kit-inputs/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.998693954454338,
       "maxSwatchDelta": null,
@@ -605,7 +591,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -614,7 +599,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -623,7 +607,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -632,7 +615,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "select-identical-hover"
@@ -641,7 +623,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -650,7 +631,6 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -665,7 +645,7 @@
     {
       "key": "kit-inputs/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.9988087940445056,
       "maxSwatchDelta": null,
@@ -675,7 +655,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -684,7 +663,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -693,7 +671,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -702,7 +679,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "select-identical-hover"
@@ -711,7 +687,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -720,7 +695,6 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -735,7 +709,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.9998554839814698,
       "maxSwatchDelta": null,
@@ -745,7 +719,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -754,7 +727,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -763,7 +735,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -772,7 +743,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "select-identical-hover"
@@ -781,7 +751,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -790,7 +759,6 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -805,7 +773,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.9998447520851401,
       "maxSwatchDelta": null,
@@ -815,7 +783,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -824,7 +791,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -833,7 +799,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -842,7 +807,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "select-identical-hover"
@@ -851,7 +815,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -860,7 +823,6 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -875,7 +837,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.999882244316281,
       "maxSwatchDelta": null,
@@ -885,7 +847,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -894,7 +855,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -903,7 +863,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -912,7 +871,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "select-identical-hover"
@@ -921,7 +879,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -930,7 +887,6 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -945,7 +901,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.9999143482706381,
       "maxSwatchDelta": null,
@@ -955,7 +911,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -964,7 +919,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -973,7 +927,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -982,7 +935,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "select-identical-hover"
@@ -991,7 +943,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -1000,13 +951,12 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
         }
       ],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1015,7 +965,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.9999901104660938,
       "maxSwatchDelta": null,
@@ -1025,7 +975,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1034,7 +983,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1043,7 +991,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1052,7 +999,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1061,7 +1007,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -1070,7 +1015,6 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1085,7 +1029,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.9998750980047834,
       "maxSwatchDelta": null,
@@ -1095,7 +1039,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1104,7 +1047,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1113,7 +1055,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1122,7 +1063,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1131,7 +1071,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -1140,13 +1079,12 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
         }
       ],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1155,7 +1093,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1165,7 +1103,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1174,7 +1111,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1183,7 +1119,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1192,7 +1127,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1201,7 +1135,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -1210,7 +1143,6 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1225,7 +1157,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 7,
       "fgIoU": 0.9999084861758475,
       "maxSwatchDelta": null,
@@ -1235,7 +1167,6 @@
           "source": "ref",
           "label": "Name",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1244,7 +1175,6 @@
           "source": "ref",
           "label": "Search repositories",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1253,7 +1183,6 @@
           "source": "ref",
           "label": "Description",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1262,7 +1191,6 @@
           "source": "ref",
           "label": "Collapsed",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
@@ -1271,7 +1199,6 @@
           "source": "ref",
           "label": "Enable alerts",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "switch-identical-press"
@@ -1280,13 +1207,12 @@
           "source": "ref",
           "label": "Include changes",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "form-identical-hover-and-press"
         }
       ],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1295,7 +1221,7 @@
     {
       "key": "kit-surfaces/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9969218327478582,
       "maxSwatchDelta": null,
@@ -1310,7 +1236,7 @@
     {
       "key": "kit-surfaces/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9969262152635151,
       "maxSwatchDelta": null,
@@ -1325,7 +1251,7 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9995371558861504,
       "maxSwatchDelta": null,
@@ -1340,13 +1266,13 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9996243074354239,
       "maxSwatchDelta": null,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1355,7 +1281,7 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999266410584936,
       "maxSwatchDelta": null,
@@ -1370,7 +1296,7 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999291628823623,
       "maxSwatchDelta": null,
@@ -1385,7 +1311,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9997755294962712,
       "maxSwatchDelta": null,
@@ -1400,7 +1326,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9997677446479551,
       "maxSwatchDelta": null,
@@ -1415,7 +1341,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999457920209243,
       "maxSwatchDelta": null,
@@ -1430,7 +1356,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999288002847989,
       "maxSwatchDelta": null,
@@ -1445,7 +1371,7 @@
     {
       "key": "kit-overlays/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1460,13 +1386,13 @@
     {
       "key": "kit-overlays/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9989606107929898,
       "maxSwatchDelta": null,
       "stateChecks": 21,
       "referenceFindings": [],
-      "absoluteContrastFindings": 6,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1475,7 +1401,7 @@
     {
       "key": "kit-overlays/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1490,7 +1416,7 @@
     {
       "key": "kit-overlays/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9999116543502438,
       "maxSwatchDelta": null,
@@ -1505,7 +1431,7 @@
     {
       "key": "kit-overlays/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1520,13 +1446,13 @@
     {
       "key": "kit-overlays/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9999487905746404,
       "maxSwatchDelta": null,
       "stateChecks": 21,
       "referenceFindings": [],
-      "absoluteContrastFindings": 5,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1535,7 +1461,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9947179864045563,
       "maxSwatchDelta": null,
@@ -1545,7 +1471,6 @@
           "source": "ref",
           "label": "Close",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-close-identical-hover"
@@ -1560,7 +1485,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9944940339253397,
       "maxSwatchDelta": null,
@@ -1570,7 +1495,6 @@
           "source": "ref",
           "label": "Close",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-close-identical-hover"
@@ -1585,7 +1509,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9947053512678082,
       "maxSwatchDelta": null,
@@ -1595,7 +1519,6 @@
           "source": "ref",
           "label": "Close",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-close-identical-hover"
@@ -1610,7 +1533,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.994452617383842,
       "maxSwatchDelta": null,
@@ -1620,13 +1543,12 @@
           "source": "ref",
           "label": "Close",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-close-identical-hover"
         }
       ],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1635,7 +1557,37 @@
     {
       "key": "kit-overlays/confirm/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 2,
+      "fgIoU": 1,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 8,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-overlays/confirm/electron/light/1280x800/metal",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 2,
+      "fgIoU": 0.9991747477598588,
+      "maxSwatchDelta": null,
+      "stateChecks": 14,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 7,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
+      "key": "kit-overlays/confirm/desktop-pwa/dark/1280x800/webgpu",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1648,45 +1600,15 @@
       "stateExit": 0
     },
     {
-      "key": "kit-overlays/confirm/electron/light/1280x800/metal",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 2,
-      "fgIoU": 0.9991747477598588,
-      "maxSwatchDelta": null,
-      "stateChecks": 14,
-      "referenceFindings": [],
-      "absoluteContrastFindings": 8,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-overlays/confirm/desktop-pwa/dark/1280x800/webgpu",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 2,
-      "fgIoU": 1,
-      "maxSwatchDelta": null,
-      "stateChecks": 14,
-      "referenceFindings": [],
-      "absoluteContrastFindings": 5,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
       "key": "kit-overlays/confirm/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 0.9999050487930514,
       "maxSwatchDelta": null,
       "stateChecks": 14,
       "referenceFindings": [],
-      "absoluteContrastFindings": 8,
+      "absoluteContrastFindings": 6,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1695,13 +1617,13 @@
     {
       "key": "kit-overlays/confirm/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 1,
       "maxSwatchDelta": null,
       "stateChecks": 14,
       "referenceFindings": [],
-      "absoluteContrastFindings": 5,
+      "absoluteContrastFindings": 6,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1710,7 +1632,7 @@
     {
       "key": "kit-overlays/confirm/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 0.9999489369152061,
       "maxSwatchDelta": null,
@@ -1725,13 +1647,13 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 0.9965819131612467,
       "maxSwatchDelta": null,
       "stateChecks": 14,
       "referenceFindings": [],
-      "absoluteContrastFindings": 1,
+      "absoluteContrastFindings": 3,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1740,7 +1662,7 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 0.9964330153463293,
       "maxSwatchDelta": null,
@@ -1755,7 +1677,7 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 0.996533655783958,
       "maxSwatchDelta": null,
@@ -1770,13 +1692,13 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 2,
       "fgIoU": 0.9962840079628401,
       "maxSwatchDelta": null,
       "stateChecks": 14,
       "referenceFindings": [],
-      "absoluteContrastFindings": 1,
+      "absoluteContrastFindings": 2,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1785,13 +1707,13 @@
     {
       "key": "kit-overlays/menu/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
       "stateChecks": 21,
       "referenceFindings": [],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1800,7 +1722,7 @@
     {
       "key": "kit-overlays/menu/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9917151278578826,
       "maxSwatchDelta": null,
@@ -1815,7 +1737,7 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1830,7 +1752,7 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.992788017012883,
       "maxSwatchDelta": null,
@@ -1845,7 +1767,7 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1860,13 +1782,13 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9927835817200574,
       "maxSwatchDelta": null,
       "stateChecks": 21,
       "referenceFindings": [],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -1875,7 +1797,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9968793987567569,
       "maxSwatchDelta": null,
@@ -1885,7 +1807,6 @@
           "source": "ref",
           "label": "Alpha",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1894,7 +1815,6 @@
           "source": "ref",
           "label": "Beta",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1903,7 +1823,6 @@
           "source": "ref",
           "label": "Gamma",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1918,7 +1837,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9997874573602729,
       "maxSwatchDelta": null,
@@ -1928,7 +1847,6 @@
           "source": "ref",
           "label": "Alpha",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1937,7 +1855,6 @@
           "source": "ref",
           "label": "Beta",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1946,7 +1863,6 @@
           "source": "ref",
           "label": "Gamma",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1961,7 +1877,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9968696642003415,
       "maxSwatchDelta": null,
@@ -1971,7 +1887,6 @@
           "source": "ref",
           "label": "Alpha",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1980,7 +1895,6 @@
           "source": "ref",
           "label": "Beta",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -1989,7 +1903,6 @@
           "source": "ref",
           "label": "Gamma",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -2004,7 +1917,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9997860436683544,
       "maxSwatchDelta": null,
@@ -2014,7 +1927,6 @@
           "source": "ref",
           "label": "Alpha",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -2023,7 +1935,6 @@
           "source": "ref",
           "label": "Beta",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -2032,7 +1943,6 @@
           "source": "ref",
           "label": "Gamma",
           "passed": 5,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE"],
           "status": 2,
           "referenceIssue": "compact-disabled-sheet-hover"
@@ -2047,7 +1957,7 @@
     {
       "key": "kit-overlays/hover/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2062,7 +1972,7 @@
     {
       "key": "kit-overlays/hover/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9865431201550388,
       "maxSwatchDelta": null,
@@ -2077,7 +1987,7 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2092,13 +2002,13 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9998981332925867,
       "maxSwatchDelta": null,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -2107,13 +2017,13 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -2122,7 +2032,7 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2137,13 +2047,13 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 6,
+      "absoluteContrastFindings": 7,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -2152,7 +2062,7 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999427180295002,
       "maxSwatchDelta": null,
@@ -2167,7 +2077,7 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2182,7 +2092,7 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.999982124236556,
       "maxSwatchDelta": null,
@@ -2197,7 +2107,7 @@
     {
       "key": "kit-chrome/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 43,
       "fgIoU": 0.9961618061575906,
       "maxSwatchDelta": null,
@@ -2212,23 +2122,8 @@
           "iou": 0.9961782609934351,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/rail-home",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "4baceb6c7999f001b228329d669e885186cea40cd3b0cd9b10111ddf6cb7ad45",
-            "candidate": "ba969664c3812668d5b785ebe445ef13ece3b0c016b2a8a6fbf4cc3b2f810724",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 930, 521, 0, 0]],
-            "tokens": "8743e3ed8bb4bc8df26ed4bcf1ec5c18237a99bda0037778597965935df4875f",
-            "support": "7fe477bc6740594206c400d2faff6b3bd50f8604443f541d916f23f6687f77d3",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "rail-search",
@@ -2240,23 +2135,8 @@
           "iou": 0.9961945300511746,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/rail-search",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "35bf478895c1e79f03e59a2a390f3d8e606e24321bcc246ea2aba72998bbc4bd",
-            "candidate": "f4e732a7d36e805731f1beedd367c71b178e32c71781b0364e643da7f73bf2ec",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 947, 502, 0, 0]],
-            "tokens": "912f02a282760a9713741d2c49d82759d7f643c84798d1902be3faa7f3248a2c",
-            "support": "b07ef36806fc2ff2db57c85a388427018ee9071fe28088e02119564c3c94b07f",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "rail-browser",
@@ -2268,23 +2148,8 @@
           "iou": 0.9961936472630608,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/rail-browser",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "47673d686e91d9d97d82b0c846a6d5fa3373b6eeaf0a38e715426305ad7acab7",
-            "candidate": "dee07cac63dbee124046752144b684c06e8712aa5d0c46c35b4563cfdc8771cd",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656b", 971, 510, 0, 0]],
-            "tokens": "1aec1e3afe7772759fd1e159c08e240aa4702f1422707f5e21a477c1a2933855",
-            "support": "196a4d5e51e0090e52b5ec88116fc2ffc7644ea3d4510c66ab98ca887ac71322",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "rail-terminal",
@@ -2296,23 +2161,8 @@
           "iou": 0.9962682329271656,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/rail-terminal",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "36b84ae22eaec92c4f7e2ebb5b784f609db20569993c77ef8bb272c5c7be9ec2",
-            "candidate": "d6d5462f165774ba1086e2274e7a5af15f49cda713e24adfc3d63ce250abafd3",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 901, 505, 0, 0]],
-            "tokens": "c83e51948bead2017447fc9fdcbe285dc6e1cf33ec39bc702834ae1a83f942e8",
-            "support": "6b54fee7df60dd9ca11a5df4cd578141646c40d660c6a0b536a56bbf8446f4c8",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "New thread",
@@ -2324,23 +2174,8 @@
           "iou": 0.9963464499739756,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/new-thread",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "92b81f13d6323fb491a9bcb1c8b49c5def46f888723405cfe5bddde54cb39880",
-            "candidate": "9f6adb4f814c056dc37830e985b73fa089d414f846c5e39f18b07d434f279638",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 895, 502, 0, 0]],
-            "tokens": "02f5d4da3e062580ded28f037ec6f00dbd12668e292d38e760c0af3920dd774e",
-            "support": "a404bd53c53a33671445dd1cdae2179a31bd9b70f446912ca64b1730ad93390c",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "rail-settings",
@@ -2352,23 +2187,8 @@
           "iou": 0.996222817911699,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/rail-settings",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "c5b3c398fbba815a99f96ef787af113b3a35023d30d7e65810adb5347f28e618",
-            "candidate": "e84be08784032e4e8c6c177a2f62c416af2e0caaf1d242120e9702347a0c6c1e",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 917, 501, 0, 0]],
-            "tokens": "9c330227199cdd84fd669602ced1bdd65791be9c8d737c6dc8cc7c482ff5f5a7",
-            "support": "e7719b0fd13790bb370c2721f419c08603fcd79640405082d14f2fe6110c0cd1",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "Show sidebar",
@@ -2380,23 +2200,8 @@
           "iou": 0.9962705123507648,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/show-sidebar",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "40be1a17a830c772a63e780d2b54ef3d23799edd2baa0f0d2634653e990b6ad7",
-            "candidate": "ebbc033f00f1af8359dd6ca03684865727a5898462131f1a8de36edc0b1563e2",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 942, 502, 0, 0]],
-            "tokens": "201e90d36ddca35e297dcfe4505e9bd6129274363dae7f8b7555fca2e3e98d42",
-            "support": "a9e660c94b85c8dfcfd54be90bbca42c836f2165a07e88fe5681c0d99f79eff3",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "Send feedback",
@@ -2408,23 +2213,8 @@
           "iou": 0.9962121084514719,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/send-feedback",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "88b44c0bda03094e63be0b04232dd5b4c3b01ff3527d41c5d8e66b51f6627370",
-            "candidate": "a23e73a479f4a988ca30ad5b3730bd21dfb3d816b5f477395a0b9885fc6390f4",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 931, 497, 0, 0]],
-            "tokens": "3c81f3f917d815c1e9389298a40e15c978751b262e4f2fcaff9f6f03fd4d2703",
-            "support": "9ada8989687a24ed96ec0c32831f1c8cbe614519ce19815951a691f070bc7404",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         },
         {
           "label": "Collapse footer",
@@ -2436,23 +2226,8 @@
           "iou": 0.9962048070647836,
           "passed": true,
           "material": true,
-          "colorExit": 2,
-          "strictExit": 0,
-          "rank": {
-            "key": "electron/dark/1280x800/metal/hints/collapse-footer",
-            "originalExit": 2,
-            "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-            "reference": "61629c228814e7ec5f7418c7e45ffe3582e77281524b25e11d4281694b6bc1ec",
-            "candidate": "2d50e3e73fc8f31efe01065f56032b8aa950c6885671cecc7f403f29663f2cca",
-            "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-            "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-            "colors": [["#63656a", 940, 508, 0, 0]],
-            "tokens": "2d8bfb6a90ffee1332ce25e046840d10486587448a8a116419d09928fa37e7ae",
-            "support": "eca3732cf02d3c7a2da0f9dcb0c55f9cccb39683e58ca6d13d1ab694d980b774",
-            "correctedExit": 0,
-            "correctedFindings": 0,
-            "controlCount": 43
-          }
+          "colorExit": 0,
+          "strictExit": 0
         }
       ],
       "stateChecks": 301,
@@ -2461,7 +2236,6 @@
           "source": "ref",
           "label": "rail-home",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -2470,7 +2244,6 @@
           "source": "ref",
           "label": "rail-search",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2479,7 +2252,6 @@
           "source": "ref",
           "label": "rail-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2488,7 +2260,6 @@
           "source": "ref",
           "label": "rail-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2497,7 +2268,6 @@
           "source": "ref",
           "label": "New thread",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2506,7 +2276,6 @@
           "source": "ref",
           "label": "rail-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2515,7 +2284,6 @@
           "source": "ref",
           "label": "Show sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2524,7 +2292,6 @@
           "source": "ref",
           "label": "header-brand",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -2533,7 +2300,6 @@
           "source": "ref",
           "label": "home-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2542,7 +2308,6 @@
           "source": "ref",
           "label": "project-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2551,7 +2316,6 @@
           "source": "ref",
           "label": "Refine shell chrome",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -2560,7 +2324,6 @@
           "source": "ref",
           "label": "Polish file rows",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2569,7 +2332,6 @@
           "source": "ref",
           "label": "Audit compact dock",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2578,7 +2340,6 @@
           "source": "ref",
           "label": "Switch workspace",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2587,7 +2348,6 @@
           "source": "ref",
           "label": "Pull requests",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2596,7 +2356,6 @@
           "source": "ref",
           "label": "Automations",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2605,7 +2364,6 @@
           "source": "ref",
           "label": "footer-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2614,7 +2372,6 @@
           "source": "ref",
           "label": "Hide sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2623,7 +2380,6 @@
           "source": "ref",
           "label": "Send feedback",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2632,7 +2388,6 @@
           "source": "ref",
           "label": "Collapse footer",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2641,7 +2396,6 @@
           "source": "ref",
           "label": "Mark done",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "native-header-identical-press-electron-raster"
@@ -2650,7 +2404,6 @@
           "source": "ref",
           "label": "panel-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2659,7 +2412,6 @@
           "source": "ref",
           "label": "Files",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2668,7 +2420,6 @@
           "source": "ref",
           "label": "Git",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -2677,7 +2428,6 @@
           "source": "ref",
           "label": "Usage",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2686,7 +2436,6 @@
           "source": "ref",
           "label": "Notes",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press-electron-raster"
@@ -2695,7 +2444,6 @@
           "source": "ref",
           "label": "panel-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press-electron-raster"
@@ -2704,7 +2452,6 @@
           "source": "ref",
           "label": "Hide panel",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2713,7 +2460,6 @@
           "source": "ref",
           "label": "sheet-project",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -2722,7 +2468,6 @@
           "source": "ref",
           "label": "shell-chrome",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2731,7 +2476,6 @@
           "source": "ref",
           "label": "sidebar-file",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2740,7 +2484,6 @@
           "source": "ref",
           "label": "styles",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2749,7 +2492,6 @@
           "source": "ref",
           "label": "move-split",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -2758,7 +2500,6 @@
           "source": "ref",
           "label": "Close Split",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2767,7 +2508,6 @@
           "source": "ref",
           "label": "unified-right",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2776,37 +2516,21 @@
           "source": "ref",
           "label": "main-layout",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
         }
       ],
-      "absoluteContrastFindings": 3,
-      "pairedExit": 2,
-      "reviewedRank": {
-        "key": "electron/dark/1280x800/metal",
-        "originalExit": 2,
-        "patch": "49ba54d6ff0aa7100697747a4f9811de3d14b3388ca046006b63fdc90368b3f5",
-        "reference": "5ebbec5234b109b4640c6b9b42e241d6ac09b49041c80f0b8bf6744e0dfcdbc6",
-        "candidate": "6dda45021200236764a975ef97d8c3458c28522ee6e3dd127287640918cd464c",
-        "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
-        "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
-        "colors": [["#63656a", 929, 507, 0, 0]],
-        "tokens": "c5e94b0ee0c2e4353657e108e00829f19f0e93bb88892f2a82120cb156f63389",
-        "support": "fc79f3f5bfdb45eb340d3b2bfb9fb2efcf96572599a49a67ab66e181635c513a",
-        "correctedExit": 0,
-        "correctedFindings": 0,
-        "controlCount": 43
-      },
-      "colorExit": 2,
+      "absoluteContrastFindings": 4,
+      "pairedExit": 0,
+      "colorExit": 0,
       "strictExit": 0,
       "stateExit": 0
     },
     {
       "key": "kit-chrome/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 43,
       "fgIoU": 0.9961185471186446,
       "maxSwatchDelta": null,
@@ -2877,9 +2601,9 @@
           "strictExit": 0,
           "tint": {
             "key": "kit-chrome/main/electron/light/1280x800/metal/hints/new-thread",
-            "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+            "uidiff": "1.1.0/r2",
             "reference": "dcbb77c4d1948f0d5a28c73f49991c1d0d6db243eb22df998bc9bb81177d8781",
-            "candidate": "87e9ca83ec124a76ac1a1fc22d8a079fae5d3c4f5caaca410c6c1134c4f0d9ac",
+            "candidate": "4c807fdc2771762c745c414f663a883d322c8edbd8ee09bc920ea1fd8ae5f68b",
             "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
             "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
             "tints": [
@@ -2904,9 +2628,9 @@
           "strictExit": 0,
           "tint": {
             "key": "kit-chrome/main/electron/light/1280x800/metal/hints/rail-settings",
-            "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+            "uidiff": "1.1.0/r2",
             "reference": "61101205aece3567e32e358eff7b4457fa8f22e89c3356bbaecafd4c29d3c391",
-            "candidate": "9847574598dad47d50f784239131212da7180394be400a38e19f893376490c9c",
+            "candidate": "1260fe61d236439aaa253987dc65bdf2120ca70bf0cfe421edcc60cca363605d",
             "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
             "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
             "tints": [
@@ -2931,9 +2655,9 @@
           "strictExit": 0,
           "tint": {
             "key": "kit-chrome/main/electron/light/1280x800/metal/hints/show-sidebar",
-            "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+            "uidiff": "1.1.0/r2",
             "reference": "543540242c8f8bd68d0493661c2e10cd777fc4c1e8a7fcf91916d4bf96278fdb",
-            "candidate": "2763795b2db7db7b86fa77da718551b9bac973f92b624f28ce72540f7492d458",
+            "candidate": "99e84e6b07c0fb9644411decb922a6c9390dec41c7b6b26aca1c6d574ae89be5",
             "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
             "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
             "tints": [
@@ -2977,7 +2701,6 @@
           "source": "ref",
           "label": "rail-home",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -2986,7 +2709,6 @@
           "source": "ref",
           "label": "rail-search",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -2995,7 +2717,6 @@
           "source": "ref",
           "label": "rail-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3004,7 +2725,6 @@
           "source": "ref",
           "label": "rail-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3013,7 +2733,6 @@
           "source": "ref",
           "label": "New thread",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3022,7 +2741,6 @@
           "source": "ref",
           "label": "rail-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3031,7 +2749,6 @@
           "source": "ref",
           "label": "Show sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3040,7 +2757,6 @@
           "source": "ref",
           "label": "header-brand",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3049,7 +2765,6 @@
           "source": "ref",
           "label": "home-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3058,7 +2773,6 @@
           "source": "ref",
           "label": "project-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3067,7 +2781,6 @@
           "source": "ref",
           "label": "Refine shell chrome",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3076,7 +2789,6 @@
           "source": "ref",
           "label": "Polish file rows",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3085,7 +2797,6 @@
           "source": "ref",
           "label": "Audit compact dock",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3094,7 +2805,6 @@
           "source": "ref",
           "label": "Switch workspace",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3103,7 +2813,6 @@
           "source": "ref",
           "label": "Pull requests",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3112,7 +2821,6 @@
           "source": "ref",
           "label": "Automations",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3121,7 +2829,6 @@
           "source": "ref",
           "label": "footer-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3130,7 +2837,6 @@
           "source": "ref",
           "label": "Hide sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3139,7 +2845,6 @@
           "source": "ref",
           "label": "Send feedback",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3148,7 +2853,6 @@
           "source": "ref",
           "label": "Collapse footer",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3157,7 +2861,6 @@
           "source": "ref",
           "label": "Mark done",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "native-header-identical-press-electron-raster"
@@ -3166,7 +2869,6 @@
           "source": "ref",
           "label": "panel-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3175,7 +2877,6 @@
           "source": "ref",
           "label": "Files",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3184,7 +2885,6 @@
           "source": "ref",
           "label": "Git",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3193,7 +2893,6 @@
           "source": "ref",
           "label": "Usage",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3202,7 +2901,6 @@
           "source": "ref",
           "label": "Notes",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press-electron-raster"
@@ -3211,7 +2909,6 @@
           "source": "ref",
           "label": "panel-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press-electron-raster"
@@ -3220,7 +2917,6 @@
           "source": "ref",
           "label": "sheet-project",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3229,7 +2925,6 @@
           "source": "ref",
           "label": "shell-chrome",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3238,7 +2933,6 @@
           "source": "ref",
           "label": "sidebar-file",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3247,7 +2941,6 @@
           "source": "ref",
           "label": "styles",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3256,7 +2949,6 @@
           "source": "ref",
           "label": "move-split",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3265,7 +2957,6 @@
           "source": "ref",
           "label": "Close Split",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3274,7 +2965,6 @@
           "source": "ref",
           "label": "unified-right",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3283,13 +2973,12 @@
           "source": "ref",
           "label": "main-layout",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
         }
       ],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -3298,7 +2987,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 41,
       "fgIoU": 0.9994697502032738,
       "maxSwatchDelta": null,
@@ -3414,7 +3103,6 @@
           "source": "ref",
           "label": "rail-home",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3423,7 +3111,6 @@
           "source": "ref",
           "label": "rail-search",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3432,7 +3119,6 @@
           "source": "ref",
           "label": "rail-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3441,7 +3127,6 @@
           "source": "ref",
           "label": "New thread",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3450,7 +3135,6 @@
           "source": "ref",
           "label": "rail-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3459,7 +3143,6 @@
           "source": "ref",
           "label": "Show sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3468,7 +3151,6 @@
           "source": "ref",
           "label": "header-brand",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3477,7 +3159,6 @@
           "source": "ref",
           "label": "home-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3486,7 +3167,6 @@
           "source": "ref",
           "label": "project-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3495,7 +3175,6 @@
           "source": "ref",
           "label": "Refine shell chrome",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3504,7 +3183,6 @@
           "source": "ref",
           "label": "Polish file rows",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3513,7 +3191,6 @@
           "source": "ref",
           "label": "Audit compact dock",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3522,7 +3199,6 @@
           "source": "ref",
           "label": "Switch workspace",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3531,7 +3207,6 @@
           "source": "ref",
           "label": "Pull requests",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3540,7 +3215,6 @@
           "source": "ref",
           "label": "Automations",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3549,7 +3223,6 @@
           "source": "ref",
           "label": "footer-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3558,7 +3231,6 @@
           "source": "ref",
           "label": "Hide sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3567,7 +3239,6 @@
           "source": "ref",
           "label": "Send feedback",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3576,7 +3247,6 @@
           "source": "ref",
           "label": "Collapse footer",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3585,7 +3255,6 @@
           "source": "ref",
           "label": "panel-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3594,7 +3263,6 @@
           "source": "ref",
           "label": "Files",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3603,7 +3271,6 @@
           "source": "ref",
           "label": "Git",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3612,7 +3279,6 @@
           "source": "ref",
           "label": "Usage",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3621,7 +3287,6 @@
           "source": "ref",
           "label": "Notes",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3630,7 +3295,6 @@
           "source": "ref",
           "label": "panel-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3639,7 +3303,6 @@
           "source": "ref",
           "label": "Hide panel",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3648,7 +3311,6 @@
           "source": "ref",
           "label": "sheet-project",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3657,7 +3319,6 @@
           "source": "ref",
           "label": "shell-chrome",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3666,7 +3327,6 @@
           "source": "ref",
           "label": "sidebar-file",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3675,7 +3335,6 @@
           "source": "ref",
           "label": "styles",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3684,7 +3343,6 @@
           "source": "ref",
           "label": "move-split",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3693,7 +3351,6 @@
           "source": "ref",
           "label": "Close Split",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3702,7 +3359,6 @@
           "source": "ref",
           "label": "unified-right",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3711,13 +3367,12 @@
           "source": "ref",
           "label": "main-layout",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
         }
       ],
-      "absoluteContrastFindings": 2,
+      "absoluteContrastFindings": 3,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -3726,7 +3381,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 41,
       "fgIoU": 0.9993066558313176,
       "maxSwatchDelta": null,
@@ -3842,7 +3497,6 @@
           "source": "ref",
           "label": "rail-home",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3851,7 +3505,6 @@
           "source": "ref",
           "label": "rail-search",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3860,7 +3513,6 @@
           "source": "ref",
           "label": "rail-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3869,7 +3521,6 @@
           "source": "ref",
           "label": "New thread",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3878,7 +3529,6 @@
           "source": "ref",
           "label": "rail-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3887,7 +3537,6 @@
           "source": "ref",
           "label": "Show sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3896,7 +3545,6 @@
           "source": "ref",
           "label": "header-brand",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3905,7 +3553,6 @@
           "source": "ref",
           "label": "home-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3914,7 +3561,6 @@
           "source": "ref",
           "label": "project-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3923,7 +3569,6 @@
           "source": "ref",
           "label": "Refine shell chrome",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -3932,7 +3577,6 @@
           "source": "ref",
           "label": "Polish file rows",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3941,7 +3585,6 @@
           "source": "ref",
           "label": "Audit compact dock",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3950,7 +3593,6 @@
           "source": "ref",
           "label": "Switch workspace",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3959,7 +3601,6 @@
           "source": "ref",
           "label": "Pull requests",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3968,7 +3609,6 @@
           "source": "ref",
           "label": "Automations",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3977,7 +3617,6 @@
           "source": "ref",
           "label": "footer-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3986,7 +3625,6 @@
           "source": "ref",
           "label": "Hide sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -3995,7 +3633,6 @@
           "source": "ref",
           "label": "Send feedback",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4004,7 +3641,6 @@
           "source": "ref",
           "label": "Collapse footer",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4013,7 +3649,6 @@
           "source": "ref",
           "label": "panel-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4022,7 +3657,6 @@
           "source": "ref",
           "label": "Files",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4031,7 +3665,6 @@
           "source": "ref",
           "label": "Git",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4040,7 +3673,6 @@
           "source": "ref",
           "label": "Usage",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4049,7 +3681,6 @@
           "source": "ref",
           "label": "Notes",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4058,7 +3689,6 @@
           "source": "ref",
           "label": "panel-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4067,7 +3697,6 @@
           "source": "ref",
           "label": "Hide panel",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4076,7 +3705,6 @@
           "source": "ref",
           "label": "sheet-project",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4085,7 +3713,6 @@
           "source": "ref",
           "label": "shell-chrome",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4094,7 +3721,6 @@
           "source": "ref",
           "label": "sidebar-file",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4103,7 +3729,6 @@
           "source": "ref",
           "label": "styles",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4112,7 +3737,6 @@
           "source": "ref",
           "label": "move-split",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4121,7 +3745,6 @@
           "source": "ref",
           "label": "Close Split",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4130,7 +3753,6 @@
           "source": "ref",
           "label": "unified-right",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4139,13 +3761,12 @@
           "source": "ref",
           "label": "main-layout",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
         }
       ],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -4154,7 +3775,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 41,
       "fgIoU": 0.9995732965432249,
       "maxSwatchDelta": null,
@@ -4270,7 +3891,6 @@
           "source": "ref",
           "label": "rail-home",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4279,7 +3899,6 @@
           "source": "ref",
           "label": "rail-search",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4288,7 +3907,6 @@
           "source": "ref",
           "label": "rail-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4297,7 +3915,6 @@
           "source": "ref",
           "label": "New thread",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4306,7 +3923,6 @@
           "source": "ref",
           "label": "rail-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4315,7 +3931,6 @@
           "source": "ref",
           "label": "Show sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4324,7 +3939,6 @@
           "source": "ref",
           "label": "header-brand",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4333,7 +3947,6 @@
           "source": "ref",
           "label": "home-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4342,7 +3955,6 @@
           "source": "ref",
           "label": "project-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4351,7 +3963,6 @@
           "source": "ref",
           "label": "Refine shell chrome",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4360,7 +3971,6 @@
           "source": "ref",
           "label": "Polish file rows",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4369,7 +3979,6 @@
           "source": "ref",
           "label": "Audit compact dock",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4378,7 +3987,6 @@
           "source": "ref",
           "label": "Switch workspace",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4387,7 +3995,6 @@
           "source": "ref",
           "label": "Pull requests",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4396,7 +4003,6 @@
           "source": "ref",
           "label": "Automations",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4405,7 +4011,6 @@
           "source": "ref",
           "label": "footer-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4414,7 +4019,6 @@
           "source": "ref",
           "label": "Hide sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4423,7 +4027,6 @@
           "source": "ref",
           "label": "Send feedback",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4432,7 +4035,6 @@
           "source": "ref",
           "label": "Collapse footer",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4441,7 +4043,6 @@
           "source": "ref",
           "label": "panel-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4450,7 +4051,6 @@
           "source": "ref",
           "label": "Files",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4459,7 +4059,6 @@
           "source": "ref",
           "label": "Git",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4468,7 +4067,6 @@
           "source": "ref",
           "label": "Usage",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4477,7 +4075,6 @@
           "source": "ref",
           "label": "Notes",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4486,7 +4083,6 @@
           "source": "ref",
           "label": "panel-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4495,7 +4091,6 @@
           "source": "ref",
           "label": "Hide panel",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4504,7 +4099,6 @@
           "source": "ref",
           "label": "sheet-project",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4513,7 +4107,6 @@
           "source": "ref",
           "label": "shell-chrome",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4522,7 +4115,6 @@
           "source": "ref",
           "label": "sidebar-file",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4531,7 +4123,6 @@
           "source": "ref",
           "label": "styles",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4540,7 +4131,6 @@
           "source": "ref",
           "label": "move-split",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4549,7 +4139,6 @@
           "source": "ref",
           "label": "Close Split",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4558,7 +4147,6 @@
           "source": "ref",
           "label": "unified-right",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4567,13 +4155,12 @@
           "source": "ref",
           "label": "main-layout",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
         }
       ],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -4582,7 +4169,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 41,
       "fgIoU": 0.9995596044075009,
       "maxSwatchDelta": null,
@@ -4698,7 +4285,6 @@
           "source": "ref",
           "label": "rail-home",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4707,7 +4293,6 @@
           "source": "ref",
           "label": "rail-search",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4716,7 +4301,6 @@
           "source": "ref",
           "label": "rail-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4725,7 +4309,6 @@
           "source": "ref",
           "label": "New thread",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4734,7 +4317,6 @@
           "source": "ref",
           "label": "rail-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4743,7 +4325,6 @@
           "source": "ref",
           "label": "Show sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4752,7 +4333,6 @@
           "source": "ref",
           "label": "header-brand",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4761,7 +4341,6 @@
           "source": "ref",
           "label": "home-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4770,7 +4349,6 @@
           "source": "ref",
           "label": "project-section",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4779,7 +4357,6 @@
           "source": "ref",
           "label": "Refine shell chrome",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4788,7 +4365,6 @@
           "source": "ref",
           "label": "Polish file rows",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4797,7 +4373,6 @@
           "source": "ref",
           "label": "Audit compact dock",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4806,7 +4381,6 @@
           "source": "ref",
           "label": "Switch workspace",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4815,7 +4389,6 @@
           "source": "ref",
           "label": "Pull requests",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4824,7 +4397,6 @@
           "source": "ref",
           "label": "Automations",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4833,7 +4405,6 @@
           "source": "ref",
           "label": "footer-settings",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4842,7 +4413,6 @@
           "source": "ref",
           "label": "Hide sidebar",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4851,7 +4421,6 @@
           "source": "ref",
           "label": "Send feedback",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4860,7 +4429,6 @@
           "source": "ref",
           "label": "Collapse footer",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4869,7 +4437,6 @@
           "source": "ref",
           "label": "panel-terminal",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4878,7 +4445,6 @@
           "source": "ref",
           "label": "Files",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4887,7 +4453,6 @@
           "source": "ref",
           "label": "Git",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4896,7 +4461,6 @@
           "source": "ref",
           "label": "Usage",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4905,7 +4469,6 @@
           "source": "ref",
           "label": "Notes",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4914,7 +4477,6 @@
           "source": "ref",
           "label": "panel-browser",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4923,7 +4485,6 @@
           "source": "ref",
           "label": "Hide panel",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4932,7 +4493,6 @@
           "source": "ref",
           "label": "sheet-project",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4941,7 +4501,6 @@
           "source": "ref",
           "label": "shell-chrome",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4950,7 +4509,6 @@
           "source": "ref",
           "label": "sidebar-file",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4959,7 +4517,6 @@
           "source": "ref",
           "label": "styles",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4968,7 +4525,6 @@
           "source": "ref",
           "label": "move-split",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-hover-and-press"
@@ -4977,7 +4533,6 @@
           "source": "ref",
           "label": "Close Split",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4986,7 +4541,6 @@
           "source": "ref",
           "label": "unified-right",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
@@ -4995,13 +4549,12 @@
           "source": "ref",
           "label": "main-layout",
           "passed": 6,
-          "inset": null,
           "failed": ["PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "chrome-identical-press"
         }
       ],
-      "absoluteContrastFindings": 2,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -5010,114 +4563,16 @@
     {
       "key": "kit-chrome/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 8,
       "fgIoU": 0.9995430503951881,
       "maxSwatchDelta": null,
-      "circles": {
-        "reference": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [42, 42, 43],
-              [42, 42, 43],
-              [42, 42, 43],
-              [40, 40, 41]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [42, 42, 43],
-              [40, 40, 41],
-              [42, 42, 43],
-              [42, 42, 43]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [42, 42, 43],
-              [42, 42, 43],
-              [42, 42, 43],
-              [40, 40, 41]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          }
-        ],
-        "candidate": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          }
-        ],
-        "largest": 3
-      },
       "stateChecks": 56,
       "referenceFindings": [
         {
           "source": "ref",
           "label": "Poracode",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "compact-brand-identical-hover-and-press"
@@ -5126,7 +4581,6 @@
           "source": "ref",
           "label": "Filter threads",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5135,7 +4589,6 @@
           "source": "ref",
           "label": "refine",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-active-identical-hover"
@@ -5144,7 +4597,6 @@
           "source": "ref",
           "label": "Search",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5153,7 +4605,6 @@
           "source": "ref",
           "label": "More",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5168,114 +4619,16 @@
     {
       "key": "kit-chrome/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 8,
       "fgIoU": 0.9992978301757813,
       "maxSwatchDelta": null,
-      "circles": {
-        "reference": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [249, 249, 250],
-              [249, 249, 250],
-              [249, 249, 250],
-              [250, 250, 250]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [233, 233, 233],
-              [233, 233, 234],
-              [232, 232, 233],
-              [233, 233, 233]
-            ],
-            "surface": [
-              [249, 249, 250],
-              [249, 249, 250],
-              [249, 249, 250],
-              [250, 250, 250]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [249, 249, 250],
-              [249, 249, 250],
-              [249, 249, 250],
-              [250, 250, 250]
-            ]
-          }
-        ],
-        "candidate": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251]
-            ]
-          }
-        ],
-        "largest": 1
-      },
       "stateChecks": 56,
       "referenceFindings": [
         {
           "source": "ref",
           "label": "Poracode",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "compact-brand-identical-hover-and-press"
@@ -5284,7 +4637,6 @@
           "source": "ref",
           "label": "Filter threads",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5293,7 +4645,6 @@
           "source": "ref",
           "label": "refine",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-active-identical-hover"
@@ -5302,7 +4653,6 @@
           "source": "ref",
           "label": "draft",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-list-identical-hover"
@@ -5311,7 +4661,6 @@
           "source": "ref",
           "label": "tune",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-list-identical-hover"
@@ -5320,7 +4669,6 @@
           "source": "ref",
           "label": "review",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-list-identical-hover"
@@ -5329,7 +4677,6 @@
           "source": "ref",
           "label": "Search",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5338,7 +4685,6 @@
           "source": "ref",
           "label": "More",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5353,114 +4699,16 @@
     {
       "key": "kit-chrome/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 8,
       "fgIoU": 0.9995663683100982,
       "maxSwatchDelta": null,
-      "circles": {
-        "reference": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [42, 42, 43],
-              [42, 42, 43],
-              [42, 42, 43],
-              [40, 40, 41]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [42, 42, 43],
-              [40, 40, 41],
-              [42, 42, 43],
-              [42, 42, 43]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [42, 42, 43],
-              [42, 42, 43],
-              [42, 42, 43],
-              [40, 40, 41]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          }
-        ],
-        "candidate": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44],
-              [40, 40, 42]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [42, 42, 44],
-              [40, 40, 42],
-              [42, 42, 44],
-              [42, 42, 44]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [42, 42, 44],
-              [42, 42, 44],
-              [42, 42, 44],
-              [40, 40, 42]
-            ],
-            "surface": [
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26],
-              [24, 24, 26]
-            ]
-          }
-        ],
-        "largest": 1
-      },
       "stateChecks": 56,
       "referenceFindings": [
         {
           "source": "ref",
           "label": "Poracode",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "compact-brand-identical-hover-and-press"
@@ -5469,7 +4717,6 @@
           "source": "ref",
           "label": "Filter threads",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5478,7 +4725,6 @@
           "source": "ref",
           "label": "refine",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-active-identical-hover"
@@ -5487,7 +4733,6 @@
           "source": "ref",
           "label": "Search",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5496,7 +4741,6 @@
           "source": "ref",
           "label": "More",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5511,114 +4755,16 @@
     {
       "key": "kit-chrome/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 8,
       "fgIoU": 0.9991885146892144,
       "maxSwatchDelta": null,
-      "circles": {
-        "reference": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [249, 249, 250],
-              [249, 249, 250],
-              [249, 249, 250],
-              [250, 250, 250]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [233, 233, 233],
-              [233, 233, 234],
-              [232, 232, 233],
-              [233, 233, 233]
-            ],
-            "surface": [
-              [249, 249, 250],
-              [249, 249, 250],
-              [249, 249, 250],
-              [250, 250, 250]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 233],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [249, 249, 250],
-              [249, 249, 250],
-              [249, 249, 250],
-              [250, 250, 250]
-            ]
-          }
-        ],
-        "candidate": [
-          {
-            "name": "Filter threads",
-            "rim": [
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251]
-            ]
-          },
-          {
-            "name": "Search",
-            "rim": [
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251]
-            ]
-          },
-          {
-            "name": "More",
-            "rim": [
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234],
-              [233, 233, 234]
-            ],
-            "surface": [
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251],
-              [250, 250, 251]
-            ]
-          }
-        ],
-        "largest": 1
-      },
       "stateChecks": 56,
       "referenceFindings": [
         {
           "source": "ref",
           "label": "Poracode",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "compact-brand-identical-hover-and-press"
@@ -5627,7 +4773,6 @@
           "source": "ref",
           "label": "Filter threads",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5636,7 +4781,6 @@
           "source": "ref",
           "label": "refine",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-active-identical-hover"
@@ -5645,7 +4789,6 @@
           "source": "ref",
           "label": "draft",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-list-identical-hover"
@@ -5654,7 +4797,6 @@
           "source": "ref",
           "label": "tune",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-list-identical-hover"
@@ -5663,7 +4805,6 @@
           "source": "ref",
           "label": "review",
           "passed": 6,
-          "inset": null,
           "failed": ["HOVER_LIVENESS"],
           "status": 2,
           "referenceIssue": "compact-list-identical-hover"
@@ -5672,7 +4813,6 @@
           "source": "ref",
           "label": "Search",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5681,7 +4821,6 @@
           "source": "ref",
           "label": "More",
           "passed": 5,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "KEYBOARD_FOCUS_VISIBLE"],
           "status": 2,
           "referenceIssue": "compact-button-identical-hover-and-focus"
@@ -5696,7 +4835,7 @@
     {
       "key": "kit-chrome/icons/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9886442831959988,
       "maxSwatchDelta": null,
@@ -5730,7 +4869,7 @@
       },
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -5739,7 +4878,7 @@
     {
       "key": "kit-chrome/icons/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9837693099897014,
       "maxSwatchDelta": null,
@@ -5782,7 +4921,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9792230890496787,
       "maxSwatchDelta": null,
@@ -5816,7 +4955,7 @@
       },
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -5825,7 +4964,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9707226333454648,
       "maxSwatchDelta": null,
@@ -5868,7 +5007,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9957632247911875,
       "maxSwatchDelta": null,
@@ -5902,7 +5041,7 @@
       },
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 5,
+      "absoluteContrastFindings": 6,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -5911,7 +5050,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9957630538293923,
       "maxSwatchDelta": null,
@@ -5945,7 +5084,7 @@
       },
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 2,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -5954,7 +5093,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9801873527746836,
       "maxSwatchDelta": null,
@@ -5997,7 +5136,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9745142239692979,
       "maxSwatchDelta": null,
@@ -6044,7 +5183,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.998383816372485,
       "maxSwatchDelta": null,
@@ -6087,7 +5226,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9953907629402472,
       "maxSwatchDelta": null,
@@ -6125,7 +5264,7 @@
       },
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 3,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -6134,7 +5273,7 @@
     {
       "key": "kit-chrome/projects/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9909884339743135,
       "maxSwatchDelta": null,
@@ -6149,7 +5288,7 @@
     {
       "key": "kit-chrome/projects/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9901953818827709,
       "maxSwatchDelta": null,
@@ -6164,7 +5303,7 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9857203151378728,
       "maxSwatchDelta": null,
@@ -6179,7 +5318,7 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9839493136219641,
       "maxSwatchDelta": null,
@@ -6194,13 +5333,13 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.994168071950534,
       "maxSwatchDelta": null,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 2,
+      "absoluteContrastFindings": 1,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -6209,7 +5348,7 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9946617967268385,
       "maxSwatchDelta": null,
@@ -6224,7 +5363,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9937799361362427,
       "maxSwatchDelta": null,
@@ -6239,7 +5378,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9916156732817202,
       "maxSwatchDelta": null,
@@ -6254,7 +5393,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9985063728093467,
       "maxSwatchDelta": null,
@@ -6269,7 +5408,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9974302620456467,
       "maxSwatchDelta": null,
@@ -6284,7 +5423,7 @@
     {
       "key": "kit-chrome/colorful/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9909884339743135,
       "maxSwatchDelta": null,
@@ -6299,7 +5438,7 @@
     {
       "key": "kit-chrome/colorful/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9853641207815276,
       "maxSwatchDelta": null,
@@ -6314,7 +5453,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9859343132428441,
       "maxSwatchDelta": null,
@@ -6329,7 +5468,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9819026829096542,
       "maxSwatchDelta": null,
@@ -6344,7 +5483,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9941750298266545,
       "maxSwatchDelta": null,
@@ -6359,7 +5498,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9937482438887328,
       "maxSwatchDelta": null,
@@ -6374,7 +5513,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9940480148965884,
       "maxSwatchDelta": null,
@@ -6389,7 +5528,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9908906197087708,
       "maxSwatchDelta": null,
@@ -6404,7 +5543,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9984737889847379,
       "maxSwatchDelta": null,
@@ -6419,7 +5558,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9965462364135035,
       "maxSwatchDelta": null,
@@ -6434,7 +5573,7 @@
     {
       "key": "kit-chrome/indicators/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9894948591864103,
       "maxSwatchDelta": null,
@@ -6444,7 +5583,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6453,7 +5591,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6462,13 +5599,12 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
         }
       ],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 3,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -6477,7 +5613,7 @@
     {
       "key": "kit-chrome/indicators/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9920206788042256,
       "maxSwatchDelta": null,
@@ -6487,7 +5623,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6496,7 +5631,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6505,50 +5639,6 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
-          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
-          "status": 2,
-          "referenceIssue": "indicator-identical-hover-and-press"
-        }
-      ],
-      "absoluteContrastFindings": 2,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-chrome/indicators/desktop-pwa/dark/1280x800/webgpu",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 3,
-      "fgIoU": 0.9707884911047661,
-      "maxSwatchDelta": null,
-      "stateChecks": 21,
-      "referenceFindings": [
-        {
-          "source": "ref",
-          "label": "context-normal",
-          "passed": 4,
-          "inset": null,
-          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
-          "status": 2,
-          "referenceIssue": "indicator-identical-hover-and-press"
-        },
-        {
-          "source": "ref",
-          "label": "context-unknown",
-          "passed": 4,
-          "inset": null,
-          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
-          "status": 2,
-          "referenceIssue": "indicator-identical-hover-and-press"
-        },
-        {
-          "source": "ref",
-          "label": "context-expanded",
-          "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6561,9 +5651,49 @@
       "stateExit": 0
     },
     {
+      "key": "kit-chrome/indicators/desktop-pwa/dark/1280x800/webgpu",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 3,
+      "fgIoU": 0.9707884911047661,
+      "maxSwatchDelta": null,
+      "stateChecks": 21,
+      "referenceFindings": [
+        {
+          "source": "ref",
+          "label": "context-normal",
+          "passed": 4,
+          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+          "status": 2,
+          "referenceIssue": "indicator-identical-hover-and-press"
+        },
+        {
+          "source": "ref",
+          "label": "context-unknown",
+          "passed": 4,
+          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+          "status": 2,
+          "referenceIssue": "indicator-identical-hover-and-press"
+        },
+        {
+          "source": "ref",
+          "label": "context-expanded",
+          "passed": 4,
+          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+          "status": 2,
+          "referenceIssue": "indicator-identical-hover-and-press"
+        }
+      ],
+      "absoluteContrastFindings": 3,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
       "key": "kit-chrome/indicators/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9645725602376499,
       "maxSwatchDelta": null,
@@ -6573,7 +5703,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6582,7 +5711,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6591,13 +5719,12 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
         }
       ],
-      "absoluteContrastFindings": 2,
+      "absoluteContrastFindings": 4,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -6606,7 +5733,7 @@
     {
       "key": "kit-chrome/indicators/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9962493105350249,
       "maxSwatchDelta": null,
@@ -6616,7 +5743,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6625,7 +5751,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6634,7 +5759,6 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6649,7 +5773,7 @@
     {
       "key": "kit-chrome/indicators/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.995923314235346,
       "maxSwatchDelta": null,
@@ -6659,7 +5783,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6668,7 +5791,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6677,7 +5799,6 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6692,7 +5813,7 @@
     {
       "key": "kit-chrome/indicators/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9829750903977501,
       "maxSwatchDelta": null,
@@ -6702,7 +5823,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6711,7 +5831,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6720,13 +5839,12 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
         }
       ],
-      "absoluteContrastFindings": 6,
+      "absoluteContrastFindings": 7,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -6735,7 +5853,7 @@
     {
       "key": "kit-chrome/indicators/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9714923668085991,
       "maxSwatchDelta": null,
@@ -6745,7 +5863,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6754,7 +5871,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6763,50 +5879,6 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
-          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
-          "status": 2,
-          "referenceIssue": "indicator-identical-hover-and-press"
-        }
-      ],
-      "absoluteContrastFindings": 4,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-chrome/indicators/mobile-pwa/dark/390x844/canvas",
-      "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 3,
-      "fgIoU": 0.9994978911427997,
-      "maxSwatchDelta": null,
-      "stateChecks": 21,
-      "referenceFindings": [
-        {
-          "source": "ref",
-          "label": "context-normal",
-          "passed": 4,
-          "inset": null,
-          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
-          "status": 2,
-          "referenceIssue": "indicator-identical-hover-and-press"
-        },
-        {
-          "source": "ref",
-          "label": "context-unknown",
-          "passed": 4,
-          "inset": null,
-          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
-          "status": 2,
-          "referenceIssue": "indicator-identical-hover-and-press"
-        },
-        {
-          "source": "ref",
-          "label": "context-expanded",
-          "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6819,9 +5891,49 @@
       "stateExit": 0
     },
     {
+      "key": "kit-chrome/indicators/mobile-pwa/dark/390x844/canvas",
+      "dpr": 3,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 3,
+      "fgIoU": 0.9994978911427997,
+      "maxSwatchDelta": null,
+      "stateChecks": 21,
+      "referenceFindings": [
+        {
+          "source": "ref",
+          "label": "context-normal",
+          "passed": 4,
+          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+          "status": 2,
+          "referenceIssue": "indicator-identical-hover-and-press"
+        },
+        {
+          "source": "ref",
+          "label": "context-unknown",
+          "passed": 4,
+          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+          "status": 2,
+          "referenceIssue": "indicator-identical-hover-and-press"
+        },
+        {
+          "source": "ref",
+          "label": "context-expanded",
+          "passed": 4,
+          "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
+          "status": 2,
+          "referenceIssue": "indicator-identical-hover-and-press"
+        }
+      ],
+      "absoluteContrastFindings": 8,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
       "key": "kit-chrome/indicators/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 3,
       "fgIoU": 0.9985465870750065,
       "maxSwatchDelta": null,
@@ -6831,7 +5943,6 @@
           "source": "ref",
           "label": "context-normal",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6840,7 +5951,6 @@
           "source": "ref",
           "label": "context-unknown",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6849,7 +5959,6 @@
           "source": "ref",
           "label": "context-expanded",
           "passed": 4,
-          "inset": null,
           "failed": ["HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"],
           "status": 2,
           "referenceIssue": "indicator-identical-hover-and-press"
@@ -6864,7 +5973,7 @@
     {
       "key": "kit-chrome/filemarks/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6879,7 +5988,7 @@
     {
       "key": "kit-chrome/filemarks/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6894,22 +6003,7 @@
     {
       "key": "kit-chrome/filemarks/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
-      "comparedControls": 0,
-      "fgIoU": 1,
-      "maxSwatchDelta": null,
-      "stateChecks": 0,
-      "referenceFindings": [],
-      "absoluteContrastFindings": 5,
-      "pairedExit": 0,
-      "colorExit": 0,
-      "strictExit": 0,
-      "stateExit": 0
-    },
-    {
-      "key": "kit-chrome/filemarks/desktop-pwa/light/1280x800/webgpu",
-      "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6922,9 +6016,24 @@
       "stateExit": 0
     },
     {
+      "key": "kit-chrome/filemarks/desktop-pwa/light/1280x800/webgpu",
+      "dpr": 2,
+      "uidiff": "1.1.0/r2",
+      "comparedControls": 0,
+      "fgIoU": 1,
+      "maxSwatchDelta": null,
+      "stateChecks": 0,
+      "referenceFindings": [],
+      "absoluteContrastFindings": 5,
+      "pairedExit": 0,
+      "colorExit": 0,
+      "strictExit": 0,
+      "stateExit": 0
+    },
+    {
       "key": "kit-chrome/filemarks/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6939,13 +6048,13 @@
     {
       "key": "kit-chrome/filemarks/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 6,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -6954,13 +6063,13 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
       "stateChecks": 0,
       "referenceFindings": [],
-      "absoluteContrastFindings": 4,
+      "absoluteContrastFindings": 5,
       "pairedExit": 0,
       "colorExit": 0,
       "strictExit": 0,
@@ -6969,7 +6078,7 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6984,7 +6093,7 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6999,7 +6108,7 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -7014,7 +6123,7 @@
     {
       "key": "kit-chrome/artmarks/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9827372594366895,
       "maxSwatchDelta": null,
@@ -7029,7 +6138,7 @@
     {
       "key": "kit-chrome/artmarks/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9858436213991769,
       "maxSwatchDelta": null,
@@ -7044,7 +6153,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.970285070059591,
       "maxSwatchDelta": null,
@@ -7059,7 +6168,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9854873820849794,
       "maxSwatchDelta": null,
@@ -7074,7 +6183,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9721372201642776,
       "maxSwatchDelta": null,
@@ -7089,7 +6198,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9871030146703208,
       "maxSwatchDelta": null,
@@ -7104,7 +6213,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9904652370705647,
       "maxSwatchDelta": null,
@@ -7119,7 +6228,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9927416321925536,
       "maxSwatchDelta": null,
@@ -7134,7 +6243,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9904652370705647,
       "maxSwatchDelta": null,
@@ -7149,7 +6258,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "comparedControls": 0,
       "fgIoU": 0.9935711868867251,
       "maxSwatchDelta": null,

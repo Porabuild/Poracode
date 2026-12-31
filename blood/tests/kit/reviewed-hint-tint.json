@@ -1,11 +1,11 @@
 {
-  "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+  "uidiff": "1.1.0/r2",
   "samples": {
     "kit-chrome/main/electron/light/1280x800/metal/hints/new-thread": {
       "key": "kit-chrome/main/electron/light/1280x800/metal/hints/new-thread",
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "reference": "dcbb77c4d1948f0d5a28c73f49991c1d0d6db243eb22df998bc9bb81177d8781",
-      "candidate": "87e9ca83ec124a76ac1a1fc22d8a079fae5d3c4f5caaca410c6c1134c4f0d9ac",
+      "candidate": "4c807fdc2771762c745c414f663a883d322c8edbd8ee09bc920ea1fd8ae5f68b",
       "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
       "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
       "tints": [
@@ -17,9 +17,9 @@
     },
     "kit-chrome/main/electron/light/1280x800/metal/hints/rail-settings": {
       "key": "kit-chrome/main/electron/light/1280x800/metal/hints/rail-settings",
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "reference": "61101205aece3567e32e358eff7b4457fa8f22e89c3356bbaecafd4c29d3c391",
-      "candidate": "9847574598dad47d50f784239131212da7180394be400a38e19f893376490c9c",
+      "candidate": "1260fe61d236439aaa253987dc65bdf2120ca70bf0cfe421edcc60cca363605d",
       "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
       "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
       "tints": [
@@ -31,9 +31,9 @@
     },
     "kit-chrome/main/electron/light/1280x800/metal/hints/show-sidebar": {
       "key": "kit-chrome/main/electron/light/1280x800/metal/hints/show-sidebar",
-      "uidiff": "005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472",
+      "uidiff": "1.1.0/r2",
       "reference": "543540242c8f8bd68d0493661c2e10cd777fc4c1e8a7fcf91916d4bf96278fdb",
-      "candidate": "2763795b2db7db7b86fa77da718551b9bac973f92b624f28ce72540f7492d458",
+      "candidate": "99e84e6b07c0fb9644411decb922a6c9390dec41c7b6b26aca1c6d574ae89be5",
       "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
       "candidateControlTree": "946c95693d92ea936d5c7103b1b47144f2186ffdaae0be7e3d8a1378bf7b3526",
       "tints": [

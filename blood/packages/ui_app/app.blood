@@ -33,7 +33,7 @@ impl ui.App<Msg> for Model {
                 prompt_toasts(s, mut v)
                 notice_region(s,mut v)
                 if s.surface==.Browser && s.push.visible {notification_prompt(s,mut v)}
-                if s.surface==.Browser && s.desktop_font_prompt_open(compact(s.surface,v.width())) {
+                if s.surface==.Browser && !v.decl.has_overlay && !s.privacy_consent_open() && !s.welcome_overlay_visible() && !s.startup_recovery_visible() && s.desktop_font_prompt_open(compact(s.surface,v.width())) {
                     desktop_font_prompt_view(s,mut v)
                 }
                 if s.privacy_consent_open() {privacy_consent_view(s,mut v)}

@@ -43,11 +43,12 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:poraui.theme.Theme,
         let edge_base=if clear {t.surface} else {fill}
         style.bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
         style.hover_bg=style.bg
-        style.pressed_bg=style.bg
+        let pressed_fill=if clear || plain || spec.disabled {fill} else {css_over(fill,poraui.core.with_alpha(t.foreground,0.03))}
+        style.pressed_bg=.Some(if clear {ui.Color.clear()} else {poraui.ink(pressed_fill)})
         let edge=if plain || spec.disabled {edge_base} else {css_over(edge_base,poraui.core.rgba32(p.field_edge_hover))}
         style.border=.Some(if clear {ui.Color.clear()} else {poraui.ink(fill)})
         style.hover_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {poraui.ink(edge)})
-        style.pressed_border=.Some(if clear && (plain || spec.disabled) {ui.Color.clear()} else {poraui.ink(if spec.disabled || plain {edge_base} else {css_over(edge_base,t.focus)})})
+        style.pressed_border=style.border
         style.border_w=if plain {0.0} else {m.card_border}
         style.focus_for=ui.Id.none()
     }

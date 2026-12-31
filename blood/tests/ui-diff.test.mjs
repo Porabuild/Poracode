@@ -425,13 +425,7 @@ await test("paired token drift catches recolored glyphs and reports introduced v
       (row) => row.origin === "introduced" && row.wcag < 3 && Math.abs(row.apca_lc) < 45,
     ),
   );
-  const introGate = await inspectColors(
-    files,
-    join(dir, "intro"),
-    1,
-    null,
-    "contrast-introduced",
-  );
+  const introGate = await inspectColors(files, join(dir, "intro"), 1, null, "contrast-introduced");
   assert.equal(introGate.contrastExit, 2);
   await after.save(files[0]);
   const same = await inspectCapture(files, dir, 1);
@@ -561,7 +555,9 @@ await test("native palette bin support accepts shrunk swatches beyond the top-24
   await after.save(files[1]);
   const absent = await inspectColors(files, join(dir, "absent"), 2);
   assert.equal(absent.colorExit, 2);
-  assert.ok(absent.tokens.findings.some((row) => row.kind === "TOKEN_DRIFT" && row.ref_hex === "#63656a"));
+  assert.ok(
+    absent.tokens.findings.some((row) => row.kind === "TOKEN_DRIFT" && row.ref_hex === "#63656a"),
+  );
 });
 
 await test("strict-ui perceptual comparison detects a dark tone difference below the eight-level RGB cutoff", async (t) => {
@@ -651,7 +647,14 @@ await test("native --focus-inset rejects an inset focus wash after click while a
   assert.equal(clean.status, 0);
   assert.equal(clean.summary.passed, 7);
 
-  const toggleOk = await inspectStates({ ...files, "click-after": toggledPath }, dir, 2, rect, 4, 2);
+  const toggleOk = await inspectStates(
+    { ...files, "click-after": toggledPath },
+    dir,
+    2,
+    rect,
+    4,
+    2,
+  );
   assert.equal(toggleOk.status, 0);
   assert.equal(
     toggleOk.summary.checks.find((c) => c.check === "MOUSE_FOCUS_RING_LEAK").status,

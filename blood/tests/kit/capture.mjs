@@ -25,7 +25,7 @@ export async function native(jobs, dir) {
   await mkdir(dir, { recursive: true });
   const plan = join(dir, "shots.json");
   const shots = jobs.map(
-    ({ width, height, scene, variant, theme, disabled, after, script, frames }, i) => ({
+    ({ width, height, scene, variant, theme, disabled, after, script, frames }) => ({
       width,
       height,
       spec: { scene, variant, dark: theme === "dark", disabled: !!disabled },

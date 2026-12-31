@@ -273,9 +273,7 @@ async function inspectProfile([ref, after], dir, dpr, region, profile, measured)
   }
   const colors = measured ?? (await inspectColors([ref, after], dir, dpr, region));
   const groupArgs =
-    !region && profile === "strict"
-      ? regionGroups.flatMap((spec) => ["--region-group", spec])
-      : [];
+    !region && profile === "strict" ? regionGroups.flatMap((spec) => ["--region-group", spec]) : [];
   const task = spawnSync(
     cli.executable,
     [

@@ -159,8 +159,7 @@ export async function compare(job) {
   const ink = scene === "kit-chrome" && variant === "icons" ? await inspectIconInk(job) : null;
   const inkFailure =
     ink && (!ink.equalInk || !ink.distinct || ink.colorDelta > 1 || ink.maxWidthError > 0.5);
-  const exit =
-    inkFailure || (maxSwatchDelta !== null && maxSwatchDelta > 1) ? 2 : report.status;
+  const exit = inkFailure || (maxSwatchDelta !== null && maxSwatchDelta > 1) ? 2 : report.status;
   const edge = exit === 2 ? await reviewedEdge(job, report) : null;
   const states = job.states;
   assert.ok(Array.isArray(states));
