@@ -98,11 +98,11 @@
     "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": 1,
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
-  "source": "0dfbd7f79c1a62e66b8484b2a928e2fdfc60c2923ae07538a70b475885e87949",
-  "reference": "7ceacf75bb2d75ec708e4db550a1decb54fa366a78a8052315469e69f5fd5404",
-  "rust": "468e65f2ce02e2141e9d3dda05ddb1e2277451bb928bb838576338736e18341d",
-  "blood": "bfef4f0dadef500a127e02850099aabf796e968cfd483d38f5d510f69b65901d",
-  "hostd": "b8a25ef8fbbe9a0c238973e48bbcd75e1ad808e1ea068591a9cb9075d52c2626",
+  "source": "d5f967bfdcc342a7c32ef549b847066a6b985287930d81ed6ab4bc0a3638eebc",
+  "reference": "5dc4af3d36fe2c6d9a8ffdbcc1f631bf6bb4e03869d831af52e0e208d1e94f80",
+  "rust": "56603a4134fd8b87a29bb1d76ea7be9b05f66c8c6a2338369c53e5da1e9af441",
+  "blood": "11bdecb8a600180d6788044a3b1acf432560fe26452508e4dd6176a40b5ef59e",
+  "hostd": "a011c19863de6a6951171db990d1c4931ae71dc1fb19b4d5da6b06249fa3f66d",
   "elf": {
     "arch": "arm64",
     "static": true

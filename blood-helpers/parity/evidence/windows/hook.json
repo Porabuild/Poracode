@@ -1,7 +1,7 @@
 {
   "helper": "hook",
   "platform": "windows",
-  "kernel": "ARM64",
+  "kernel": "AMD64",
   "arch": "x64",
   "hello": {
     "helper": "poracode-hook",
@@ -36,9 +36,9 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "80b2c9f581c9f97718212941f4a21ecddac1b705aa39169a8226b30b9a8147c1",
-  "reference": "6200cb3fc344d0da058ffd9fa863d5281567269dd0e895117b926d0c946eaa16",
-  "rust": "97c8523706259778dcd51319e1959c7f91efa4879420cf9d5428cb118433a6a0",
-  "blood": "6c6d562ddf9726eba0b4b68007de6635dcf0c34c759fb7a3c42974bf9e150fa0",
-  "hostd": "cfae57cfa6fe65a0067a6170415998215995e5108007c2050d1f6c2ecb6e77c5"
+  "source": "7021e712e5188665cd576f37701717384e5ba500ec0d5b037b292496e4a0eaa2",
+  "reference": "2bf2c65f9a5e8bf94fb6bab2fb7edf1fee7f475f8e5de9c51444e48905e16bef",
+  "rust": "cfab1376db6f3a779e74ffe1c2f1b91728fce515a69de588f3a2c8ff210d7a4a",
+  "blood": "8b2cdaa20b02bd112883ad8d1e09d6e0f22851d7eb097c3d0a3e8694e755e727",
+  "hostd": "f9296a630659f083745dcea9d9182a462ef12e2eb80a14c646f2eea903080452"
 }

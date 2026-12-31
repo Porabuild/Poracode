@@ -172,8 +172,7 @@ priv fn handle_control(mut d: Daemon, c: Command, now: u64)
         "collect-final" => collect_final(d.store, mut d.streams, c),
         "start" => launch(mut d, c, now, false)?,
         "readopt" => readopt(mut d, c, now),
-        "retire-orphan" => handle_retire_orphan(mut d, c, now)?,
-        "reconcile-scope" => handle_reconcile_scope(mut d, c)?,
+        "retire-orphan" | "reconcile-scope" => handle_reconcile_scope(mut d, c, now)?,
         _ => action(mut d, c, now)?
     }
 }

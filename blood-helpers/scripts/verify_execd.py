@@ -83,6 +83,7 @@ def cli(pair, root, env):
             version = 6 if "--hello-v6" in flags else 5
             require(hello["protocolVersion"] == version and hello["helperVersion"] == "0.5.0", "version drift")
             require(("executor-inventory-pages-v1" in hello["capabilities"]) == (version == 6), "wrong v6 advertisement")
+            require(("orphan-reconcile-v1" in hello["capabilities"]) == (version == 6), "wrong orphan capability")
             if version == 6:
                 if pair.inventory_identity is not None:
                     identical("inventory handshake with binary framing", pair.inventory_identity, hello)
@@ -576,7 +577,8 @@ def run(pair):
     from host_stack import all_helpers
     with sandbox("exe") as (root, env):
         for check in [cli, boundaries.split_bootstrap, bridge, detached_bridge, auth, pipe_modes, adoption,
-                      boundaries.split_scalars, boundaries.orphan_retirement, boundaries.windows, multiplex, terminal_rules,
+                      boundaries.split_scalars, boundaries.orphan_retirement, boundaries.reconcile, boundaries.closed_reconcile,
+                      boundaries.windows, multiplex, terminal_rules,
                       invalid_controls, backpressure, store.cross_open, store.upgrades, store.rejected_stores,
                       store.pages, store.pending, store.refused_write, store.journal, store.capacity, store.saturation,
                       store.invalid_recovery, store.locks, stress.pressure, stress.process_overlap,

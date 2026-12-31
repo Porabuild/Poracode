@@ -1,7 +1,7 @@
 {
   "helper": "execd",
   "platform": "windows",
-  "kernel": "ARM64",
+  "kernel": "AMD64",
   "arch": "x64",
   "hello": {
     "helper": "poracode-execd",
@@ -49,6 +49,10 @@
     "adopt.v6.replaced": 1,
     "terminal.split-scalars": 1,
     "recovery.orphan-retired": 1,
+    "recovery.reconcile": 1,
+    "recovery.reconcile-closed": 4,
+    "windows.job-proof": 1,
+    "windows.reused-pid": 1,
     "windows.preopen-shutdown": 1,
     "windows.failed-launch": 1,
     "windows.orphan-gap": 1,
@@ -165,27 +169,27 @@
     "upstream.windows.wrong_live_lease_controls_are_scoped_and_do_not_retire_the_execution": 1,
     "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job": 1
   },
-  "source": "f2bcee9a1f6e01229e59efc2876c8e3de18218f1fcad05c5a24e8133244684f1",
-  "reference": "e5381c57104238dcd22b0c71aaa1491cfe46b41dadd9f6ace24c72c25c54e405",
-  "rust": "819c87ea742303343f3bdba8b583ccfed92b34ffe8e55400e3b60252192128fc",
-  "blood": "d513e51850568ba00d82c9e1196fa839139b2b03bcd44e0f9c590cdac934fc2d",
-  "hostd": "cfae57cfa6fe65a0067a6170415998215995e5108007c2050d1f6c2ecb6e77c5",
+  "source": "2af07c6922e243f9a5d18a5fc02056847e80d0680445a6301f0227dd2cc157f8",
+  "reference": "9e986807ae1e7a246f1a494001eb291223848f3591a61be2575258a1afb8c9cc",
+  "rust": "50a5889e9bf9f090813092cac6d9e81cf67b97d16168367cf3251c4a688231f1",
+  "blood": "d7b15c54423e6810522f3cd6a18e8c77f28633b8c6bbf466e07f7186de1587ee",
+  "hostd": "f9296a630659f083745dcea9d9182a462ef12e2eb80a14c646f2eea903080452",
   "stack": {
     "rust": {
-      "credstore": "e30ed2cfe66a5c371bd1e262f3a9d95eaa14ba2795d6b6f4e96e14469257da88",
-      "usage-scanner": "77157a00a545fcc528b33ea57fd0450fd1792849f71c6820e1388a0cd0ed3106",
-      "relay-server": "2818a727f49e2584df09fc43a419fe551bca0f0e1f321e52b9ba2218e5c8c43c",
-      "git-helper": "da3ba2c99e2d3347431dfa1c3a07f4b5aa986e02ec97112f2cddbaeb726bd4d5",
-      "mcp-relay": "5830bacf8675c5b73c89d680d8466f50c1ee93d9dca1342711affe6d416780a5",
-      "execd": "819c87ea742303343f3bdba8b583ccfed92b34ffe8e55400e3b60252192128fc"
+      "credstore": "8c54e962764f755aef20a3a1dcde71d0fe9051fa117b470bacb9dd7ed419e769",
+      "usage-scanner": "36a608b041abde641979f373b03d65b605709a22178f799cbeed6f5555f032af",
+      "relay-server": "5627f28c3b0136f9098783b85128216a37a0ebd4064dbb5aa9b81c15c885b39d",
+      "git-helper": "afd81cff7e825817580bf8d824a18ea1ce3b3751ad3b19aa4666b86663ffa0a4",
+      "mcp-relay": "a3e17a1a095ff1a66d54f3d57bc3f6808f43d13703cca83442ccb4449c1070a2",
+      "execd": "50a5889e9bf9f090813092cac6d9e81cf67b97d16168367cf3251c4a688231f1"
     },
     "blood": {
-      "credstore": "134e083cc6ab090bd4268b725314e9de3c888ca86f22d7ca02ae505577e6d523",
-      "usage-scanner": "09fd6c22be94de035d52cbafb54c945466c28774667b613917b4c37b9450bae9",
-      "relay-server": "d38a741c3a8469121e1a8d11d3a9cd2be7fd183373313fafb2167181b6fb7356",
-      "git-helper": "e8744b850972f2b289fc7341e5e89ba2358fcdf1ae0061ee9d3d1e2e2faa35b6",
-      "mcp-relay": "ed3be72017e4092d6ec44f7044bb3d1e1060ec65bec16b5603c836be426aabbe",
-      "execd": "d513e51850568ba00d82c9e1196fa839139b2b03bcd44e0f9c590cdac934fc2d"
+      "credstore": "99299698cb6bb4ccbc576b72796d65d3aaae898461fb3b2cf3264e5a3c6a6b1c",
+      "usage-scanner": "a6588c934e4ff4958441d97dba4f7c6fe5d1220360123214aeadd192efde3269",
+      "relay-server": "f88d6a558c21627bf2173291976bde337c46addc17c88f89e0c12547a5542638",
+      "git-helper": "678e0f440eb5a770968bddc2a20b8fdef1fe062ead3fcef067d3c162a2f127d0",
+      "mcp-relay": "c258c30cd844c7106e595edbe8106ef23d638a334f7df9b4a3806e791d9994d4",
+      "execd": "d7b15c54423e6810522f3cd6a18e8c77f28633b8c6bbf466e07f7186de1587ee"
     }
   },
   "inventoryHello": {
@@ -207,7 +211,8 @@
       "pipe-custody-v1",
       "pipe-stderr-merge-v1",
       "pipe-stderr-tail-v1",
-      "executor-inventory-pages-v1"
+      "executor-inventory-pages-v1",
+      "orphan-reconcile-v1"
     ]
   }
 }

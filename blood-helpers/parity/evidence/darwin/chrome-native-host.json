@@ -36,9 +36,9 @@
     "upstream.host.returns_live_bridge_tokens_newest_first": 1,
     "upstream.host.withholds_bridges_from_other_origins_and_bad_requests": 1
   },
-  "source": "1207e656e1b6934ea07223b36e9f44af12466c82984269c56b0adf01cb966cf2",
-  "reference": "1063ca57ed09d28e4155ebd7b61cf1106361bf157e8f0696df1b093c6ef0e0cb",
-  "rust": "2a2f4781d8b96dc6c449a454d778fcb73f0305c27169e1ff7ce67048b30c6260",
-  "blood": "5901a9b353a28331c774f73da22877f7dcb43e4ba30ba2c29ce35be7f79f79dd",
-  "hostd": "6d1db63dbd06afb7a9885ac10efbefc37b46f486ffa7b6e53563662f07ae54fe"
+  "source": "6f652b75c3d8ff5064ebef01b54984939c6c5186ae4ec233adf23e21a6033aa5",
+  "reference": "757bfa3d1cc7fb5579ec032c64b1e18950593227f36de6e2c708c7114cc50711",
+  "rust": "300530cdf189a6693d2560a3588b8c7c0b7ce620a99c20347c88d5d904066077",
+  "blood": "f2204345cd420dcdd56d4f40e3f9553316ec2cb9015eb2895d4a642995759d10",
+  "hostd": "b4185595e7f6f744b4a5f63abe3113629003963051dd3dd9ece68e27b9924393"
 }

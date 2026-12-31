@@ -5,10 +5,17 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
 from check_parity import HERE, LEDGER, TMP, check, read_json
+
+
+def receipts(platform):
+    local = TMP / "evidence" / platform
+    return local if local.is_dir() else HERE / "evidence" / platform
 
 
 class VerificationTests(unittest.TestCase):
@@ -19,8 +26,7 @@ class VerificationTests(unittest.TestCase):
         self.directory = Path(self.scratch.name)
         (self.directory / "darwin").mkdir()
         self.filename = self.directory / "darwin/credstore.json"
-        evidence = TMP if (TMP / "evidence").exists() else HERE
-        self.receipt = read_json(evidence / "evidence/darwin/credstore.json")
+        self.receipt = read_json(receipts("darwin") / "credstore.json")
         self.spec = read_json(LEDGER)["helpers"]["credstore"]
 
     def verify(self, expected, message=""):
@@ -32,6 +38,17 @@ class VerificationTests(unittest.TestCase):
 
     def test_recorded_run(self):
         self.verify(True)
+
+    def test_explicit_empty_computer_use_evidence_cannot_use_archived_receipts(self):
+        empty = self.directory / "empty"
+        empty.mkdir()
+        for args in ([], ["--platform", "linux"], ["--platform", "windows"]):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, "-B", HERE / "check_parity.py", "--recorded", "computer-use",
+                     "--evidence", empty, *args], capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(empty.name, result.stderr)
 
     def test_cannot_use_the_same_binary(self):
         self.receipt["blood"] = self.receipt["rust"]
@@ -68,13 +85,21 @@ class VerificationTests(unittest.TestCase):
         self.receipt["cases"]["dpapi"] = 1
         self.verify(False, "excluded by the ledger")
 
-    def test_omitting_either_wsl_case_fails(self):
-        evidence = TMP if (TMP / "evidence").exists() else HERE
-        original = read_json(evidence / "evidence/windows/execd.json")
+    def executor_fixture(self, platform):
+        folder = self.directory / platform
+        folder.mkdir(exist_ok=True)
+        for path in receipts(platform).glob("*.json"):
+            (folder / path.name).write_bytes(path.read_bytes())
         spec = read_json(LEDGER)["helpers"]["execd"]
-        path = self.directory / "windows/execd.json"
-        path.parent.mkdir()
-        for case in ("pipe.wsl", "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job"):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(check("execd", spec, [platform], self.directory, live=False), out.getvalue())
+        path = folder / "execd.json"
+        return spec, path, read_json(path)
+
+    def test_omitting_a_windows_contract_fails(self):
+        spec, path, original = self.executor_fixture("windows")
+        for case in ("pipe.wsl", "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job",
+                     "windows.job-proof", "windows.reused-pid"):
             with self.subTest(case=case):
                 broken = json.loads(json.dumps(original))
                 del broken["cases"][case]
@@ -91,16 +116,25 @@ class VerificationTests(unittest.TestCase):
         self.spec["rustTests"]["tests/cli.rs::hello_and_status_report_the_vault_backed_helper"] = ["status"]
         self.verify(False, "must exercise its original executable contract")
 
+    def test_v6_requires_orphan_reconciliation_and_its_negative_controls(self):
+        spec, filename, original = self.executor_fixture("darwin")
+        for change, expected in (("capability", "inventory identity"), ("cases", "reconcile-closed comparisons")):
+            with self.subTest(change=change):
+                receipt = json.loads(json.dumps(original))
+                if change == "capability":
+                    receipt["inventoryHello"]["capabilities"].remove("orphan-reconcile-v1")
+                else:
+                    receipt["cases"]["recovery.reconcile-closed"] = 3
+                filename.write_text(json.dumps(receipt), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertFalse(check("execd", spec, ["darwin"], self.directory, live=False))
+                self.assertIn(expected, out.getvalue())
+
     def test_stack_cannot_mix_images_from_another_run(self):
-        evidence = TMP if (TMP / "evidence").exists() else HERE
-        for path in (evidence / "evidence/darwin").glob("*.json"):
-            (self.filename.parent / path.name).write_bytes(path.read_bytes())
-        filename = self.filename.parent / "execd.json"
-        receipt = read_json(filename)
+        spec, filename, receipt = self.executor_fixture("darwin")
         receipt["stack"]["blood"]["mcp-relay"] = "0" * 64
         filename.write_text(json.dumps(receipt), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            spec = read_json(LEDGER)["helpers"]["execd"]
             self.assertFalse(check("execd", spec, ["darwin"], self.directory, live=False))
         self.assertIn("complete stack image evidence", out.getvalue())
 
@@ -127,8 +161,7 @@ class VerificationTests(unittest.TestCase):
             self.assertIn(ROOT / "common/wire.blood", paths)
 
     def test_linux_cannot_stage_a_dynamic_portable_image(self):
-        evidence = TMP if (TMP / "evidence").exists() else HERE
-        receipt = read_json(evidence / "evidence/linux/credstore.json")
+        receipt = read_json(receipts("linux") / "credstore.json")
         receipt["elf"]["static"] = False
         path = self.directory / "linux/credstore.json"
         path.parent.mkdir()

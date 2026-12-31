@@ -34,11 +34,11 @@
     "binding-expiry": 1,
     "binding-forever": 1
   },
-  "source": "3a10229249f9309938f5cc40fb3902d7bba24b2b3e9ed44f047dc657a0d2865f",
-  "reference": "b204903a2d293883afbb2d32563eef0c8f2e36e3f7dc3528c9953e1bf6fcdcb8",
+  "source": "7da0fded24d0f12dbe9311d4c6f95d1495b1e88d787df6bd526efebd224b31d7",
+  "reference": "988f00078956af1ae848676031bc79af324ea99a0d85926d5fde3133aa1e0f3e",
   "rust": "1f7908c471b489aa2469865c016aad45950cb391ec2e51f1977f2e51aadbbe31",
-  "blood": "bd9ed4ce38030da005f3bc4006909fe5a14ff7c939274d5691da790bb6999513",
-  "hostd": "b8a25ef8fbbe9a0c238973e48bbcd75e1ad808e1ea068591a9cb9075d52c2626",
+  "blood": "f5851938111f1cbe4c890d15b8b55efd3dc016d108146d3a05e4bf41a5572af2",
+  "hostd": "a011c19863de6a6951171db990d1c4931ae71dc1fb19b4d5da6b06249fa3f66d",
   "elf": {
     "arch": "arm64",
     "static": true

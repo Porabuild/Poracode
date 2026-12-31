@@ -1447,7 +1447,7 @@
         },
         "inventoryHello": {
           "protocolVersion": 6,
-          "additionalCapability": "executor-inventory-pages-v1"
+          "additionalCapabilities": ["executor-inventory-pages-v1", "orphan-reconcile-v1"]
         },
         "storeVersions": [4, 5, 6]
       },
@@ -1462,7 +1462,10 @@
         "inventory": ["control.multiplex"],
         "inventory-stale": ["recovery.stale"],
         "collect-final": ["recovery.pending"],
-        "orphan-retired": ["recovery.orphan-retired"],
+        "orphan-retired": ["recovery.orphan-retired", "recovery.reconcile"],
+        "retire-orphan": ["recovery.reconcile", "recovery.reconcile-closed"],
+        "reconcile-scope": ["recovery.reconcile", "recovery.reconcile-closed"],
+        "reconcile-unresolved": ["recovery.reconcile"],
         "provision": ["auth.v5.ndjson", "auth.v6.env", "provision.split"],
         "service-ready": ["auth.v5.ndjson", "auth.v6.env", "provision.split"],
         "server-challenge": ["auth.v5.flag", "auth.v6.env"],
@@ -1641,6 +1644,10 @@
       },
       "platforms": {
         "posix.descriptors": ["darwin", "linux"],
+        "upstream.posix.v6_retire_orphan_stops_live_pipe_orphan_immediately_and_reconcile_scope_replies": [
+          "darwin",
+          "linux"
+        ],
         "posix.groups": ["darwin", "linux"],
         "windows.environment": ["windows"],
         "pipe.wsl": ["windows"],
@@ -1781,6 +1788,8 @@
         "windows.preopen-shutdown": ["windows"],
         "windows.failed-launch": ["windows"],
         "windows.orphan-gap": ["windows"],
+        "windows.job-proof": ["windows"],
+        "windows.reused-pid": ["windows"],
         "upstream.posix.pty_bridge_closes_sparse_inherited_descriptors": ["darwin"]
       },
       "internalFlags": {
@@ -1789,7 +1798,16 @@
       },
       "rustTests": {
         "src/main.rs::hello_contract_is_exact": ["hello"],
-        "src/main.rs::hello_v6_only_adds_inventory_pages_capability": ["cli"],
+        "src/main.rs::hello_v6_only_adds_inventory_pages_and_orphan_reconcile_capabilities": [
+          "cli"
+        ],
+        "src/protocol/v3.rs::orphan_reconcile_requests_are_closed_and_v6_only": [
+          "recovery.reconcile",
+          "recovery.reconcile-closed"
+        ],
+        "tests/posix.rs::v6_retire_orphan_stops_live_pipe_orphan_immediately_and_reconcile_scope_replies": [
+          "upstream.posix.v6_retire_orphan_stops_live_pipe_orphan_immediately_and_reconcile_scope_replies"
+        ],
         "src/main.rs::hello_advertises_pipe_custody_only_where_it_is_implemented": ["hello", "cli"],
         "src/main.rs::binary_framing_is_an_opt_in_flag": ["cli", "auth.v5.flag"],
         "src/posix_runtime.rs::hmac_matches_an_independent_sha256_vector": ["auth.v5.ndjson"],
@@ -1987,6 +2005,22 @@
         ],
         "src/windows_runtime/input.rs::clearing_and_disconnection_release_pending_input": [
           "upstream.windows.readoption_rotates_the_lease_and_replays_only_retained_bytes"
+        ],
+        "src/reconcile_decision.rs::job_completion_distinguishes_pending_proven_and_capture_mismatch": [
+          "windows.job-proof"
+        ],
+        "src/reconcile_decision.rs::root_pid_creation_and_absent_job_fail_closed_on_missing_or_unverifiable": [
+          "windows.job-proof",
+          "windows.reused-pid"
+        ],
+        "src/windows_runtime/pty.rs::system_process_creation_time_matches_current_process": [
+          "windows.job-proof"
+        ],
+        "src/windows_runtime/pty.rs::close_and_verify_absent_proves_retirement_when_job_capture_missed_child": [
+          "windows.job-proof"
+        ],
+        "src/windows_runtime/pty.rs::reconcile_terminates_open_job_with_reused_root_pid_outside_job": [
+          "windows.reused-pid"
         ],
         "src/windows_runtime/pty.rs::windows_ordinal_aliases_choose_the_first_utf16_spelling": [
           "windows.environment"
@@ -2309,6 +2343,7 @@
       "minimumComparisons": {
         "cli": 10,
         "provision.invalid": 33,
+        "recovery.reconcile-closed": 4,
         "pty.invalid": 6
       }
     },
@@ -3410,6 +3445,18 @@
         "reader of errors that goes away": ["no-reader-of-errors"]
       },
       "edges": {
+        "guarded fuzz drivers for stored JSON, text and images": [
+          "blood:stored JSON reads back as it was written",
+          "blood:text keeps its length in every unit",
+          "blood:a match lies inside its text, on the borders of characters",
+          "blood:a damaged image never gets an impossible size",
+          "blood:the path of an image finds what was put there"
+        ],
+        "custody session retirement and directory errors": [
+          "blood:orphan retirement succeeds across prior executor instance in same store",
+          "blood:open_private_fault maps windows existing directory to os error 5"
+        ],
+        "v6 retired inventory must match the claim": ["custody.paged_rejects_mismatched_identity"],
         "kill and reopen by the other writer": ["killed-then-reopened"],
         "log shared with other connections": ["migrate-sidecars"],
         "pages, lists and statistics of odd stores": [

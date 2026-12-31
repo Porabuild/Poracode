@@ -1,7 +1,7 @@
 {
   "helper": "relay-server",
   "platform": "windows",
-  "kernel": "ARM64",
+  "kernel": "AMD64",
   "arch": "x64",
   "hello": {
     "helper": "poracode-relay",
@@ -34,9 +34,9 @@
     "binding-expiry": 1,
     "binding-forever": 1
   },
-  "source": "3a10229249f9309938f5cc40fb3902d7bba24b2b3e9ed44f047dc657a0d2865f",
-  "reference": "b204903a2d293883afbb2d32563eef0c8f2e36e3f7dc3528c9953e1bf6fcdcb8",
-  "rust": "2818a727f49e2584df09fc43a419fe551bca0f0e1f321e52b9ba2218e5c8c43c",
-  "blood": "d38a741c3a8469121e1a8d11d3a9cd2be7fd183373313fafb2167181b6fb7356",
-  "hostd": "cfae57cfa6fe65a0067a6170415998215995e5108007c2050d1f6c2ecb6e77c5"
+  "source": "7da0fded24d0f12dbe9311d4c6f95d1495b1e88d787df6bd526efebd224b31d7",
+  "reference": "988f00078956af1ae848676031bc79af324ea99a0d85926d5fde3133aa1e0f3e",
+  "rust": "5627f28c3b0136f9098783b85128216a37a0ebd4064dbb5aa9b81c15c885b39d",
+  "blood": "f88d6a558c21627bf2173291976bde337c46addc17c88f89e0c12547a5542638",
+  "hostd": "f9296a630659f083745dcea9d9182a462ef12e2eb80a14c646f2eea903080452"
 }

@@ -62,11 +62,11 @@
     "legacy-moveNoReplace": 26,
     "legacy-rm": 221
   },
-  "source": "9bc0a862331d6b076684f832fab77d74e149eedfc6d1315e5e74eb0d108676d5",
-  "reference": "388885474a6ce5526365eb97dd4d6564e0f2a1bc51aa45b669b1a442a473151d",
-  "rust": "b29319f9393e9780e7d5c4c1255f840ecb5da592b1b65ae6fdb90b2d7cadc06b",
-  "blood": "1c20a1c7a9df44d6313ff977ed63292572c3f53f129ab33a98dec45b4b19a5d8",
-  "hostd": "b8a25ef8fbbe9a0c238973e48bbcd75e1ad808e1ea068591a9cb9075d52c2626",
+  "source": "d66afdd47c612f8560ceed3f63106027ae0b26fe0619aaa7b158684ba3273018",
+  "reference": "27c2257817c4abf42daf8a79a5777fbb5523a167a68d00ac9b21d245f3233aab",
+  "rust": "1b8b04b1378e4342d84d2534899bfe05fd9eed1cd92b11d48c394ab7bcad0352",
+  "blood": "520a123bca4567b7e2a27441957a1e7f5242bdc6669b0b233a9158d292d51afc",
+  "hostd": "a011c19863de6a6951171db990d1c4931ae71dc1fb19b4d5da6b06249fa3f66d",
   "elf": {
     "arch": "arm64",
     "static": true
