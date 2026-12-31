@@ -133,6 +133,7 @@ jobs:
           fi
           python blood-helpers/computer-use-helper/stage.py --installed "${args[@]}"
           node scripts/prepare-blood-helpers.mjs --from-bin
+          PORACODE_HELPER_BACKEND=blood python blood/tests/test_desktop_helpers.py
           node --test scripts/prepare-blood-helpers.test.mjs
       # Qualify the exact unsigned input on every runner before it can reach
       # signing. The recorded proof also ties all targets to the same sources.

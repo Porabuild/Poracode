@@ -107,9 +107,29 @@ pub fn Paths.helper(p: Paths, name: str) -> str {
     local_path(p.bin, "libexec/$name$suffix")
 }
 
+// A standalone Blood build owns its resource root. Pass it only to the
+// delegated host, keeping the parent environment and owner pipe unchanged.
+priv fn desktop_helper_env(resources: str, inherited: Vec<(str, str)>) -> Vec<str> {
+    let env: Vec<str> = []
+    for (name, value) in inherited {
+        if std.text.eq_ignore_ascii_case(name, "PORACODE_HELPER_RESOURCES") ||
+            std.text.eq_ignore_ascii_case(name, "PORACODE_DESKTOP_HELPER_BACKEND") { continue }
+        env.push("$name=$value")
+    }
+    env.push("PORACODE_HELPER_RESOURCES=$resources")
+    env.push("PORACODE_DESKTOP_HELPER_BACKEND=blood")
+    move env
+}
+
 pub fn spawn_helper(p: Paths, name: str, move args: Vec<str>) -> std.sys.IoChild
-    needs { std.sys.Process } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = std.sys.command(p.helper(name))
+    if name == "poracode-hostd" && args.contains("--desktop-ipc") {
+        let resources = local_path(p.bin, "libexec/resources")
+        if std.sys.Fs.exists(local_path(resources, "blood-helpers"))? {
+            cmd.env = .Some(desktop_helper_env(resources, std.sys.Env.vars()))
+        }
+    }
     cmd.args = move args
     let opts = std.sys.SpawnOptions.piped()
     // Never leave an unread stderr pipe. hostd logs to its own profile.

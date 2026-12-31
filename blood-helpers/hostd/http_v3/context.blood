@@ -48,6 +48,10 @@ pub struct ServerContext {
     pub experimental_runtime_json: Option<str> = .None
 }
 
+pub fn ServerContext.storage_key(ctx: ServerContext) -> Option<str> {
+    ctx.settings.with_mutex { mut sa => sa.storage_key(ctx.secret_storage_key) }
+}
+
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
     ServerContext {
         root: ctx.root.clone(),

@@ -291,7 +291,13 @@ test "bundle enforces UTF-16 sorting, validates paths in tar/build, and cancels 
         let svc = ManagedSshService.new()
         defer svc.release()
         let assets = hostdb.parse_json("{\"mainBundleDir\":\"/a\",\"agentPluginsDir\":\"/b\",\"wslHelpersDir\":\"/c\",\"cacheDir\":\"/d\"}")?
+        let scripts = hostdb.J.object()
+        scripts.set_text("launchScript", "launch")
+        scripts.set_text("pairScript", "pair")
+        assets.set("scripts", move scripts)
         assert svc.configure_from_assets(assets) is .Ok(())
+        let .Some(config) = svc.config else { assert false; return }
+        assert config.launch_script == .Some("launch") && config.pair_script == .Some("pair")
         let conn_payload = hostdb.parse_json("{\"connection\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"label\":\"Box\",\"target\":\"dev\"}}")?
         match svc.prepare_connect(conn_payload) {
             .Ok((_, st_handle, rid)) => {

@@ -46,18 +46,62 @@ impl ThreadSessionService {
     pub(super) fn relaunch_terminal(
         inner: Arc<ThreadSessionInner>,
         thread_id: String,
+        generation: ExecutionGeneration,
         launch: Value,
         failed: impl FnOnce(&ThreadSessionInner) + Send + 'static,
     ) {
         std::thread::spawn(move || {
-            if inner.disposed.load(Ordering::Acquire) || has_runtime(&inner, &thread_id) {
+            let (mut state, wait) = inner
+                .agent_started
+                .wait_timeout_while(
+                    lock_unpoisoned(&inner.state),
+                    Duration::from_secs(10),
+                    |s| {
+                        let pending = !inner.disposed.load(Ordering::Acquire)
+                            && s.rejected_resumes.get(&thread_id) == Some(&generation)
+                            && s.pending_starts.contains_key(&thread_id)
+                            && !s.stopped_starts.contains(&thread_id)
+                            && !s.sessions.contains_key(&thread_id);
+                        #[cfg(test)]
+                        if pending && let Some(waiter) = s.relaunch_waiter.take() {
+                            let _ = waiter.send(());
+                        }
+                        pending
+                    },
+                )
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.rejected_resumes.get(&thread_id) != Some(&generation) {
                 return;
             }
+            if inner.disposed.load(Ordering::Acquire) || state.sessions.contains_key(&thread_id) {
+                state.rejected_resumes.remove(&thread_id);
+                return;
+            }
+            if state.stopped_starts.remove(&thread_id) || wait.timed_out() {
+                state.rejected_resumes.remove(&thread_id);
+                drop(state);
+                failed(&inner);
+                return;
+            }
+            drop(state);
             let service = ThreadSessionService {
                 inner: Arc::clone(&inner),
                 owns_sessions: false,
             };
-            if let Err(error) = service.start_thread(&launch, false) {
+            // Check the generation again under the admission lock. A manual
+            // launch or close can win while the payload is being validated.
+            let result = service.start_if_current(&launch, false, Some(generation));
+            let mut state = lock_unpoisoned(&inner.state);
+            if state.rejected_resumes.get(&thread_id) != Some(&generation) {
+                return;
+            }
+            state.rejected_resumes.remove(&thread_id);
+            state.stopped_starts.remove(&thread_id);
+            if inner.disposed.load(Ordering::Acquire) || state.sessions.contains_key(&thread_id) {
+                return;
+            }
+            drop(state);
+            if let Err(error) = result {
                 eprintln!(
                     "Could not start a new conversation for {thread_id}: {}",
                     error.into_message()
@@ -66,11 +110,6 @@ impl ThreadSessionService {
             }
         });
     }
-}
-
-fn has_runtime(inner: &ThreadSessionInner, thread_id: &str) -> bool {
-    let state = lock_unpoisoned(&inner.state);
-    state.sessions.contains_key(thread_id) || state.pending_starts.contains_key(thread_id)
 }
 
 /// Watch the CLI's session store for the conversation this launch creates.

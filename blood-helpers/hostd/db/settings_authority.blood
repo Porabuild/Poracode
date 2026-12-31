@@ -17,10 +17,22 @@ pub struct SettingsAuthority {
     pub version: i64 = 0
     pub initialized: bool = false
     pub doc_json: str = "{}"
+    // In-memory only. All readers for this root share the authority, never the serialized document.
+    priv desktop_key: Option<str> = .None
 }
 
 pub fn SettingsAuthority.new(base_dir: str) -> SettingsAuthority {
     SettingsAuthority { path: std.path.join(base_dir, SETTINGS_FILE_NAME) }
+}
+
+pub fn SettingsAuthority.bind_desktop_key(mut sa: SettingsAuthority, key: str) -> bool {
+    if sa.desktop_key is .Some(current) { return current == key }
+    sa.desktop_key = .Some(key.clone())
+    true
+}
+
+pub fn SettingsAuthority.storage_key(sa: SettingsAuthority, configured: Option<str>) -> Option<str> {
+    if sa.desktop_key.is_some() { sa.desktop_key.clone() } else { configured.clone() }
 }
 
 priv fn parse_object_or_empty(raw: str) -> Result<hostdb.J, str> {

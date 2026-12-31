@@ -1,0 +1,15 @@
+Package {
+    name: "hostd_profile_owner_bin"
+    entry: "hostd_profile_owner_bin.main"
+    deps: [
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "hostdb", caps: [.Env, .Stdio, .Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
+        Dep { name: "hostd_profile_owner", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process]
+    ffi: Ffi {
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    test_caps: [.Env, .Fs, .Clock, .Scheduler]
+}

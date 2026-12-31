@@ -753,3 +753,24 @@ void test("SOURCE_PATHS covers every hostdScriptInputs entry", async () => {
     );
   }
 });
+
+void test("the experimental smoke build includes the ignored Blood frontend and helpers", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "blood-snapshot-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await execute("git", ["init", "-q"], { cwd: root });
+  const bundles = ["resources/blood-helpers", "resources/blood-frontend"];
+  await writeFile(join(root, ".gitignore"), bundles.join("\n"));
+  for (const dir of bundles) {
+    await mkdir(join(root, dir), { recursive: true });
+    await writeFile(join(root, dir, "manifest.json"), "{}");
+  }
+  const ordinary = await sourceFiles(root, {});
+  const frontend = await sourceFiles(root, { PORACODE_FRONTEND: "blood" });
+  assert.equal(frontend.has("resources/blood-frontend/manifest.json"), true);
+  assert.equal(frontend.has("resources/blood-helpers/manifest.json"), false);
+  const experimental = await sourceFiles(root, { PORACODE_INCLUDE_BLOOD_HELPERS: "1" });
+  for (const dir of bundles) {
+    assert.equal(ordinary.has(dir + "/manifest.json"), false);
+    assert.equal(experimental.has(dir + "/manifest.json"), true);
+  }
+});

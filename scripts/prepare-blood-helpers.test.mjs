@@ -566,6 +566,38 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   assert(!existsSync(join(root, "execd", "win32-arm64")));
 });
 
+void test(
+  "verify both macOS hostd slices with the installed lipo",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const root = scratch(t);
+    const object = join(root, "universal.o");
+    const thin = join(root, "thin.o");
+    execFileSync(
+      "clang",
+      ["-arch", "arm64", "-arch", "x86_64", "-x", "c", "-c", "-", "-o", object],
+      { input: "int fixture;" },
+    );
+    execFileSync("lipo", [object, "-thin", "arm64", "-output", thin]);
+    execFileSync("python3", [
+      "-c",
+      `
+import runpy, subprocess, sys
+verify = runpy.run_path("scripts/build-blood-helpers.py")["verify_macos_hostd"]
+verify(sys.argv[1])
+try:
+    verify(sys.argv[2])
+except subprocess.CalledProcessError:
+    pass
+else:
+    raise AssertionError("accepted hostd without x86_64")
+`,
+      object,
+      thin,
+    ]);
+  },
+);
+
 void test("the Windows build puts the MSVC linker ahead of Git Bash for host and target", (t) => {
   const root = scratch(t);
   const git = join(root, "Git", "usr", "bin");
@@ -644,6 +676,10 @@ void test("computer-use qualification runs on the Nightly inputs before signing"
 
 void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS slices only on relevant changes", () => {
   for (const path of [
+    "blood/scripts/desktop.py",
+    "blood/tests/test_desktop_helpers.py",
+    "blood/packages/shell_desktop/registry.blood",
+    "native/hostd/src/remote_settings_defaults.json",
     "blood-helpers/execd/main.blood",
     "blood-helpers/computer-use-helper/backend/windows/uia_tree.cpp",
     "blood-helpers/scripts/verify_computer_use.py",

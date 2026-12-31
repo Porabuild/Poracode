@@ -18,7 +18,13 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     }
     let _ = hostd_core.SignalNative.init()
     let now_ms = hostd_core.now_unix_ms()
-    let lease = hostd_db.OwnerLease.acquire(root, opts.profile_namespace, now_ms, hostd_core.SignalNative.pid()) catch {
+    let lease = try {
+        if opts.desktop_ipc && opts.delegated_owner {
+            hostd_db.OwnerLease.delegated(root, opts)?
+        } else {
+            hostd_db.OwnerLease.acquire(root, opts.profile_namespace, now_ms, hostd_core.SignalNative.pid())?
+        }
+    } catch {
         e => {
             let msg = match e { .Busy { message } | .Io { message } | .Sqlite { message } => message }
             hostd_core.log_stderr(msg)
@@ -423,7 +429,14 @@ pub fn main() -> u8 {
             .Serve(opts) => run_serve(opts),
             .SshProbe { port } => run_ssh_probe_cli(port),
             .Submode { flag, args } => {
-                if flag == "--remote-http-bridge-v1" {
+                if flag == "--own-desktop-v2" {
+                    let owner_args: Vec<str> = [flag.clone()]
+                    owner_args.append_move(move args)
+                    match hostd_profile_owner.run_with_args(owner_args) {
+                        .Ok(()) => 0,
+                        .Err(msg) => { hostd_core.log_stderr(msg); 1 }
+                    }
+                } else if flag == "--remote-http-bridge-v1" {
                     hostd_remote_http_bridge.serve_stdio(parse_bridge_timeout_ms())
                 } else if run_ssh_submode(flag, args) is .Some(code) {
                     code

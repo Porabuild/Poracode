@@ -190,17 +190,42 @@ impl ThreadSessionService {
         .is_ok_and(|(document, _)| document["disableCliHookPlugin"] == true)
     }
 
+    #[cfg(test)]
     pub(super) fn admit_agent_start(
         &self,
         thread_id: &str,
         cwd: &str,
+    ) -> Result<(AgentStartGuard<'_>, Value), String> {
+        self.admit_launch(thread_id, cwd, None)
+    }
+
+    fn admit_launch(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        retry: Option<ExecutionGeneration>,
     ) -> Result<(AgentStartGuard<'_>, Value), String> {
         let (document, limit) = self.session_limit()?;
         let mut state = lock_unpoisoned(&self.inner.state);
         if state.pending_starts.contains_key(thread_id) {
             return Err(failed_start::ALREADY_STARTING.to_owned());
         }
+        if let Some(generation) = retry {
+            if state.rejected_resumes.get(thread_id) != Some(&generation)
+                || state.sessions.contains_key(thread_id)
+                || self.inner.disposed.load(Ordering::Acquire)
+            {
+                return Err(failed_start::SESSION_REPLACED.to_owned());
+            }
+            if state.stopped_starts.contains(thread_id) {
+                return Err(failed_start::STOPPED_BEFORE_OPEN.to_owned());
+            }
+        }
         admit_one(&state, thread_id, limit)?;
+        if retry.is_none() {
+            state.rejected_resumes.remove(thread_id);
+            state.stopped_starts.remove(thread_id);
+        }
         state
             .pending_starts
             .insert(thread_id.to_owned(), cwd.to_owned());
@@ -273,6 +298,15 @@ impl ThreadSessionService {
         payload: &Value,
         controlled: bool,
     ) -> Result<Value, ThreadCommandError> {
+        self.start_if_current(payload, controlled, None)
+    }
+
+    pub(super) fn start_if_current(
+        &self,
+        payload: &Value,
+        controlled: bool,
+        retry: Option<ExecutionGeneration>,
+    ) -> Result<Value, ThreadCommandError> {
         let requested = payload["threadId"].as_str();
         if !controlled && let Some(thread_id) = requested {
             self.assert_unowned(thread_id)?;
@@ -283,11 +317,15 @@ impl ThreadSessionService {
         if starts_with_message(&payload) {
             payload["userMessageItemId"] = json!(message_item_id(&payload));
         }
-        self.launch_thread(&payload)
+        self.launch_thread(&payload, retry)
             .map_err(|error| self.settle_failed_start(&payload, replacing, error))
     }
 
-    fn launch_thread(&self, payload: &Value) -> Result<Value, ThreadCommandError> {
+    fn launch_thread(
+        &self,
+        payload: &Value,
+        retry: Option<ExecutionGeneration>,
+    ) -> Result<Value, ThreadCommandError> {
         let thread_id = payload
             .get("threadId")
             .and_then(Value::as_str)
@@ -378,7 +416,7 @@ impl ThreadSessionService {
         }
 
         // Validate the launch before retiring the incumbent session.
-        let (_admission, settings) = self.admit_agent_start(&thread_id, &cwd)?;
+        let (_admission, settings) = self.admit_launch(&thread_id, &cwd, retry)?;
         // Checked once admitted: a removal registers first, then waits for
         // admitted starts before it closes the thread.
         self.refuse_removed(&thread_id, payload)?;
@@ -1648,6 +1686,16 @@ impl ThreadSessionService {
                     );
                 }
                 state_event = Some(session.thread_state_event(false));
+            } else if (guard.rejected_resumes.get(&thread_id) == Some(&generation)
+                || (prompt.trim().is_empty() && immediate_prompt.is_none()))
+                && guard
+                    .retained_terminals
+                    .get(&thread_id)
+                    .is_some_and(|snapshot| snapshot.generation == term_instance_id)
+            {
+                // The CLI exited before execd returned its handle. The exit
+                // callback owns completion; do not submit the prompt twice.
+                return Ok(json!({ "threadId": thread_id }));
             } else {
                 stale_handle = Some(handle.clone());
             }
@@ -1960,6 +2008,9 @@ impl ThreadSessionService {
                         .resume
                         .take()
                         .and_then(|resume| resume.replacement(term));
+                    if replacement.is_some() {
+                        guard.rejected_resumes.insert(tid_exit.clone(), generation);
+                    }
                     let (r_from, r_to, r_data, r_changes) = term
                         .scrollback
                         .read_tail(MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS);
@@ -2029,6 +2080,7 @@ impl ThreadSessionService {
                 Some(launch) => ThreadSessionService::relaunch_terminal(
                     inner,
                     tid_exit.clone(),
+                    generation,
                     launch,
                     report_exit,
                 ),

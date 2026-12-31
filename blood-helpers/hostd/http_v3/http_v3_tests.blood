@@ -62,6 +62,41 @@ test "environment descriptor reports protocol version 17 and desktopId" {
     let hdrs: Map<str, str> = Map.new()
     hdrs.insert("authorization", "Bearer ${tok.access_token}")
 
+    // A present Git projection must be a complete snapshot, even for an empty profile.
+    let shell = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/snapshot?reads=bounded-v1", path: "/api/snapshot", query: "reads=bounded-v1",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1002)
+    assert shell.status == 200
+    let snapshot = hostdb.parse_json(std.text.from_utf8_lossy(shell.body))?
+    if snapshot.get("gitState") is .Some(git) {
+        assert git.unsigned_at("revision").is_some()
+        for key in ["projects", "targets", "pullRequests", "pullRequestKeyByBranch", "projectPullRequestLists"] {
+            assert git.copy_at(key).is_object()
+        }
+    }
+
+    let statuses = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/agent-statuses", path: "/api/agent-statuses", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1002)
+    assert statuses.status == 200
+    let inventory = hostdb.parse_json(std.text.from_utf8_lossy(statuses.body))?
+    assert inventory.copy_at("windows").serde() == "[]"
+    assert inventory.copy_at("wsl").serde() == "[]"
+    assert inventory.str_at("updatedAt").is_some()
+
+    let sparse = settings_view_with_runtime("{\"providerOrder\":[\"sample\"]}", .None)
+    let projected = hostdb.parse_json(sparse)?
+    assert projected.copy_at("providerOrder").serde() == "[\"sample\"]"
+    assert projected.str_at("worktreeStorageMode").is_some()
+    assert projected.copy_at("agentSettings").is_object()
+    assert projected.copy_at("disabledAgents").is_array()
+    assert !projected.has("privacy")
+    let nested = hostdb.parse_json(settings_view_with_runtime("{\"usage\":{\"showInSidebar\":false}}", .None))?
+    assert nested.copy_at("usage").bool_at("showInSidebar") == .Some(false)
+    assert nested.copy_at("usage").bool_at("autoRefresh") == .Some(true)
+
     // GET /api/projects serves legacy list unless reads=bounded-v1.
     let leg_proj = route_request(ctx, hostd_transport.HttpRequest {
         method: "GET", target: "/api/projects", path: "/api/projects", query: "",
@@ -364,4 +399,15 @@ test "environment descriptor reports protocol version 17 and desktopId" {
     }, true, 1017)
     assert lcb_resp.status == 401
     }
+}
+
+test "desktop snapshots keep owner settings and machine secrets while accepting ordinary edits" {
+    let saved = hostdb.parse_json("{\"bloodFrontend\":true,\"bloodHelpersBackend\":\"blood\",\"machineSettings\":{\"one\":{\"agentSettings\":{\"sample\":{\"sdkApiKey\":\"sealed\"}}}}}")?
+    let next = hostdb.parse_json("{\"themeMode\":\"dark\",\"bloodFrontend\":false,\"agentSettings\":{\"sample\":{\"sdkApiKey\":\"ignored\"}}}")?
+    keep_desktop_managed_settings(saved, mut next)
+    assert next.bool_at("bloodFrontend") == .Some(true)
+    assert next.str_at("bloodHelpersBackend") == .Some("blood")
+    assert next.str_at("themeMode") == .Some("dark")
+    assert next.copy_at("machineSettings").serde() == saved.copy_at("machineSettings").serde()
+    assert !next.serde().contains("ignored")
 }

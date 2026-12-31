@@ -73,3 +73,20 @@ test "profile_owner strips .host-v1 namespace suffix and releases data fence for
         fence_db.batch("ROLLBACK;")?
     }
 }
+
+test "desktop admission reserves the namespace without preparing the profile" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.FsNative, hostdb.Sqlite } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-admission-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.join(tmp.path(), "profile.host-v1")
+        assert (try hostd_db.DesktopNamespace.acquire("relative/profile.host-v1")).is_err()
+        let lease = hostd_db.DesktopNamespace.acquire(root)?
+        defer hostd_db.DesktopNamespace.release(move lease)
+        assert !std.sys.Fs.exists(root)?
+        let db = hostdb.Db.open(std.path.join(tmp.path(), "profile.host-data.sqlite"), SQLITE_OPEN_RW_NOFOLLOW)?
+        defer db.close()
+        db.batch("BEGIN IMMEDIATE")?
+        assert db.text("SELECT generation FROM fence_epoch", [])? == lease.generation
+        db.batch("ROLLBACK")?
+    }
+}

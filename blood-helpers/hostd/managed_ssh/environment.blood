@@ -260,8 +260,10 @@ pub fn validate_environment_config_json(raw: str) -> Result<EnvironmentConfig, s
     let launch_script: Option<str> = .None
     let pair_script: Option<str> = .None
     if doc.get("scripts") is .Some(sc) && sc.is_object() {
-        launch_script = sc.owned_at("launch")
-        pair_script = sc.owned_at("pair")
+        launch_script = sc.owned_at("launchScript")
+        if launch_script.is_none() { launch_script = sc.owned_at("launch") }
+        pair_script = sc.owned_at("pairScript")
+        if pair_script.is_none() { pair_script = sc.owned_at("pair") }
     }
     .Ok(EnvironmentConfig {
         main_bundle_dir: main_dir,

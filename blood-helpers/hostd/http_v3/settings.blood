@@ -76,6 +76,27 @@ priv fn preserve_forbidden_setting_keys(existing: hostdb.J, mut incoming: hostdb
     }
 }
 
+// A preferences snapshot cannot overwrite fields managed by the host or
+// erase secrets omitted from the renderer's copy, including machine scopes.
+pub fn keep_desktop_managed_settings(saved: hostdb.J, mut incoming: hostdb.J) {
+    for key in ["acpRegistryInstalledAgents", "acpRegistryAutoInstallOptOuts", "agentHookSupport",
+        "crossagentSelectionUsage", "crossagentRoutingOverrides", "mcpServers", "agentInstances",
+        "bloodHelpersBackend", "bloodFrontend"] {
+        if saved.has(key) {
+            incoming.set(key, saved.copy_at(key))
+        } else {
+            incoming.drop(key)
+        }
+    }
+    for key in ["agentSettings", "machineSettings"] {
+        if !incoming.has(key) && !saved.has(key) { continue }
+        let next = if incoming.copy_at(key).is_object() { incoming.lift(key) } else { hostdb.J.object() }
+        strip_forbidden_setting_keys(mut next)
+        preserve_forbidden_setting_keys(saved.copy_at(key), mut next)
+        incoming.set(key, move next)
+    }
+}
+
 priv fn filter_settings_j(parsed: hostdb.J) -> hostdb.J {
     if !parsed.is_object() { return hostdb.J.object() }
     let view = hostdb.J.object()
@@ -94,9 +115,29 @@ pub fn filter_settings_view(raw_json: str) -> str {
     filter_settings_j(parsed).serde()
 }
 
+priv fn fill_setting_defaults(mut stored: hostdb.J, defaults: hostdb.J) {
+    if !stored.is_object() || !defaults.is_object() { return }
+    for key in defaults.keys() {
+        let fallback = defaults.copy_at(key)
+        if !stored.has(key) {
+            stored.set(key, move fallback)
+        } else if fallback.is_object() {
+            let child = stored.lift(key)
+            fill_setting_defaults(mut child, fallback)
+            stored.set(key, move child)
+        }
+    }
+}
+
 priv fn settings_view_with_runtime(raw_json: str, runtime_json_opt: Option<str>) -> str {
     let parsed = hostdb.parse_json(raw_json) catch { hostdb.Unreadable { .. } => hostdb.J.object() }
+    // Sparse profiles still need the complete remote settings contract. Apply
+    // the same defaults as native hostd on the response side only.
+    let defaults = hostdb.parse_json(hostd_generated.REMOTE_SETTINGS_DEFAULTS) catch {
+        hostdb.Unreadable { .. } => hostdb.J.object()
+    }
     let view = filter_settings_j(parsed)
+    fill_setting_defaults(mut view, defaults)
     if runtime_json_opt is .Some(rt_raw) {
         let rt_val = hostdb.parse_json(rt_raw) catch { hostdb.Unreadable { .. } => .Null }
         if rt_val.is_object() {

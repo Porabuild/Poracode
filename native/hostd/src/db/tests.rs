@@ -1186,12 +1186,16 @@ fn each_finished_turn_is_recorded_under_its_reply() {
             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
               VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
         ").expect("seed");
-    let state = |status: &str| {
-        db.persist_thread_state_event(&json!({"threadId":"t","status":status,"attention":"none"}))
-            .expect("persist");
+    // Give the first turn a fixed timestamp so it cannot collide with the
+    // acceptance time stamped by the deferred writer on a fast machine.
+    let state = |status: &str, now: Option<&str>| {
+        db.persist_thread_state_event(&json!({
+            "threadId": "t", "status": status, "attention": "none", "now": now
+        }))
+        .expect("persist");
     };
-    let reply = |id: &str, position: i64| {
-        db.lock()
+    let reply = |conn: &Connection, id: &str, position: i64| {
+        conn
             .execute(
                 "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
                  VALUES ('t',?1,?2,'assistant_message','completed','{}','{}')",
@@ -1208,22 +1212,24 @@ fn each_finished_turn_is_recorded_under_its_reply() {
             .map(|turn| turn["anchorItemId"].as_str().unwrap_or_default().to_owned())
             .collect::<Vec<_>>()
     };
-    state("working");
-    reply("first", 1);
+    let first = Some("2026-01-02T00:00:00.000Z");
+    state("working", first);
+    reply(&db.lock(), "first", 1);
     // Waiting for the user is part of the same turn.
-    state("needs_approval");
-    state("working");
+    state("needs_approval", first);
+    state("working", first);
     assert!(turns().is_empty());
-    state("idle");
+    state("idle", first);
     assert_eq!(turns(), ["first"]);
 
     // A state deferred behind another writer still records its turn.
     let external = Connection::open(&path).expect("external");
     external.execute_batch("BEGIN IMMEDIATE").expect("lock");
-    state("working");
-    state("idle");
-    external.execute_batch("ROLLBACK").expect("release");
-    reply("second", 2);
+    state("working", None);
+    state("idle", None);
+    // Commit the anchor before the retry worker can drain the queued close.
+    reply(&external, "second", 2);
+    external.execute_batch("COMMIT").expect("release");
     db.flush_pending_writes();
     assert_eq!(turns(), ["first", "second"]);
 }

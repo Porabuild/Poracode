@@ -2,6 +2,7 @@ Package {
     name: "hostd_bin"
     entry: "hostd_bin.main"
     deps: [
+        Dep { name: "hostd_profile_owner", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "wire", caps: [] }
         Dep { name: "oscrypto", caps: [], allow_ffi: true }
         Dep { name: "provider_child", caps: [], allow_ffi: true }

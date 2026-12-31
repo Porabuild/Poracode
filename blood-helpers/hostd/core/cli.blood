@@ -174,5 +174,6 @@ pub fn parse_serve_args(args: Vec<str>) -> ServeOptions fails { CliError } {
         }
         o.log_level = .Some(norm)
     }
+    if o.desktop_ipc { o.host_mode = "desktop" }
     o
 }

@@ -48,7 +48,7 @@ pub fn handle_set_agent_secret_setting(
         .None
     } else {
         let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
-            ctx.root, ctx.secret_storage_key, ctx.host_mode == "desktop"
+            ctx.root, ctx.storage_key(), ctx.host_mode == "desktop"
         )?
         .Some(kr.seal(raw_value)?)
     }

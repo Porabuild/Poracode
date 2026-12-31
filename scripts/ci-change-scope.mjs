@@ -52,6 +52,8 @@ const NATIVE_IOS_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|public\/notification\.mp3$|scripts\/generate-native-custom-themes|\.github\/workflows\/native-ci\.yml$)/u;
 
 const BLOOD_PACKAGING_PATHS = [
+  /^blood\/(?:scripts\/desktop\.py|tests\/test_desktop_helpers\.py|packages\/shell_desktop\/registry\.blood)$/u,
+  /^native\/hostd\/src\/remote_settings_defaults\.json$/u,
   /^blood-helpers\//u,
   /^(?:native\/computer-use-helper\/|scripts\/prepare-computer-use-helper\.mjs$|src\/shared\/contracts\/computerUse\.ts$)/u,
   /^build\/(?:blood-helpers\.cjs|after-pack\.cjs)$/u,
