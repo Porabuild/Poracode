@@ -183,13 +183,19 @@ priv fn retire_orphan(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostd
         }
     }
     let ev_lease = evidence.text_at("leaseId")
-    if !claimed || claim_lease.is_empty() || claim_epoch is .None
+    let has_pid = orphan.int_at("pid") is .Some(_)
+    let has_ticks = orphan.str_at("creationTicks") is .Some(_)
+    let id_bad = has_pid != has_ticks
+        || (!has_pid && !is_blank(orphan, "pid"))
+        || (!has_ticks && !is_blank(orphan, "creationTicks"))
+        || (!is_blank(orphan, "jobName") && !is_job_of(authority.text_at("rootId"), generation, orphan))
+    if !claimed || claim_lease.is_empty() || claim_epoch is .None || id_bad
         || !is_lease_str_forward(db, generation, claim_lease, ev_lease)?
         || is_quarantined(db, scope, .None, true)? { return blocked }
     let now = hostdb.now_ms()
     let current_executor = params.text_at("currentExecutorInstanceId")
     let id = retirement_id(operation)
-    if claim_executor != current_executor {
+    if claim_executor != current_executor || claim_state == "unresolved" {
         let _ = db.run_cached(r#"UPDATE execution_claims SET os_pid=COALESCE(os_pid,?1),os_creation_time=COALESCE(os_creation_time,?2),
             job_name=COALESCE(job_name,?3),lease_id=?4,state='retired',desired_state='retire',updated_at=?5
             WHERE execution_generation_id=?6"#, [
@@ -208,12 +214,11 @@ priv fn retire_orphan(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostd
         result.set("retired", .Bool(true))
         return result
     }
-    let next_state = if claim_state == "unresolved" { "reconciling" } else { claim_state }
     let _ = db.run_cached(r#"UPDATE execution_claims SET os_pid=COALESCE(os_pid,?1),os_creation_time=COALESCE(os_creation_time,?2),
-        job_name=COALESCE(job_name,?3),lease_id=?4,state=?5,updated_at=?6
-        WHERE execution_generation_id=?7"#, [
+        job_name=COALESCE(job_name,?3),lease_id=?4,updated_at=?5
+        WHERE execution_generation_id=?6"#, [
         int_arg(orphan, "pid"), orphan.text_arg("creationTicks"), orphan.text_arg("jobName"),
-        .Text(ev_lease), .Text(next_state), .Int(now), .Text(generation)
+        .Text(ev_lease), .Int(now), .Text(generation)
     ])?
     settle_readoptions(db, generation, ev_lease, now)?
     let state = db.find_text("SELECT state FROM execution_operations WHERE operation_id=?1 AND execution_generation_id=?2 AND kind='retire'", [.Text(id), .Text(generation)])? ?? ""
@@ -221,7 +226,7 @@ priv fn retire_orphan(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostd
         let dispatch = params.clone()
         dispatch.set_text("action", "dispatchRetirement")
         let _ = retire(db, dispatch)?
-    } else if next_state == "dispatching" {
+    } else if claim_state == "dispatching" {
         let _ = db.run_cached("UPDATE execution_claims SET state='reconciling',updated_at=?1 WHERE execution_generation_id=?2", [.Int(now), .Text(generation)])?
     }
     finish_executor_retirement(db, params, uuid_of(operation)?)?

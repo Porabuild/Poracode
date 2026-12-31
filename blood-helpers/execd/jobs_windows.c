@@ -188,37 +188,38 @@ static int pc_query_pid_creation_nt(DWORD pid, uint64_t *out_ticks) {
     query_fn query = (query_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
     if (!query) return -1;
     ULONG size = 65536;
-    uint8_t *buf = NULL;
     for (int attempt = 0; attempt < 12; ++attempt) {
-        uint8_t *next = realloc(buf, size);
-        if (!next) { free(buf); return -1; }
-        buf = next;
+        uint8_t *buf = calloc(1, size);
+        if (!buf) return -1;
         ULONG needed = 0;
         LONG st = query(5 /* SystemProcessInformation */, buf, size, &needed);
         if (st == STATUS_INFO_LENGTH_MISMATCH) {
+            free(buf);
             ULONG grown = needed > size ? needed + 65536 : size * 2;
-            if (grown <= size || grown > 16U * 1024U * 1024U) { free(buf); return -1; }
+            if (grown <= size || grown > 64U * 1024U * 1024U) return -1;
             size = grown;
             continue;
         }
         if (st < 0) { free(buf); return -1; }
+        size_t written = (size_t)needed < (size_t)size ? (size_t)needed : (size_t)size;
         size_t offset = 0;
         int found = 0;
-        while (offset + sizeof(pc_sys_proc_info) <= size) {
+        while (offset + sizeof(pc_sys_proc_info) <= written) {
+            if (offset % _Alignof(pc_sys_proc_info) != 0) { free(buf); return -1; }
             const pc_sys_proc_info *info = (const pc_sys_proc_info *)(buf + offset);
             if ((DWORD)(uintptr_t)info->UniqueProcessId == pid) {
+                if (info->CreateTime.QuadPart <= 0) { free(buf); return -1; }
                 *out_ticks = (uint64_t)info->CreateTime.QuadPart;
                 found = 1;
                 break;
             }
             if (!info->NextEntryOffset) break;
-            if (info->NextEntryOffset > size - offset) { free(buf); return -1; }
+            if (info->NextEntryOffset > written - offset) { free(buf); return -1; }
             offset += info->NextEntryOffset;
         }
         free(buf);
         return found;
     }
-    free(buf);
     return -1;
 }
 
@@ -262,7 +263,7 @@ static int pc_query_job_pids(HANDLE object, DWORD **out_pids, DWORD *out_count) 
 int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
     wchar_t *name = pc_wide(job);
     if (!name) return 0;
-    HANDLE root = NULL, object = NULL;
+    HANDLE root = NULL, foreign = NULL, object = NULL;
     HANDLE *retained = NULL;
     DWORD *job_pids = NULL;
     DWORD used = 0, job_pid_count = 0;
@@ -284,13 +285,15 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
             }
         } else {
             uint64_t created = pc_creation(q);
-            CloseHandle(q);
-            if (!created) goto done;
+            if (!created) { CloseHandle(q); goto done; }
             if (ticks && created != ticks) {
+                foreign = q;
                 reused = 1;
             } else if (!ticks) {
+                CloseHandle(q);
                 goto done;
             } else {
+                CloseHandle(q);
                 root = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
                 if (!root) {
                     if (GetLastError() != ERROR_INVALID_PARAMETER) goto done;
@@ -298,7 +301,8 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
                     uint64_t verify = pc_creation(root);
                     if (!verify) goto done;
                     if (verify != ticks) {
-                        pc_close_handle(&root);
+                        foreign = root;
+                        root = NULL;
                         reused = 1;
                     } else {
                         DWORD status = WaitForSingleObject(root, 0);
@@ -316,7 +320,12 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
         ok = root && WaitForSingleObject(root, 1000) == WAIT_OBJECT_0;
         goto done;
     }
-    // If reused == true, proceed with known = NULL to terminate our named job.
+    // If reused == true, verify the foreign process is NOT inside our named job
+    // before terminating the job (contradictory claim -> fail closed).
+    if (reused && foreign) {
+        BOOL inside = FALSE;
+        if (!IsProcessInJob(foreign, object, &inside) || inside) goto done;
+    }
     if (!reused && root) {
         BOOL inside = FALSE;
         if (!IsProcessInJob(root, object, &inside)) goto done;
@@ -324,6 +333,11 @@ int32_t pc_ex_reconcile(const char *job, uint32_t pid, uint64_t ticks) {
         else if (live) goto done;
     }
     if (!pc_query_job_pids(object, &job_pids, &job_pid_count)) goto done;
+    if (reused) {
+        for (DWORD i = 0; i < job_pid_count; ++i) {
+            if (job_pids[i] == pid) goto done;
+        }
+    }
     size_t max_handles = (size_t)job_pid_count + (root_in_job ? 1 : 0);
     if (max_handles) {
         retained = calloc(max_handles, sizeof(HANDLE));
@@ -385,6 +399,7 @@ done:
     free(retained);
     free(job_pids);
     pc_close_handle(&object);
+    pc_close_handle(&foreign);
     pc_close_handle(&root);
     free(name);
     return ok;

@@ -32,7 +32,6 @@ priv struct Running {
     outstanding: u64 = 0,
     next_input: u64 = 1,
     orphan: bool = false,
-    reconcile_requested: bool = false,
     unjoined: bool = false,
     discard: bool = false,
     lost: bool = false,
