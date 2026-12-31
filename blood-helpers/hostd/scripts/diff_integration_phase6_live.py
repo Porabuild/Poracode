@@ -83,7 +83,7 @@ def event_until(ws, tid, predicate):
     raise AssertionError((tid, output[-150:]))
 
 
-def expect_turn(ws, tid, reply):
+def expect_turn(ws, tid, reply, *, reject_replay=False):
     # Rust may coalesce the last delta and completion into the same frame.
     seen = False
 
@@ -91,6 +91,10 @@ def expect_turn(ws, tid, reply):
         nonlocal seen
         batch = envelope.get("events", [envelope.get("event", envelope)])
         for event in batch:
+            if reject_replay:
+                assert not event.get("itemId", "").endswith(":0"), event
+                if event.get("type") == "content.delta":
+                    assert event["delta"] == reply and not seen, event
             if event.get("type") == "content.delta" and event.get("delta") == reply:
                 seen = True
             if event.get("type") == "turn.completed":
@@ -234,7 +238,7 @@ while IFS= read -r line; do printf 'response:%s\\n' "$line"; done
         assert not c.call(history_path + "?omitScrollback=1").get("terminalScrollback")
 
 
-def acp_case(binary):
+def acp_case(binary, *, resume=False):
     import sys
     agent = ("qwen", f"#!{sys.executable}\n" + r"""
 import json,sys
@@ -242,19 +246,26 @@ if "--version" in sys.argv:
     print("1.2.3")
     sys.exit(0)
 assert "--acp" in sys.argv
+loaded = False
 def send(**msg):
     print(json.dumps(dict(jsonrpc="2.0", **msg)), flush=True)
 for line in sys.stdin:
     msg = json.loads(line)
     op = msg["method"]
     if op == "initialize":
-        result = {"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}
+        result = {"protocolVersion":1,"agentCapabilities":{"loadSession":True},"authMethods":[]}
     elif op == "session/new":
         result = {"sessionId":"fixture"}
-    elif op == "session/prompt":
-        assert msg["params"]["prompt"][0]["text"] == "say hello"
+    elif op == "session/load":
+        assert msg["params"]["sessionId"] == "fixture"
+        loaded = True
         send(method="session/update", params={"sessionId":"fixture", "update":{
-            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture-response"}}})
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old-replay"}}})
+        result = {}
+    elif op == "session/prompt":
+        assert msg["params"]["prompt"][0]["text"] == ("continue" if loaded else "say hello")
+        send(method="session/update", params={"sessionId":"fixture", "update":{
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fresh-response" if loaded else "fixture-response"}}})
         result = {"stopReason":"end_turn"}
     else:
         continue
@@ -285,25 +296,52 @@ for line in sys.stdin:
                                           "projectLocation": project["location"]})
             expect_turn(ws, tid, "fixture-response")
             c.call(f"/api/threads/{tid}/close", {})
+            if resume:
+                import sqlite3
+                from contextlib import closing
+                event_until(ws, tid, lambda e, _: e["type"] == "thread-exited")
+                c.call(endpoint, {**base, "kind": "start", "prompt": "continue",
+                                  "worktreePath": project["location"]["path"]})
+                expect_turn(ws, tid, "fresh-response", reject_replay=True)
+                c.call(f"/api/threads/{tid}/close", {})
+                event_until(ws, tid, lambda e, _: e["type"] == "thread-exited")
+                history = json.dumps(c.call(f"/api/threads/{tid}/history"))
+                assert "old-replay" not in history and "fresh-response" in history
+                with closing(sqlite3.connect(root / "state.sqlite")) as db:
+                    rows = db.execute("SELECT item_id, state FROM thread_runtime_items "
+                                      "WHERE thread_id=? AND type='assistant_message'", (tid,)).fetchall()
+                    assert len(rows) == 2 and all(not item.endswith(":0") and state == "completed"
+                                                  for item, state in rows), rows
         finally:
             ws.close()
 
 
-def desktop_preferences(request):
+def desktop_preferences(request, client):
     import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
 
     def snapshot():
         return request("call-service", dict(name="settingsTransactionSnapshot", payload={}))
 
-    def apply(authority, *edits):
+    def apply(authority, *edits, reject=False):
         mutation = dict(version=1, authorityId=authority, edits=list(edits))
-        return request("call-service", dict(name="settingsTransactionMutate", payload=mutation))
+        return request("call-service", dict(name="settingsTransactionMutate", payload=mutation), reject=reject)
 
     original = snapshot()
     authority = original["authorityId"]
     edit = dict(subject=dict(kind="field", field="codeWordWrap"), operation="set",
                 expectedRevision="missing", value=True)
-    assert apply("previous-owner", edit)["status"] == "conflict"
+    stale = str(uuid.uuid4())
+    missing = dict(subject=edit["subject"], revision="missing")
+    conflict = apply(stale, edit)
+    assert conflict["status"] == "conflict" and conflict["reason"] == "authority-changed"
+    assert conflict["current"] == [missing] and conflict["authorityId"] == authority
+    apply(stale, edit, edit, reject=True)
+    for invalid in (dict(edit, value="true"), dict(edit, expectedRevision="invalid"),
+                    dict(edit, subject=dict(kind="field", field="privacy"))):
+        apply(stale, invalid, reject=True)
+    assert snapshot() == original
     assert apply(authority, edit)["status"] == "committed"
     field = '["field","codeWordWrap"]'
     pair = json.dumps([field, True], separators=(",", ":")).encode()
@@ -311,11 +349,29 @@ def desktop_preferences(request):
     assert snapshot()["revisions"][field] == revision
     tools = dict(subject=dict(kind="entry", field="disabledBuiltInMcpTools", key="browser"),
                  operation="set", expectedRevision="missing", value=["api"])
-    assert apply(authority, tools, edit)["status"] == "conflict"
+    conflict = apply(authority, tools, edit)
+    assert conflict["status"] == "conflict" and conflict["reason"] == "revision-changed"
+    assert conflict["current"] == [dict(subject=tools["subject"], revision="missing"),
+                                   dict(subject=edit["subject"], revision=revision, value=True)]
     assert "disabledBuiltInMcpTools" not in snapshot()["settings"]
     assert apply(authority, tools)["status"] == "committed"
     assert apply(authority, dict(edit, expectedRevision=revision, value=False))["status"] == "committed"
+    # The desktop has one IPC reader. Race that writer against the independent
+    # paired HTTP worker sharing the same settings authority.
+    barrier = Barrier(2)
+
+    def remote():
+        barrier.wait(timeout=5)
+        return client.call("/api/settings", {"autoArchiveDoneAfterDays": 14})
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(remote)
+        barrier.wait(timeout=5)
+        news = dict(edit, subject=dict(kind="field", field="newsLineEnabled"), value=False)
+        assert apply(authority, news)["status"] == "committed"
+        assert future.result()["settings"]["autoArchiveDoneAfterDays"] == 14
     saved = snapshot()["settings"]
+    assert saved["newsLineEnabled"] is False and saved["autoArchiveDoneAfterDays"] == 14
     assert saved["codeWordWrap"] is False and saved["disabledBuiltInMcpTools"] == {"browser": ["api"]}
 
 
@@ -330,12 +386,15 @@ def desktop_case(binary):
             assert hello["role"] == "supervisor"
             ipc_send(sock, {**hello, "role": "main", "token": ipc["token"]})
 
-            def request(op, body):
+            def request(op, body, *, reject=False):
                 ticket = str(uuid.uuid4())
                 ipc_send(sock, {"version": 19, "id": ticket, "operation": op, "payload": body})
                 while True:
                     msg = ipc_recv(sock)
                     if msg.get("replyTo") == ticket:
+                        if reject:
+                            assert msg["ok"] is False, msg
+                            return
                         assert msg["ok"], msg
                         return msg["data"]
 
@@ -345,11 +404,17 @@ def desktop_case(binary):
             request("initialize", {"baseDir": str(root), "dbPath": str(root / "state.sqlite"),
                                    "desktop": {}, "supervisor": {}})
             request("start-supervisor", {"extraEnv": {}})
-            desktop_preferences(request)
+            desktop_preferences(request, c)
             memory = request("call-database", {"name": "memoryCommand", "payload": {"action": "status"}})
+            assert memory["enabled"] is False and memory["learning"] is True
+            assert memory["syncEnabled"] is True and memory["captureTiming"] == "settle-2m"
             assert memory["entryCount"] == memory["pendingCandidates"] == 0
             loc = {"projectLocation": project["location"]}
             assert supervisor("getGitStatus", loc)["branch"] == "main"
+            report = supervisor("gitProjectSnapshot", loc)
+            assert report["status"]["branch"] == report["branches"]["current"] == "main"
+            assert report["worktrees"][0]["isMain"] and report["ghAvailable"] is None
+            assert report == c.call("/api/git/call", dict(procedure="gitProjectSnapshot", payload=loc))["result"]
             tid = str(uuid.uuid4())
             supervisor("startShell", {**loc, "shellId": tid, "initialSize": {"cols": 90, "rows": 24}})
             ws = c.ws()

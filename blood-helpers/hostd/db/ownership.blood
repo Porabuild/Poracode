@@ -270,7 +270,7 @@ pub fn validate_host_root_manifest(root: str, profile_namespace: str, launch_roo
             // Compare that spelling too, without resolving any path read
             // from the manifest or changing the canonical lease location.
             let paths_match = manifest_paths_match(doc, root, profile_namespace) ||
-                (!launch_root.is_empty() && launch_root != root && manifest_paths_match(doc, launch_root, profile_namespace))
+                matches_launch_manifest(doc, root, profile_namespace, launch_root)
             if !doc.is_object() || !ver_ok || !ts_ok || !paths_match
                 || source.str_at("activation") != .Some("ready") {
                 fail OwnershipError.Busy { message: invalid }
@@ -297,9 +297,9 @@ pub fn validate_host_root_manifest(root: str, profile_namespace: str, launch_roo
     false
 }
 
-pub fn require_host_root_manifest(root: str, profile_namespace: str)
+pub fn require_host_root_manifest(root: str, profile_namespace: str, launch_root: str = "")
     needs { std.sys.Fs, hostd_core.FsNative } fails { OwnershipError } {
-    if !validate_host_root_manifest(root, profile_namespace)? {
+    if !validate_host_root_manifest(root, profile_namespace, launch_root)? {
         fail OwnershipError.Busy { message: "host root manifest refused: missing host root manifest" }
     }
 }
@@ -308,7 +308,8 @@ pub fn ensure_host_root_manifest(root: str, profile_namespace: str, now_ms: u64,
     if validate_host_root_manifest(root, profile_namespace, launch_root)? { return }
     let path = std.path.join(root, HOST_ROOT_MANIFEST_FILE)
     let ts = hostd_core.now_iso(now_ms)
-    let ns = manifest_namespace(root, profile_namespace)
+    let ns = if !launch_root.is_empty() && profile_namespace == strip_host_v1(launch_root) &&
+        same_profile_root(root, launch_root) { strip_host_v1(root) } else { manifest_namespace(root, profile_namespace) }
     let body = "{\n  \"layoutVersion\": 1,\n  \"profileNamespace\": ${hostd_core.json_escape(ns)},\n  \"dataRoot\": ${hostd_core.json_escape(root)},\n  \"createdAt\": ${hostd_core.json_escape(ts)},\n  \"source\": {\n    \"kind\": \"empty\",\n    \"activation\": \"ready\"\n  }\n}\n"
     hostd_core.replace_private_text(path, body) catch {
         std.sys.IoError { .. } => fail OwnershipError.Io { message: "failed to write host-root.json" }

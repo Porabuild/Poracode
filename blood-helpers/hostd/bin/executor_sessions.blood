@@ -66,7 +66,10 @@ priv fn executor_on_event(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx
             let launch = hostdb.record([("operationId", .Str(s.instance.clone())), ("leaseId", msg.copy_at("leaseId")),
                 ("currentExecutorInstanceId", .Str(ex.id.clone())), ("executorInstanceId", .Str(ex.id.clone())),
                 ("pid", msg.copy_at("pid")), ("creationTicks", msg.copy_at("creationTicks")), ("jobName", .Str(job))])
-            if !custody(j, "recordExecutionStarted", move launch)?.is_true("changed") { return .Err(bad) }
+            // A late start still advances the durable witness, but must
+            // never turn an ambiguous, cancelled launch back into a live one.
+            let action = if s.launch_expired { "recordExecutionIdentity" } else { "recordExecutionStarted" }
+            if !custody(j, action, move launch)?.is_true("changed") { return .Err(bad) }
             if ex.awaiting_start == s.instance { ex.awaiting_start = "" }
             if s.closing || !started(ctx, mut svc, mut s, .None) {
                 s.closing = true
@@ -120,6 +123,18 @@ priv fn executor_on_event(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx
     .Ok(true)
 }
 
+// Only detach the expired request. Keep its exact operation identity until
+// retirement so a late acknowledgement can be closed and collected safely.
+priv fn expire_launch(mut ex: Executor, mut s: Session, now: u64) -> bool {
+    if s.started || s.deadline == 0 || now < s.deadline || ex.awaiting_start != s.instance { return false }
+    ex.awaiting_start = ""
+    s.deadline = 0
+    s.launch_expired = true
+    s.closing = true
+    s.input = []
+    true
+}
+
 priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: hostd_http_v3.ServerContext,
     mut owner: Owner, mut svc: supervisor_host_providers.ThreadSessionService) -> Result<bool, str>
     needs { hostdb.Engine, hostdb.custody.Files, Endpoint, oscrypto.Native, std.sys.Clock } {
@@ -128,9 +143,19 @@ priv fn drive_executor(mut ex: Executor, j: hostd_execd_recovery.Journal, ctx: h
     if renew { ex.renewal = now + 8000 }
     for id in ex.operations.keys() {
         let .Some(key) = ex.operations.get_view(id) else { continue }
-        if !renew && owner.sessions.get_view(key) is .Some(active) && active.input.is_empty() { continue }
+        if !renew && ex.awaiting_start != id && owner.sessions.get_view(key) is .Some(active) && active.input.is_empty() { continue }
         let .Some(s) = owner.sessions.remove(key) else { continue }
-        let result = executor_flush_session(mut ex, mut s, renew)
+        let result: Result<(), str> = if expire_launch(mut ex, mut s, now) {
+            let msg = "Executor did not confirm the launch."
+            reply(ctx, s.ticket, .Err(hostd_repositories.domain_err(504, "command_outcome_uncertain", msg)))
+            s.ticket = 0
+            hostd_http_v3.settle_automation(ctx, s.schedule_run, .Launch, 1, msg, now, true)
+            s.schedule_run = ""
+            match custody(j, "markLaunchAmbiguous", hostdb.record([("operationId", .Str(id.clone()))])) {
+                .Ok(_) => executor_control(mut ex, s, "close", hostdb.J.object()),
+                .Err(reason) => .Err(reason),
+            }
+        } else { executor_flush_session(mut ex, mut s, renew) }
         owner.sessions.insert(key.to_owned(), move s)
         result?
     }

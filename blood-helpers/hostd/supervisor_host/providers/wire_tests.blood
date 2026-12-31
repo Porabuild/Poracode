@@ -350,3 +350,30 @@ test "failed SDK turns preserve their id and failed state" {
         assert event.is_text("type", "turn_error") && event.is_text("state", "failed") && event.is_text("turnId", "t")
     }
 }
+
+test "interrupt during turn start waits for the turn id and preserves outbound frames" {
+    provide { oscrypto.Native } {
+        let .Ok(disp) = build_dispatcher(true) else { assert false; return }
+        let .Ok(plan) = try disp.resolve("codex") else { assert false; return }
+        let spec = AdapterLaunchSpec { provider_id: "codex", cwd: "/tmp", remote_session_id: .Some("thread") }
+        let .Ok(adapter) = open_adapter_for_plan(plan, spec) else { assert false; return }
+        assert adapter.begin_prompt("hello", 1).is_ok()
+        assert adapter.begin_interrupt() is .Ok(.None) && adapter.pending_interrupt
+        let unrelated = r#"{"method":"turn/started","params":{"threadId":"other","turn":{"id":"foreign"}}}"#
+        assert adapter.feed_inbound_line(unrelated, 2).is_ok()
+        assert adapter.pending_interrupt && adapter.outbound.is_none()
+        adapter.outbound = .Some("prior\n")
+        let start = r#"{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"active"}}}"#
+        assert adapter.feed_inbound_line(start, 2).is_ok()
+        assert !adapter.pending_interrupt
+        let frame = interrupt_frame("thread", "active")
+        assert adapter.outbound == .Some("prior\n$frame")
+        adapter.outbound = .None
+        assert adapter.feed_inbound_line(r#"{"id":1,"result":{"turn":{"id":"active"}}}"#, 3).is_ok()
+        assert adapter.outbound.is_none()
+        assert adapter.feed_inbound_line(r#"{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"active","status":"interrupted"}}}"#, 4).is_ok()
+        assert !adapter.pending_interrupt && adapter.active_turn_id.is_none()
+        assert adapter.begin_prompt("next", 5).is_ok()
+        assert adapter.feed_inbound_line(start, 6).is_ok() && adapter.outbound.is_none()
+    }
+}

@@ -46,7 +46,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 if handler.active is .Some(id) { adapter.active_turn_id = .Some(id.clone()) }
                 for delta in handler.text { events.push(event_json("text_delta", delta)) }
                 if move step.write is .Some(bytes) {
-                    adapter.outbound = .Some(std.bytes.Bytes.into_str_lossy(move bytes))
+                    adapter.append_outbound(std.bytes.Bytes.into_str_lossy(move bytes))
                 }
                 if step.done is .Some(done) {
                     match done {
@@ -57,6 +57,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                         },
                         .Turn { turn, .. } => {
                             adapter.active_turn_id = .None
+                            adapter.pending_interrupt = false
                             let state = match turn.status {
                                 "interrupted" | "cancelled" | "failed" => turn.status.clone(),
                                 _ => "completed",
@@ -66,6 +67,12 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                         },
                         _ => events.push(event_json("rpc_completed", "")),
                     }
+                }
+                if adapter.pending_interrupt && adapter.active_turn_id is .Some(turn)
+                    && adapter.remote_session_id is .Some(thread) {
+                    let frame = interrupt_frame(thread, turn)
+                    adapter.pending_interrupt = false
+                    adapter.append_outbound(move frame)
                 }
             }
         },
@@ -164,4 +171,11 @@ pub fn LiveProviderAdapter.feed_inbound_line(
         },
     }
     .Ok(events)
+}
+
+priv fn LiveProviderAdapter.append_outbound(mut adapter: LiveProviderAdapter, move frame: str) {
+    if std.mem.replace(mut adapter.outbound, .None) is .Some(previous) {
+        previous.push(frame)
+        adapter.outbound = .Some(move previous)
+    } else { adapter.outbound = .Some(move frame) }
 }

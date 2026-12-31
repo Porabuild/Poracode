@@ -89,10 +89,10 @@ impl codex.Handler for SessionNotifications {
     fn notify(mut handler: SessionNotifications, move notification: codex.Notification) {
         match move notification {
             .AgentMessageDelta { delta, .. } => handler.text.push(delta),
-            .TurnStarted { turn_id, .. } => { handler.active = .Some(turn_id) },
             _ => (),
         }
     }
+    // Only the active call validates the thread identity before invoking started.
     fn started(mut handler: SessionNotifications, turn_id: str) { handler.active = .Some(turn_id.clone()) }
     fn can_retarget(mut handler: SessionNotifications, previous: str, replacement: str) -> bool { false }
     fn answer(mut handler: SessionNotifications, id: std.json.Value, method: str, move params: std.json.Value)

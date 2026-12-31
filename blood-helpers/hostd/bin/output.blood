@@ -69,6 +69,9 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 if !started(ctx, mut svc, mut s, move reference) { return false }
                 continue
             }
+            // A provider can replay saved messages while opening a session.
+            // Only a live turn owns durable items and client deltas.
+            if !s.started { continue }
             let completed = kind == "turn_completed" || kind == "turn_error" || kind == "turn.completed"
             if s.sidecar && completed && !first_completion(mut s, event) { continue }
             if !s.schedule_run.is_empty() && (kind == "text_delta" || (kind == "content.delta" && event.is_text("stream", "assistant_text"))) {
@@ -91,6 +94,15 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
     }
     let .Some(msg) = hostdb.read_json(line) else { return false }
     let result = git_result(ctx, s, msg, now)
+    if std.mem.replace(mut s.git_snapshot, .None) is .Some(snapshot) {
+        match snapshot_part(ctx, s, move snapshot, move result) {
+            .Ok(.Some(report)) => reply(ctx, s.ticket, .Ok(move report)),
+            .Ok(.None) => (),
+            .Err(err) => reply(ctx, s.ticket, .Err(move err)),
+        }
+        s.ticket = 0
+        return false
+    }
     if std.mem.replace(mut s.waiting_launch, .None) is .Some(job) {
         let checked = match result {
             .Ok(listing) => resume_checkout(ctx, job, listing, s.cwd),

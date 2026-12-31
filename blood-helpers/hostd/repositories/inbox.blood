@@ -9,6 +9,7 @@ pub struct SupervisorRequest {
     pub size: u64
     pub deadline: u64
     pub schedule_run: str = ""
+    pub git_snapshot: Option<hostdb.J> = .None
     pub checkout: Option<(str, str, str)> = .None
 }
 

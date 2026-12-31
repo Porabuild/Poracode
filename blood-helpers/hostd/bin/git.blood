@@ -177,6 +177,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     let state = Session { ticket: job.id, waiting_launch, method: method.clone(), project: pid, cwd, deadline: job.deadline,
         instance: body.owned_at("worktreePath") ?? body.owned_at("path") ?? "", git_class: .Some(class), before: project,
         prompt: body.owned_at("message") ?? "" }
+    state.git_snapshot = job.git_snapshot.clone()
     if !queue_frame(mut state, request.serde()) { return .Err(invalid("Git request too large.")) }
     if owner.git.try_acquire(class, git_environment()) is .Err(reason) {
         return .Err(hostd_repositories.domain_err(503, "git_admission_wait_timeout", reason))
@@ -347,4 +348,35 @@ priv fn commit_hash(output: str) -> Option<str> {
         if hash.len() >= 7 && std.enc.is_lower_hex(hash) { return .Some(hash) }
     }
     .None
+}
+
+// Continue on a later owner tick so the current Git permit is released
+// before the next read. Keep partial results out of the caller's payload.
+priv fn snapshot_part(ctx: hostd_http_v3.ServerContext, s: Session, move snapshot: hostdb.J,
+    move result: Result<hostdb.J, hostd_repositories.DomainError>)
+    -> Result<Option<hostdb.J>, hostd_repositories.DomainError> {
+    let next = match s.method {
+        "getGitStatus" => {
+            snapshot.set("status", result?)
+            "gitListBranches"
+        },
+        "gitListBranches" => {
+            let branches = match move result { .Ok(value) => value, .Err(_) => hostdb.J.Null }
+            snapshot.set("branches", move branches)
+            "gitListWorktrees"
+        },
+        "gitListWorktrees" => {
+            let trees = match move result { .Ok(value) => value.lift("worktrees"), .Err(_) => hostdb.J.Null }
+            snapshot.set("worktrees", move trees)
+            snapshot.set("ghAvailable", .Null)
+            return .Ok(.Some(move snapshot))
+        },
+        _ => return .Err(failed("Invalid Git snapshot stage.")),
+    }
+    let payload = hostdb.record([("projectLocation", s.before.copy_at("location"))])
+    let size = payload.serde().len() + snapshot.serde().len()
+    let job = hostd_repositories.SupervisorRequest { id: s.ticket, deadline: s.deadline, size,
+        procedure: next, payload, git_snapshot: .Some(move snapshot) }
+    ctx.removals.with_mutex { mut state => state.supervisor.requeue(job) }?
+    .Ok(.None)
 }

@@ -116,13 +116,17 @@ priv fn dispatch_memory_command(
     ctx: hostd_http_v3.ServerContext,
     payload: hostdb.J,
     now_ms: u64
-) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine } {
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     let action = payload.owned_at("action") ?? ""
     match action {
         "status" => {
             let input = payload.clone()
             input.drop("repoKey")
+            let .Some(settings) = hostd_http_v3.memory_settings(ctx) else {
+                return .Err(.Refused("Memory settings unavailable."))
+            }
             let status = run_db(ctx, "read_memory_status", move input)?
+            for key in settings.keys() { status.set(key, settings.copy_at(key)) }
             .Ok(DbRpcOutcome { data_json: status.serde() })
         },
         "list" => {
@@ -198,7 +202,7 @@ pub fn dispatch_db_rpc(
     payload: hostdb.J,
     opts: DbRpcOptions,
     now_ms: u64
-) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine } {
+) -> Result<DbRpcOutcome, DbRpcError> needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     if !is_database_wire_procedure(name) {
         return .Err(.UnknownProcedure(name.clone()))
     }
