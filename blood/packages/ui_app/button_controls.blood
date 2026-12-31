@@ -213,13 +213,14 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:poraui.theme.Th
     if spec.icon.is_some() && !spec.pending && stroke_width!=2.0 {
         fit_button_stroke(mut v,id.child("mark").child("icon"),stroke_width)
     }
-    if margin!=0.0 && with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
+    if with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
         if spec.full_width {
             let slot=id.child("mark").child(if spec.trailing {"leading"} else {"trailing"})
-            if v.decl.find(slot) is .Some(spacer) && v.decl.w[spacer.to_u64()] is .Fixed {pt} {
-                v.decl.w[spacer.to_u64()]=.Fixed(std.f32.max(0.0,pt-margin*2.0))
+            if v.decl.find(slot) is .Some(spacer) {
+                let extent=advance(s,mut v,label,v.decl.font[leaf])+separation
+                v.decl.w[spacer.to_u64()]=.Fixed(std.f32.max(0.0,extent))
             }
-        } else {
+        } else if margin!=0.0 {
             v.decl.pad[mark.to_u64()]=ui.Insets.xy(std.f32.max(0.0,inset+margin),0.0)
         }
     }

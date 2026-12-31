@@ -28,7 +28,7 @@ fn thought_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, widt
                 v.describe(if open { ui.EXPANDED } else { 0u8 }, item.preview)
                 v.row("content", ui.Box { h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
                     v.decorative()
-                    draw_lucide(mut v, "icon", .Extra(.Brain), 12.0, ink)
+                    draw_lucide(mut v, "icon", .Builtin(.Brain), 12.0, ink)
                     let lead = advance(s, mut v, title, words)
                     let line = std.f32.ceil(size * 1.25)
                     v.text_box("title", title, .Fixed(lead), .Fixed(line), v.style(ui.Style {

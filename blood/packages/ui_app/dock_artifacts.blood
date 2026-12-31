@@ -100,7 +100,7 @@ pub fn dock_files_section(s: Model, mut v: ui.View<Msg>, from: u64) {
 
 pub fn dock_artifacts_section(s: Model, mut v: ui.View<Msg>, from: u64) {
     dock_file_collection_section(
-        s, mut v, "artifacts", s.catalog.text("Artifacts").to_owned(), .Extra(.FileCode2),
+        s, mut v, "artifacts", s.catalog.text("Artifacts").to_owned(), .Builtin(.FileCode2),
         s.docks_ui.artifacts_split.artifacts.view_of(),
         s.docks_ui.artifacts_collapsed, s.docks_ui.artifacts_expanded, from, false,
     )
@@ -170,7 +170,7 @@ priv fn dock_media_tile_image(
                 let caption = if !image.alt.is_empty() { image.alt.clone() }
                     else if !image.file_name.is_empty() { image.file_name.clone() }
                     else { s.catalog.text("Media").to_owned() }
-                draw_lucide(mut v, "icon", .Extra(.Images), 16.0, t.muted)
+                draw_lucide(mut v, "icon", .Builtin(.Images), 16.0, t.muted)
                 poraui.text(mut v, "caption", caption, t, poraui.Text { size: 11.0, muted: true, width: .Hug })
             }
         }
@@ -201,7 +201,7 @@ pub fn dock_images_section(s: Model, mut v: ui.View<Msg>, width: f32, from: u64)
     v.col("images", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
         v.describe(if expanded { ui.EXPANDED } else { 0u8 }, title.clone())
         dock_header(s, mut v, t, DockCardHeaderSpec {
-            kind: "images", title, collapse_label, icon: .Extra(.Images),
+            kind: "images", title, collapse_label, icon: .Builtin(.Images),
             expanded, can_collapse: true, from,
             use_custom_toggle: true, toggle_msg: .DockItem(.MediaToggleCollapse),
             right_card: true,

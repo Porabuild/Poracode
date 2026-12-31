@@ -142,31 +142,31 @@ fn sidebar_tooltip(s:Model,mut v:ui.View<Msg>,key:str,anchor:ui.Rect,t:poraui.th
     let pad=m.tooltip_inset
     let face=ui.Font {size_pt:label.size,face:ui.FACE_REGULAR,explicit_face:true,
         letter_spacing:label.tracking,line_height:label.line_height}
-    let slack=1.0f32/64.0f32
-    let limit=std.f32.max(1.0,std.f32.min(m.tooltip_limit,v.width()-2.0*label.size))
-    let width=std.f32.min(advance(s,mut v,message,face)+2.0*pad+slack,limit)
-    let lines=if width<limit {1u64} else {wrapped_label_lines(s,mut v,message,face,std.f32.max(1.0,width-2.0*pad))}
-    let height=std.f32.ceil(label.line_height*lines.to_f32()+2.0*pad)
+    let limit=std.f32.min(m.tooltip_limit,std.f32.max(1.0,v.width()-2.0*pad))
+    let natural=advance(s,mut v,message,face)+2.0*pad
+    let width=std.f32.min(limit,std.f32.ceil(natural*64.0)/64.0)
+    let lines=if natural<=limit {1u64} else {wrapped_label_lines(s,mut v,message,face,width-2.0*pad)}
+    let content:ui.Sizing=if lines==1 {.Hug} else {.Fill}
+    let height=label.line_height*lines.to_f32()+2.0*pad
     let base_spec=poraui.Popover {
         anchor,placement:.Right,offset:3.0,width,height,padding:pad,viewport_inset:label.size,dismiss_outside:false
     }
     let paint=tooltip_paint(s,t)
     let colors=poraui.theme.Theme {overlay:paint,overlay_hairline:paint,..popover_theme(s,t)}
     let native_frost=s.surface!=.Browser && s.platform=="darwin"
-    let detached=detached_popover_shadow(s,mut v,"rail-tip",base_spec,m.popover_radius)
+    let detached=detached_popover_shadow(s,mut v,"rail-tip",base_spec,colors.capped(colors.radius*3.0))
     if native_frost {inset_frost(s,mut v,base_spec)}
     let spec=poraui.Popover {elevation:popover_elevation(s,detached),..base_spec}
-    let metrics=poraui.TooltipMetrics {
-        size:label.size,line_height:label.line_height,padding:pad,offset:3.0
-        max_width:m.tooltip_limit,width_slack:slack,radius:.Some(m.popover_radius)
-    }
-    poraui.tooltip(mut v,"rail-tip",message.to_owned(),colors,spec,Msg.RailHint(.Dismiss),metrics)
-    let panel_id=v.scope_id().child("rail-tip").child("place").child("panel")
-    if v.decl.find(panel_id) is .Some(index) {
-        let at=index.to_u64()
-        let face_style=v.decl.styles[v.decl.style[at].to_u64()]
-        v.decl.style[at]=v.decl.intern_style(index,ui.Style {
-            frost:if native_frost {0.0} else {1.0},border:.None,border_w:0.0,..face_style
+    poraui.hover_card(mut v,"rail-tip",colors,spec,Msg.RailHint(.Dismiss)) {mut v=>
+        if v.decl.find(v.scope_id()) is .Some(index) {
+            let at=index.to_u64()
+            let face_style=v.decl.styles[v.decl.style[at].to_u64()]
+            v.decl.style[at]=v.decl.intern_style(index,ui.Style {
+                frost:if native_frost {0.0} else {1.0},border:.None,border_w:0.0,..face_style
+            })
+        }
+        poraui.text(mut v,"text",message,t,poraui.Text {
+            size:label.size,line_height:label.line_height,face:ui.FACE_REGULAR,width:content
         })
     }
 }

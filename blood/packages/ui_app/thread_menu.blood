@@ -71,10 +71,10 @@ fn thread_menu_entries(s: Model, id: str) -> Vec<MenuEntry> {
         out.push(MenuEntry { disabled: blocked, ..menu_item(s, "mark-done", if row.done { "Unmark Done" } else { "Mark Done" }, .Extra(.CircleCheck)) })
     }
     out.push(MenuEntry { disabled: blocked, ..menu_item(s, "toggle-star", if row.starred { "Unpin" } else { "Pin to top" },
-        if row.starred { Lucide.Extra(.PinOff) } else { Lucide.Builtin(.Pin) }) })
+        if row.starred { Lucide.Builtin(.PinOff) } else { Lucide.Builtin(.Pin) }) })
     if candidate { return out }
     if row.presentation == "gui" {
-        out.push(MenuEntry { disabled: blocked || !row.can_fork(), ..menu_item(s, "fork-thread", "Fork thread", .Extra(.GitFork)) })
+        out.push(MenuEntry { disabled: blocked || !row.can_fork(), ..menu_item(s, "fork-thread", "Fork thread", .Builtin(.GitFork)) })
         if !s.thread_transfer_targets_for(row.project).is_empty() {
             out.push(MenuEntry { disabled: blocked, ..menu_item(s, "move-to-host", "Move to host…", .Builtin(.ArrowLeftRight)) })
         }
@@ -96,13 +96,13 @@ fn conversation_menu_entries(s: Model, id: str) -> Vec<MenuEntry> {
     let blocked = !s.connection.permits("thread-command") || s.connection.awaiting_baseline()
     let pending = s.dock_worktree_pending()
     out.push(MenuEntry { disabled: blocked, ..menu_item(s, "rename", "Rename", .Builtin(.Pencil)) })
-    out.push(menu_item(s, "notes", "Notes & to-dos", .Extra(.NotebookPen)))
+    out.push(menu_item(s, "notes", "Notes & to-dos", .Builtin(.NotebookPen)))
     if !state.sidebar_rows_is_home_id(row.project) {
         out.push(MenuEntry { disabled: pending, ..menu_item(s, "files", "Files", .Builtin(.Folder)) })
         out.push(MenuEntry { disabled: pending, ..menu_item(s, "git-review", "Git", .Builtin(.GitBranch)) })
     }
     let terminal = if row.worktree.is_empty() { "Open terminal" } else { "Open terminal in worktree" }
-    out.push(MenuEntry { disabled: pending, ..menu_item(s, "open-terminal", terminal, .Extra(.SquareTerminal)) })
+    out.push(MenuEntry { disabled: pending, ..menu_item(s, "open-terminal", terminal, .Builtin(.SquareTerminal)) })
     if !row.worktree.is_empty() { out.push(menu_item(s, "new-in-worktree", "New thread in worktree", .Builtin(.Plus))) }
     // Everything after this is what the conversation's own menu says too.
     for entry in thread_menu_entries(s, id) {

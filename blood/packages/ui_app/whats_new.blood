@@ -24,7 +24,7 @@ pub fn release_link(s:Model, mut v:ui.View<Msg>, compact_row:bool) {
     let parent=v.scope_id()
     v.row("news",ui.Box { w:width,h:.Fixed(32.0),align:.Center }) { mut v =>
         action(mut v,"open",label,label,t,ActionStyle {
-            extra:.Some(.Megaphone),height:32.0,glyph:16.0,size:14.0,muted:true
+            icon:.Some(.Megaphone),height:32.0,glyph:16.0,size:14.0,muted:true
             center:compact_row,label:!compact_row
         },.Releases(.Open))
         if s.releases.announce {

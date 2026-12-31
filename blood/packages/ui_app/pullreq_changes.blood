@@ -194,7 +194,7 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,
             poraui.text(mut v,"diff-label",s.catalog.text("Diff"),t,poraui.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD,width:.Fill})
             if note_line > 0 {
                 action(mut v, "add-note", s.catalog.text("Add local line note"), s.catalog.text("Add note"), t, ActionStyle {
-                    extra: .Some(.MessageSquarePlus), height: 24.0, size: 11.0, muted: true
+                    icon:.Some(.MessageSquarePlus), height: 24.0, size: 11.0, muted: true
                 }, .PrFlow(.OpenLineDraft { path: note_path, side: note_side, line: note_line }))
             }
             patch_layout(s,mut v,layout,
@@ -325,7 +325,7 @@ priv fn pr_flow_comment_slot(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Them
                     poraui.text(mut v, "status", badge, t, poraui.Text { size: 10.5, muted: true, width: .Fill })
                     if can_ask {
                         action(mut v, "ask", s.catalog.text("Add this comment to the agent chat"), "", t, ActionStyle {
-                            extra: .Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                            icon:.Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
                         }, .PrFlow(.Review { action: .AskThread {
                             path: thread.path.clone(), line: thread.line ?? 0u64, side: thread.side.clone(), body: first_body
                         } }))
@@ -352,7 +352,7 @@ priv fn pr_flow_comment_slot(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Them
                 }
                 if !outdated && can_ask {
                     action(mut v, "ask", s.catalog.text("Add this comment to the agent chat"), "", t, ActionStyle {
-                        extra: .Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
+                        icon:.Some(.MessageCircleQuestion), width: 22.0, height: 22.0, glyph: 12.0, label: false, center: true, muted: true
                     }, .PrFlow(.Review { action: .AskDraft { id: draft.id.clone() } }))
                 }
                 if !outdated {

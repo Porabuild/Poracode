@@ -128,7 +128,7 @@ priv fn scan_card(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
             v.decorative()
             let badge=ui.Style {bg:.Some(poraui.ink(control_tint(bottom,t.accent,0.12))),radius:5.0}
             v.col("icon",ui.Box {w:.Fixed(48.0),h:.Fixed(48.0),align:.Center,justify:.Center,style:v.style(badge)}) {mut v=>
-                glyph(mut v,"qr",.QrCode,24.0,t.accent)
+                draw_icon(mut v,"qr",.QrCode,24.0,t.accent)
             }
             v.col("description",ui.Box {gap:2.0}) {mut v=>
                 poraui.text(mut v,"title",s.catalog.text(if busy {"Pairing…"} else {"Scan pairing code"}),t,

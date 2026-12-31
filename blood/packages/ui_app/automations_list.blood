@@ -50,7 +50,7 @@ fn automation_list(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small: 
                         v.decorative()
                         let ink = if group_id == "attention" { t.danger } else if running { t.foreground } else { t.muted }
                         if protocol.is_shell_task(task) {
-                            glyph(mut v, "icon", .SquareTerminal, 15.0, ink)
+                            draw_icon(mut v,"icon",.SquareTerminal, 15.0, ink)
                         } else {
                             agent_mark(s, mut v, "icon", task.agent_kind, 15.0, ink)
                         }

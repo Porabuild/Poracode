@@ -272,7 +272,7 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
                 v.describe(ui.SELECTABLE | if block.wrap { ui.SELECTED } else { 0u8 },"")
                 v.row("mark",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
                     v.decorative()
-                    glyph(mut v,"icon",.WrapText,14.0,t.muted)
+                    draw_icon(mut v,"icon",.WrapText,14.0,t.muted)
                 }
             }
             let mark = if copied && s.selection.copied { poraui.theme.IconName.Check } else { poraui.theme.IconName.Copy }

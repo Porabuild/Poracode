@@ -7,10 +7,10 @@ namespace ui_app
 priv fn dock_task_category_icon(category: str) -> Lucide {
     match category {
         "command" => .Builtin(.Terminal)
-        "monitor" => .Extra(.Radio)
+        "monitor" => .Builtin(.Radio)
         "tool" => .Builtin(.Wrench)
         "agent" => .Builtin(.Bot)
-        "workflow" => .Extra(.Workflow)
+        "workflow" => .Builtin(.Workflow)
         _ => .Builtin(.Activity)
     }
 }
@@ -92,7 +92,7 @@ priv fn dock_task_row(
         v.row("summary", ui.Box { min_h: 24.0, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
             if finished is .Some(f) {
                 if f.status == "stopped" {
-                    draw_lucide(mut v, "icon", .Extra(.CircleSlash), 14.0, poraui.core.with_alpha(t.muted, 0.7), s.catalog.text("stopped"))
+                    draw_lucide(mut v, "icon", .Builtin(.CircleSlash), 14.0, poraui.core.with_alpha(t.muted, 0.7), s.catalog.text("stopped"))
                 } else {
                     draw_lucide(mut v, "icon", .Builtin(.Check), 14.0, t.muted, s.catalog.text("completed"))
                 }

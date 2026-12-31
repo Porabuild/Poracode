@@ -23,8 +23,8 @@ priv fn rail_mark(item:RailItem) -> ActionStyle {
         .Home=>ActionStyle {icon:.Some(.House)}
         .Search=>ActionStyle {icon:.Some(.Search)}
         .Browser=>ActionStyle {icon:.Some(.Globe)}
-        .Git=>ActionStyle {extra:.Some(.FileDiff)}
-        .Terminal | .OpenTerminal=>ActionStyle {extra:.Some(.SquareTerminal)}
+        .Git=>ActionStyle {icon:.Some(.FileDiff)}
+        .Terminal | .OpenTerminal=>ActionStyle {icon:.Some(.SquareTerminal)}
         .NewThread=>ActionStyle {icon:.Some(.Plus)}
         .AddProject=>ActionStyle {icon:.Some(.FolderPlus)}
         .Settings=>ActionStyle {icon:.Some(.Settings2)}

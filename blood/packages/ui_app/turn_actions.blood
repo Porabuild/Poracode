@@ -98,7 +98,7 @@ pub fn turn_actions(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item,
                 }
                 if fork {
                     action(mut v,"fork",s.catalog.text("Fork from here"),"",t,ActionStyle {
-                        extra:.Some(.GitFork), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true,label:false
+                        icon:.Some(.GitFork), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true,label:false
                     },.Fork(.Open {
                         index,revision
                     }))

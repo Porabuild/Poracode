@@ -157,7 +157,7 @@ fn auth_chip(s:Model,mut v:ui.View<Msg>) {
             v.style(ui.Style {color:.Some(clear),bg:.Some(clear),pad:ui.Insets.zero()}),Msg.ExpandAuth)
         v.row("item",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
             v.decorative()
-            glyph(mut v,"key",.KeyRound,14.0,t.warning)
+            draw_icon(mut v,"key",.KeyRound,14.0,t.warning)
         }
     }
 }
@@ -181,7 +181,7 @@ fn thread_auth_dock(s:Model,mut v:ui.View<Msg>) {
         v.describe(0u8,s.catalog.text("Authentication required"))
         v.row("header",ui.Box {h:.Fixed(m.unit*8.0),pad:ui.Insets.xy(gap,0.0),gap,align:.Center}) {mut v=>
             v.row("mark",ui.Box {w:.Fixed(m.unit*4.0),align:.Center,justify:.Center}) {mut v=>
-                glyph(mut v,"type",.KeyRound,m.text_sm.size,t.warning)
+                draw_icon(mut v,"type",.KeyRound,m.text_sm.size,t.warning)
             }
             let font=ui.Font {size_pt:m.text_xs.size,face:ui.FACE_SEMIBOLD,explicit_face:true}
             let h=m.text_xs.line_height

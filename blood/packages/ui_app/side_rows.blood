@@ -128,7 +128,7 @@ priv fn side_git(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
     if git.known && !git.repo {
         if state.sidebar_rows_is_home_id(row.project) { return }
         side_control(s, mut v, "git", row.names.git, .Git, pen, SIDE_CONTROL, true) { mut v, _over =>
-            draw_lucide(mut v, "icon", .Extra(.GitBranchMinus), 12.0, t.warning)
+            draw_lucide(mut v, "icon", .Builtin(.GitBranchMinus), 12.0, t.warning)
         }
         return
     }
@@ -156,7 +156,7 @@ priv fn side_git(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
                 draw_icon(mut v, "pull", .GitPullRequest, 12.0, pr_mark_tint(s, t, pr_neutral_tone(git.pr_tone, .Success)), "")
             }
         }
-        if fork { draw_lucide(mut v, "fork", .Extra(.GitFork), 12.0, side_branch_ink(s, t)) }
+        if fork { draw_lucide(mut v, "fork", .Builtin(.GitFork), 12.0, side_branch_ink(s, t)) }
     }
 }
 
@@ -220,14 +220,14 @@ priv fn side_mark(s: Model, mut v: ui.View<Msg>, row: SideRow, t: poraui.theme.T
             }
             v.stack("mark", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
                 if row.collapsed && row.done {
-                    draw_lucide(mut v, "fork", .Extra(.GitFork), 14.0, poraui.core.with_alpha(t.muted, t.muted.a * 0.4))
+                    draw_lucide(mut v, "fork", .Builtin(.GitFork), 14.0, poraui.core.with_alpha(t.muted, t.muted.a * 0.4))
                     draw_icon(mut v, "check", .Check, 10.0, t.success, "", 4.0)
-                } else { draw_lucide(mut v, "fork", .Extra(.GitFork), 12.0, tint) }
+                } else { draw_lucide(mut v, "fork", .Builtin(.GitFork), 12.0, tint) }
             }
         }
         .Group | .Experiment => {
             draw_icon(mut v, "mark", .ChevronRight, 12.0, t.muted, "", 2.0, if row.collapsed { 0.0 } else { 90.0 })
-            if row.kind == .Experiment { draw_lucide(mut v, "trial", .Extra(.FlaskConical), 12.0, t.muted) }
+            if row.kind == .Experiment { draw_lucide(mut v, "trial", .Builtin(.FlaskConical), 12.0, t.muted) }
             else if row.done { draw_icon(mut v, "check", .Check, 14.0, t.success, "", 4.0) }
         }
         .Project => {

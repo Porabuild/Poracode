@@ -128,7 +128,7 @@ pub fn dock_bubbles_row(s: Model, mut v: ui.View<Msg>) {
                 let name = if panel_active { cr.workflow_hide_label } else { cr.workflow_show_label }
                 dock_bubble_item(s, mut v, "workflows", t, name, DockBubbleSpec { active: panel_active, width: w },
                     cr.workflow_count_label, .DockItem(.BubblePress { kind: "workflows" })) { mut v =>
-                    draw_lucide(mut v, "icon", .Extra(.Workflow), 14.0, t.muted)
+                    draw_lucide(mut v, "icon", .Builtin(.Workflow), 14.0, t.muted)
                 }
             }
             "backgroundTasks" => if d.tasks_live_count > 0u64 && (!in_composer || tasks_hidden) {
@@ -145,7 +145,7 @@ pub fn dock_bubbles_row(s: Model, mut v: ui.View<Msg>) {
                 let name = if panel_active { d.media_hide_label } else { d.media_show_label }
                 dock_bubble_item(s, mut v, "images", t, name, DockBubbleSpec { active: panel_active, width: w },
                     d.media_count_label, .DockItem(.BubblePress { kind: "images" })) { mut v =>
-                    draw_lucide(mut v, "icon", .Extra(.Images), 14.0, t.muted)
+                    draw_lucide(mut v, "icon", .Builtin(.Images), 14.0, t.muted)
                 }
             }
             "artifacts" => if d.artifacts_total > 0u64 {
@@ -240,7 +240,7 @@ pub fn dock_phone_chips(s: Model, mut v: ui.View<Msg>) {
         dock_phone_chip(mut v, "workflow", d.phone_chip == "workflow",
             cr.workflow_phone_label, t, cr.workflow_count_label,
             .DockItem(.PhoneChipPress { kind: "workflow" })) { mut v =>
-            draw_lucide(mut v, "icon", .Extra(.Workflow), 14.0, t.foreground)
+            draw_lucide(mut v, "icon", .Builtin(.Workflow), 14.0, t.foreground)
         }
     }
     if d.tasks_live_count > 0u64 {
@@ -315,7 +315,7 @@ priv fn cr_kind_icon(kind: state.ChildRunKind) -> Lucide {
     match kind {
         .Subagent => .Builtin(.Bot),
         .Crossagent => .Builtin(.Users),
-        .Workflow => .Extra(.Workflow),
+        .Workflow => .Builtin(.Workflow),
     }
 }
 
@@ -370,8 +370,8 @@ priv fn child_run_row_view(
         } else {
             let mark: Lucide = match status_key {
                 "failed" => .Builtin(.CircleX),
-                "cancelled" => .Extra(.CircleStop),
-                "paused" => .Extra(.CirclePause),
+                "cancelled" => .Builtin(.CircleStop),
+                "paused" => .Builtin(.CirclePause),
                 _ => .Builtin(.Check),
             }
             draw_lucide(mut v, "icon", mark, 14.0, status_color)

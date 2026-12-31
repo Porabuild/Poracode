@@ -99,7 +99,7 @@ pub fn thread_header_tools_button(s: Model, mut v: ui.View<Msg>, side: f32) {
         let hovered=v.is_hovered(v.scope_id().child("action"))
         v.col("face",ui.Box {w:.Fill,h:.Fill,justify:.Center,align:.Center}) {mut v=>
             v.decorative()
-            draw_lucide(mut v,"icon",.Extra(.PanelRightOpen),if side>=44.0 {20.0} else {14.0},if hovered {t.foreground} else {rest})
+            draw_lucide(mut v,"icon",.Builtin(.PanelRightOpen),if side>=44.0 {20.0} else {14.0},if hovered {t.foreground} else {rest})
         }
     }
 }

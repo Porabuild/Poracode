@@ -95,7 +95,7 @@ priv fn pr_ask_body(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
             }
         } else {
             v.col("intro", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
-                draw_lucide(mut v, "icon", .Extra(.MessageCircleQuestion), 24.0, t.muted)
+                draw_lucide(mut v, "icon", .Builtin(.MessageCircleQuestion), 24.0, t.muted)
                 poraui.text(mut v, "title", s.catalog.text("Ask about this pull request"), t,
                     poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, align: .Center, width: .Fill })
                 poraui.text(mut v, "hint", s.catalog.text("An agent can read the description and changes and answer your questions."), t,
@@ -177,7 +177,7 @@ pub fn pr_ask_floating_button(s: Model, mut v: ui.View<Msg>, t: poraui.theme.The
             }), .PrAsk(.Open))
             v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                draw_lucide(mut v, "icon", .Extra(.MessageCircleQuestion), 16.0, t.muted)
+                draw_lucide(mut v, "icon", .Builtin(.MessageCircleQuestion), 16.0, t.muted)
             }
         }
     }
@@ -196,7 +196,7 @@ pub fn pr_ask_compact_trigger(s: Model, mut v: ui.View<Msg>, t: poraui.theme.The
         v.button_box("action", s.catalog.text("Ask about this pull request"), .Fill, .Fill, v.style(normal), .PrAsk(.Open))
         v.row("circle-ink", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            draw_lucide(mut v, "icon", .Extra(.MessageCircleQuestion), 16.0, t.foreground)
+            draw_lucide(mut v, "icon", .Builtin(.MessageCircleQuestion), 16.0, t.foreground)
         }
     }
 }

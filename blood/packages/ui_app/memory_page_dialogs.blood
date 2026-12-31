@@ -152,7 +152,7 @@ priv fn mp_empty_state(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
         v.row("badge", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center,
             style: v.style(ui.Style { bg: .Some(poraui.ink(t.default)), radius: 20.0 }) }) { mut v =>
             v.decorative()
-            glyph(mut v, "icon", .Brain, 20.0, t.muted)
+            draw_icon(mut v,"icon",.Brain, 20.0, t.muted)
         }
         v.col("copy", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             poraui.text(mut v, "title", s.catalog.text("No memories yet."), t,

@@ -19,7 +19,7 @@ priv fn revert_repositories(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
             v.row_ix(i,ui.Box {h:.Fixed(32.0),align:.Center,gap:8.0,pad:ui.Insets.xy(10.0,0.0),style:paint}) {mut v=>
                 v.row("mark",ui.Box {w:.Fixed(14.0),align:.Center}) {mut v=>
                     v.decorative()
-                    draw_lucide(mut v,"icon",.Extra(.FolderGit2),14.0,t.muted)
+                    draw_lucide(mut v,"icon",.Builtin(.FolderGit2),14.0,t.muted)
                 }
                 poraui.text(mut v,"name",rows[i].name,t,poraui.Text {size:12.0,width:.Fill})
                 let count=state.profile_render(s.catalog,"{0, plural, one {# file} other {# files}}",[("0","${rows[i].files}")])

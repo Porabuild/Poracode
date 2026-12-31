@@ -76,7 +76,10 @@ await test("centered and RTL multiline text wraps while cap-trimmed controls sta
   );
   assert.equal(resolved[0].cssFont, "500 14px Geist,system-ui,sans-serif");
   assert.equal(resolved[1].cssFont, "500 14px GeistTabular,system-ui,sans-serif");
-  assert.equal(resolved[2].cssFont, "400 13px GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace");
+  assert.equal(
+    resolved[2].cssFont,
+    "400 13px GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace",
+  );
   assert.equal(resolved[3].cssFont, "400 12px GeistMono,ui-monospace,monospace");
 });
 
@@ -150,8 +153,10 @@ await test("the HeroUI host uses the physical viewport, respects the texture bud
     assert.deepEqual(await sizes(), Array(4).fill([1560, 3376]));
     assert.equal(
       await page
-        .locator("#back")
-        .evaluate((node) => node.getContext("2d").getImageData(1, 1, 1, 1).data[3]),
+        .locator("#back, #labels")
+        .evaluateAll((nodes) =>
+          Math.max(...nodes.map((node) => node.getContext("2d").getImageData(1, 1, 1, 1).data[3])),
+        ),
       255,
     );
     const scale = Math.sqrt(8388608 / (1280 * 800));
@@ -259,8 +264,8 @@ await test("a font that resolves during contract loading cannot send a frame bef
       await reached;
       await page.evaluate(async () => {
         await document.fonts.ready;
-        await new Promise((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))),
+        await new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done(true))),
         );
       });
       assert.deepEqual(errors, []);

@@ -23,16 +23,16 @@ priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool)
     if menu.side_chat {
         let label=s.catalog.text("Side chat")
         if small {
-            action(mut v,"side-chat",label,label,t,ActionStyle {extra:.Some(.MessagesSquare),..row},.Media(.SideChat))
+            action(mut v,"side-chat",label,label,t,ActionStyle {icon:.Some(.MessagesSquare),..row},.Media(.SideChat))
         } else {
-            with_hint(mut v,"side-chat",label,t,label,"/btw",ActionStyle {extra:.Some(.MessagesSquare),..row},.SideChat)
+            with_hint(mut v,"side-chat",label,t,label,"/btw",ActionStyle {icon:.Some(.MessagesSquare),..row},.SideChat)
         }
     }
     if s.connection.can_plan(s.composer.current.selection) {
         let plan=s.catalog.text("Plan")
         let on=s.composer.current.selection.mode=="plan"
         action(mut v,"plan",plan,plan,t,ActionStyle {
-            extra:.Some(.ClipboardList),toggle:.Some(on),trailing:if on {.Some(.Check)} else {.None}
+            icon:.Some(.ClipboardList),toggle:.Some(on),trailing:if on {.Some(.Check)} else {.None}
             disabled:s.connection.sending || s.composer.current.blocked,..row
         },.Media(.Plan))
     }
@@ -42,14 +42,14 @@ priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool)
     let next=ActionStyle {trailing:.Some(.ChevronRight),trailing_size:if small {16.0} else {12.0},..row}
     let flag=s.catalog.text(if menu.learning.enabled {"On"} else {"Off"})
     with_hint(mut v,"memory",menu.learning.name,t,s.catalog.text("Memory"),flag,
-        ActionStyle {extra:.Some(.Brain),..next},.Pane(.Memory))
+        ActionStyle {icon:.Some(.Brain),..next},.Pane(.Memory))
     if menu.active || menu.owner || !menu.plugins.is_empty() {
         let title=s.catalog.text("Plugins")
         with_hint(mut v,"plugins",title,t,title,menu.plugins_badge,ActionStyle {icon:.Some(.Server),..next},.Pane(.Plugins))
     }
     if menu.active || menu.owner || !menu.servers.is_empty() || s.surface!=.ChatSidebar {
         let title=s.catalog.text("MCP Servers")
-        with_hint(mut v,"servers",title,t,title,menu.servers_badge,ActionStyle {extra:.Some(.Cable),..next},.Pane(.Servers))
+        with_hint(mut v,"servers",title,t,title,menu.servers_badge,ActionStyle {icon:.Some(.Cable),..next},.Pane(.Servers))
     }
 }
 

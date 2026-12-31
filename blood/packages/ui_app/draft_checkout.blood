@@ -188,9 +188,9 @@ fn checkout_row(s: Model, mut v: ui.View<Msg>, width: f32) {
     let diff_room: f32 = if show_diff { 28.0 } else { 0.0 }
     v.row("branch", ui.Box { w: .Fixed(width), h: .Fixed(height), align: .Center, gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
         let entry = ActionStyle { height, center: true, glyph: 12.0, gap: 4.0, inset: 8.0, muted_icon: true }
-        let fork: Option<Glyph> = if worktree { .Some(.GitFork) } else { .None }
+        let where_icon: poraui.theme.IconName = if worktree { .GitFork } else { .GitBranch }
         action(mut v, "where", s.catalog.text("Worktree mode"), label, t, ActionStyle {
-            width: mode_width, extra: fork, icon: .Some(.GitBranch)
+            width: mode_width, icon: .Some(where_icon)
             trailing: if shown.many { .Some(.ChevronDown) } else { .None }
             toggle: if shown.many { .None } else { .Some(worktree) }, expanded: shown.many && s.checkout.menu, ..entry
         }, .Checkout(if shown.many { .Menu(!s.checkout.menu) } else { .Toggle }))
@@ -219,7 +219,7 @@ priv fn checkout_option(mut v: ui.View<Msg>, item: state.CheckoutMode, label: st
         v.row("content", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(if small { 12.0 } else { 8.0 }, 0.0), align: .Center }) { mut v =>
             v.decorative()
             if item == .Branch { draw_icon(mut v, "icon", .GitBranch, 14.0, t.muted, "") }
-            else { draw_lucide(mut v, "icon", .Extra(.GitFork), 14.0, t.muted) }
+            else { draw_lucide(mut v, "icon", .Builtin(.GitFork), 14.0, t.muted) }
             v.col("text", ui.Box { gap: 1.0 }) { mut v =>
                 poraui.text(mut v, "label", label, t, poraui.Text { size: if small { 14.0 } else { 12.0 }, face: ui.FACE_MEDIUM, width: .Fill })
                 poraui.text(mut v, "note", note, t, poraui.Text { size: 12.0, muted: true, width: .Fill })

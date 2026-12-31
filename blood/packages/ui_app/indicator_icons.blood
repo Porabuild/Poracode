@@ -114,7 +114,7 @@ priv fn terminal_icon_draw(mut v: ui.View<Msg>, key: str, busy: bool, side: f32,
             initialize_indicator(mut v,clock)
         }
     } else {
-        glyph(mut v,key,.SquareTerminal,side,tint,stroke_width)
+        draw_icon(mut v,key,.SquareTerminal,side,tint,"",stroke_width)
     }
 }
 

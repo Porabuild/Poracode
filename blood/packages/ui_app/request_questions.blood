@@ -72,7 +72,7 @@ priv fn request_title(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,
     let tabs=f.steps.len()>1
     if !f.source.is_empty() {
         v.row("source",ui.Box {gap:8.0,pad:ui.Insets {left:4.0,top:2.0,bottom:9.0,right:4.0}}) {mut v=>
-            glyph(mut v,"icon",.Plug,14.0,t.muted)
+            draw_icon(mut v,"icon",.Plug,14.0,t.muted)
             poraui.text(mut v,"text",f.source,t,note)
         }
     }

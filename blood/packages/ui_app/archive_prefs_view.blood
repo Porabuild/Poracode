@@ -97,7 +97,7 @@ priv fn archive_row_actions(s: Model, mut v: ui.View<Msg>, row: state.ArchiveThr
             disabled, radius: 16.0
         }, .ArchivePrefs(.Restore { id: row.id.clone() })) { mut v =>
             v.decorative()
-            glyph(mut v, "icon", .ArchiveRestore, 16.0, if disabled { t.muted } else { t.foreground })
+            draw_icon(mut v,"icon",.ArchiveRestore, 16.0, if disabled { t.muted } else { t.foreground })
         }
         action_with_leading(mut v, "delete", s.catalog.text("Delete thread"), "", t, ActionStyle {
             width: side, height: side, inset: 0.0, center: true, label: false,
@@ -199,7 +199,7 @@ priv fn archive_prefs_content(s: Model, mut v: ui.View<Msg>, width:f32,view:stat
                                     archive_line(mut v, "meta", meta, t, false, phone)
                                     if !row.worktree_label.is_empty() {
                                         v.row("worktree", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                                            glyph(mut v, "icon", .GitFork, 12.0, t.muted)
+                                            draw_icon(mut v,"icon",.GitFork, 12.0, t.muted)
                                             let wt = s.catalog.text("Worktree: {worktreeLabel}")
                                                 .to_owned().replace("{worktreeLabel}", row.worktree_label.clone())
                                             archive_line(mut v, "label", wt, t, false, phone)

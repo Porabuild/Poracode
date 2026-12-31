@@ -92,8 +92,8 @@ pub fn pr_state_icon(s: Model, mut v: ui.View<Msg>, key: str, t: poraui.theme.Th
             .MergeQueue => pm_draw_merge_queue(mut v, "vector", side, tint)
             .Open => status_glyph(s,mut v,"vector",.Builtin(.GitPullRequest),side,tint,t.background)
             .Merged => status_glyph(s,mut v,"vector",.Builtin(.GitMerge),side,tint,t.background)
-            .Closed => status_glyph(s,mut v,"vector",.Extra(.GitPullRequestClosed),side,tint,t.background)
-            .Draft => status_glyph(s,mut v,"vector",.Extra(.GitPullRequestDraft),side,tint,t.background)
+            .Closed => status_glyph(s,mut v,"vector",.Builtin(.GitPullRequestClosed),side,tint,t.background)
+            .Draft => status_glyph(s,mut v,"vector",.Builtin(.GitPullRequestDraft),side,tint,t.background)
         }
     }
     project_mark_label(mut v, label)

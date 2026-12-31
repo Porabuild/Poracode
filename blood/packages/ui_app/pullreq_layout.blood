@@ -98,7 +98,7 @@ priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) 
             let hide=s.catalog.text("Hide sidebar")
             let spec=ActionStyle {height:32.0,muted:true,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR}
             action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),..spec},.PullRequests(.Close))
-            action(mut v,"hide",hide,hide,t,ActionStyle {extra:.Some(.PanelLeftClose),..spec},.PullRequests(.Sidebar {visible:false}))
+            action(mut v,"hide",hide,hide,t,ActionStyle {icon:.Some(.PanelLeftClose),..spec},.PullRequests(.Sidebar {visible:false}))
         }
     }
 }

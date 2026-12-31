@@ -13,12 +13,12 @@ pub fn project_options_section_label(s: Model, section: state.ProjectOptionsSect
 pub fn po_section_icon(mut v: ui.View<Msg>, key: str, section: state.ProjectOptionsSection, side: f32, tint: poraui.core.RgbaColor) {
     match section {
         .General => draw_icon(mut v, key, .Settings2, side, tint, "")
-        .Repositories => glyph(mut v, key, .FolderGit2, side, tint)
-        .Worktrees => glyph(mut v, key, .GitFork, side, tint)
+        .Repositories => draw_icon(mut v,key,.FolderGit2, side, tint)
+        .Worktrees => draw_icon(mut v,key,.GitFork, side, tint)
         .Actions => draw_icon(mut v, key, .Play, side, tint, "")
         .Skills => draw_icon(mut v, key, .Box, side, tint, "")
-        .Memory => glyph(mut v, key, .Brain, side, tint)
-        .Mcp => glyph(mut v, key, .Cable, side, tint)
+        .Memory => draw_icon(mut v,key,.Brain, side, tint)
+        .Mcp => draw_icon(mut v,key,.Cable, side, tint)
         .Plugins => draw_icon(mut v, key, .Puzzle, side, tint, "")
         .Search => draw_icon(mut v, key, .Search, side, tint, "")
     }
@@ -173,7 +173,7 @@ priv fn po_sidebar_footer_nav(s: Model, mut v: ui.View<Msg>, t: poraui.theme.The
         v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             v.decorative()
             v.stack("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
-                glyph(mut v, "vector", .PanelLeftClose, 16.0, t.muted)
+                draw_icon(mut v,"vector",.PanelLeftClose, 16.0, t.muted)
             }
             poraui.text(mut v, "label", hide, t, poraui.Text { size: 14.0, color: .Some(t.muted), width: .Fill })
         }

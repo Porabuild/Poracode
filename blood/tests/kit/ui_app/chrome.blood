@@ -12,7 +12,7 @@ priv fn chrome_sidebar_header(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,na
         header_action(s,mut v,"add","Add project",.Builtin(.FolderPlus),t,disabled,.Kit(.Activate))
         header_action(s,mut v,"list","List options",.Builtin(.ArrowUpDown),t,disabled,.Kit(.Activate))
         header_action(s,mut v,"browser","Open browser",.Builtin(.Globe),t,disabled,.Kit(.Activate))
-        if native {header_action(s,mut v,"terminal","Terminal",.Extra(.SquareTerminal),t,disabled,.Kit(.Activate))}
+        if native {header_action(s,mut v,"terminal","Terminal",.Builtin(.SquareTerminal),t,disabled,.Kit(.Activate))}
     }
 }
 
@@ -78,7 +78,7 @@ priv fn chrome_footer(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
                 chrome_footer_row(s,mut v,"pullRequests","Pull requests",
                     ActionStyle {icon:.Some(.GitPullRequest)},t)
                 chrome_footer_row(s,mut v,"automations","Automations",
-                    ActionStyle {extra:.Some(.CalendarClock)},t)
+                    ActionStyle {icon:.Some(.CalendarClock)},t)
             }
             v.row("settings_row",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:4.0}) {mut v=>
                 v.col("settings_grow",ui.Box {w:.Fill,h:.Fill}) {mut v=>
@@ -89,7 +89,7 @@ priv fn chrome_footer(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
             v.row("bottom_row",ui.Box {w:.Fill,h:.Fixed(32.0),align:.Center,gap:4.0}) {mut v=>
                 v.col("hide_grow",ui.Box {w:.Fill,h:.Fill}) {mut v=>
                     chrome_nav_row(s,mut v,"hide_sidebar","Hide sidebar","Hide sidebar",t,ActionStyle {disabled:s.kit.spec.disabled,
-                        extra:.Some(.PanelLeftClose),height:32.0,size:14.0,face:ui.FACE_REGULAR,
+                        icon:.Some(.PanelLeftClose),height:32.0,size:14.0,face:ui.FACE_REGULAR,
                         glyph:16.0,gap:8.0,inset:8.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,muted:true
                     },true,Msg.Kit(.Activate))
                 }

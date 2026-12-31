@@ -28,7 +28,7 @@ priv fn side_chat_composer_controls(s: Model, mut v: ui.View<Msg>, width: f32, d
         }
         if !surface.modes.is_empty() && width >= 260.0 {
             action(mut v, "mode", s.catalog.text("Mode"), mode_name(s, sel.mode), t, ActionStyle {
-                extra: .Some(if sel.mode == "plan" { .ClipboardList } else { .Hammer }), width: 28.0
+                icon: .Some(if sel.mode == "plan" { .ClipboardList } else { .Hammer }), width: 28.0
                 label: false, trailing: .None, active: s.side_chat.menu == .Mode, ..button
             }, .SideChat(.OpenMenu { menu: .Mode }))
         }
@@ -99,7 +99,7 @@ priv fn side_chat_body(s: Model, mut v: ui.View<Msg>, entry: protocol.SideChatBo
                 poraui.text(mut v, "title", entry.title, t, poraui.Text { size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                 let busy = s.side_chat_running()
                 action(mut v, "detach", s.catalog.text("Detach side chat"), "", t, ActionStyle {
-                    extra: .Some(.PictureInPicture2), width: 28.0, height: 28.0, glyph: 14.0, label: false, center: true, muted: true
+                    icon:.Some(.PictureInPicture2), width: 28.0, height: 28.0, glyph: 14.0, label: false, center: true, muted: true
                     disabled: busy || !s.side_chat.can_detach
                 }, .SideChat(.Detach))
                 action(mut v, "delete", s.catalog.text("Delete side chat"), "", t, ActionStyle {
@@ -114,7 +114,7 @@ priv fn side_chat_body(s: Model, mut v: ui.View<Msg>, entry: protocol.SideChatBo
             draw_aux_transcript(s, mut v, s.side_chat.transcript.view(), FEED_SIDE_CHAT, width, .SideChat(.RetryHistory))
         } else {
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.all(20.0) }) { mut v =>
-                draw_lucide(mut v, "icon", .Extra(.MessagesSquare), 22.0, t.muted)
+                draw_lucide(mut v, "icon", .Builtin(.MessagesSquare), 22.0, t.muted)
                 poraui.text(mut v, "prompt", s.catalog.text("Ask a side question"), t, poraui.Text { size: 13.0, muted: true, align: .Center })
             }
         }
@@ -201,7 +201,7 @@ pub fn side_chat_bubble(s: Model, mut v: ui.View<Msg>) {
         v.describe(ui.SELECTABLE | (if pressed { ui.SELECTED } else { 0u8 }), detail)
         v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            draw_lucide(mut v, "icon", .Extra(.MessagesSquare), 14.0, if pressed { t.foreground } else { t.muted })
+            draw_lucide(mut v, "icon", .Builtin(.MessagesSquare), 14.0, if pressed { t.foreground } else { t.muted })
         }
         if running || unread {
             v.col("badge", ui.Box { h: .Fill, w: .Fill, align: .End, justify: .Start, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>

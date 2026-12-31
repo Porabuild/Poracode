@@ -1,7 +1,0 @@
---- a/gallery/browser/atlas.js
-+++ b/gallery/browser/atlas.js
-@@ -60,3 +60,4 @@
-   for (let i = 0; i < a.length; i++) {
-     const p = a[i], q = b[i]
-+    if (p.letterSpacing !== q.letterSpacing) return false
-     if (p.text !== q.text || p.ink !== q.ink || p.alpha !== q.alpha || p.face !== q.face ||

@@ -146,7 +146,7 @@ test "automations show the paired empty state across desktop split, desktop rail
                 h.redraw()
                 let _ = h.settle(90)
                 h.redraw()
-                let picker = "surface/automations/automation-pick/place/panel"
+                let picker = "surface/automation-pick/place/panel"
                 assert h.find("$picker/choices/#0/pick/action").is_some()
                 assert h.find("$picker/choices/#1/pick/action").is_some()
                 assert h.click("$picker/choices/#0/pick/action")
@@ -242,7 +242,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     assert h.click("$editor/header/actions/cancel/action")
     h.redraw()
     assert !h.model.automations.data.view().editing
-    assert h.find("surface/automations/discard-automation/place/panel").is_none()
+    assert h.find("surface/discard-automation/place/panel").is_none()
 
     // Editing then cancelling asks first; keeping the form preserves edits, discarding closes it.
     assert h.click("$detail/header/actions/edit/action")
@@ -255,7 +255,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    let discard = "surface/automations/discard-automation/place/panel"
+    let discard = "surface/discard-automation/place/panel"
     assert h.model.automations.data.view().leaving && h.find(discard).is_some()
     assert h.click("$discard/actions/cancel/action")
     h.redraw()
@@ -278,7 +278,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    let remove = "surface/automations/delete-automation/place/panel"
+    let remove = "surface/delete-automation/place/panel"
     assert h.find(remove).is_some()
     assert h.click("$remove/actions/cancel/action")
     h.redraw()
@@ -468,7 +468,7 @@ test "automations suggestions, command output and saved result details stay hone
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    let escaped_discard = "surface/automations/discard-automation/place/panel"
+    let escaped_discard = "surface/discard-automation/place/panel"
     assert h.find(escaped_discard).is_some()
     assert h.click("$escaped_discard/actions/cancel/action")
     h.redraw()
@@ -481,7 +481,7 @@ test "automations suggestions, command output and saved result details stay hone
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    let picker = "surface/automations/automation-pick/place/panel"
+    let picker = "surface/automation-pick/place/panel"
     let .Some(panel) = h.find(picker) else { assert false; return }
     assert std.f32.abs(panel.x) < 0.05 && std.f32.abs(panel.y) < 0.05 && std.f32.abs(panel.w - 390.0) < 0.05 && std.f32.abs(panel.h - 844.0) < 0.05
     assert h.find("$picker/choices/#0/pick/action").is_some()
@@ -497,7 +497,7 @@ test "automations suggestions, command output and saved result details stay hone
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    let discard = "surface/automations/discard-automation/place/panel"
+    let discard = "surface/discard-automation/place/panel"
     assert h.find(discard).is_some()
     assert h.click("$discard/actions/confirm/action")
     h.redraw()
@@ -563,7 +563,7 @@ test "automations split menu starts an agent chat, filters duplicate suggestions
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    let picker = "surface/automations/automation-pick/place/panel"
+    let picker = "surface/automation-pick/place/panel"
     assert h.find("$picker/choices/#0/pick/action").is_some()
     assert h.find("$picker/choices/#1/pick/action").is_some()
     assert h.click("$picker/choices/#1/pick/action")
@@ -664,7 +664,7 @@ test "execution guardrails follow mode and scope and select the newest eligible 
     h.redraw()
     let options=automation_options(h.model,"automation_mode")
     assert options.len()==2 && options[1].label=="Heartbeat"
-    assert h.click("surface/automations/automation-pick/place/panel/choices/#1/pick/action")
+    assert h.click("surface/automation-pick/place/panel/choices/#1/pick/action")
     h.redraw()
     let _=h.settle(90)
     assert h.model.automations.data.view().draft.automation_mode=="heartbeat"

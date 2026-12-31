@@ -1,30 +1,33 @@
-# Compact inline feedback and framed empty content
+# Support live-region roles, caller layout boxes, and flat iconless alerts on `poraui.inline_alert`
 
-[Porabuild/BloodHeroUI](https://github.com/Porabuild/BloodHeroUI/tree/9ba142db506c52d034abbe92f3d2b79d4418cfe3) · `UPSTREAM(bloodheroui/content-surfaces)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/content-surfaces)`
 
-Version `0.2.0` · Platforms Desktop and Wasm · Status API gap
+Version `0.4.0` · Platforms Desktop and Wasm · Status API gap
 
 ## Root cause
 
-[`packages/components/display/status.blood`](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/packages/components/display/status.blood) always reserves a 24pt indicator, elevated surface and trailing action slot in `alert_with_action`. An empty placeholder with an icon gets a square 40pt background. `empty_state` reserves an actions row even when the callback is empty. The caller cannot supply separate horizontal and vertical padding, a bare icon, a dashed frame or an explicit text pitch.
+PoraUI `v0.4.0` landed `poraui.empty_state_with_frame` and `poraui.EmptyLayout` (adopted in `empty_states.blood`), but `poraui.inline_alert` still:
+
+1. Hardcodes `"title"` and `"message"` child keys without `describe_live_polite()`, breaking `ui_app.notice_role` / `app_web` ARIA `role="alert"` and `role="status"` projection.
+2. Ignores a caller-supplied `layout: ui.Box` (needed for responsive padding and sizing).
+3. Always wraps single-line iconless alerts inside a nested `"content"` column.
 
 ## Minimal repro
 
-Render `hero.alert` with a single line, no icon or dismiss action. Inspect `indicator` and the height. Then call `hero.empty_state` with a folder icon, title, description and empty action. Inspect `visual`, `actions` and the final vertical gap. A compact, iconless alert with one 20pt line and 6pt vertical padding should measure 32pt. A 24pt folder without a backplate should occupy exactly 24pt and end after the last visible text line plus its inset.
+Replace `alert_content` in `blood/packages/ui_app/inline_alerts.blood` with `poraui.inline_alert` and run `python3 blood/scripts/visual_parity.py --scene kit-surfaces --guard-kit` and `ui_app` live-region tests (`notice_role`): `role="alert"`/`role="status"` projection and compact single-line alert geometry break.
 
 ## Proposed fix
 
-[The patch](011-content-surfaces.patch) adds opt-in inline feedback and an empty layout with a background slot. Both borrow translated strings during drawing. The original APIs keep their default presentation. Allow a semantic alert or status role on the outer node when the toolkit exposes both live-region policies.
+Allow `poraui.InlineAlert` to accept an optional live-region policy (`Alert` / `Status` / `None` calling `describe_live_polite()`), an optional caller `ui.Box` layout, and a flat single-line layout when no icon or title is present.
 
 ## Poracode workarounds
 
 <!-- sites -->
 
-- [`packages/ui_app/empty_states.blood`](../../packages/ui_app/empty_states.blood) — empty_state preserves measured line heights, icon spacing and the optional dashed frame.
-- [`packages/ui_app/inline_alerts.blood`](../../packages/ui_app/inline_alerts.blood) — alert_content keeps the four authored status tones and puts optional actions below the message.
+- [`packages/ui_app/inline_alerts.blood`](../../packages/ui_app/inline_alerts.blood) — poraui.inline_alert hardcodes title/message keys without live-region roles or caller layout Box, so alert_content preserves notice_role semantics and flat iconless boxes.
 
 <!-- /sites -->
 
 ## Cleanup and verification
 
-In a disposable checkout of the pinned revision apply the patch, copy [content-repro.blood](content-repro.blood) to `packages/components/content_repro_tests.blood` and run `blood load . && blood check && blood lint && blood test --guard -k "content proposal"`. Switch the two layout bodies to the upstream slots while keeping the generated CSS roles. Remove the local layout logic after `python3 blood/scripts/visual_parity.py --scene kit-surfaces --guard-kit`, the wide-frame stroke test and the allocation guard for the Crews page pass.
+Switch `alert_content` in `inline_alerts.blood` to `poraui.inline_alert` and verify `python3 blood/scripts/visual_parity.py --scene kit-surfaces --guard-kit`, `notice_role` ARIA tests, and `frame_tests.blood` (`0` steady-state allocs).

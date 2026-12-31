@@ -5,14 +5,14 @@ fn panel_tab_style(tab:state.PaneFocusTab) -> (str,Lucide) {
     match tab {
         .Docks=>("Docks",.Builtin(.LayoutList))
         .Subagent=>("Subagent",.Builtin(.Bot))
-        .SideChat=>("Side chat",.Extra(.MessagesSquare))
-        .Terminal=>("Terminal",.Extra(.SquareTerminal))
+        .SideChat=>("Side chat",.Builtin(.MessagesSquare))
+        .Terminal=>("Terminal",.Builtin(.SquareTerminal))
         .Files=>("Files",.Builtin(.FolderOpen))
-        .Git=>("Git",.Extra(.FileDiff))
-        .Usage=>("Usage",.Extra(.Gauge))
-        .Notes=>("Notes",.Extra(.NotebookPen))
+        .Git=>("Git",.Builtin(.FileDiff))
+        .Usage=>("Usage",.Builtin(.Gauge))
+        .Notes=>("Notes",.Builtin(.NotebookPen))
         .Devices=>("Devices",.Extra(.Smartphone))
-        .Ports=>("Ports",.Extra(.Waypoints))
+        .Ports=>("Ports",.Builtin(.Waypoints))
         .Browser=>("Browser",.Builtin(.Globe))
     }
 }
@@ -45,7 +45,7 @@ fn panel_navigation(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,strip:state.
             let open=Msg.PanelMore(.Open {root,epoch:s.connection.epoch,items})
             panel_icon(s,mut v,"more",s.catalog.text("More"),.Builtin(.Ellipsis),theme,level,disabled,move open,.Some(expanded))
         }
-        panel_icon(s,mut v,"close",s.catalog.text("Hide panel"),.Extra(.PanelRightClose),theme,.Rest,disabled,send(.Close))
+        panel_icon(s,mut v,"close",s.catalog.text("Hide panel"),.Builtin(.PanelRightClose),theme,.Rest,disabled,send(.Close))
     }
     if expanded {overflow_choices(s,mut v,t,strip,send)}
 }

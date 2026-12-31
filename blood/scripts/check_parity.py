@@ -126,7 +126,7 @@ THEME_LITERAL = re.compile(
 ADAPTERS = (
     ({"panels.blood", "modals.blood"}, r"popover|hover_card|modal|alert_dialog|drawer",
      "raw overlay in {}, use the shared panel adapters"),
-    ({"icon_controls.blood"}, r"(?:pora|hero)_icon(?:_rotated)?|paint_icon(?:_rotated)?",
+    ({"icon_controls.blood", "icon_paths.blood"}, r"(?:pora|hero)_icon(?:_rotated)?|paint_icon(?:_rotated)?",
      "raw icon in {}, use draw_icon or draw_lucide for current geometry and stroke alpha"),
     ({"button_controls.blood"}, r"button|pressable",
      "raw button in {}, use the shared app_button adapter"),

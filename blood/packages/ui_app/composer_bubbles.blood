@@ -256,7 +256,7 @@ fn changes_marks(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, size: f32
         }
     } else if b.linked() {
         pr_state_icon(s, mut v, "pull", t, b.pulls.state, PrStateFlags { is_draft: b.pulls.draft, in_merge_queue: b.pulls.queued }, b.pulls.tone, 14.0)
-    } else if b.own { draw_lucide(mut v, "fork", .Extra(.GitFork), 14.0, t.muted) }
+    } else if b.own { draw_lucide(mut v, "fork", .Builtin(.GitFork), 14.0, t.muted) }
     else if phone { draw_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "") }
     if marked {
         poraui.text(mut v, "number", b.number, t, words)
@@ -319,7 +319,7 @@ fn phone_status(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
         v.row("item", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
             v.decorative()
             if b.kind == .Counting {
-                if b.clock.paused { draw_lucide(mut v, "pause", .Extra(.CirclePause), 14.0, t.muted) } else { turn_mark(mut v, t) }
+                if b.clock.paused { draw_lucide(mut v, "pause", .Builtin(.CirclePause), 14.0, t.muted) } else { turn_mark(mut v, t) }
                 let ink = if b.clock.paused { t.muted } else { t.foreground }
                 v.text_box("elapsed", b.elapsed, .Hug, .Hug, v.style(ui.Style { font: bubble_font(11.0), color: .Some(poraui.ink(ink)) }))
             } else {

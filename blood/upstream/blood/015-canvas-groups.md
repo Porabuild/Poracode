@@ -26,4 +26,4 @@ Introduce a bounded, isolated opacity group with explicit start and end records,
 
 ## Cleanup and verification
 
-Exercise the repro on Metal, D3D12, Vulkan, WebGPU and Canvas 2D. Verify matching center and arm alpha, clipped and rotated joins, disabled colors over a gradient and zero steady-state allocations. Replace the [known-ground and tile path](../bloodheroui/015-icon-opacity.md) only after all backends have group support.
+Exercise the repro on Metal, D3D12, Vulkan, WebGPU and Canvas 2D. Verify matching center and arm alpha, clipped and rotated joins, disabled colors over a gradient and zero steady-state allocations. Replace the known-ground and tile path (landed in PoraUI v0.4.0) only after all backends have group support.

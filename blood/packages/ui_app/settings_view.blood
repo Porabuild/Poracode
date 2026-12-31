@@ -138,26 +138,17 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
     }
 }
 
-priv fn option_symbol(id:str) -> Option<Glyph> {
-    match id {
-        "desktop"=>.Some(.MonitorCog), "support"=>.Some(.LifeBuoy), "schedules"=>.Some(.CalendarClock)
-        "terminal"=>.Some(.SquareTerminal), "git"=>.Some(.GitFork), "memory"=>.Some(.Brain)
-        "mcpServers"=>.Some(.Cable), "worktrees"=>.Some(.FolderGit2), "usage"=>.Some(.Gauge)
-        "changelog"=>.Some(.Megaphone), _=>.None
-    }
-}
-
 priv fn option_icon(id:str) -> poraui.theme.IconName {
     match id {
-        "desktop"=>.Monitor, "policy"=>.ShieldCheck, "support"=>.Info, "schedules"=>.Clock
+        "desktop"=>.MonitorCog, "policy"=>.ShieldCheck, "support"=>.LifeBuoy, "schedules"=>.CalendarClock
         "profile" => .User, "workspaces" => .Layers, "general" => .Settings2, "appearance" => .Palette
         "audio" => .Mic, "notifications" => .Bell, "privacy" => .ShieldCheck, "shortcuts" => .Keyboard
-        "terminal" => .Terminal, "threads" => .MessageSquare, "git" => .GitBranch, "worktrees" => .Folder
+        "terminal" => .SquareTerminal, "threads" => .MessageSquare, "git" => .GitFork, "worktrees" => .FolderGit2
         "search" => .Search, "browser" => .Globe, "archived" => .Archive, "agentsGeneral" => .Bot
-        "acpRegistry" => .Box, "ai" => .Sparkles, "memory" => .Cpu, "skills" => .Package
-        "mcpServers" => .Server, "plugins" => .Puzzle, "crews" => .Users, "usage" => .Activity
+        "acpRegistry" => .Box, "ai" => .Sparkles, "memory" => .Brain, "skills" => .Package
+        "mcpServers" => .Cable, "plugins" => .Puzzle, "crews" => .Users, "usage" => .Gauge
         "import" => .Download, "remoteAccess" => .Monitor, "remoteServers" => .Server
-        "changelog" => .History, "about" => .Info, _ => .Bot
+        "changelog" => .Megaphone, "about" => .Info, _ => .Bot
     }
 }
 
@@ -210,7 +201,7 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
                 }
                 let text=option_label(s,item)
                 action(mut v,"open",text,text,t,ActionStyle {
-                    icon:.Some(option_icon(item.id)),extra:option_symbol(item.id),trailing:if small {.Some(.ChevronRight)} else {.None}
+                    icon:.Some(option_icon(item.id)),trailing:if small {.Some(.ChevronRight)} else {.None}
                     height:28.0,muted:d.active!=item.id,active:!small && d.active==item.id
                     label:expanded,center:!expanded,glyph:16.0,size:if small {15.0} else {14.0}
                     face:if d.active==item.id {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}
@@ -274,7 +265,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                     action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),height:32.0,label:!collapsed,center:collapsed,muted:true,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0},.Options(.Close))
                     v.spacer("footer-gap",.Hug,.Fixed(4.0))
                     let side=if collapsed {s.catalog.text("Show sidebar")} else {s.catalog.text("Hide sidebar")}
-                    action(mut v,"expand",side,side,t,ActionStyle {extra:if collapsed {.Some(.PanelLeftOpen)} else {.Some(.PanelLeftClose)},height:32.0,label:!collapsed,center:collapsed,muted:true,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0},.Options(.Expand))
+                    action(mut v,"expand",side,side,t,ActionStyle {icon: if collapsed {.Some(.PanelLeftOpen)} else {.Some(.PanelLeftClose)},height:32.0,label:!collapsed,center:collapsed,muted:true,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0},.Options(.Expand))
                     v.spacer("air",.Hug,.Fixed(8.0))
                 }
             }

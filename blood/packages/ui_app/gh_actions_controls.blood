@@ -64,7 +64,7 @@ priv fn gh_ui_status_icon(s: Model, mut v: ui.View<Msg>, key: str, status: str, 
 
 priv fn gh_ui_empty(mut v: ui.View<Msg>, key: str, icon: poraui.theme.IconName, title: str, description: str, t: poraui.theme.Theme) {
     v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(24.0) }) { mut v =>
-        if icon==.FileCode {glyph(mut v,"icon",.Workflow,32.0,t.muted)}
+        if icon==.FileCode {draw_icon(mut v,"icon",.Workflow,32.0,t.muted)}
         else {draw_icon(mut v, "icon", icon, 30.0, t.muted, "")}
         poraui.text(mut v, "title", title, t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, align: .Center, width: .Fill })
         if !description.is_empty() {

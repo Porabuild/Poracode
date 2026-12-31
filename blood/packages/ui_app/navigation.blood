@@ -130,7 +130,7 @@ priv fn mobile_more_body(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
                 more.browser_enabled, .Mobile(.Open { page: .Browser }))
         }
         if more.ports {
-            mobile_more_row(mut v, t, "ports", s.catalog.text("Ports"), .None, .Some(.Waypoints),
+            mobile_more_row(mut v, t, "ports", s.catalog.text("Ports"), .Some(.Waypoints), .None,
                 more.ports_enabled, .Ports(.Show(true)))
         }
         if more.notes {
@@ -222,9 +222,9 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
             action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t, ActionStyle { icon: .Some(.GitBranch) }, .Git(.Toggle))
             if s.ports_available() {
                 let name=s.catalog.text("Ports")
-                action(mut v,"ports",name,name,t,ActionStyle {height:44.0,extra:.Some(.Plug)},.Ports(.Show(true)))
+                action(mut v,"ports",name,name,t,ActionStyle {height:44.0,icon:.Some(.Plug)},.Ports(.Show(true)))
             }
-            action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle {extra:.Some(.SquareTerminal)},.ToggleTerminal)
+            action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle {icon:.Some(.SquareTerminal)},.ToggleTerminal)
             release_link(s,mut v,false)
             action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t, ActionStyle {icon:.Some(.Settings2)},.Settings)
         }

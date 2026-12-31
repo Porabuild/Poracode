@@ -10,7 +10,7 @@ priv fn dock_plan_step_icon(s: Model, mut v: ui.View<Msg>, status: state.Context
         .InProgress => v.row("state", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
             pixel_loader(s, mut v, "loader", 12.0, t.foreground)
         }
-        .Pending => draw_lucide(mut v, "state", .Extra(.Hourglass), 14.0, poraui.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
+        .Pending => draw_lucide(mut v, "state", .Builtin(.Hourglass), 14.0, poraui.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
     }
 }
 

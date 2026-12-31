@@ -153,8 +153,8 @@ priv fn compact_summary(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
         draw_icon(mut v,"fast",.Zap,14.0,t.foreground,"")
     }
     if !caps.modes.is_empty() {
-        if c.selection.mode == "plan" { glyph(mut v,"mode",.ClipboardList,14.0,t.foreground) }
-        else { glyph(mut v,"mode",.Hammer,14.0,t.foreground) }
+        if c.selection.mode == "plan" { draw_icon(mut v,"mode",.ClipboardList,14.0,t.foreground) }
+        else { draw_icon(mut v,"mode",.Hammer,14.0,t.foreground) }
     }
     if !caps.approvals.is_empty() {
         let active = if c.selection.approval.is_empty() { caps.default_approval } else { c.selection.approval }

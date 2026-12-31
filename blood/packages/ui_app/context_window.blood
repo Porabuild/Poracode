@@ -55,7 +55,7 @@ fn context_dock(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32) {
     content_panel(s,mut v,"context-window",ui.Box {w:.Fixed(width),h:.Hug,pad:ui.Insets.all(pad),gap:8.0}) {mut v=>
         v.describe(ui.READ_ONLY,s.catalog.text("Thread context usage"))
         v.row("header",ui.Box {align:.Center,gap:6.0}) {mut v=>
-            glyph(mut v,"gauge",.Gauge,14.0,t.muted)
+            draw_icon(mut v,"gauge",.Gauge,14.0,t.muted)
             poraui.text(mut v,"title",s.catalog.text("Usage"),t,poraui.Text {size,face:ui.FACE_MEDIUM})
             poraui.text(mut v,"progress",data.progress_label,t,poraui.Text {size,muted:true,width:.Fill})
             icon_button(s,mut v,"close",s.catalog.text("Close usage details"),.X,t,

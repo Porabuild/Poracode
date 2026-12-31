@@ -13,8 +13,8 @@ test "project marks resolve renderer colors and exact glyph coverage only" {
     assert project_icon_color(dark, "5F6CD9") is .None
     assert project_icon_color(dark, "5f6cd") is .None
     assert project_glyph("code")==.Some(.Builtin(.Code))
-    assert project_glyph("folder-git")==.Some(.Extra(.FolderGit2))
-    assert project_glyph("workflow")==.Some(.Extra(.Workflow))
+    assert project_glyph("folder-git")==.Some(.Builtin(.FolderGit2))
+    assert project_glyph("workflow")==.Some(.Builtin(.Workflow))
     assert project_glyph("star")==.Some(.Builtin(.Star))
     assert project_glyph("not-a-real-icon").is_none()
 }

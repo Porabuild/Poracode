@@ -58,7 +58,7 @@ priv fn approval_leading(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,stacked
         let width=if stacked {0.0f32} else {plan_button_size(s,mut v,caption)}
         action(mut v,"review",caption,caption,t,ActionStyle {
             height,width,
-            center:true,extra:.Some(.MessageSquarePlus),glyph:14.0,gap:8.0,disabled
+            center:true,icon:.Some(.MessageSquarePlus),glyph:14.0,gap:8.0,disabled
         },request_msg(s,.Review))
         if !s.request_ui.count.is_empty() {
             poraui.text(mut v,"count",s.request_ui.count,t,poraui.Text {size:11.0,muted:true})
@@ -209,7 +209,7 @@ priv fn approval_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
     let header=if wrap {v.open_col("header",spec)} else {v.open_row("header",spec)}
     if p.kind==.Plan {draw_icon(mut v,"icon",.ListChecks,14.0,t.foreground,"")}
     else if !a.repository.is_empty() {draw_icon(mut v,"icon",.FolderPlus,14.0,t.muted,"")}
-    else {glyph(mut v,"icon",.ShieldAlert,14.0,t.warning)}
+    else {draw_icon(mut v,"icon",.ShieldAlert,14.0,t.warning)}
     v.col("text",ui.Box {gap:2.0}) {mut v=>
         let summary=if a.repository.is_empty() {p.summary} else {s.request_ui.repository_title}
         if !a.long_summary && !summary.is_empty() {

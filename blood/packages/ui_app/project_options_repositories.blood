@@ -53,7 +53,7 @@ priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, co
                 v.describe(if repo.expanded { ui.EXPANDED } else { 0u8 }, "")
                 v.row("row", ui.Box { h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     v.decorative()
-                    glyph(mut v, "icon", .FolderGit2, 16.0, t.muted)
+                    draw_icon(mut v,"icon",.FolderGit2, 16.0, t.muted)
                     v.col("labels", ui.Box { w: .Fill, gap: 0.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                         poraui.text(mut v, "name", repo.name, t, poraui.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
                         if !secondary.is_empty() {

@@ -39,11 +39,10 @@ pub fn show_remote_access(s:Model) -> bool {
 
 priv fn link_style(s:Model,entry:state.SidebarLink,options:ActionStyle) -> ActionStyle {
     if entry.id=="pullRequests" {return ActionStyle {icon:.Some(.GitPullRequest),..options}}
-    if entry.id=="schedules" {return ActionStyle {extra:.Some(.CalendarClock),..options}}
-    if entry.id=="githubActions" {return ActionStyle {extra:.Some(.Workflow),..options}}
+    if entry.id=="schedules" {return ActionStyle {icon:.Some(.CalendarClock),..options}}
+    if entry.id=="githubActions" {return ActionStyle {icon:.Some(.Workflow),..options}}
     if entry.key>=3 && entry.key-3<s.directory.pages.len() {
         let id=s.directory.pages[entry.key-3].id
-        if option_symbol(id) is .Some(icon) {return ActionStyle {extra:.Some(icon),..options}}
         return ActionStyle {icon:.Some(option_icon(id)),..options}
     }
     options

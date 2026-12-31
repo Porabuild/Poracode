@@ -15,7 +15,7 @@ fn pair_manual(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,busy:bool) {
                 poraui.text(mut v,"label",s.catalog.text("Pairing link"),t,
                     poraui.Text {width:.Fill,size:12.0,face:ui.FACE_MEDIUM})
                 action(mut v,"paste",s.catalog.text("Paste"),"",t,ActionStyle {
-                    width:44.0,height:44.0,extra:.Some(.ClipboardPaste),glyph:14.0,inset:0.0,center:true,label:false,
+                    width:44.0,height:44.0,icon:.Some(.ClipboardPaste),glyph:14.0,inset:0.0,center:true,label:false,
                     disabled:busy || !s.pairing.paste_available || s.pairing.pasting
                 },Msg.PairScreen(.Paste))
             }
@@ -112,7 +112,7 @@ fn pair_scanner(s:Model,mut v:ui.View<Msg>) {
                 if v.height()>=440.0 {
                     let disk=ui.Style {corners:.Circle,bg:.Some(poraui.ink(poraui.core.rgba32(dark_paint.surface_secondary)))}
                     v.col("icon",ui.Box {w:.Fixed(64.0),h:.Fixed(64.0),align:.Center,justify:.Center,style:v.style(disk)}) {mut v=>
-                        glyph(mut v,"camera",.CameraOff,28.0,t.foreground)
+                        draw_icon(mut v,"camera",.CameraOff,28.0,t.foreground)
                     }
                 }
                 poraui.text(mut v,"error",s.catalog.text(camera_title(p.camera)),t,

@@ -142,7 +142,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
                 let back_label = s.catalog.text("Return to app")
                 action(mut v, "back", back_label, back_label, t, ActionStyle { icon: .Some(.ArrowLeft), muted:true,height:32.0,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR }, Msg.GitHubActions(.Close))
                 let hide_label = s.catalog.text("Hide sidebar")
-                action(mut v, "collapse", hide_label, hide_label, t, ActionStyle { extra:.Some(.PanelLeftClose),muted:true,height:32.0,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR }, Msg.GitHubActions(.ToggleSidebar))
+                action(mut v, "collapse", hide_label, hide_label, t, ActionStyle { icon:.Some(.PanelLeftClose),muted:true,height:32.0,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR }, Msg.GitHubActions(.ToggleSidebar))
             }
         }
     }
@@ -155,14 +155,14 @@ priv fn gh_ui_sidebar_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme)
         let shown = std.num.min(10u64, sorted.sorted.len())
         if shown == 0 {
             action(mut v, "empty", s.catalog.text("Workflows"), "", t, ActionStyle {
-                extra: .Some(.Workflow), width: 32.0, height: 32.0, glyph: 16.0, center: true, label: false, active: true
+                icon:.Some(.Workflow), width: 32.0, height: 32.0, glyph: 16.0, center: true, label: false, active: true
             }, Msg.GitHubActions(.DismissNotice { key: "" }))
         }
         for i in 0..shown {
             let workflow = sorted.sorted[i]
             let pinned = a.is_pinned(workflow.id)
             action(mut v, "workflow-$i", workflow.name, "", t, ActionStyle {
-                icon: if pinned {.Some(.Pin)} else {.None},extra:if pinned {.None} else {.Some(.Workflow)},active: workflow.id == a.selected_workflow
+                icon: .Some(if pinned {.Pin} else {.Workflow}),active: workflow.id == a.selected_workflow
                 width: 32.0, height: 32.0, center: true, label: false, muted: !pinned
                 face: ui.FACE_REGULAR
             }, Msg.GitHubActions(.SelectWorkflow { id: workflow.id }))
@@ -344,7 +344,7 @@ priv fn gh_ui_run_list(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sma
         }
         if !small && a.has_filters() {
             v.col("runs-empty", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0), align: .Center, style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 12.0 }) }) { mut v =>
-                glyph(mut v,"icon",.Workflow,26.0,t.muted)
+                draw_icon(mut v,"icon",.Workflow,26.0,t.muted)
                 poraui.text(mut v, "title", s.catalog.text("No matching workflow runs."), t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, align: .Center })
                 poraui.text(mut v, "detail", s.catalog.text("Try adjusting your search or filter criteria."), t, poraui.Text { size: 12.0, muted: true, align: .Center })
                 app_button(s,mut v, "clear", s.catalog.text("Clear filters"), t, poraui.Button { variant: .Tertiary, size: .Sm }, Msg.GitHubActions(.ClearFilters))
@@ -352,7 +352,7 @@ priv fn gh_ui_run_list(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sma
             return
         }
         v.col("runs-empty", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0), align: .Center, style: v.style(ui.Style { bg: .Some(poraui.ink(t.surface)), radius: 12.0 }) }) { mut v =>
-            glyph(mut v,"icon",.Workflow,28.0,t.muted)
+            draw_icon(mut v,"icon",.Workflow,28.0,t.muted)
             poraui.text(mut v, "title", s.catalog.text("No workflow runs found."), t, poraui.Text { size: 14.0, face: ui.FACE_MEDIUM, align: .Center })
         }
         return

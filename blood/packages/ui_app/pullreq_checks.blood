@@ -39,7 +39,7 @@ priv fn check_item(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,item:protocol
         }
         if can_open && protocol.actions_run_id(item.url).is_some() {
             action(mut v,"run",s.catalog.text("Open run in GitHub Actions"),"",t,ActionStyle {
-                width:24.0,height:24.0,inset:0.0,muted:true,glyph:14.0,extra:.Some(.Workflow),label:false,center:true
+                width:24.0,height:24.0,inset:0.0,muted:true,glyph:14.0,icon:.Some(.Workflow),label:false,center:true
             },.PullRequests(.OpenCheck {index,generation,target:item.url.clone(),in_app:true}))
         }
     }

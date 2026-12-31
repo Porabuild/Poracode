@@ -227,7 +227,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             header_action(s,mut v,"search",s.catalog.text("Search"),.Builtin(.Search),t,false,.Navigate(.Search))
             header_action(s,mut v,"add",s.catalog.text("Add Project"),.Builtin(.FolderPlus),t,false,.AddProject)
             let order:Lucide=if !s.side.grouped {.Builtin(.List)} else {match s.mobile_sort {
-                .Updated=>.Extra(.ArrowDownUp), .Created=>.Extra(.CalendarClock), .Manual=>.Builtin(.GripVertical)
+                .Updated=>.Builtin(.ArrowDownUp), .Created=>.Builtin(.CalendarClock), .Manual=>.Builtin(.GripVertical)
             }}
             header_action(s,mut v,"list",s.catalog.text("List options"),order,t,false,
                 .Side(.Options {button:v.scope_id().child("list").child("action")}))
@@ -237,7 +237,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             }
             if !web {
                 let selected=s.terminal_hub_open() && s.terminal_hub.tabs.dev.source==.Global && !s.browser.requested
-                header_action(s,mut v,"terminal",s.catalog.text("Terminal"),.Extra(.SquareTerminal),t,false,
+                header_action(s,mut v,"terminal",s.catalog.text("Terminal"),.Builtin(.SquareTerminal),t,false,
                     .TerminalHub(.ToggleGlobal),.Some(selected))
             }
         }
@@ -298,7 +298,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         v.spacer("bottom-gap",.Hug,.Fixed(margin))
         v.row("bottom",ui.Box {h:.Fixed(32.0),gap:4.0,align:.Center}) {mut v=>
             action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), actions,
-                ActionStyle {extra:.Some(.PanelLeftClose),..entry}, if floating {.Dismiss} else {.Sidebar})
+                ActionStyle {icon:.Some(.PanelLeftClose),..entry}, if floating {.Dismiss} else {.Sidebar})
             rail_button(s,mut v,"feedback",.Feedback,t,.Feedback(.Open))
             rail_button(s,mut v,"collapse",.CollapseFooter,t,.Workspaces(.ToggleFooter))
         }
@@ -321,7 +321,7 @@ priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating
     let room=slots.saturating_sub(reserved)
     v.row("footer",ui.Box {h:.Fixed(side),gap,align:.Center}) {mut v=>
         chrome_nav_row(s,mut v,"hide",s.catalog.text("Hide sidebar"),"",t,ActionStyle {
-            width:side,height:side,glyph:16.0,inset:0.0,extra:.Some(.PanelLeftClose),label:false,center:true,muted:true
+            width:side,height:side,glyph:16.0,inset:0.0,icon:.Some(.PanelLeftClose),label:false,center:true,muted:true
         },true,if floating {.Dismiss} else {.Sidebar})
         workspace_switcher(s,mut v,true)
         release_link(s,mut v,true)

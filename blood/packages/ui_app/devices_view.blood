@@ -90,7 +90,7 @@ priv fn devices_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, pho
             devices_icon_button(s, mut v, "menu", s.catalog.text("Actions"), .SlidersHorizontal, side,
                 s.devices.menu_open, false, .Devices(.MenuOpen))
             action(mut v, "detach", s.catalog.text("Detach"), "", t, ActionStyle {
-                extra: .Some(.Unplug), width: side, height: side, glyph: 16.0, inset: 0.0,
+                icon:.Some(.Unplug), width: side, height: side, glyph: 16.0, inset: 0.0,
                 center: true, label: false, muted: true, disabled: s.devices.workspace.busy,
             }, .Devices(.Detach))
         }

@@ -79,13 +79,13 @@ fn project_context_menu(s:Model,mut v:ui.View<Msg>) {
     },move close) {mut v=>
         if !context.git {
             project_context_choice(s,mut v,"settings","Project Settings",.Builtin(.Settings2),.Settings)
-            project_context_choice(s,mut v,"terminal","Open terminal",.Extra(.SquareTerminal),.Terminal,
+            project_context_choice(s,mut v,"terminal","Open terminal",.Builtin(.SquareTerminal),.Terminal,
                 blocked || !s.connection.permits("terminal-start"))
             project_context_choice(s,mut v,"git","Git",.Builtin(.GitBranch),.Git,blocked)
         } else {
-            project_context_choice(s,mut v,"review","Review Changes",.Extra(.FileDiff),.Review,blocked)
+            project_context_choice(s,mut v,"review","Review Changes",.Builtin(.FileDiff),.Review,blocked)
             project_context_choice(s,mut v,"files","Files",.Builtin(.FolderOpen),.Files,blocked)
-            project_context_choice(s,mut v,"actions","GitHub Actions",.Extra(.Workflow),.Workflows,blocked)
+            project_context_choice(s,mut v,"actions","GitHub Actions",.Builtin(.Workflow),.Workflows,blocked)
             project_context_choice(s,mut v,"sync","Sync",.Builtin(.RefreshCw),.Sync,blocked || !s.git.repo.snapshot.status.repo)
         }
     }

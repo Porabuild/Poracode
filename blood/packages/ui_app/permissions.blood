@@ -106,7 +106,7 @@ fn permission_glyph(mut v:ui.View<Msg>,key:str,level:u64,side:f32,t:poraui.theme
         4=>glyph(mut v,key,.ShieldPlus,side,t.foreground)
         3=>draw_icon(mut v,key,.ShieldCheck,side,t.foreground,"")
         2=>draw_icon(mut v,key,.Shield,side,t.foreground,"")
-        _=>glyph(mut v,key,.ShieldOff,side,t.foreground)
+        _=>draw_icon(mut v,key,.ShieldOff,side,t.foreground)
     }
 }
 

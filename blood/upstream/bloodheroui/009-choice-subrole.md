@@ -1,22 +1,20 @@
-# Choice kind is encoded in the accessibility value
+# Preserve switch, checkbox, radio and tab roles in semantic output
 
-[Porabuild/BloodHeroUI](https://github.com/Porabuild/BloodHeroUI/tree/9ba142db506c52d034abbe92f3d2b79d4418cfe3) · `UPSTREAM(bloodheroui/choice-subrole)`
+[Porabuild/PoraUI](https://github.com/Porabuild/PoraUI/tree/v0.4.0) · `UPSTREAM(bloodheroui/choice-subrole)`
 
-Version `0.2.0` · Platforms Desktop and Wasm · Status API gap
-
-[`packages/components/forms/choice.blood`](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/packages/components/forms/choice.blood#L94) · [`packages/components/overlays/picker.blood`](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/packages/components/overlays/picker.blood)
+Version `0.4.0` · Platforms Desktop and Wasm · Status API gap ([blood#352](https://github.com/anomalyco/blood/issues/352), [blood#3000](https://github.com/anomalyco/blood/issues/3000))
 
 ## Root cause
 
-The component choices can reuse a native switch role for checkbox and switch state. Segmented controls store the display label on the selectable row. A consumer has to examine value strings or child ids to restore the web role.
+PoraUI `v0.4.0` `Choice`, `Tabs`, and `Picker` still emit generic native checkbox/button roles because Blood `0.0.28` `ui.Role` does not distinguish switches, checkboxes, radios, tabs, and listboxes ([blood#352](https://github.com/anomalyco/blood/issues/352), [blood#3000](https://github.com/anomalyco/blood/issues/3000)). Control-tree export and browser ARIA projection must infer subroles from child structure and state.
 
 ## Minimal repro
 
-Render an unchecked switch, an unchecked checkbox, an indeterminate checkbox, a radio group and tabs. Compare the raw named nodes with the DOM role and accessible value. Change locale and repeat.
+Render a switch, checkbox, radio group, and tablist on desktop or Wasm and inspect the emitted `ui.Role` values: native semantic output collapses choice variants and tabs without subrole metadata.
 
 ## Proposed fix
 
-Publish explicit semantic subroles for checkbox, switch, radio, tab and option. Keep the label, value, group and state flags independent. Remove dependencies on English marker strings.
+Once Blood exposes distinct semantic subroles (`Switch`, `Checkbox`, `Radio`, `Tab`, `TabList`), emit them directly from PoraUI `Choice`, `Tabs`, and `Picker` controls.
 
 ## Poracode workarounds
 
@@ -29,4 +27,4 @@ Publish explicit semantic subroles for checkbox, switch, radio, tab and option. 
 
 ## Cleanup and verification
 
-Remove the marker-string and child-name special cases after running [control-tree fixtures](../../tests/visual-controls.test.mjs), [appearance](../../tests/appearance.test.mjs) and [notification settings](../../tests/notification-prefs.test.mjs).
+Remove the child-name and role-inference special cases in `app_web/edit.blood` and `shell_desktop/control_tree.blood` after running `blood/tests/visual-controls.test.mjs`, `blood/tests/appearance.test.mjs`, `blood/tests/notification-prefs.test.mjs`, and Stage 2 visual kit (`160/160`).

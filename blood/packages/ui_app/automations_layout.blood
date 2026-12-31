@@ -107,7 +107,7 @@ fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
                 icon: .Some(.ArrowLeft), height: 32.0, size: 14.0, inset: 8.0, muted: true
             }, .Close)
             automation_action_button(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), t, ActionStyle {
-                extra:.Some(.PanelLeftClose),height:32.0,size:14.0,inset:8.0,muted:true,gap:8.0
+                icon:.Some(.PanelLeftClose),height:32.0,size:14.0,inset:8.0,muted:true,gap:8.0
             }, .HideSidebar)
         }
     }
@@ -119,7 +119,7 @@ fn automation_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
         v.scroll("tasks", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
             if data.schedules.is_empty() {
                 automation_action_button(mut v, "automations", s.catalog.text("Automations"), "", t, ActionStyle {
-                    extra:.Some(.CalendarClock),width:32.0,height:32.0, center: true, label: false, inset: 0.0, active: true
+                    icon:.Some(.CalendarClock),width:32.0,height:32.0, center: true, label: false, inset: 0.0, active: true
                 }, .PickClose)
             }
             let selected = if data.selected.is_empty() { data.effective_selected(automation_now(s)) } else { data.selected.clone() }
@@ -134,7 +134,7 @@ fn automation_rail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
                     v.button_box("open", task.name, .Fill, .Fill, v.style(style), .Automations(.Select { id: task.id.clone() }))
                     v.row("body", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        if protocol.is_shell_task(task) { glyph(mut v, "icon", .SquareTerminal, 15.0, t.muted) }
+                        if protocol.is_shell_task(task) { draw_icon(mut v,"icon",.SquareTerminal, 15.0, t.muted) }
                         else { agent_mark(s, mut v, "icon", task.agent_kind, 15.0, t.muted) }
                     }
                 }
@@ -249,6 +249,6 @@ pub fn automations_view(s: Model, mut v: ui.View<Msg>) {
                 }
             }
         }
-        automation_modals(s, mut v, t)
     }
+    automation_modals(s, mut v, t)
 }

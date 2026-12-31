@@ -24,7 +24,7 @@ priv fn automation_presets(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,disab
                     if disabled {v.describe(ui.DISABLED,"")}
                     v.row("body",ui.Box {h:.Fill,align:.Center,gap:12.0,pad:ui.Insets.xy(10.0,8.0)}) {mut v=>
                         v.decorative()
-                        glyph(mut v,"icon",.CalendarClock,16.0,t.muted)
+                        draw_icon(mut v,"icon",.CalendarClock,16.0,t.muted)
                         v.col("text",ui.Box {gap:2.0,w:.Fill}) {mut v=>
                             v.text_box("name",item.title,.Fill,.Fixed(20.0),primary)
                             v.text_box("desc",item.description,.Fill,.Fixed(16.0),hint)
@@ -48,7 +48,7 @@ fn automation_empty(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,available:f3
     v.col("empty-state",ui.Box {
         w:.Fixed(width),align:.Center,pad:ui.Insets {top:if small {40.0} else {35.0}}
     }) {mut v=>
-        glyph(mut v,"icon",.CalendarClock,32.0,t.muted)
+        draw_icon(mut v,"icon",.CalendarClock,32.0,t.muted)
         v.spacer("heading-gap",.Hug,.Fixed(12.0))
         poraui.text(mut v,"title",s.catalog.text("Put an agent on a schedule"),t,poraui.Text {
             size:14.0,line_height:20.0,face:ui.FACE_MEDIUM,align:.Center,width:.Fill

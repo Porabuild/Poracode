@@ -26,12 +26,12 @@ priv fn prompt_chip_mark(s:Model,mut v:ui.View<Msg>,part:state.RichPiece,kind:pr
     match kind {
         .Command=>v.text_box("slash","/",.Hug,.Hug,v.style(ui.Style {
             font:ui.Font {size_pt:em,face:ui.FACE_BOLD,explicit_face:true},color:.Some(poraui.ink(tint))}))
-        .Goal=>draw_lucide(mut v,"mark",.Extra(.Target),side,tint)
+        .Goal=>draw_lucide(mut v,"mark",.Builtin(.Target),side,tint)
         .Skill=>draw_icon(mut v,"mark",.Sparkles,side,tint)
         .Plugin=>plugin_mark(mut v,part.target,side,t)
-        .Comment=>draw_lucide(mut v,"mark",.Extra(.MessageSquareText),side,tint)
-        .Server=>draw_lucide(mut v,"mark",.Extra(.Plug),side,tint)
-        .Thread=>draw_lucide(mut v,"mark",.Extra(.MessagesSquare),side,tint)
+        .Comment=>draw_lucide(mut v,"mark",.Builtin(.MessageSquareText),side,tint)
+        .Server=>draw_lucide(mut v,"mark",.Builtin(.Plug),side,tint)
+        .Thread=>draw_lucide(mut v,"mark",.Builtin(.MessagesSquare),side,tint)
         .File=>file_mark(s,mut v,"mark",part.target,false,em,t)
     }
 }

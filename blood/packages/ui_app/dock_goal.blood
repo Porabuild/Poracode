@@ -12,16 +12,16 @@ priv fn dock_goal_status_icon(mut v: ui.View<Msg>, key: str, status: str, t: por
             }
             v.row("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                draw_lucide(mut v, "mark", .Extra(.Target), 12.0, t.foreground)
+                draw_lucide(mut v, "mark", .Builtin(.Target), 12.0, t.foreground)
             }
         }
         return
     }
     let mark: Lucide = match status {
-        "complete" => .Extra(.CircleCheckBig)
+        "complete" => .Builtin(.CircleCheckBig)
         "failed" => .Builtin(.CircleX)
-        "cancelled" => .Extra(.CircleStop)
-        _ => .Extra(.Target)
+        "cancelled" => .Builtin(.CircleStop)
+        _ => .Builtin(.Target)
     }
     let color = match status {
         "complete" => t.success

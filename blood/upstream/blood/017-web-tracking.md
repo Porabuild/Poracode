@@ -16,7 +16,7 @@ The same run has no exposed OpenType numeric feature. A 10px medium Geist “1�
 
 ## Proposed fix
 
-[017](017-web-tracking.patch) decodes both ranges of the magnitude, applies the sign and font scale and sets Canvas letter spacing within the saved run state. Keep the existing band flags and pitch distinct. Retained atlases need the [companion key change](../bloodheroui/016-atlas-tracking.md).
+[017](017-web-tracking.patch) decodes both ranges of the magnitude, applies the sign and font scale and sets Canvas letter spacing within the saved run state. Keep the existing band flags and pitch distinct. Retained atlases use the companion key change (landed in PoraUI v0.4.0).
 
 Carry the decoded tabular flag to the font resolver and text atlas key. Use a matching face with `tnum` enabled for both measurement and paint. The host can register a face alias for Canvas 2D and the atlas. An ordinary custom face must retain its own widths.
 
@@ -24,10 +24,8 @@ Carry the decoded tabular flag to the font resolver and text atlas key. Use a ma
 
 <!-- sites -->
 
-- [`packages/app_web/browser/text.js`](../../packages/app_web/browser/text.js) — measure, wrap and draw with the same signed CSS tracking inside paintRun's saved context.
 - [`packages/app_web/browser/themes.js`](../../packages/app_web/browser/themes.js) — tabularStack uses the same feature for browser measurements, atlas and Canvas.
 - [`packages/ui_app/glyph_table.blood`](../../packages/ui_app/glyph_table.blood) — install_tabular receives the actual digit advances for the current host fonts.
-- [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — the indexed text run carries spacing in the feature word above its band.
 
 <!-- /sites -->
 

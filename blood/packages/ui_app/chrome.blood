@@ -83,9 +83,9 @@ fn sidebar_entry(s:Model,spec:ActionStyle) -> ActionStyle {
     }
 }
 
-fn rail_glyph(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Glyph,t:poraui.theme.Theme,side:f32,move msg:Msg) {
+fn rail_glyph(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:poraui.theme.IconName,t:poraui.theme.Theme,side:f32,move msg:Msg) {
     action(mut v,key,name,"",t,ActionStyle {
-        extra:.Some(mark),muted:true,width:side,height:side,glyph:if side<=24.0 {14.0} else {16.0},
+        icon:.Some(mark),muted:true,width:side,height:side,glyph:if side<=24.0 {14.0} else {16.0},
         inset:0.0,label:false,center:true,radius:s.appearance_ui.css.view().metrics.thread_row_radius
     },move msg)
 }
@@ -147,7 +147,7 @@ fn panel_icon(s:Model,mut v:ui.View<Msg>,key:str,label:str,mark:Lucide,t:poraui.
     let colors=if split {poraui.theme.Theme {default:hover,default_hover:.Some(t.default),..t}} else {t}
     action_with_leading(mut v,key,label,"",colors,ActionStyle {
         width:22.0,height:22.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.view().metrics.thread_row_radius,
-        active:selected!=.Rest,expanded:disclosure??false,disabled,toggle:if mark==.Extra(.PanelRightClose) {.None} else {.Some(selected!=.Rest)}
+        active:selected!=.Rest,expanded:disclosure??false,disabled,toggle:if mark==.Builtin(.PanelRightClose) {.None} else {.Some(selected!=.Rest)}
     },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,ink)}
 }
 

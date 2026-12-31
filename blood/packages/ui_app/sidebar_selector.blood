@@ -69,13 +69,12 @@ pub fn pin_trigger(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
 }
 
 pub fn rail_icon(d:state.Directory,mut v:ui.View<Msg>,entry:state.SidebarLink,t:poraui.theme.Theme,side:f32) {
-    if entry.id=="schedules" {glyph(mut v,"mark",.CalendarClock,side,t.muted)}
-    else if entry.id=="githubActions" {glyph(mut v,"mark",.Workflow,side,t.muted)}
+    if entry.id=="schedules" {draw_icon(mut v,"mark",.CalendarClock,side,t.muted)}
+    else if entry.id=="githubActions" {draw_icon(mut v,"mark",.Workflow,side,t.muted)}
     else if entry.id=="pullRequests" {draw_icon(mut v,"mark",.GitPullRequest,side,t.muted,"")}
     else if entry.key>=3 && entry.key-3<d.pages.len() {
         let id=d.pages[entry.key-3].id
-        if option_symbol(id) is .Some(icon) {glyph(mut v,"mark",icon,side,t.muted)}
-        else {draw_icon(mut v,"mark",option_icon(id),side,t.muted,"")}
+        draw_icon(mut v,"mark",option_icon(id),side,t.muted,"")
     }
 }
 

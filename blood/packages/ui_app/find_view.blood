@@ -133,7 +133,7 @@ priv fn draw_find_bar(
                         size: 11.0, muted: true, width: .Fixed(counter_w), align: .Right
                     })
                 }
-                find_bar_button(s, mut v, "case", s.catalog.text("Match case"), .None, .Some(.CaseSensitive),
+                find_bar_button(s, mut v, "case", s.catalog.text("Match case"), .Some(.CaseSensitive), .None,
                     t, .Some(cursor.case_sensitive), false, .Find(.ToggleCase { surface }))
                 v.rect("divider", ui.Box {
                     w: .Fixed(1.0), h: .Fixed(16.0)

@@ -53,7 +53,7 @@ fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
         if modes && width >= 206.0 {
             action(mut v, "mode", s.catalog.text("Mode"), mode_name(s, selection.mode), t,
                 ActionStyle {
-                    extra: .Some(if selection.mode=="plan" {.ClipboardList} else {.Hammer}), width: if compact {side} else { 105.0 }, label: !compact
+                    icon: .Some(if selection.mode=="plan" {.ClipboardList} else {.Hammer}), width: if compact {side} else { 105.0 }, label: !compact
                     trailing: if compact { .None } else { .Some(.ChevronDown) }, active: s.composer.menu == .Mode, ..button
                 }, .Show(.Mode))
         }

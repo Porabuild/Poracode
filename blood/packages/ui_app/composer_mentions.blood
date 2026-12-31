@@ -180,11 +180,11 @@ fn Model.reveal_mentions(mut s:Model,mut scene:ui.Scene<Msg>) {
 priv fn plugin_mark(mut v:ui.View<Msg>,id:str,side:f32,t:poraui.theme.Theme) {
     match id {
         "app-controls"=>draw_icon(mut v,"mark",.Settings2,side,t.foreground)
-        "terminal"=>draw_lucide(mut v,"mark",.Extra(.SquareTerminal),side,t.foreground)
+        "terminal"=>draw_lucide(mut v,"mark",.Builtin(.SquareTerminal),side,t.foreground)
         "devices"=>draw_lucide(mut v,"mark",.Extra(.Smartphone),side,t.foreground)
         "browser-tools" | "chrome-tools"=>draw_icon(mut v,"mark",.Globe,side,t.foreground)
         "computer-use"=>draw_icon(mut v,"mark",.Monitor,side,t.foreground)
-        "subagent-delegation"=>draw_lucide(mut v,"mark",.Extra(.Network),side,t.foreground)
+        "subagent-delegation"=>draw_lucide(mut v,"mark",.Builtin(.Network),side,t.foreground)
         _=>{
             let initials=""
             let start=true
@@ -206,9 +206,9 @@ priv fn mention_mark(s:Model,mut v:ui.View<Msg>,row:protocol.MentionEntry,t:pora
     let side=18.0f32
     match row.kind {
         "directory" | "file"=>file_mark(s,mut v,"mark",row.name,row.kind=="directory",side,t)
-        "thread"=>draw_lucide(mut v,"mark",.Extra(.MessagesSquare),side,t.muted)
-        "crew"=>draw_lucide(mut v,"mark",.Extra(.UsersRound),side,t.muted)
-        "mcp"=>draw_lucide(mut v,"mark",.Extra(.Webhook),side,t.muted)
+        "thread"=>draw_lucide(mut v,"mark",.Builtin(.MessagesSquare),side,t.muted)
+        "crew"=>draw_lucide(mut v,"mark",.Builtin(.UsersRound),side,t.muted)
+        "mcp"=>draw_lucide(mut v,"mark",.Builtin(.Webhook),side,t.muted)
         _=>plugin_mark(mut v,row.id,side,t)
     }
 }

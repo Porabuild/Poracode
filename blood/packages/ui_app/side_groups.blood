@@ -110,18 +110,18 @@ fn side_menu_entries(s: Model, target: MenuTarget) -> Vec<MenuEntry> {
             let .Some(at) = s.connection.workspace.projects.find_index { row => row.id == id } else { return [] }
             let off = project_off(s.connection.workspace.projects[at])
             if !off {
-                out.push(menu_item(s, "open-terminal", "Open terminal", .Extra(.SquareTerminal)))
+                out.push(menu_item(s, "open-terminal", "Open terminal", .Builtin(.SquareTerminal)))
                 out.push(MenuEntry { items: [
-                    menu_item(s, "git-review", "Review Changes", .Extra(.FileDiff))
-                    menu_item(s, "github-actions", "GitHub Actions", .Extra(.Workflow))
+                    menu_item(s, "git-review", "Review Changes", .Builtin(.FileDiff))
+                    menu_item(s, "github-actions", "GitHub Actions", .Builtin(.Workflow))
                     MenuEntry { disabled: !s.can_sync(id), ..menu_item(s, "git-sync", "Sync", .Builtin(.RefreshCw)) }
-                ], ..menu_item(s, "git", "Git", .Extra(.GitFork)) })
+                ], ..menu_item(s, "git", "Git", .Builtin(.GitFork)) })
                 let run = run_entries(s, id, "")
                 if !run.is_empty() { out.push(MenuEntry { items: move run, ..menu_item(s, "run-action", "Run", .Builtin(.Play)) }) }
             }
             if s.workspaces.filter.names.len() > 1 { out.push(MenuEntry { items: workspace_entries(s, id), ..menu_item(s, "move-to-workspace", "Move to Workspace", .Builtin(.Layers)) }) }
             let stuck = !s.connection.permits("project-command") || s.projects.is_busy()
-            out.push(MenuEntry { disabled: stuck, ..menu_item(s, "toggle-disabled", if off { "Enable Project" } else { "Disable Project" }, if off { .Builtin(.Power) } else { .Extra(.PowerOff) }) })
+            out.push(MenuEntry { disabled: stuck, ..menu_item(s, "toggle-disabled", if off { "Enable Project" } else { "Disable Project" }, if off { .Builtin(.Power) } else { .Builtin(.PowerOff) }) })
             out.push(MenuEntry { disabled: stuck, tone: .Danger, ..menu_item(s, "remove-project", "Remove Project", .Builtin(.Trash2)) })
         }
         .Pulls { thread } => {
@@ -129,11 +129,11 @@ fn side_menu_entries(s: Model, target: MenuTarget) -> Vec<MenuEntry> {
         }
         .List => {
             let sort = s.mobile_sort
-            out.push(MenuEntry { chosen: .Some(sort == .Updated), ..menu_item(s, "updated", "Sort by last updated", .Extra(.ArrowDownUp)) })
-            out.push(MenuEntry { chosen: .Some(sort == .Created), ..menu_item(s, "created", "Sort by created", .Extra(.CalendarClock)) })
+            out.push(MenuEntry { chosen: .Some(sort == .Updated), ..menu_item(s, "updated", "Sort by last updated", .Builtin(.ArrowDownUp)) })
+            out.push(MenuEntry { chosen: .Some(sort == .Created), ..menu_item(s, "created", "Sort by created", .Builtin(.CalendarClock)) })
             out.push(MenuEntry { chosen: .Some(sort == .Manual), ..menu_item(s, "manual", "Manual order", .Builtin(.GripVertical)) })
             out.push(MenuEntry { separator: true })
-            out.push(MenuEntry { chosen: .Some(s.side.grouped), ..menu_item(s, "grouped", "Grouped by project", .Extra(.ListTree)) })
+            out.push(MenuEntry { chosen: .Some(s.side.grouped), ..menu_item(s, "grouped", "Grouped by project", .Builtin(.ListTree)) })
             out.push(MenuEntry { chosen: .Some(!s.side.grouped), ..menu_item(s, "flat", "Flat list", .Builtin(.List)) })
         }
         _ => ()
@@ -411,8 +411,8 @@ priv fn pr_flow_row_label(row: protocol.PrFlowThreadRowModel) -> str {
 }
 
 priv fn pr_flow_row_icon(link: protocol.PrFlowThreadLink) -> Lucide {
-    if link.state == "closed" { return .Extra(.GitPullRequestClosed) }
-    if link.is_draft || link.state == "draft" { return .Extra(.GitPullRequestDraft) }
+    if link.state == "closed" { return .Builtin(.GitPullRequestClosed) }
+    if link.is_draft || link.state == "draft" { return .Builtin(.GitPullRequestDraft) }
     .Builtin(.GitPullRequest)
 }
 

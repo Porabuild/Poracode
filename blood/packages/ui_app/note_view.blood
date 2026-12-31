@@ -16,7 +16,7 @@ priv fn note_marker(s: Model, mut v: ui.View<Msg>, note: state.NoteRow) {
     let t = page_theme(s)
     let ink = poraui.core.with_alpha(t.muted, 0.8)
     let size = note_meta(s)
-    let mark: Lucide = if note.kind == .Compaction { .Builtin(.Layers) } else { .Extra(.ArrowRightLeft) }
+    let mark: Lucide = if note.kind == .Compaction { .Builtin(.Layers) } else { .Builtin(.ArrowRightLeft) }
     v.row("marker", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
         draw_lucide(mut v, "icon", mark, 12.0, ink)
         note_text(mut v, "text", note.text, size, std.f32.max(12.0, size), ui.FACE_REGULAR, ink)
@@ -40,7 +40,7 @@ priv fn note_steps(s: Model, mut v: ui.View<Msg>, note: state.NoteRow) {
                     match step.status {
                         .Completed => draw_icon(mut v, "state", .Check, 14.0, poraui.core.with_alpha(t.muted, fade), s.catalog.text("completed"))
                         .InProgress => v.row("state", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v => pixel_loader(s, mut v, "loader", 12.0, t.foreground) }
-                        .Pending => draw_lucide(mut v, "state", .Extra(.Hourglass), 14.0, poraui.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
+                        .Pending => draw_lucide(mut v, "state", .Builtin(.Hourglass), 14.0, poraui.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
                     }
                     v.text_box("text", step.text, .Fill, .Fixed(20.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, line_height: 20.0, face: ui.FACE_REGULAR, explicit_face: true }
