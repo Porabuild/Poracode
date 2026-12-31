@@ -158,7 +158,7 @@
   "rust": "dd5b4ff2ade83ffb030e078a2fd308d24c26daa48462ae9dbed44fb46a8217f2",
   "blood": "845fa53b9fa031cb7fba76c85bd87a40e8653a2a780bec00c4bb7a81ad4b7d16",
   "source": "7092e4cab615539a2e9dc92dd8b142151f858a2435ec4eaa5eab9696151d39b2",
-  "reference": "4a770cefe0bbce88e6f35a677a5694f5f000a72d1d7aafcd51c438937a001a24",
+  "reference": "b9e7c47495e48e3e8ca052801d2aca80f5a4d65332f0102f8a530c4afd13c371",
   "hostedWindow": false,
   "cases": {
     "hello.bare": 1,
@@ -234,6 +234,7 @@
     "stdio.burst": 512,
     "stdio.large": 2,
     "darwin.list_windows": 1,
+    "darwin.get_window": 2,
     "darwin.list_apps": 4,
     "darwin.missing-window": 2,
     "darwin.pause-v1": 9,
@@ -261,9 +262,9 @@
     "mock.invoke_element": 83,
     "mock.set_element_value": 83
   },
-  "total": 2397,
+  "total": 2399,
   "drivers": {
-    "rust": "8480c873ae5457032b97867f0ec84158bf653f886628790673e40df1a2fb7b67",
+    "rust": "a012d8d28f998de1c59bf37a4669a398abd6654bd8c4f5d6b1072e6c04bff0ed",
     "blood": "0d6b116dd3128fdf98971fdb2a426e153e3fb95ca20b8841ed20f2259f368f77",
     "mock": "17c00b436a9458a4bf64cf798bb9459969af1d0d03b91a502f8434bf035e44fd"
   },

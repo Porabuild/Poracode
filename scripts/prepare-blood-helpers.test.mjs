@@ -599,6 +599,14 @@ else:
   ]);
 });
 
+void test("helper-scoped Linux musl validation and CLI prefix unit tests pass", () => {
+  execFileSync(
+    process.platform === "win32" ? "python" : "python3",
+    ["-B", "blood-helpers/scripts/test_linux_release.py"],
+    { stdio: "pipe" },
+  );
+});
+
 void test("computer-use reference and contract edits qualify the Blood helper", () => {
   for (const path of [
     "native/computer-use-helper/src/host/dispatcher.rs",
@@ -723,6 +731,9 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   assert.equal(stable.blood_helpers, undefined);
   assert.deepEqual([stable.cli.with.release, stable.cli.with.cli_only], [true, true]);
   for (const job of [stable.build, stable.server_artifact]) assert(job.needs.includes("cli"));
+  const cacheStep = build.steps.find((step) => step.uses?.startsWith("actions/cache@"));
+  assert.match(cacheStep.with.key, /inputs\.cli_only/u);
+  assert.doesNotMatch(cacheStep.with.key, /\*release\.py/u);
   const packages = [
     workflow("_build").jobs.build,
     workflow("_build").jobs.mac_prepare,
