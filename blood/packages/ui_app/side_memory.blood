@@ -76,6 +76,7 @@ priv fn Model.read_side_memory(mut s: Model, raw: str, root: std.json.Cursor) ->
     let footer = if payload.has_footer_collapsed { payload.footer_collapsed } else { s.workspaces_ui.footer_compact }
     let collapsed = root.bool_or("isCollapsed", !s.sidebar)?
     let sort = state.sidebar_rows_sort_mode(root.str_or("threadSortMode", "updated")?)
+    let follows=root.bool_or("rightPanelFollowsThread",true)?
     let grouped = root.str_or("threadListLayout", "flat")? == "grouped"
     if payload.has_collapsed_projects { s.side.collapsed_projects = payload.collapsed_projects.clone() }
     if payload.has_pinned_github_workflows { s.gh_actions.set_pins_map(payload.pinned_github_workflows) }
@@ -86,6 +87,7 @@ priv fn Model.read_side_memory(mut s: Model, raw: str, root: std.json.Cursor) ->
     s.sidebar = !collapsed
     s.mobile_sort = sort
     s.side.grouped = grouped
+    let _=state.pane_focus_set_right_panel_follows_thread(mut s.terminal_hub.panel,follows)
     .Applied
 }
 
@@ -101,9 +103,10 @@ priv fn Model.side_memory(s: Model) -> str {
     let filter = if s.mobile_ui.flat_filter is .Some(ids) { std.json.encode(ids) } else { "null" }
     let sort = match s.mobile_sort { .Updated => "updated", .Created => "created", .Manual => "manual" }
     let layout = if s.side.grouped { "grouped" } else { "flat" }
+    let follows=s.terminal_hub.panel.right_panel_follows_thread
     let folded = !s.sidebar
     let footer = s.workspaces_ui.footer_compact
-    "{\"version\":1,\"collapsedProjects\":$projects,\"pinnedGitHubWorkflows\":$workflows,\"flatListProjectFilter\":$filter,\"footerCollapsed\":$footer,\"isCollapsed\":$folded,\"threadSortMode\":\"$sort\",\"threadListLayout\":\"$layout\"}"
+    "{\"version\":1,\"collapsedProjects\":$projects,\"pinnedGitHubWorkflows\":$workflows,\"flatListProjectFilter\":$filter,\"footerCollapsed\":$footer,\"isCollapsed\":$folded,\"threadSortMode\":\"$sort\",\"threadListLayout\":\"$layout\",\"rightPanelFollowsThread\":$follows}"
 }
 
 /// Checked every frame, so it only compares two numbers.

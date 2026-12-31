@@ -34,6 +34,7 @@ pub struct Explorer {
     pub created_compact:bool=false
     pub searching: bool = false
     pub generation: u64 = 0
+    pub gutter:EditorGutter=EditorGutter {}
     pub lines: str = ""
     pub lsp: state.LspOrchestrator = state.LspOrchestrator {}
 }

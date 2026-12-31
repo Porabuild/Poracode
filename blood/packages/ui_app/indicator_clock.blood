@@ -60,6 +60,7 @@ pub fn prepare_frame(mut s:Model,mut scene:ui.Scene<Msg>) {
     advance_indicators(mut s.indicator_clock,mut scene)
     s.reveal_palette(mut scene)
     s.reveal_mentions(mut scene)
+    s.prepare_review_tables(scene.slab.v.vw)
     s.prepare_transcript(mut scene)
     s.reveal_find(mut scene)
     s.prepare_prompt_rail(mut scene)

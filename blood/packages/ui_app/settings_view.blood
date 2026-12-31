@@ -3,18 +3,23 @@ namespace ui_app
 pub enum OptionsAction {
     Select { index:u64,generation:u64 }
     Search { query:str }
+    Jump {hit:u64,generation:u64}
     Back
     Close
     Pick { index:u64,revision:u64 }
     Cancel
     Commit { index:u64,revision:u64,target:u64 }
     Expand
+    Plugin {action:PluginAction}
+    Runtime {frontend:bool,revision:u64,epoch:u64}
+    FollowPanel {selected:bool}
     Host, PrivacyPolicy, Support
     OpenThread { index:u64 }
 }
 
 /// Only the visible section owns its pending reads and draft controls.
 priv fn Model.leave_section(mut s:Model) {
+    if s.directory.active=="plugins" {s.plugins.leave(mut s.connection)}
     if s.directory.active=="appearance" {s.appearance_leave()}
     if s.directory.active=="terminal" {s.terminal_prefs_leave()}
     if s.directory.active=="profile" {s.close_profile()}
@@ -39,6 +44,7 @@ priv fn Model.leave_section(mut s:Model) {
 priv fn Model.enter_section(mut s:Model) {
     s.form.populate(s.connection,s.prefs,s.directory.active)
     match s.directory.active {
+        "plugins"=>s.update_plugins()
         "appearance"=>s.appearance_activate()
         "terminal"=>s.terminal_prefs_activate()
         "profile"=>s.open_profile()
@@ -115,7 +121,27 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         .Host=>if !s.connection.host_id.is_empty() {s.directory.paired=true;s.directory.detail=false}
         .PrivacyPolicy=>s.directory.link=1
         .Support=>s.directory.link=2
-        .Search(value)=>s.directory.filter(value)
+        .Jump {hit,generation}=>{
+            if generation!=s.directory.generation || hit>=s.directory.matches.len() {return}
+            let .Some(index)=s.directory.index(s.directory.matches[hit].section) else {return}
+            s.options_action(.Select {index,generation})
+        }
+        .Search(value)=>{
+            s.directory.generation+=1
+            s.directory.filter(value)
+            s.directory.matches=state.search_settings(value,s.catalog,state.SettingsSearchOptions {remote_session:!s.directory.local})
+        }
+        .Plugin(event)=>s.plugin_action(event)
+        .Runtime {frontend,revision,epoch}=>s.toggle_runtime(frontend,revision,epoch)
+        .FollowPanel(selected)=>if s.directory.active=="general" {
+            if state.pane_focus_set_right_panel_follows_thread(mut s.terminal_hub.panel,selected) {
+                s.side_changed()
+                if selected {let _=s.release_panel_scope()}
+                else if !s.git.repo.project.is_empty() && s.git.repo.host==s.connection.host_id {
+                    s.panel_scope=.Some(PanelScope {project:s.git.repo.project.clone(),worktree:s.git.repo.worktree.clone()})
+                }
+            }
+        }
         .Cancel=>s.form.pick=.None
         .Back=>{
             if s.form.pick.is_some() {s.form.pick=.None}
@@ -152,6 +178,23 @@ priv fn option_icon(id:str) -> poraui.theme.IconName {
     }
 }
 
+priv fn settings_focus(anchor:str) -> ui.Id {
+    let page=ui.Id.root().child("surface").child("settings").child("detail").child("page")
+    match anchor {
+        "experimental.backend" | "experimental.frontend"=>page.child("runtimes").child("rows").child(anchor).child("toggle").child("action")
+        "general.language" | "general.commitPrLanguage"=>page.child("language").child("rows").child(anchor).child("value").child("action")
+        "general.defaultNewThread"=>page.child("workspace-interface").child("rows").child(anchor).child("value").child("action")
+        "general.rightPanelFollowsThread"=>page.child("workspace-interface").child("rows").child(anchor).child("toggle").child("action")
+        "plugins.marketplace"=>page.child(anchor).child("tools").child("search").child("edit")
+        _=>ui.Id.none()
+    }
+}
+
+priv fn option_style(id:str) -> ActionStyle {
+    if id=="experimental" {return ActionStyle {extra:.Some(.TestTubes)}}
+    ActionStyle {icon:.Some(option_icon(id))}
+}
+
 priv fn option_title(s:Model) -> view str from { s } {
     if s.directory.index(s.directory.active) is .Some(i) {return s.directory.pages[i].label}
     s.catalog.text("Settings")
@@ -164,7 +207,8 @@ priv fn option_label(s:Model,item:state.Destination) -> view str from {s,item} {
 
 priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
     let d=s.directory
-    let t=settings_controls(s)
+    let base=settings_controls(s)
+    let t=poraui.theme.Theme {default:sidebar_row_active_color(s),..base}
     let expanded=small || (d.expanded && !(s.surface==.Desktop && v.width()<890.0))
     if expanded {
         let field=if s.surface==.Desktop {poraui.theme.Theme {field:poraui.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,field_placeholder:t.muted,..t}}
@@ -186,6 +230,19 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
     v.scroll("sections",ui.Box { h:.Fill,gap:2.0 }) { mut v =>
         let shown=0u64
         let last=0u64
+        let hits=0u64
+        if !d.query.is_empty() && expanded {
+            for i in 0..d.matches.len() {
+                let hit=d.matches[i]
+                if d.index(hit.section).is_none() || settings_focus(hit.anchor).is_none() {continue}
+                hits+=1
+                v.col_at("result",i,ui.Box {}) {mut v=>
+                    action(mut v,"jump",hit.title,hit.title,t,ActionStyle {
+                        trailing:.Some(.ChevronRight),height:32.0,..option_style(hit.section)
+                    },.Options(.Jump {hit:i,generation:d.generation}))
+                }
+            }
+        }
         for i in 0..d.pages.len() {
             let item=d.pages[i]
             if d.query.is_empty() && (item.agent.is_some() || item.id=="acpRegistry") {continue}
@@ -201,16 +258,16 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
                 }
                 let text=option_label(s,item)
                 action(mut v,"open",text,text,t,ActionStyle {
-                    icon:.Some(option_icon(item.id)),trailing:if small {.Some(.ChevronRight)} else {.None}
-                    height:28.0,muted:d.active!=item.id,active:!small && d.active==item.id
+                    trailing:if small {.Some(.ChevronRight)} else {.None}
+                    height:28.0,gap:8.0,muted:d.active!=item.id,active:!small && d.active==item.id
                     label:expanded,center:!expanded,glyph:16.0,size:if small {15.0} else {14.0}
-                    face:if d.active==item.id {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}
+                    face:if d.active==item.id {ui.FACE_MEDIUM} else {ui.FACE_REGULAR},..option_style(item.id)
                 },.Options(.Select {index:i,generation:d.generation}))
             }
             last=i
             shown+=1
         }
-        if shown==0 {poraui.text(mut v,"empty",s.catalog.text("No results"),t,poraui.Text { muted:true })}
+        if shown==0 && hits==0 {poraui.text(mut v,"empty",s.catalog.text("No results"),t,poraui.Text { muted:true })}
     }
 }
 
@@ -235,7 +292,13 @@ priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
     }
     let expanded=s.directory.expanded && !(s.surface==.Desktop && v.width()<890.0)
     v.row("header",ui.Box {h:.Fixed(32.0),align:.Center,pad:ui.Insets {left:if s.surface==.Desktop {78.0} else {0.0}}}) {mut v=>
-        if expanded {poraui.text(mut v,"title",s.catalog.text("Settings"),t,poraui.Text {width:.Fill,size:12.0,face:ui.FACE_SEMIBOLD,muted:true})}
+        if expanded {
+            let style=s.appearance_ui.css.view().metrics.heading
+            let font=ui.Font {size_pt:style.size,line_height:style.line_height,letter_spacing:style.tracking,
+                face:ui.FACE_SEMIBOLD,explicit_face:true}
+            v.text_box("title",s.directory.heading,.Fill,.Fixed(style.line_height),
+                v.style(ui.Style {font,color:.Some(poraui.ink(t.muted)),text_trim:.Cap}))
+        }
     }
 }
 
@@ -284,19 +347,24 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 let crews_page=s.directory.active=="crews"
                 let workspaces_page=s.directory.active=="workspaces"
                 let shortcuts_page=s.directory.active=="shortcuts"
-                let page_layout=appearance_page || s.directory.active=="profile" || mcp || skills_page || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
+                let general=s.directory.active=="general" || s.directory.active=="experimental"
+                let page_layout=general || appearance_page || s.directory.active=="profile" || mcp || skills_page || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
                 let side_pad:f32=if small && (page_layout || crews_page) && !workspaces_page {11.2} else if small {14.0} else {24.0}
                 let top_pad:f32=if small && crews_page {8.0} else if small {if search_page || s.directory.active=="archived" {8.0} else if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
                 let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
                 let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
-                let gap:f32=if mcp || skills_page {6.0} else if appearance_page || terminal_page {
+                let gap:f32=if general {s.appearance_ui.css.view().metrics.settings_section_gap} else if mcp || skills_page {6.0} else if appearance_page || terminal_page {
                     if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
                 } else if s.appearance.density=="compact" {12.0} else if s.appearance.density=="spacious" {18.0} else {14.0}
                 if s.directory.active=="archived" {
                     archive_prefs_page(s,mut v,width,side_pad,top_pad)
                 } else {
                     v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
-                        if !small && (!page_layout || mcp || skills_page) && s.directory.active!="crews" {poraui.text(mut v,"title",option_title(s),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp || skills_page {28.0} else {0.0}})}
+                        if general && !small {
+                            v.col("header",ui.Box {pad:ui.Insets {bottom:std.f32.max(0.0,24.0-gap)}}) {mut v=>
+                                poraui.text(mut v,"title",option_title(s),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:28.0})
+                            }
+                        } else if !small && (!page_layout || mcp || skills_page) && s.directory.active!="crews" {poraui.text(mut v,"title",option_title(s),t,poraui.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp || skills_page {28.0} else {0.0}})}
                         settings_content(s,mut v,width-2.0*side_pad)
                     }
                 }

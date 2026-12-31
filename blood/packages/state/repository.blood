@@ -132,9 +132,10 @@ pub fn Repository.revert(mut repo: Repository, mut s: Connection, file: str) -> 
     operate(mut repo, mut s, "gitRevert", ",\"filePath\":${std.json.encode(file)}")
 }
 
-pub fn Repository.generate(mut repo: Repository, mut s: Connection, provider: str, selection: str) -> bool {
+pub fn Repository.generate(mut repo: Repository, mut s: Connection, provider: str, selection: str, language:str="") -> bool {
     if provider.is_empty() { return false }
     let opts = ",\"agentKind\":${std.json.encode(provider)}"
+    if !language.is_empty() {opts.push(",\"language\":${std.json.encode(language)}")}
     if !selection.is_empty() {
         let valid: Option<std.json.Value> = try std.json.Value.parse(selection)
         let .Some(choice) = valid else { return false }

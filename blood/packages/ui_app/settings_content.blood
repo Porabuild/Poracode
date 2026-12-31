@@ -28,6 +28,16 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,grouped:bool=fals
     let label=s.catalog.text(field.label)
     let disabled=s.prefs.pending || field.read_only
     let revision=s.form.revision
+    if grouped && field.kind==.Options {
+        let control=std.f32.min(width-32.0,180.0)
+        let anchor=match field.field {
+            "locale"=>"general.language","gitTextLanguage"=>"general.commitPrLanguage",_=>"general.defaultNewThread"
+        }
+        scoped_setting_row(s,mut v,anchor,label,s.catalog.text(field.description),phone,settings_stack(s,width,control,phone)) {mut v=>
+            scoped_choice(s,mut v,"value",label,s.catalog.text(field.value),disabled,phone,control,.Options(.Pick {index,revision}))
+        }
+        return
+    }
     let pad=if grouped {row_padding(s,phone)} else {
         let row_x:f32=if s.appearance.density=="compact" {10.0} else if s.appearance.density=="spacious" {14.0} else {12.0}
         let row_y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
@@ -153,16 +163,19 @@ priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
 pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     let d=s.directory
     let t=page_theme(s)
-    if s.prefs.failed {
+    if s.prefs.failed && d.active=="experimental" {
+        inline_alert(s,mut v,"failure",InlineAlert {tone:.Danger},ui.Box {},s.catalog.text("Could not save the runtime preference."))
+    } else if s.prefs.failed {
         poraui.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
+    if d.active=="experimental" {experimental_settings(s,mut v);return}
     if d.active=="crews" {crew_page_content(s,mut v,width);return}
     if d.active=="skills" {skill_page_content(s,mut v,width);return}
     if d.active=="git" {git_prefs_content(s,mut v,width);return}
     if d.active=="ai" {helper_models_content(s,mut v,width);return}
     if d.active=="memory" {memory_page_content(s,mut v,width);return}
     if d.active=="mcpServers" {server_page_content(s,mut v,width);return}
-    if d.active=="plugins" {plugins_settings_status(s,mut v,t);return}
+    if d.active=="plugins" {plugins_settings(s,mut v,t);return}
     if d.active=="privacy" {privacy_settings_content(s,mut v,t);return}
     if d.active=="about" {about_settings_content(s,mut v,t);return}
     if d.active=="profile" {profile_view(s,mut v,width);return}
@@ -200,24 +213,44 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
 }
 
+priv fn general_heading(s:Model,mut v:ui.View<Msg>,title:str) {
+    v.row("heading",ui.Box {pad:ui.Insets {left:2.0}}) {mut v=>
+        poraui.text(mut v,"label",upper_label(s,title),s.theme,
+            poraui.Text {size:11.0,line_height:16.5,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+    }
+}
+
 priv fn general_settings_sections(s:Model,mut v:ui.View<Msg>,width:f32) {
     v.col("language",ui.Box {gap:8.0,w:.Fill}) {mut v=>
-        section_heading(s,mut v,"heading","Language")
+        general_heading(s,mut v,"Language")
         content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
             for i in 0..s.form.rows.len() {
-                if s.form.rows[i].field=="locale" {setting(s,mut v,i,width,true)}
+                let field=s.form.rows[i].field
+                if field=="gitTextLanguage" {content_divider(s,mut v,"divider")}
+                if field=="locale" || field=="gitTextLanguage" {setting(s,mut v,i,width,true)}
             }
         }
     }
     v.col("workspace-interface",ui.Box {gap:8.0,w:.Fill}) {mut v=>
-        section_heading(s,mut v,"heading","Workspace & interface")
+        general_heading(s,mut v,"Workspace & interface")
         content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
             let count=0u64
             for i in 0..s.form.rows.len() {
                 let field=s.form.rows[i].field
-                if field=="locale" || field=="newsLineEnabled" || field=="newsLineActivity" {continue}
+                if field=="locale" || field=="gitTextLanguage" || field=="newsLineEnabled" || field=="newsLineActivity" {continue}
+                let phone=compact(s.surface,v.width())
+                if field=="newThreadMode" && phone {continue}
                 if count>0 {content_divider(s,mut v,"divider")}
                 setting(s,mut v,i,width,true)
+                if field=="newThreadMode" {
+                    content_divider(s,mut v,"follow-divider")
+                    let label=s.catalog.text("Sync right panel to active thread")
+                    let follows=s.terminal_hub.panel.right_panel_follows_thread
+                    scoped_setting_row(s,mut v,"general.rightPanelFollowsThread",label,s.catalog.text("Follow the focused thread's project and worktree."),phone,false) {mut v=>
+                        app_switch(s,mut v,"toggle",label,follows,page_theme(s),poraui.Choice {compact:true},
+                            .Options(.FollowPanel {selected:!follows}))
+                    }
+                }
                 count+=1
             }
             if count>0 {content_divider(s,mut v,"pins-divider")}
@@ -252,23 +285,6 @@ priv fn news_preferences(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
                     .Options(.Commit {index:i,revision,target:0}))
             }
             shown+=1
-        }
-    }
-}
-
-priv fn plugins_settings_status(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
-    let pp=s.server_page.plugin_procs
-    let mp=s.server_page.mcp_procs
-    v.col("plugins-status",ui.Box {gap:8.0,w:.Fill}) {mut v=>
-        section_heading(s,mut v,"heading","Plugins")
-        if !pp.user_plugins_dir.is_empty() {
-            poraui.text(mut v,"dir",pp.user_plugins_dir,t,poraui.Text {size:12.0,muted:true,width:.Fill})
-        }
-        if !pp.last_error.is_empty() {
-            poraui.field_error(mut v,"error",s.catalog.text(pp.last_error),t)
-        }
-        if mp.native_setup is .Some(setup) && !setup.config_path.is_empty() {
-            poraui.text(mut v,"mcp-config",setup.config_path,t,poraui.Text {size:12.0,muted:true,width:.Fill})
         }
     }
 }

@@ -1,0 +1,75 @@
+namespace state
+
+test "plugin marketplace binds installation to the reviewed catalog entry and retires it on disconnect" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings=r#"{"installedPlugins":{}}"#
+    c.scopes=protocol.ALL_SCOPES
+    let page=PluginsPage {owner:.Some(CatalogAuthority.capture(c)),installed:"{}",model:c.model_revision}
+    page.open_market(mut c)
+    let .Some(list)=c.take() else {assert false;return}
+    assert protocol.call_name(list.body)?=="pluginCatalog"
+    let catalog=r#"{"catalogs":[{"id":"1ac6d125-519d-4cfd-a568-d430e6aef34e","source":{"type":"local","path":"/catalog"},"revision":"123","refreshedAt":1,"name":"Source","entries":[{"name":"sample","source":{"type":"path","path":"sample"},"description":"Docs","unavailable":[]}]}],"installations":[]}"#
+    assert c.accept(list,200,"{\"result\":$catalog}","")
+    page.update(mut c,"","")
+    assert page.market.entries.len()==1 && page.market.matches==[0u64]
+    page.inspect_package(mut c,0,true)
+    assert c.take().is_none()
+    page.inspect_package(mut c,0,false)
+    let .Some(inspect)=c.take() else {assert false;return}
+    assert inspect.body.contains("\"action\":\"inspect\"") && !inspect.body.contains("reviewDigest")
+    let checked=r#"{"catalogs":[],"installations":[],"inspection":{"plugin":{"name":"sample","source":"user","root":"/plugins/sample","manifest":{"$schema":"https://agent-plugins.org/schemas/v1.0.0/plugin.json","name":"sample"},"diagnostics":[],"poracode":{"category":"developer-tools","featured":false,"communityMaintained":false,"defaultEnabled":false,"alwaysEnabled":false,"nativePluginNames":[],"builtInMcpServerIds":[],"skills":{}},"skills":[{"folder":"docs","path":"/plugins/sample/docs"}],"mcpServers":[]},"digest":"reviewed","revision":"123"}}"#
+    assert c.accept(inspect,200,"{\"result\":$checked}","")
+    page.update(mut c,"","")
+    assert page.installable()
+    page.inspect_package(mut c,0,true)
+    let .Some(install)=c.take() else {assert false;return}
+    assert install.body.contains("\"action\":\"install\"") && install.body.contains("\"reviewDigest\":\"reviewed\"")
+    assert page.market.writing && page.market.review.is_none()
+    c.disconnect()
+    page.update(mut c,"","")
+    assert page.owner.is_none() && !page.market.open && page.market.review.is_none()
+}
+
+test "marketplace loads a fresh catalog once and keeps the query across refresh" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings=r#"{"installedPlugins":{}}"#
+    c.scopes=protocol.ALL_SCOPES
+    let page=PluginsPage {owner:.Some(CatalogAuthority.capture(c)),installed:"{}",model:c.model_revision}
+    let id="1ac6d125-519d-4cfd-a568-d430e6aef34e"
+    for explicit in [false,true] {
+        page.open_market(mut c,explicit)
+        let .Some(list)=c.take() else {assert false;return}
+        let time=if explicit {10u64} else {0u64}
+        let prefix="{\"result\":{\"catalogs\":[{\"id\":\"$id\",\"source\":{\"type\":\"local\",\"path\":\"/catalog\"},\"revision\":\"123\",\"name\":\"Source\""
+        let suffix="}],\"installations\":[]}}"
+        assert c.accept(list,200,"$prefix,\"refreshedAt\":$time,\"entries\":[]$suffix","")
+        page.update(mut c,"","")
+        let .Some(refresh)=c.take() else {assert false;return}
+        assert protocol.call_name(refresh.body)?=="pluginCatalog"
+        let payload=std.json.Cursor.new(refresh.body).field("payload")?
+        assert payload.field("action")?.as_str()?=="refresh" && payload.field("catalogId")?.as_str()?==id
+        page.filter("Docs")
+        let entries=r#"[{"name":"sample","source":{"type":"path","path":"sample"},"description":"Docs","unavailable":[]}]"#
+        assert c.accept(refresh,200,"$prefix,\"refreshedAt\":12,\"entries\":$entries$suffix","")
+        page.update(mut c,"","")
+        assert page.market.read==0 && !page.market.failed && !page.market.partial
+        assert page.market.matches==[0u64] && page.query=="Docs" && c.take().is_none()
+    }
+}
+
+test "marketplace repairs an unloaded same-source installation and blocks foreign name collisions" {
+    let page=PluginsPage {}
+    let raw=r#"{"catalogs":[{"id":"a","name":"Dev","refreshedAt":32,"entries":[{"name":"docs","source":{"type":"path"},"unavailable":[]}]}],"installations":[{"pluginName":"docs","catalogId":"a","entryName":"docs"}]}"#
+    let data=protocol.marketplace_entries(raw)?
+    page.market.entries=move data.entries
+    page.market.receipts=move data.receipts
+    page.market.selected=.Some(0)
+    let scan=r#"{"inspection":{"plugin":{"name":"docs","source":"user","manifest":{},"poracode":{},"skills":[{"folder":"docs"}],"mcpServers":[]},"digest":"abc","revision":"123"}}"#
+    page.market.review=.Some(protocol.marketplace_inspection(scan,"darwin","")?)
+    assert page.installable() && !page.receipt_collision()
+    assert protocol.marketplace_request(page.market.entries[0],"abc").contains("\"update\"")
+    page.market.receipts.push(protocol.MarketReceipt {catalog_id:"foreign",entry:"other",plugin:"docs"})
+    assert page.receipt_collision() && !page.installable()
+    page.market.entries[0].installed=false
+    assert page.receipt_collision() && !page.installable()
+}

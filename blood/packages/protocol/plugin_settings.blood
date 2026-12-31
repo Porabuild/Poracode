@@ -1,0 +1,108 @@
+namespace protocol
+
+/// Display only the package metadata and contribution names. Host paths,
+/// server commands, secrets and environment values stay out of the card.
+pub struct PluginPackage {
+    pub name:str
+    pub title:str
+    pub description:str
+    pub version:str
+    pub source:str
+    pub built_in:bool
+    pub locked:bool
+    pub supported:bool
+    pub default_enabled:bool
+    pub skills:Vec<str>
+    pub servers:Vec<str>
+    pub installed:bool=false
+    pub enabled:bool=false
+    pub disabled_skills:Vec<str>=[]
+    pub disabled_servers:Vec<str>=[]
+}
+
+priv fn plugin_parts(row:std.json.Cursor,key:str,field:str) -> Vec<str> fails {std.json.Bad,Rejection} {
+    let parts:Vec<str>=[]
+    let list=row.field(key)?
+    while list.next_elem()? is .Some(entry) {parts.push(required(entry,field)?)}
+    move parts
+}
+
+priv fn plugin_supports(meta:std.json.Cursor,field:str,value:str) -> bool fails {std.json.Bad} {
+    let .Some(list)=meta.opt_field(field)? else {return true}
+    let choices=list.decode<Vec<str>>()?
+    choices.contains(value)
+}
+
+pub fn plugin_packages(raw:str,platform:str,project_kind:str) -> Vec<PluginPackage> fails {std.json.Bad,Rejection} {
+    let list=std.json.Cursor.new(raw).field("plugins")?
+    let rows:Vec<PluginPackage>=[]
+    while list.next_elem()? is .Some(row) {
+        let name=required(row,"name")?
+        let source=required(row,"source")?
+        let manifest=row.field("manifest")?
+        let meta=row.field("poracode")?
+        let servers=plugin_parts(row,"mcpServers","name")?
+        let bundled=source=="bundled"
+        let built_in=bundled && servers.is_empty() && !meta.field("builtInMcpServerIds")?.decode<Vec<str>>()?.is_empty()
+        rows.push(PluginPackage {
+            title:meta.str_or("title",name)?,description:manifest.str_or("description","")?
+            version:manifest.str_or("version","0.0.0")?,name:move name,source:move source,built_in
+            locked:bundled && meta.bool_or("alwaysEnabled",false)?
+            supported:plugin_supports(meta,"platforms",platform)? &&
+                (project_kind.is_empty() || plugin_supports(meta,"projectKinds",project_kind)?)
+            default_enabled:meta.bool_or("defaultEnabled",true)?
+            skills:plugin_parts(row,"skills","folder")?,servers:move servers
+        })
+    }
+    move rows
+}
+
+pub fn plugin_apply_settings(mut rows:Vec<PluginPackage>,raw:str) fails {std.json.Bad,Rejection} {
+    let states=std.json.Cursor.new(raw)
+    if !(states.kind()? is .Object) {fail .Invalid}
+    for item in mut rows {
+        let stored=states.opt_field(item.name)?
+        item.installed=item.locked || item.built_in || stored.is_some()
+        item.enabled=item.locked || (item.installed && item.default_enabled)
+        item.disabled_skills.clear()
+        item.disabled_servers.clear()
+        if !item.locked && stored is .Some(record) {
+            item.enabled=record.bool_or("enabled",true)?
+            if record.opt_field("disabledSkillIds")? is .Some(skills) {item.disabled_skills=skills.decode<Vec<str>>()?}
+            if record.opt_field("disabledMcpServerNames")? is .Some(servers) {item.disabled_servers=servers.decode<Vec<str>>()?}
+        }
+    }
+}
+
+@derive(Copy,Eq)
+pub enum PluginEdit { Install, Uninstall, Enable, Skill, Server }
+
+/// Change just the selected record, preserving other packages and any newer
+/// fields on the current entry.
+pub fn plugin_edit(raw:str,item:PluginPackage,edit:PluginEdit,part:u64) -> Option<str> {
+    if item.locked || !item.supported || item.installed==(edit==.Install) {return .None}
+    let fields=json_fields(raw)
+    if edit==.Uninstall {
+        if item.built_in || fields.remove(item.name).is_none() {return .None}
+    } else {
+        let record=json_fields(fields.get(item.name)??"{}")
+        if record.is_empty() {
+            record.insert("version",std.json.encode(item.version))
+            record.insert("enabled",std.json.encode(item.default_enabled))
+            record.insert("disabledSkillIds","[]")
+            record.insert("disabledMcpServerNames","[]")
+        }
+        if edit==.Enable {record.insert("enabled",std.json.encode(!item.enabled))}
+        if edit==.Skill || edit==.Server {
+            let skill=edit==.Skill
+            let names=if skill {item.skills} else {item.servers}
+            if !item.enabled || part>=names.len() {return .None}
+            let disabled=if skill {item.disabled_skills.clone()} else {item.disabled_servers.clone()}
+            if (disabled.find_index {name=>name==names[part]}) is .Some(index) {let _=disabled.try_remove(index)}
+            else {disabled.push(names[part].clone())}
+            record.insert(if skill {"disabledSkillIds"} else {"disabledMcpServerNames"},std.json.encode(disabled))
+        }
+        fields.insert(item.name.clone(),encode_json_fields(record))
+    }
+    .Some(encode_json_fields(fields))
+}

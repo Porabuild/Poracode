@@ -60,6 +60,15 @@ fn Model.release_panel_scope(mut s: Model) -> bool {
     true
 }
 
+/// An explicit command targets the open conversation even with follow off.
+fn Model.target_thread_panel(mut s:Model) -> bool {
+    if s.terminal_hub.panel.right_panel_follows_thread {return s.release_panel_scope()}
+    let tree=s.thread_worktree().to_owned()
+    let moved=s.git.repo.project!=s.selected_project || s.git.repo.worktree!=tree
+    s.panel_scope=.Some(PanelScope {project:s.selected_project.clone(),worktree:move tree})
+    moved
+}
+
 /// Which checkout a row's own controls act on.
 priv fn side_worktree(row: SideRow) -> str { row.worktree.clone() }
 
@@ -97,7 +106,7 @@ fn Model.open_side_panel(mut s: Model, project: str, worktree: str, files: bool)
     }
     let own = s.page == .Conversation && s.selected_project == project
     let path = if own { s.thread_worktree().to_owned() } else { "" }
-    s.panel_scope = if own && path == worktree { .None } else {
+    s.panel_scope = if own && path == worktree && s.terminal_hub.panel.right_panel_follows_thread { .None } else {
         .Some(PanelScope { project: project.clone(), worktree: worktree.clone() })
     }
     if files {

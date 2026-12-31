@@ -1,9 +1,9 @@
 {
-  "uidiff": "1.1.0/r2",
+  "uidiff": "1.2.5/r2",
   "samples": {
     "kit-chrome/main/electron/light/1280x800/metal/hints/new-thread": {
       "key": "kit-chrome/main/electron/light/1280x800/metal/hints/new-thread",
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "reference": "dcbb77c4d1948f0d5a28c73f49991c1d0d6db243eb22df998bc9bb81177d8781",
       "candidate": "4c807fdc2771762c745c414f663a883d322c8edbd8ee09bc920ea1fd8ae5f68b",
       "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
@@ -17,7 +17,7 @@
     },
     "kit-chrome/main/electron/light/1280x800/metal/hints/rail-settings": {
       "key": "kit-chrome/main/electron/light/1280x800/metal/hints/rail-settings",
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "reference": "61101205aece3567e32e358eff7b4457fa8f22e89c3356bbaecafd4c29d3c391",
       "candidate": "1260fe61d236439aaa253987dc65bdf2120ca70bf0cfe421edcc60cca363605d",
       "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
@@ -31,7 +31,7 @@
     },
     "kit-chrome/main/electron/light/1280x800/metal/hints/show-sidebar": {
       "key": "kit-chrome/main/electron/light/1280x800/metal/hints/show-sidebar",
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "reference": "543540242c8f8bd68d0493661c2e10cd777fc4c1e8a7fcf91916d4bf96278fdb",
       "candidate": "99e84e6b07c0fb9644411decb922a6c9390dec41c7b6b26aca1c6d574ae89be5",
       "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",

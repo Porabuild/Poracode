@@ -82,7 +82,8 @@ for (const width of [1440, 390])
             // origins. Assert both the actual layout and its physical pixels.
             for (const [control, expected] of [
               [editor, 80],
-              [comment, phone ? 44 : 36],
+              // React DiffAnnotationView uses the small button (md:h-8).
+              [comment, phone ? 44 : 32],
             ]) {
               const { height, layout, scale } = await control.evaluate((node) => ({
                 height: node.getBoundingClientRect().height,
@@ -105,7 +106,18 @@ for (const width of [1440, 390])
             await editor.fill("  Keep the original  ");
             await press("Comment");
             await editor.waitFor({ state: "detached" });
+            // The compact stacked diff is unified-only. Exercise the
+            // split control on the same live review across the breakpoint.
+            if (phone) {
+              assert.equal(await button(page, "Split view").count(), 0);
+              await page.setViewportSize({ width: 1440, height: 900 });
+            }
             await press("Split view");
+            if (phone) {
+              await page.setViewportSize({ width, height: 844 });
+              await button(page, "Return to app").waitFor();
+              assert.equal(await button(page, "Split view").count(), 0);
+            }
             await hit(page, controls.last(), phone);
             await editor.fill("Check the accent 🌱");
             await editor.dispatchEvent("keydown", {

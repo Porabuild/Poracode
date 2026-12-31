@@ -63,7 +63,7 @@ pub fn pin_trigger(s:Model,mut v:ui.View<Msg>,grouped:bool=false) {
             poraui.text(mut v,"label",title,t,poraui.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
         }
         action(mut v,"count",title,s.links.count,btn_t,ActionStyle {
-            height:32.0,width:76.0,center:true,active:true,size:12.0
+            height:if phone {44.0} else {32.0},width:72.0,center:true,active:true,size:12.0
         },.Pins(.Open))
     }
 }
@@ -74,7 +74,8 @@ pub fn rail_icon(d:state.Directory,mut v:ui.View<Msg>,entry:state.SidebarLink,t:
     else if entry.id=="pullRequests" {draw_icon(mut v,"mark",.GitPullRequest,side,t.muted,"")}
     else if entry.key>=3 && entry.key-3<d.pages.len() {
         let id=d.pages[entry.key-3].id
-        draw_icon(mut v,"mark",option_icon(id),side,t.muted,"")
+        if id=="experimental" {draw_lucide(mut v,"mark",.Extra(.TestTubes),side,t.muted)}
+        else {draw_icon(mut v,"mark",option_icon(id),side,t.muted,"")}
     }
 }
 

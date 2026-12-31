@@ -54,7 +54,9 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                 v.col("picker", ui.Box { gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
                     app_input(s, mut v, "query", s.catalog.text("Reviewer candidates"), s.pr_activity.reviewer_query.clone(), t,
                         poraui.Input { size: .Sm }) { move value => .PrFlow(.Activity { action: .ReviewerQuery { value } }) }
-                    if offered.is_empty() {
+                    if s.pr_activity.reviewer_candidates_loading() {
+                        utility_loader(s,mut v,"loading",s.catalog.text("Loading"),t,false)
+                    } else if offered.is_empty() {
                         poraui.text(mut v, "none", s.catalog.text("No matching reviewers."), t, poraui.Text { size: 11.0, muted: true })
                     }
                     for i in 0..offered.len() {
@@ -64,8 +66,12 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                         }, .PrFlow(.Activity { action: .SelectReviewer { index: i } }))
                     }
                     let trunc = s.pr_activity.reviewer_truncated_text()
-                    if !trunc.is_empty() { poraui.text(mut v, "truncated", trunc, t, poraui.Text { size: 10.5, muted: true }) }
+                    if s.pr_activity.reviewer_truncated && !trunc.is_empty() { poraui.text(mut v, "truncated", trunc, t, poraui.Text { size: 10.5, muted: true }) }
                     v.row("picker-actions", ui.Box { gap: 4.0, justify: .End }) { mut v =>
+                        if offered.is_empty() && !s.pr_activity.reviewer_candidates_loading() {
+                            app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {size:.Sm,variant:.Tertiary},
+                                .PrFlow(.Activity {action:.RetryReviewers}))
+                        }
                         app_button(s, mut v, "close", s.catalog.text("Cancel"), t,
                             poraui.Button { size: .Sm, variant: .Ghost }, .PrFlow(.Activity { action: .CloseReviewerPicker }))
                     }
@@ -98,6 +104,9 @@ pub fn pr_activity_rail_cards(s: Model, mut v: ui.View<Msg>, details: protocol.D
                 v.col("picker", ui.Box { gap: 4.0, pad: ui.Insets.all(6.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
                     app_input(s, mut v, "filter", s.catalog.text("Filter labels"), s.pr_activity.label_filter.clone(), t,
                         poraui.Input { size: .Sm }) { move value => .PrFlow(.Activity { action: .LabelFilter { value } }) }
+                    if s.pr_activity.label_failed {
+                        inline_alert(s,mut v,"failed",InlineAlert {tone:.Danger},ui.Box {},s.catalog.text("Failed to load"))
+                    } else if !s.pr_activity.label_loaded_done {utility_loader(s,mut v,"loading",s.catalog.text("Loading"),t,false)}
                     for i in 0..options.len() {
                         let opt = options[i]
                         let on = s.pr_activity.label_selected(opt.name)

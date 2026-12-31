@@ -1,0 +1,241 @@
+namespace ui_app
+
+/// Compute breaks in display columns, keeping tabs on the original stops
+/// and never starting a continuation in the middle of a wide grapheme.
+priv fn patch_breaks(line:poradiff.Line,columns:u64,tab:u64) -> Vec<u64> {
+    let offsets:Vec<u64>=[0]
+    let text=line.code()
+    let pos=0u64
+    let col=0u64
+    let start=0u64
+    while pos<text.len() {
+        let end=std.text.next_grapheme(text,pos)
+        let n=if text.byte(pos)==9 {tab-col%tab} else {std.text.grapheme_width(text[pos..end])}
+        if col>start && col+n-start>columns {
+            offsets.push(col)
+            start=col
+        }
+        col+=n
+        pos=end
+    }
+    move offsets
+}
+
+/// Map visual rows to the original source coordinates for a bounded diff.
+/// These offsets are presentation data only. They never enter a comment,
+/// viewed-file fingerprint or a patch sent to the host.
+@derive(Copy)
+pub struct WrappedRow {
+    index:u64
+    left:Option<u64>=.None
+    right:Option<u64>=.None
+    continuation:bool=false
+}
+
+priv fn wrapped_columns(width:f32,m:poradiff.ui.Metrics) -> u64 {
+    let gutter=if m.compact {m.gutter} else {m.gutter*2.0}
+    std.f32.max(1.0,(width-gutter-24.0)/(m.font*0.60)).to_u64()
+}
+
+priv fn wrap_offsets(doc:poradiff.FileDiff,index:Option<u64>,columns:u64,tab:u64) -> Vec<u64> {
+    let .Some(i)=index else {return []}
+    let line=doc.lines[i]
+    if line.kind!=.Add && line.kind!=.Delete && line.kind!=.Context {return []}
+    if line.text.len()*tab<=columns {return []}
+    patch_breaks(line,columns,tab)
+}
+
+priv fn wrap_slice(mut v:ui.View<Msg>,line:poradiff.Line,width:f32,t:poraui.theme.Theme,
+    m:poradiff.ui.Metrics,side:Option<poradiff.Side>,column:u64) {
+    let gutter=if m.compact {m.gutter} else {m.gutter*2.0}
+    let body=wrapped_columns(width,m).to_f32()*(m.font*0.60)
+    let first=column==0
+    let inset=if first {0.0f32} else {gutter+17.0}
+    if !first {v.spacer("indent",.Fixed(inset),.Fill)}
+    let w=gutter+24.0+body-inset
+    let metrics=poradiff.ui.Metrics {column,numbers:first,indicators:first,..m}
+    v.row("slice",ui.Box {w:.Fixed(w),h:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+        poradiff.ui.code_line(mut v,"code",line,t,metrics,w,side)
+        if !first {v.decorative()}
+    }
+}
+
+priv fn wrap_visible(mut v:ui.View<Msg>,doc:poradiff.FileDiff,layout:poradiff.Layout,row:poradiff.Row,
+    slot:WrappedRow,width:f32,t:poraui.theme.Theme,m:poradiff.ui.Metrics) {
+    if slot.left.is_none() && slot.right.is_none() {
+        poradiff.ui.diff_row(mut v,doc,layout,slot.index,width,t,m)
+        return
+    }
+    let half=std.f32.max(1.0,width*0.5)
+    let side=poradiff.ui.Metrics {compact:true,..m}
+    v.row("wrapped",ui.Box {w:.Fill,h:.Fixed(m.height)}) {mut v=>
+        if layout==.Unified {
+            let source=if row.right.is_some() {row.right} else {row.left}
+            if source is .Some(i) {wrap_slice(mut v,doc.lines[i],width,t,m,.None,slot.left??0u64)}
+            return
+        }
+        v.row("old",ui.Box {w:.Fixed(half),h:.Fill}) {mut v=>
+            if row.left is .Some(i) && slot.left is .Some(col) {wrap_slice(mut v,doc.lines[i],half,t,side,.Some(.Deletions),col)}
+        }
+        v.row("new",ui.Box {w:.Fixed(half),h:.Fill}) {mut v=>
+            if row.right is .Some(i) && slot.right is .Some(col) {wrap_slice(mut v,doc.lines[i],half,t,side,.Some(.Additions),col)}
+        }
+    }
+}
+
+priv fn wrap_slots(doc:poradiff.FileDiff,layout:poradiff.Layout,index:u64,width:f32,
+    m:poradiff.ui.Metrics,mut slots:Vec<WrappedRow>) {
+    let .Some(row)=doc.view.row(layout,index) else {return}
+    let split=layout==.Split
+    let columns=if split {wrapped_columns(width*0.5,poradiff.ui.Metrics {compact:true,..m})} else {wrapped_columns(width,m)}
+    let source=if split || row.right.is_none() {row.left} else {row.right}
+    let left=wrap_offsets(doc,source,columns,m.tab_size)
+    let right:Vec<u64>=if split {wrap_offsets(doc,row.right,columns,m.tab_size)} else {[]}
+    let count=std.num.max(left.len(),right.len())
+    if count<=1 {slots.push(WrappedRow {index});return}
+    for i in 0..count {
+        slots.push(WrappedRow {index,continuation:i>0,
+            left:if i<left.len() {.Some(left[i])} else if i==0 && source.is_some() {.Some(0)} else {.None}
+            right:if i<right.len() {.Some(right[i])} else if i==0 && row.right.is_some() {.Some(0)} else {.None}
+        })
+    }
+}
+
+/// A clipped ListAt window keeps minified files and deep focused lines
+/// reachable without building a widget tree for every continuation.
+priv fn active_table(s:Model,git:bool) -> view WrapTable from {s} {
+    if git {return s.git.table}
+    s.pr_flow.view().changes_diff.view().table
+}
+
+priv fn wrapped_window(s:Model,mut v:ui.View<Msg>,doc:poradiff.FileDiff,layout:poradiff.Layout,
+    frame:poradiff.ui.Viewport,start:u64,t:poraui.theme.Theme,panel:Option<poradiff.InlineSlot>,git:bool) {
+    let m=poradiff.ui.Metrics {column:0,..frame.metrics.for_file(doc)}
+    let table=active_table(s,git)
+    let p=s.pullreq.view()
+    let generation=if git {s.git.repo.revision} else {p.detail_generation}
+    let variant=if git {0u64} else if s.pr_flow.view().changes_diff.view().hide_whitespace {2u64} else {p.revision+3}
+    let key=patch_key(doc,layout,frame.width,m,start,generation,variant)
+    if table.key==key {
+        paint_window(s,mut v,doc,layout,frame,t,panel,git,table,m)
+    } else {
+        // Input can change the layout between preparation and paint.
+        let first=WrapTable {}
+        build_wrap(mut first,doc,key,frame.width,m)
+        paint_window(s,mut v,doc,layout,frame,t,panel,git,first,m)
+    }
+}
+
+priv fn paint_window(s:Model,mut v:ui.View<Msg>,doc:poradiff.FileDiff,layout:poradiff.Layout,
+    frame:poradiff.ui.Viewport,t:poraui.theme.Theme,panel:Option<poradiff.InlineSlot>,git:bool,table:WrapTable,m:poradiff.ui.Metrics) {
+    let slots=table.slots
+    let extra=panel
+    let top=frame.top
+    if !git && !s.pullreq.view().focus.scrolled && m.focus is .Some(pos) &&
+        doc.index_of(layout,pos) is .Some(target) && target<table.offsets.len() {
+        top=table.offsets[target].saturating_sub(3).to_f32()*m.height
+    }
+    if panel is .Some(note) && note.before<table.offsets.len() {
+        extra=.Some(poradiff.InlineSlot {before:table.offsets[note.before],..note})
+    }
+    let height=std.f32.min(frame.height,slots.len().to_f32()*m.height+(if extra is .Some(note) {note.height} else {0.0}))
+    let window=poradiff.visible_inline(slots.len(),m.height,height,top,extra)
+    if window.count==0 {return}
+    let at=ui.ListAt {first:window.first,end:window.end,anchor:window.first,top:window.top,sticky:.None,count:window.count}
+    let revision=s.git.repo.revision
+    v.list(if git {"window"} else {"focused"},ui.Box {h:.Fixed(height),w:.Fixed(frame.width),
+        style:v.style(ui.Style {clip_children:true,snap_children:true})},at) {mut v=>
+        for n in window.first..window.end {
+            let index=n
+            if extra is .Some(note) {
+                if n==note.before {note_editor(s,mut v,t);continue}
+                if n>note.before {index-=1}
+            }
+            let slot=slots[index]
+            let .Some(row)=doc.view.row(layout,slot.index) else {continue}
+            v.stack_ix(index,ui.Box {h:.Fixed(m.height)}) {mut v=>
+                if row.gap is .Some(gap) {
+                    if git {app_button(s,mut v,"expand",s.catalog.text("Expand"),t,
+                        poraui.Button {variant:.Ghost,size:.Sm,full_width:true},.Git(.ExpandGap {revision,gap,version:doc.revision}))}
+                } else {
+                    wrap_visible(mut v,doc,layout,row,slot,frame.width,t,m)
+                    if git && !slot.continuation {note_markers(s,mut v,layout,row,frame.width,m,t)}
+                }
+            }
+        }
+    }
+    let generation=s.pullreq.view().detail_generation
+    let selection=s.pullreq.view().revision
+    v.on_input {move input=>
+        let .Wheel {dy,dx:_}=input.kind else {return .Pass}
+        if !dy.is_finite() {return .Pass}
+        let y=std.f32.clamp(window.offset+dy,0.0,std.f32.max(0.0,window.height-height))
+        if y==window.offset {return .Pass}
+        if git {return .Send(.Git(.ScrollPatch {revision,top:y,column:0}))}
+        .Send(.PullRequests(.ScrollFocus {generation,selection,top:y,column:0}))
+    }
+}
+
+priv fn review_diff_row(s:Model,mut v:ui.View<Msg>,doc:poradiff.FileDiff,layout:poradiff.Layout,index:u64,width:f32,
+    t:poraui.theme.Theme,metrics:poradiff.ui.Metrics,wrap:bool) {
+    if !wrap {poradiff.ui.diff_row(mut v,doc,layout,index,width,t,metrics);return}
+    let .Some(row)=doc.view.row(layout,index) else {return}
+    let m=metrics.for_file(doc)
+    let git=!s.pullreq.view().open
+    let cd=s.pr_flow.view().changes_diff.view()
+    let p=s.pullreq.view()
+    let table=active_table(s,git)
+    let generation=if git {s.git.repo.revision} else {p.detail_generation}
+    let variant=if git {0u64} else if cd.hide_whitespace {2u64} else if p.focus.active() {p.revision+3} else {1u64}
+    let key=patch_key(doc,layout,width,m,0,generation,variant)
+    if table.key==key && index+1<table.offsets.len() {
+        let first=table.offsets[index]
+        let end=table.offsets[index+1]
+        if end==first+1 {poradiff.ui.diff_row(mut v,doc,layout,index,width,t,metrics);return}
+        paint_inline(s,mut v,doc,layout,row,index,width,t,m,table.slots.view_of()[first..end])
+        return
+    }
+    let columns=key.columns
+    if (!(row.left is .Some(i) && doc.lines[i].text.len()*m.tab_size>columns)) &&
+        (!(row.right is .Some(j) && doc.lines[j].text.len()*m.tab_size>columns)) {
+        poradiff.ui.diff_row(mut v,doc,layout,index,width,t,metrics)
+        return
+    }
+    let slots:Vec<WrappedRow>=[]
+    wrap_slots(doc,layout,index,width,m,mut slots)
+    if slots.len()==1 {poradiff.ui.diff_row(mut v,doc,layout,index,width,t,m);return}
+    paint_inline(s,mut v,doc,layout,row,index,width,t,m,slots.view_of())
+}
+
+priv fn paint_inline(s:Model,mut v:ui.View<Msg>,doc:poradiff.FileDiff,layout:poradiff.Layout,row:poradiff.Row,
+    index:u64,width:f32,t:poraui.theme.Theme,m:poradiff.ui.Metrics,slots:[WrappedRow]) {
+    // Inline comments must remain siblings of their source line. Page
+    // unusually long runs independently so the notes remain reachable.
+    let cd=s.pr_flow.view().changes_diff.view()
+    let generation=s.pullreq.view().detail_generation
+    let size=32u64
+    let at=if s.pullreq.view().open && cd.wrap_generation==generation && cd.wrap_row==index &&
+        cd.wrap_offset<slots.len() {cd.wrap_offset} else {0u64}
+    let end=if s.pullreq.view().open {std.num.min(at+size,slots.len())} else {slots.len()}
+    v.col("slices",ui.Box {w:.Fill}) {mut v=>
+        if at>0 {
+            app_button(s,mut v,"prev",s.catalog.text("Previous"),t,poraui.Button {size:.Sm,variant:.Ghost},
+                .PullRequests(.WrapPage {generation,row:index,offset:at.saturating_sub(size)}))
+        }
+        for n in at..end {
+            v.col_ix(n,ui.Box {}) {mut v=>wrap_visible(mut v,doc,layout,row,slots[n],width,t,m)}
+        }
+        if end<slots.len() {
+            app_button(s,mut v,"next",s.catalog.text("Next"),t,poraui.Button {size:.Sm,variant:.Ghost},
+                .PullRequests(.WrapPage {generation,row:index,offset:end}))
+        }
+    }
+}
+
+priv fn wrap_control(s:Model,mut v:ui.View<Msg>,active:bool,move msg:Msg) {
+    let label=s.catalog.text(if active {"No wrap"} else {"Wrap lines"})
+    action(mut v,"wrap",label,"",s.theme,ActionStyle {
+        icon:.Some(.WrapText),height:24.0,width:24.0,glyph:14.0,center:true,label:false,inset:0.0
+        active,muted:!active,toggle:.Some(active)
+    },move msg)
+}

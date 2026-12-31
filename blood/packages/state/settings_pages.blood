@@ -12,9 +12,11 @@ pub struct Destination {
 }
 
 pub struct Directory {
+    pub heading:str=""
     pub pages:Vec<Destination> = []
     /// Preserve the user's edit separately from the normalized match key.
     pub filter_text:str = ""
+    pub matches:Vec<SettingsSearchHit> = []
     pub query:str = ""
     pub host:str = ""
     pub revision:u64 = 0
@@ -141,6 +143,7 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool)
     if !d.pages.is_empty() && c.host_id==d.host && c.model_revision==d.revision &&
         locale.locale==d.language && d.local==local { return }
     d.pages.clear()
+    d.heading=std.text.upper(locale.text("Settings").to_owned())
     d.generation+=1
     d.revision=c.model_revision
     d.host=c.host_id.clone()
@@ -177,13 +180,16 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool)
         }
         d.add(id,locale.text(group).to_owned(),locale.text(label).to_owned(),.None)
     }
+    if runtime_choices(c.settings).offered {d.add("experimental",locale.text("About").to_owned(),locale.text("Experimental").to_owned(),.None)}
     d.phone_pages(locale)
+    d.matches=search_settings(d.query,locale,SettingsSearchOptions {remote_session:!local})
     if d.index(d.active).is_none() { d.active="general";d.detail=false }
 }
 
 pub fn Directory.select(mut d:Directory,id:str,direct:bool) -> bool {
     if d.index(id).is_none() {return false}
     d.filter_text=""
+    d.matches.clear()
     d.query=""
     d.active=id.clone()
     d.detail=true

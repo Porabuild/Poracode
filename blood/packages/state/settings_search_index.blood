@@ -42,6 +42,9 @@ pub fn settings_search_entry_available(entry: SettingsSearchEntry, opts: Setting
 /// Static index of Settings rows powering sidebar "Search settings".
 pub fn settings_search_catalog() -> Vec<SettingsSearchEntry> {
     [
+        SettingsSearchEntry { section: "experimental", anchor: "experimental.backend", title: "Blood Backend", keywords: "rust native helpers runtime" }
+        SettingsSearchEntry { section: "experimental", anchor: "experimental.frontend", title: "Blood Frontend", keywords: "interface runtime" }
+        SettingsSearchEntry { section: "general", anchor: "general.commitPrLanguage", title: "Commit & PR language", description: "Language for AI-generated commits and pull requests.", keywords: "git commit message pull request summary ai" }
         SettingsSearchEntry { section: "remoteAccess", anchor: "remoteAccess.enabled", title: "Remote Access", keywords: "pair devices phone browser connection enable", desktop_only: true }
         SettingsSearchEntry { section: "remoteAccess", anchor: "remoteAccess.lan", title: "Local network access", description: "Allow connections on your LAN (HTTP unless TLS or Tailscale is configured).", keywords: "lan wifi subnet plaintext http security local network", desktop_only: true }
         SettingsSearchEntry { section: "general", anchor: "general.language", title: "Language", description: "Interface display language.", keywords: "locale display interface translation ui" }

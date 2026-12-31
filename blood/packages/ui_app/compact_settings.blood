@@ -17,7 +17,8 @@ priv fn mobile_option(s:Model,mut v:ui.View<Msg>,row:state.PhonePage,i:u64,t:por
             v.decorative()
             v.row("symbol",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0),align:.Center,justify:.Center,
                 style:v.style(ui.Style {border_w:1.0,border:.Some(poraui.ink(t.border)),radius:8.0})}) {mut v=>
-                draw_icon(mut v,"icon",option_icon(row.id),16.0,t.muted,"")
+                if row.id=="experimental" {draw_lucide(mut v,"icon",.Extra(.TestTubes),16.0,t.muted)}
+                else {draw_icon(mut v,"icon",option_icon(row.id),16.0,t.muted,"")}
             }
             v.col("labels",ui.Box {}) {mut v=>
                 poraui.text(mut v,"name",row.title,t,poraui.Text {size:13.0,line_height:18.57,face:ui.FACE_MEDIUM,width:.Fill})

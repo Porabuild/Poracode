@@ -1,0 +1,22 @@
+namespace protocol
+
+test "plugin settings preserve sibling entries, opt in explicitly and respect locked bundles" {
+    let source=r#"{"plugins":[{"name":"demo","source":"project","poracode":{"defaultEnabled":false},"manifest":{"version":"1.0.0"},"skills":[{"folder":"test"}],"mcpServers":[{"name":"data"}]},{"name":"locked","source":"bundled","poracode":{"builtInMcpServerIds":["tool"],"alwaysEnabled":true},"manifest":{},"skills":[],"mcpServers":[]}]}"#
+    let rows=plugin_packages(source,"darwin","posix")?
+    let previous=r#"{"other":{"version":"1","enabled":false}}"#
+    plugin_apply_settings(mut rows,previous)?
+    assert !rows[0].installed && rows[1].enabled
+    assert plugin_edit(previous,rows[1],.Enable,0).is_none()
+    let .Some(installed)=plugin_edit(previous,rows[0],.Install,0) else {assert false;return}
+    plugin_apply_settings(mut rows,installed)?
+    assert rows[0].installed && !rows[0].enabled
+    let .Some(enabled)=plugin_edit(installed,rows[0],.Enable,0) else {assert false;return}
+    plugin_apply_settings(mut rows,enabled)?
+    let .Some(hidden)=plugin_edit(enabled,rows[0],.Skill,0) else {assert false;return}
+    plugin_apply_settings(mut rows,hidden)?
+    assert rows[0].disabled_skills==["test"] && rows[0].disabled_servers.is_empty()
+    let .Some(off)=plugin_edit(hidden,rows[0],.Server,0) else {assert false;return}
+    plugin_apply_settings(mut rows,off)?
+    assert rows[0].disabled_servers==["data"] && rows[0].disabled_skills==["test"]
+    assert plugin_edit(off,rows[0],.Uninstall,0)==.Some(previous)
+}

@@ -29,7 +29,7 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small:
         } else {
             v.row("files-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 poraui.text(mut v, "label", s.catalog.text("Files"), t, poraui.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
-                if p.detail_source is .Some(src) && src.account.is_some() {
+                if viewed_host(p) {
                     action(mut v, "sync-viewed", s.catalog.text("Sync viewed files"), "", t, ActionStyle {
                         icon: .Some(.RefreshCw), width: 24.0, height: 24.0, glyph: 12.0, label: false, center: true, muted: true,
                         disabled: s.pr_flow.view().viewed_pending
@@ -54,29 +54,9 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small:
                 poraui.text(mut v, "empty", s.catalog.text("No changes"), t, poraui.Text { size: 12.0, muted: true })
             }
             v.col("files", ui.Box { gap: 4.0 }) { mut v =>
-                let pf = s.pr_flow.view()
-                let ordered = pr_changes_ordered_files(p.detail_files.clone())
-                for i in 0..std.num.min(ordered.len(),p.limits.files) {
-                    let file = ordered[i]
-                    let fp = protocol.pr_actions_viewed_fingerprint(.None, file.additions, file.deletions)
-                    let viewed_state = pf.viewed.state(s.connection, file.path, fp)
-                    let is_viewed = viewed_state == .Viewed
-                    v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
-                        bg: .Some(poraui.ink(t.surface)), radius: 6.0
-                    }) }) { mut v =>
-                        let toggle_label = s.catalog.text("Mark {0} viewed").to_owned().replace("{0}", file.path)
-                        app_checkbox(s, mut v, "viewed", toggle_label, is_viewed, t,
-                            poraui.Choice { compact: true, disabled: pf.viewed_pending },
-                            .PrFlow(.ToggleFileViewed { path: file.path.clone(), additions: file.additions, deletions: file.deletions }))
-                        file_mark(s,mut v,"icon",file.path,false,16.0,t)
-                        poraui.text(mut v, "path", file.path, t, poraui.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO, muted: is_viewed })
-                        if viewed_state == .Changed {
-                            poraui.text(mut v, "changed", s.catalog.text("Changed"), t, poraui.Text { size: 10.5, color: .Some(t.warning) })
-                        }
-                        poraui.text(mut v, "adds", "+${file.additions}", t, poraui.Text { size: 11.0, color: .Some(t.success) })
-                        poraui.text(mut v, "dels", "−${file.deletions}", t, poraui.Text { size: 11.0, color: .Some(t.danger) })
-                    }
-                }
+                let cached=s.pr_flow.view().changes_diff.view().files
+                if cached.current(p) {pr_file_rows(s,mut v,t,cached.rows)}
+                else {pr_file_rows(s,mut v,t,pr_files(p,s.catalog).rows)}
                 if p.detail_files.len()>p.limits.files {more_review(s,mut v,t,.Files)}
             }
         }
@@ -124,11 +104,11 @@ priv fn patch_is_meta_header(line: poradiff.Line) -> bool {
          line.text.starts_with("--- ") || line.text.starts_with("+++ ")))
 }
 
-priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,patch:state.Patch) {
+priv fn change_patch(s:Model,mut v:ui.View<Msg>,base:poraui.theme.Theme,small:bool,patch:state.Patch) {
+    let t=patch_theme(s,base)
     let p=s.pullreq.view()
     if !patch.doc.lines.is_empty() {
-        let rail=if v.width()<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
-        let width=std.f32.max(1.0,v.width()-(if small {28.0} else if rail {88.0} else {390.0}))
+        let width=pr_diff_width(p,v.width(),small)
         let layout=patch.layout(width,!small)
         let generation=p.detail_generation
         let count=patch.doc.view.count(layout)
@@ -137,6 +117,7 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,
         let head_sha: Option<str> = if p.detail_head.is_empty() { .None } else { .Some(p.detail_head.clone()) }
         let pf = s.pr_flow.view()
         let drafts = pf.line_drafts.current(key, head_sha)
+        let wrap=pf.changes_diff.view().wrap??s.code_wrap
         let focused = p.focus.active()
         let focus_file = if focused && !p.focus.nav.file.is_empty() { p.focus.nav.file.clone() } else { "" }
         let default_file = if !focus_file.is_empty() { focus_file.clone() }
@@ -197,6 +178,7 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,
                     icon:.Some(.MessageSquarePlus), height: 24.0, size: 11.0, muted: true
                 }, .PrFlow(.OpenLineDraft { path: note_path, side: note_side, line: note_line }))
             }
+            wrap_control(s,mut v,wrap,.PullRequests(.PatchWrap(generation)))
             patch_layout(s,mut v,layout,
                 .PullRequests(.PatchLayout {generation,layout:.Unified}),
                 .PullRequests(.PatchLayout {generation,layout:.Split}))
@@ -245,7 +227,11 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,
         let metrics=poradiff.ui.Metrics {compact:small || width<640.0,column:patch.column,focus:p.focus.position}
         if focused && !has_placed {
             let frame=poradiff.ui.Viewport {width,metrics,top:p.focus.top(layout,metrics.height),
-                height:std.f32.min(count.to_f32()*metrics.height,std.f32.min(540.0,v.height()*0.55))}
+                height:std.f32.min(if wrap {540.0} else {count.to_f32()*metrics.height},std.f32.min(540.0,v.height()*0.55))}
+            if wrap {
+                wrapped_window(s,mut v,patch.doc,layout,frame,0,t,.None,false)
+                return
+            }
             let selection=p.revision
             poradiff.ui.patch_viewport(mut v,"focused",patch.doc,layout,frame,0,t,{event=>
                 let .Scroll {top,column}=event else {return Msg.PullRequests(.ScrollFocus {generation,selection,top:frame.top,column:metrics.column})}
@@ -264,7 +250,7 @@ priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool,
                     if pos is .Some(index) && patch_is_meta_header(patch.doc.lines[index]) {continue}
                 }
                 v.row_ix(i,ui.Box {}) {mut v=>
-                    poradiff.ui.diff_row(mut v,patch.doc,layout,i,width,t,metrics)
+                    review_diff_row(s,mut v,patch.doc,layout,i,width,t,metrics,wrap)
                 }
                 if has_comments {
                     let placed = sections[row_section[i]].placed

@@ -188,3 +188,26 @@ await test("a stale write returns the winning projection and the storage listene
   storage();
   assert.deepEqual(values, [stored, winner]);
 });
+
+await test("commit language survives device reload without publishing runtime preferences", (t) => {
+  const hidden = { bloodFrontend: true, bloodHelpersBackend: "blood" };
+  const { settings, source, values, replies, storage } = fixture(t, { ...stored, ...hidden });
+  settings.commit({
+    key: "gitTextLanguage",
+    base: "",
+    patch: { gitTextLanguage: "match-app" },
+    revision: 1,
+  });
+  assert.equal(replies[0].ok, true);
+  storage();
+  assert.deepEqual(values.at(-1), { ...stored, gitTextLanguage: "match-app" });
+  assert.deepEqual(JSON.parse(source.raw), { ...stored, ...hidden, gitTextLanguage: "match-app" });
+  settings.commit({
+    key: "gitTextLanguage",
+    base: "",
+    patch: { gitTextLanguage: "de" },
+    revision: 2,
+  });
+  assert.equal(replies[1].ok, false);
+  assert.equal(JSON.parse(source.raw).gitTextLanguage, "match-app");
+});

@@ -112,7 +112,9 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
     v.row("pullreq", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(poraui.ink(t.background)) }) }) { mut v =>
         let has_menu=p.timeline_menu || p.host_menu || p.filter_menu || p.sort_menu || p.checkout_menu || p.state_menu || p.more_menu || p.merge_menu
         if !has_menu && !p.editing_title && !p.editing_body && !p.review_open && p.merge_method.is_empty() {
-            if s.pr_ask_open() {
+            if s.detail_watch.view().popover_open && detail_automation_available(s) {
+                v.key(.Escape,ui.Mods {},.PullRequests(.Automation {generation:p.detail_generation,mode:"toggle"}))
+            } else if s.pr_ask_open() {
                 v.key(.Escape,ui.Mods {},.PrAsk(.Close))
             } else {
                 let escape=if small && p.search_open && !p.selected {PullRequestsAction.CloseSearch}

@@ -124,10 +124,14 @@ pub fn PrViewedSync.configure(mut s: PrViewedSync, mut c: Connection, scope: str
     s.input = input.clone()
 }
 
+pub fn PrViewedSync.same_owner(s:PrViewedSync,c:Connection) -> bool {
+    !s.disposed && s.host==c.host_id && s.client==c.nonce && s.endpoint==c.endpoint && s.epoch==c.epoch
+}
+
 pub fn PrViewedSync.active(s: PrViewedSync, c: Connection) -> bool {
     let .Some(snapshot) = s.snapshot else { return false }
     snapshot.scope == s.scope && snapshot.host == s.host && snapshot.epoch == s.epoch &&
-        s.host == c.host_id && s.client==c.nonce && s.endpoint==c.endpoint && s.epoch == c.epoch
+        s.same_owner(c)
 }
 
 pub fn PrViewedSync.storage(s: PrViewedSync, c: Connection) -> str {

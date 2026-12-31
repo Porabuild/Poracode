@@ -62,8 +62,12 @@ pub fn PluginProceduresState.reset(mut s: PluginProceduresState) {
     s = PluginProceduresState {}
 }
 
+priv fn plugin_scan_payload(location:str) -> str {
+    if location.is_empty() {"{}"} else {"{\"projectLocation\":$location}"}
+}
+
 pub fn PluginProceduresState.refresh_plugins(mut s: PluginProceduresState, mut c: Connection, project_location: str = "") -> bool {
-    let payload = if project_location.is_empty() { "{}" } else { "{\"projectLocation\":$project_location}" }
+    let payload=plugin_scan_payload(project_location)
     plugin_enqueue_proc(mut s, mut c, "refreshPlugins", payload)
 }
 

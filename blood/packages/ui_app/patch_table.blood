@@ -1,0 +1,99 @@
+namespace ui_app
+
+/// Logical rows address comments, visual rows address scroll offsets.
+/// The last offset is a sentinel so either the whole window or a single
+/// inline line can borrow a span without allocating a temporary vector.
+@derive(Eq)
+pub struct WrapKey {
+    pub revision:u64=0
+    pub generation:u64=0
+    pub variant:u64=0
+    pub layout:poradiff.Layout=.Unified
+    pub start:u64=0
+    pub count:u64=0
+    pub bytes:u64=0
+    pub columns:u64=0
+    pub tab_size:u64=0
+}
+
+pub struct WrapTable {
+    pub key:WrapKey=WrapKey {}
+    pub offsets:Vec<u64>=[]
+    pub slots:Vec<WrappedRow>=[]
+}
+
+priv fn patch_key(doc:poradiff.FileDiff,layout:poradiff.Layout,width:f32,m:poradiff.ui.Metrics,
+    start:u64,generation:u64,variant:u64) -> WrapKey {
+    let columns=if layout==.Split {wrapped_columns(width*0.5,poradiff.ui.Metrics {compact:true,..m})} else {wrapped_columns(width,m)}
+    WrapKey {revision:doc.revision,generation,variant,layout,start,count:doc.view.count(layout),
+        bytes:doc.source.len(),columns,tab_size:m.tab_size}
+}
+
+priv fn build_wrap(mut table:WrapTable,doc:poradiff.FileDiff,key:WrapKey,width:f32,m:poradiff.ui.Metrics) {
+    if table.key==key {return}
+    table.key=key.clone()
+    table.offsets.clear()
+    table.slots.clear()
+    for i in key.start..key.count {
+        table.offsets.push(table.slots.len())
+        wrap_slots(doc,key.layout,i,width,m,mut table.slots)
+    }
+    table.offsets.push(table.slots.len())
+}
+
+priv fn pr_diff_width(p:state.PullRequests,viewport:f32,phone:bool) -> f32 {
+    let rail=if viewport<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+    std.f32.max(1.0,viewport-(if phone {28.0} else if rail {88.0} else {390.0}))
+}
+
+priv fn git_window(doc:poradiff.FileDiff,wrap:bool) -> bool {
+    doc.view.count(.Unified)>120 || (wrap && (doc.lines.any {line=>line.text.len()>192}))
+}
+
+priv fn git_patch_width(s:Model,viewport:f32,phone:bool) -> f32 {
+    if phone {return std.f32.max(1.0,viewport-23.0)}
+    let panel=panel_width(s,viewport,sidebar_width(viewport,s.sidebar))
+    let outer=if panel>0.0 {panel} else {std.f32.clamp(viewport-32.0,1.0,480.0)}
+    std.f32.max(1.0,outer-34.0)
+}
+
+priv fn prepare_pr_wrap(mut table:WrapTable,p:state.PullRequests,patch:state.Patch,width:f32,phone:bool,variant:u64) {
+    let layout=patch.layout(width,!phone)
+    let doc=patch.doc
+    let m=poradiff.ui.Metrics {compact:phone || width<640.0}.for_file(doc)
+    let key=patch_key(doc,layout,width,m,0,p.detail_generation,variant)
+    build_wrap(mut table,doc,key,width,m)
+}
+
+fn Model.prepare_review_tables(mut s:Model,viewport:f32) {
+    let phone=compact(s.surface,viewport)
+    if s.git.visible && !s.git.files && repo_wrap(s) && !s.git.repo.patch.doc.lines.is_empty() {
+        let width=git_patch_width(s,viewport,phone)
+        let patch=s.git.repo.patch
+        let doc=patch.doc
+        let m=poradiff.ui.Metrics {compact:width<640.0}.for_file(doc)
+        let start=if git_window(doc,true) {first_git_line(doc)} else {0u64}
+        let key=patch_key(doc,patch.layout(width,false),width,m,start,s.git.repo.revision,0)
+        build_wrap(mut s.git.table,doc,key,width,m)
+    } else if !s.git.table.offsets.is_empty() {s.git.table=WrapTable {}}
+    let p=s.pullreq.view()
+    if !p.open || !p.selected || p.tab!=.Changes {return}
+    let width=pr_diff_width(p,viewport,phone)
+    let flow=s.pr_flow.view_of_mut()
+    let cd=flow[0].changes_diff.view_of_mut()
+    prepare_changes_table(mut cd[0],p,width,phone,s.code_wrap)
+}
+
+priv fn prepare_changes_table(mut cd:PrChangesDiffUi,p:state.PullRequests,width:f32,phone:bool,default_wrap:bool) {
+    if !(cd.wrap??default_wrap) {
+        if !cd.table.offsets.is_empty() {cd.table=WrapTable {}}
+        return
+    }
+    if cd.hide_whitespace && cd.cached_key=="${p.selected_key}:${p.detail_generation}:${p.focus.active()}" {
+        prepare_pr_wrap(mut cd.table,p,cd.cached_patch,width,phone,2)
+    } else if p.focus.active() {
+        prepare_pr_wrap(mut cd.table,p,p.focus.patch,width,phone,p.revision+3)
+    } else {
+        prepare_pr_wrap(mut cd.table,p,p.patch,width,phone,1)
+    }
+}

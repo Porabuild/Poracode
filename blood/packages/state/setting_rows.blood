@@ -23,6 +23,7 @@ pub struct SettingRow {
 
 pub struct SettingsForm {
     pub section:str = ""
+    pub runtime:RuntimeChoices=RuntimeChoices {}
     pub rows:Vec<SettingRow> = []
     pub revision:u64 = 0
     pub model:u64 = 0
@@ -47,6 +48,7 @@ priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:st
         if current==id { row.selected=row.items.len() }
         row.items.push(Preset {id:id.clone(),name:name.clone()})
     }
+    if field=="gitTextLanguage" && current.is_empty() {row.selected=1}
     if field=="prMergeMethod" && current.is_empty() {row.selected=1}
     if field=="prCreateMode" && current.is_empty() {row.selected=1}
     row.value=row.items[row.selected].name.clone()
@@ -63,8 +65,12 @@ pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Prefere
     let local=std.json.Cursor.new(settings.local)
     let remote=std.json.Cursor.new(if c.settings.is_empty() {"{}"} else {c.settings})
     match section {
+        "experimental"=>form.runtime=runtime_choices(c.settings)
         "general"=>{
-            form.options("locale","Language",local,[("system","System"),("en","English"),("de","Deutsch"),("es","Español"),("fr","Français"),("ja","日本語"),("ko","한국어"),("pl","Polski"),("pt-BR","Português"),("ru","Русский"),("tr","Türkçe"),("uk","Українська"),("vi","Tiếng Việt"),("zh-CN","中文")],"Interface display language.")
+            let languages:Vec<(str,str)>=[("system","System"),("en","English"),("es","Español"),("ru","Русский"),("uk","Українська"),("zh-CN","简体中文"),("ja","日本語"),("pt-BR","Português (Brasil)"),("de","Deutsch"),("fr","Français"),("ko","한국어"),("pl","Polski"),("vi","Tiếng Việt"),("tr","Türkçe")]
+            form.options("locale","Language",local,languages,"Interface display language.")
+            languages[0]=("match-app","Match app language")
+            form.options("gitTextLanguage","Commit & PR language",local,languages,"Language for AI-generated commits and pull requests.")
             form.options("newThreadMode","Default new thread",local,[("page","Page"),("panel","Panel")],"Open new threads as a full page or a side-by-side panel.")
             form.flag("homeScopeEnabled","Home scope",local,true,"Show a projectless Home scope for OS-level agent sessions.")
             form.flag("newsLineEnabled","News line",local,true,"Show updates and tips below the new-thread composer.")

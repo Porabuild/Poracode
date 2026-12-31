@@ -22,11 +22,30 @@ priv fn git_layout(s:Model,mut v:ui.View<Msg>,width:f32) {
             ActionStyle {icon:.Some(.ChevronsUpDown),width:side,height:std.f32.min(side,28.0),glyph:14.0,center:true,label:false,
                 inset:0.0,muted:true,disabled:repo.loading || repo.dirty},.Git(.ExpandPatch {revision}))
     }
+    wrap_control(s,mut v,repo_wrap(s),.Git(.Wrap))
     patch_layout(s,mut v,repo.patch.layout(width,false),
         .Git(.Layout {revision,value:.Unified}),.Git(.Layout {revision,value:.Split}))
 }
 
-priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32,phone:bool) {
+priv fn repo_wrap(s:Model) -> bool {s.git.wrap??s.code_wrap}
+
+/// Poradiff paints tinted addition and deletion gutters. Use the generated
+/// stronger muted ink where the normal page text misses the contrast floor.
+priv fn patch_theme(s:Model,t:poraui.theme.Theme) -> poraui.theme.Theme {
+    let amount=if t.is_dark() {0.32f32} else {0.35f32}
+    let positive=packed_channels(poraui.core.mix_oklab(t.surface,t.success,amount))
+    let negative=packed_channels(poraui.core.mix_oklab(t.surface,t.danger,amount))
+    for ink in [t.muted,poraui.core.rgba32(s.appearance_ui.css.view().paint.overlay_muted)] {
+        let rgb=packed_channels(ink)
+        if protocol.contrast(rgb,positive)>=4.5 && protocol.contrast(rgb,negative)>=4.5 {
+            return poraui.theme.Theme {muted:ink,..t}
+        }
+    }
+    poraui.theme.Theme {muted:t.foreground,..t}
+}
+
+priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,base:poraui.theme.Theme,width:f32,phone:bool) {
+    let t=patch_theme(s,base)
     let patch=s.git.repo.patch
     let doc=patch.doc
     let layout=patch.layout(width,false)
@@ -38,10 +57,11 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
     }
     // The full review and the phone page share the same 120-row switch.
     // The viewport, not a growing page limit, bounds the retained scene.
-    if doc.view.count(.Unified)>120 {
+    let wrap=repo_wrap(s)
+    if git_window(doc,wrap) {
         let start=first_git_line(doc)
         let pitch=metrics.height
-        let height=std.f32.min(count.saturating_sub(start).to_f32()*pitch,
+        let height=std.f32.min(if wrap {520.0} else {count.saturating_sub(start).to_f32()*pitch},
             std.f32.min(520.0,v.height()*0.62))
         let frame=poradiff.ui.Viewport {width,height,metrics,top:patch.top}
         let revision=s.git.repo.revision
@@ -52,6 +72,10 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
             panel=.Some(poradiff.InlineSlot {
                 before:row.saturating_sub(start)+1,height:note_editor_height(phone),reveal:editor.reveal
             })
+        }
+        if wrap {
+            wrapped_window(s,mut v,doc,layout,frame,start,t,panel,true)
+            return
         }
         poradiff.ui.patch_viewport(mut v,"window",doc,layout,frame,start,t,{event=>
             let .Scroll {top,column}=event else {return Msg.Git(.ScrollPatch {revision,top:frame.top,column:metrics.column})}
@@ -81,8 +105,8 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,width:f32
         if line.kind==.Header || (line.kind==.Meta &&
             (line.text.starts_with("diff --git ") || line.text.starts_with("index "))) {continue}
         if line.kind==.Hunk {hunk+=1;if hunk==1 {continue}}
-        v.stack_ix(i,ui.Box {h:.Fixed(metrics.height)}) {mut v=>
-            poradiff.ui.diff_row(mut v,doc,layout,i,width,t,metrics)
+        v.stack_ix(i,ui.Box {h:if wrap {.Hug} else {.Fixed(metrics.height)}}) {mut v=>
+            review_diff_row(s,mut v,doc,layout,i,width,t,metrics,wrap)
             note_markers(s,mut v,layout,row,width,metrics,t)
         }
         let editor=s.git.note

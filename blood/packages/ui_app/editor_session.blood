@@ -88,6 +88,7 @@ pub fn Explorer.project_edits(mut e:Explorer) {
         }
         if e.lines.is_empty() {e.lines=line_numbers(buffer.text)}
         e.ui.active_instance=buffer.instance
+        e.refresh_gutter()
     }
     if e.session.preview() && e.ui.preview.is_none() {
         e.ui.preview=.Some(state.Markdown.parse(buffer.text))
@@ -146,11 +147,12 @@ fn Model.open_editor_tab(mut s:Model,path:str,mode:state.FileTabsOverlay,preview
 
 pub fn Model.update_editor(mut s:Model) {
     s.explorer.abs_read.update(mut s.connection)
-    if !s.explorer.session.active() {return}
+    if !s.explorer.session.active() {s.explorer.update_gutter(mut s.connection);return}
     let saved=s.explorer.session.saved
     s.explorer.session.update(mut s.connection)
     if saved!=s.explorer.session.saved {s.git.repo.dirty=true}
     s.explorer.project_edits()
+    s.explorer.update_gutter(mut s.connection)
 }
 
 /// Request an absolute file read scoped to the active project location (`readAbsoluteFile`).

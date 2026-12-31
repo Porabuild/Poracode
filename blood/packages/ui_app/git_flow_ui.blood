@@ -15,6 +15,7 @@ pub struct GitFlowUi {
     pub sticky_action: protocol.GitFlowCommitAction = .Commit
     pub last_events: Vec<state.GitFlowEvent> = []
     pub last_step: Option<protocol.GitFlowPanelStep> = .None
+    pub sync_control:protocol.GitFlowSyncControl=protocol.GitFlowSyncControl {}
     pub last_sync_label: str = ""
     pub last_commit_caption: str = ""
     pub last_persist_writes: u64 = 0
@@ -46,7 +47,7 @@ pub fn Model.git_flow_build_context(s: Model) -> state.GitFlowActionContext {
         effective_pr_key: state.git_refresh_pr_key(s.git.repo.project, s.git.repo.worktree)
         has_remote, has_tracking, is_worktree_status: !s.git.repo.worktree.is_empty()
         is_wsl: false, settings_json: s.connection.settings.clone()
-        language: s.catalog.locale.clone(), agents
+        language: s.git_language(), agents
     }
 }
 
@@ -113,7 +114,8 @@ pub fn Model.git_flow_update(mut s: Model) {
         is_syncing: panel.is_syncing, action_phase: panel.action_phase
         show_phase: true, is_busy: panel.action_phase.is_some()
     })
-    gf[0].last_sync_label = sync_vm.label
+    gf[0].last_sync_label = sync_vm.label.clone()
+    gf[0].sync_control=move sync_vm
     let commit_vm = protocol.git_flow_commit_view(protocol.GitFlowCommitViewInput {
         preferred_action: gf[0].sticky_action
         availability: protocol.GitFlowCommitAvailability {

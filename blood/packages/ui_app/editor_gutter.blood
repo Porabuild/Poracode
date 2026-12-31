@@ -1,0 +1,74 @@
+namespace ui_app
+
+/// The review baseline belongs to this editor session and tab, independent
+/// of the Git dock's selected patch and concurrent refreshes.
+pub struct EditorGutter {
+    pub read:u64=0
+    pub path:str=""
+    pub owner:Option<state.CatalogAuthority>=.None
+    pub added:Set<u64>=Set.new<u64>()
+    pub removed:Set<u64>=Set.new<u64>()
+}
+
+priv fn Explorer.release_gutter(mut e:Explorer,mut c:state.Connection) {
+    if e.gutter.owner is .Some(owner) && owner.matches(c) {c.release_read(e.gutter.read)}
+    e.gutter.owner=.None
+    e.gutter.path=""
+    e.gutter.read=0
+}
+
+fn Model.open_changed_file(mut s:Model,path:str,staged:bool,mode:state.FileTabsOverlay) {
+    s.open_editor_tab(path,mode,false)
+    let e=s.explorer.session
+    if !e.current(s.connection) || !(e.tabs.active is .Some(active) && active==path) ||
+        !(e.tabs.root is .Some(root) && root.location==s.git.repo.location) {return}
+    s.explorer.release_gutter(mut s.connection)
+    for tab in mut s.explorer.session.tabs.buffers {
+        if tab.path==path {tab.review_base=.None;break}
+    }
+    s.explorer.refresh_gutter()
+    let payload="{\"projectLocation\":${s.git.repo.location},\"filePath\":${std.json.encode(path)},\"staged\":${std.json.encode(staged)}}"
+    let token:Option<u64>=try s.connection.call("getGitFileContent",payload)
+    let .Some(read)=token else {return}
+    s.explorer.gutter=EditorGutter {read,path:path.clone(),owner:.Some(state.CatalogAuthority.capture(s.connection))}
+}
+
+fn Explorer.update_gutter(mut e:Explorer,mut c:state.Connection) {
+    let .Some(owner)=e.gutter.owner else {return}
+    if !owner.matches(c) || !e.session.current(c) || e.open_path!=e.gutter.path {
+        e.release_gutter(mut c)
+        return
+    }
+    if !e.session.ready() {
+        if !(e.session.tabs.buffer(e.open_path) is .Some(tab) && tab.loading) {e.release_gutter(mut c)}
+        return
+    }
+    let .Some(reply)=c.receipt(e.gutter.read) else {return}
+    e.release_gutter(mut c)
+    if !reply.ok() {return}
+    let value=std.json.Cursor.new(reply.data)
+    let .Some(field)=value.opt_field("oldContent")??.None else {return}
+    let .Ok(source)=try field.as_str() else {return}
+    // Avoid repeatedly diffing oversized documents on every keystroke.
+    if source.len()>524288 {return}
+    for tab in mut e.session.tabs.buffers {
+        if tab.path==e.open_path {tab.review_base=.Some(move source);break}
+    }
+    e.refresh_gutter()
+}
+
+fn Explorer.refresh_gutter(mut e:Explorer) {
+    e.gutter.added.clear()
+    e.gutter.removed.clear()
+    let .Some(buffer)=e.session.tabs.buffer(e.open_path) else {return}
+    let .Some(base)=buffer.review_base else {return}
+    if buffer.text.len()>524288 || buffer.text==base {return}
+    let .Ok(doc)=try poradiff.FileDiff.from_files(e.open_path,base,buffer.text) else {return}
+    let last=std.num.max(1u64,doc.lines.len().saturating_sub(doc.deletions))
+    let next=1u64
+    for line in doc.lines {
+        if line.kind==.Delete {let _=e.gutter.removed.insert(std.num.min(next,last))}
+        if line.kind==.Add {let _=e.gutter.added.insert(line.new_line)}
+        if line.new_line!=0 {next=line.new_line+1}
+    }
+}

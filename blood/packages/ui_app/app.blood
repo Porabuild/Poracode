@@ -116,7 +116,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg is .Home | .Settings | .OpenSettingsSection {..} | .Thread {..} | .NewThread | .Project {..} {
         s.command_origin=""
-        let _=s.release_panel_scope()
+        if s.terminal_hub.panel.right_panel_follows_thread {let _=s.release_panel_scope()}
         s.close_conversation_tools()
         if s.find_any_open() {s.find_close_all()}
         if s.image_viewer.open {
@@ -213,7 +213,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SpeechSetup(action) => s.speech_setup_action(action, mut cmds)
         .CycleOption(kind) => s.cycle(kind)
         .ToggleFiles => {
-            let moved=s.release_panel_scope()
+            let moved=s.target_thread_panel()
             if moved {s.refresh_repository()}
             if s.git.visible && s.git.files && !moved {
                 s.repository_action(.Hide)
@@ -223,7 +223,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Git(event) => {
-            if (event is .OpenReview | .Toggle) && s.release_panel_scope() {
+            if (event is .OpenReview | .Toggle) && s.target_thread_panel() {
                 // The panel comes back to the open thread instead of closing.
                 s.git.visible=false
             }
@@ -321,7 +321,14 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ExpandTool { position, revision } => s.feed_expand_tool(position,revision)
         .ToolRows { position, revision, row } => s.feed_reveal_tool(position,revision,row)
-        .Options(action) => s.options_action(action)
+        .Options(action) => {
+            if action is .Jump {hit,generation} && generation==s.directory.generation &&
+                hit<s.directory.matches.len() && s.page==.Settings && !s.pin_selector.open {
+                let target=settings_focus(s.directory.matches[hit].anchor)
+                s.options_action(action)
+                if !target.is_none() {cmds.focus(target)}
+            } else {s.options_action(action)}
+        }
         .Appearance(action)=>s.appearance_action(action,mut cmds)
         .ThreadPrefs(action)=>s.thread_prefs_action(action)
         .NotificationPrefs(action)=>s.notification_prefs_action(action, mut cmds)

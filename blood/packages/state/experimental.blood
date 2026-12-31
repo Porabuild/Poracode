@@ -1,0 +1,78 @@
+namespace state
+
+/// Project the host's read-only launch report separately from its saved choices.
+/// Missing fields mean an older owner. Never guess a default to write back.
+pub struct RuntimeChoice {
+    pub selected:bool=false
+    pub enabled:bool=false
+    pub pending:bool=false
+    pub status:str="Unavailable in this build"
+    pub warning:str=""
+    pub forced:bool=false
+}
+
+pub struct RuntimeChoices {
+    pub backend:RuntimeChoice=RuntimeChoice {}
+    pub frontend:RuntimeChoice=RuntimeChoice {}
+    pub offered:bool=false
+}
+
+priv fn runtime_warning(reason:str,frontend:bool) -> str {
+    if frontend {
+        return match reason {
+            "missing"=>"The Blood frontend binary is missing."
+            "invalid"=>"The Blood frontend failed verification."
+            "timeout"=>"The Blood frontend took too long to start."
+            "unavailable"=>"The Blood frontend is unavailable on this system."
+            "handshake"=>"The Blood frontend failed its startup handshake."
+            "crashed"=>"The Blood frontend exited unexpectedly."
+            _=>""
+        }
+    }
+    match reason {
+        "missing"=>"A Blood helper is missing."
+        "invalid"=>"A Blood helper failed verification."
+        "timeout"=>"A Blood helper took too long to respond."
+        "unavailable"=>"Blood is unavailable on this system."
+        "credentials"=>"The Blood credential store is unavailable."
+        "initialization"=>"The host could not start with Blood."
+        _=>""
+    }
+}
+
+pub fn runtime_choices(raw:str) -> RuntimeChoices {
+    let doc=std.json.Cursor.new(raw)
+    let .Some(status)=doc.opt_field("experimentalRuntime")??.None else {return RuntimeChoices {}}
+    let saved=doc.str_or("bloodHelpersBackend","")??""
+    let front:Option<bool>=if (doc.get_field("bloodFrontend")??.None) is .Some(field) {try field.as_bool()} else {.None}
+    let active=status.str_or("activeBackend","")??""
+    let offered=status.bool_or("available",false)??false
+    let desktop=status.bool_or("frontendAvailable",false)??false
+    let forced=status.bool_or("environmentOverride",true)??true
+    let overridden=status.bool_or("frontendEnvironmentOverride",false)??true
+    let failure=runtime_warning(status.str_or("fallbackReason","")??"",false)
+    let fallback=runtime_warning(status.str_or("frontendFallbackReason","")??"",true)
+    let native=(status.str_or("activeFrontend","electron")??"")=="blood"
+    let backend=saved=="blood"
+    let frontend=front??false
+    RuntimeChoices {
+        offered:offered || desktop || !failure.is_empty() || !fallback.is_empty() ||
+            (status.bool_or("experimentalBuild",false)??false) || backend || frontend || native
+        backend:RuntimeChoice {
+            selected:backend,forced
+            enabled:!forced && (backend || (saved=="rust" && offered))
+            pending:!forced && (backend || saved=="rust") && saved!=active && (!backend || (offered && failure.is_empty()))
+            status:if !failure.is_empty() {"Fallback to Rust"} else if !offered {"Unavailable in this build"}
+                else if active=="blood" {"Active: Blood"} else {"Active: Rust"}
+            warning:move failure
+        }
+        frontend:RuntimeChoice {
+            selected:frontend,forced:overridden
+            enabled:!overridden && front.is_some() && (frontend || desktop)
+            pending:!overridden && front.is_some() && native!=frontend && (!frontend || (desktop && fallback.is_empty()))
+            status:if !fallback.is_empty() {"Fallback to Electron"} else if native {"Active: Blood"}
+                else if desktop {"Active: Electron"} else {"Unavailable in this build"}
+            warning:move fallback
+        }
+    }
+}

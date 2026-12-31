@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "inputs": "d6f054d30f1d5fe7dbfd5cb262a82970846f9f05ff5c171405013717bda8d3c2",
+  "inputs": "5d1ea4160cb520aea0014a59093c52ed6d99517b53995be394674c043d03bb57",
   "comparisons": [
     {
       "key": "kit-tokens/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9917232343099747,
       "maxSwatchDelta": 1,
@@ -20,7 +20,7 @@
     {
       "key": "kit-tokens/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9913763486787127,
       "maxSwatchDelta": 1,
@@ -35,7 +35,7 @@
     {
       "key": "kit-tokens/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9998466628883601,
       "maxSwatchDelta": 1,
@@ -50,7 +50,7 @@
     {
       "key": "kit-tokens/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999790414978343,
       "maxSwatchDelta": 1,
@@ -65,7 +65,7 @@
     {
       "key": "kit-tokens/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999969920469722,
       "maxSwatchDelta": 1,
@@ -80,7 +80,7 @@
     {
       "key": "kit-tokens/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999992237085615,
       "maxSwatchDelta": 1,
@@ -95,7 +95,7 @@
     {
       "key": "kit-tokens/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999703250593004,
       "maxSwatchDelta": 0,
@@ -110,7 +110,7 @@
     {
       "key": "kit-tokens/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999380498730023,
       "maxSwatchDelta": 1,
@@ -125,7 +125,7 @@
     {
       "key": "kit-tokens/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": 0,
@@ -140,7 +140,7 @@
     {
       "key": "kit-tokens/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": 1,
@@ -155,7 +155,7 @@
     {
       "key": "kit-buttons/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9989833128875595,
       "maxSwatchDelta": null,
@@ -179,7 +179,7 @@
     {
       "key": "kit-buttons/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9978532462284483,
       "maxSwatchDelta": null,
@@ -203,7 +203,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9997813610276032,
       "maxSwatchDelta": null,
@@ -227,7 +227,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998102226720648,
       "maxSwatchDelta": null,
@@ -251,7 +251,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.999852787778862,
       "maxSwatchDelta": null,
@@ -275,7 +275,7 @@
     {
       "key": "kit-buttons/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998271398817805,
       "maxSwatchDelta": null,
@@ -299,7 +299,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.999801093983093,
       "maxSwatchDelta": null,
@@ -323,7 +323,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9997899841136498,
       "maxSwatchDelta": null,
@@ -347,7 +347,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998280359425599,
       "maxSwatchDelta": null,
@@ -371,7 +371,7 @@
     {
       "key": "kit-buttons/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 14,
       "fgIoU": 0.9998066491888622,
       "maxSwatchDelta": null,
@@ -395,7 +395,7 @@
     {
       "key": "kit-buttons/composer/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9899392947275083,
       "maxSwatchDelta": null,
@@ -410,7 +410,7 @@
     {
       "key": "kit-buttons/composer/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9901429107404754,
       "maxSwatchDelta": null,
@@ -425,7 +425,7 @@
     {
       "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.999727241732015,
       "maxSwatchDelta": null,
@@ -440,7 +440,7 @@
     {
       "key": "kit-buttons/composer/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9996846151879096,
       "maxSwatchDelta": null,
@@ -455,7 +455,7 @@
     {
       "key": "kit-buttons/composer/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9997357654278896,
       "maxSwatchDelta": null,
@@ -470,7 +470,7 @@
     {
       "key": "kit-buttons/composer/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9997698543263125,
       "maxSwatchDelta": null,
@@ -485,7 +485,7 @@
     {
       "key": "kit-buttons/composer/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -509,7 +509,7 @@
     {
       "key": "kit-buttons/composer/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9998920035077261,
       "maxSwatchDelta": null,
@@ -533,7 +533,7 @@
     {
       "key": "kit-buttons/composer/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9999654845111744,
       "maxSwatchDelta": null,
@@ -557,7 +557,7 @@
     {
       "key": "kit-buttons/composer/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9998056247867272,
       "maxSwatchDelta": null,
@@ -581,7 +581,7 @@
     {
       "key": "kit-inputs/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.998693954454338,
       "maxSwatchDelta": null,
@@ -645,7 +645,7 @@
     {
       "key": "kit-inputs/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.9988087940445056,
       "maxSwatchDelta": null,
@@ -709,7 +709,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.9998554839814698,
       "maxSwatchDelta": null,
@@ -773,7 +773,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.9998447520851401,
       "maxSwatchDelta": null,
@@ -837,7 +837,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.999882244316281,
       "maxSwatchDelta": null,
@@ -901,7 +901,7 @@
     {
       "key": "kit-inputs/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.9999143482706381,
       "maxSwatchDelta": null,
@@ -965,7 +965,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.9999901104660938,
       "maxSwatchDelta": null,
@@ -1029,7 +1029,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.9998750980047834,
       "maxSwatchDelta": null,
@@ -1093,7 +1093,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1157,7 +1157,7 @@
     {
       "key": "kit-inputs/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 7,
       "fgIoU": 0.9999084861758475,
       "maxSwatchDelta": null,
@@ -1221,7 +1221,7 @@
     {
       "key": "kit-surfaces/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9969218327478582,
       "maxSwatchDelta": null,
@@ -1236,7 +1236,7 @@
     {
       "key": "kit-surfaces/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9969262152635151,
       "maxSwatchDelta": null,
@@ -1251,7 +1251,7 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9995371558861504,
       "maxSwatchDelta": null,
@@ -1266,7 +1266,7 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9996243074354239,
       "maxSwatchDelta": null,
@@ -1281,7 +1281,7 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999266410584936,
       "maxSwatchDelta": null,
@@ -1296,7 +1296,7 @@
     {
       "key": "kit-surfaces/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999291628823623,
       "maxSwatchDelta": null,
@@ -1311,7 +1311,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9997755294962712,
       "maxSwatchDelta": null,
@@ -1326,7 +1326,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9997677446479551,
       "maxSwatchDelta": null,
@@ -1341,7 +1341,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999457920209243,
       "maxSwatchDelta": null,
@@ -1356,7 +1356,7 @@
     {
       "key": "kit-surfaces/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999288002847989,
       "maxSwatchDelta": null,
@@ -1371,7 +1371,7 @@
     {
       "key": "kit-overlays/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1386,7 +1386,7 @@
     {
       "key": "kit-overlays/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9989606107929898,
       "maxSwatchDelta": null,
@@ -1401,7 +1401,7 @@
     {
       "key": "kit-overlays/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1416,7 +1416,7 @@
     {
       "key": "kit-overlays/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9999116543502438,
       "maxSwatchDelta": null,
@@ -1431,7 +1431,7 @@
     {
       "key": "kit-overlays/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1446,7 +1446,7 @@
     {
       "key": "kit-overlays/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9999487905746404,
       "maxSwatchDelta": null,
@@ -1461,7 +1461,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9947179864045563,
       "maxSwatchDelta": null,
@@ -1485,7 +1485,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9944940339253397,
       "maxSwatchDelta": null,
@@ -1509,7 +1509,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9947053512678082,
       "maxSwatchDelta": null,
@@ -1533,7 +1533,7 @@
     {
       "key": "kit-overlays/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.994452617383842,
       "maxSwatchDelta": null,
@@ -1557,7 +1557,7 @@
     {
       "key": "kit-overlays/confirm/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1572,7 +1572,7 @@
     {
       "key": "kit-overlays/confirm/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 0.9991747477598588,
       "maxSwatchDelta": null,
@@ -1587,7 +1587,7 @@
     {
       "key": "kit-overlays/confirm/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1602,7 +1602,7 @@
     {
       "key": "kit-overlays/confirm/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 0.9999050487930514,
       "maxSwatchDelta": null,
@@ -1617,7 +1617,7 @@
     {
       "key": "kit-overlays/confirm/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1632,7 +1632,7 @@
     {
       "key": "kit-overlays/confirm/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 0.9999489369152061,
       "maxSwatchDelta": null,
@@ -1647,7 +1647,7 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 0.9965819131612467,
       "maxSwatchDelta": null,
@@ -1662,7 +1662,7 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 0.9964330153463293,
       "maxSwatchDelta": null,
@@ -1677,7 +1677,7 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 0.996533655783958,
       "maxSwatchDelta": null,
@@ -1692,7 +1692,7 @@
     {
       "key": "kit-overlays/confirm/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 2,
       "fgIoU": 0.9962840079628401,
       "maxSwatchDelta": null,
@@ -1707,7 +1707,7 @@
     {
       "key": "kit-overlays/menu/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1722,7 +1722,7 @@
     {
       "key": "kit-overlays/menu/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9917151278578826,
       "maxSwatchDelta": null,
@@ -1737,7 +1737,7 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1752,7 +1752,7 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.992788017012883,
       "maxSwatchDelta": null,
@@ -1767,7 +1767,7 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1782,7 +1782,7 @@
     {
       "key": "kit-overlays/menu/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9927835817200574,
       "maxSwatchDelta": null,
@@ -1797,7 +1797,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9968793987567569,
       "maxSwatchDelta": null,
@@ -1837,7 +1837,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9997874573602729,
       "maxSwatchDelta": null,
@@ -1877,7 +1877,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9968696642003415,
       "maxSwatchDelta": null,
@@ -1917,7 +1917,7 @@
     {
       "key": "kit-overlays/menu/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9997860436683544,
       "maxSwatchDelta": null,
@@ -1957,7 +1957,7 @@
     {
       "key": "kit-overlays/hover/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -1972,7 +1972,7 @@
     {
       "key": "kit-overlays/hover/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9865431201550388,
       "maxSwatchDelta": null,
@@ -1987,7 +1987,7 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2002,7 +2002,7 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9998981332925867,
       "maxSwatchDelta": null,
@@ -2017,7 +2017,7 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2032,7 +2032,7 @@
     {
       "key": "kit-overlays/hover/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2047,7 +2047,7 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2062,7 +2062,7 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9999427180295002,
       "maxSwatchDelta": null,
@@ -2077,7 +2077,7 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -2092,7 +2092,7 @@
     {
       "key": "kit-overlays/hover/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.999982124236556,
       "maxSwatchDelta": null,
@@ -2107,7 +2107,7 @@
     {
       "key": "kit-chrome/main/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 43,
       "fgIoU": 0.9961618061575906,
       "maxSwatchDelta": null,
@@ -2530,7 +2530,7 @@
     {
       "key": "kit-chrome/main/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 43,
       "fgIoU": 0.9961185471186446,
       "maxSwatchDelta": null,
@@ -2601,7 +2601,7 @@
           "strictExit": 0,
           "tint": {
             "key": "kit-chrome/main/electron/light/1280x800/metal/hints/new-thread",
-            "uidiff": "1.1.0/r2",
+            "uidiff": "1.2.5/r2",
             "reference": "dcbb77c4d1948f0d5a28c73f49991c1d0d6db243eb22df998bc9bb81177d8781",
             "candidate": "4c807fdc2771762c745c414f663a883d322c8edbd8ee09bc920ea1fd8ae5f68b",
             "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
@@ -2628,7 +2628,7 @@
           "strictExit": 0,
           "tint": {
             "key": "kit-chrome/main/electron/light/1280x800/metal/hints/rail-settings",
-            "uidiff": "1.1.0/r2",
+            "uidiff": "1.2.5/r2",
             "reference": "61101205aece3567e32e358eff7b4457fa8f22e89c3356bbaecafd4c29d3c391",
             "candidate": "1260fe61d236439aaa253987dc65bdf2120ca70bf0cfe421edcc60cca363605d",
             "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
@@ -2655,7 +2655,7 @@
           "strictExit": 0,
           "tint": {
             "key": "kit-chrome/main/electron/light/1280x800/metal/hints/show-sidebar",
-            "uidiff": "1.1.0/r2",
+            "uidiff": "1.2.5/r2",
             "reference": "543540242c8f8bd68d0493661c2e10cd777fc4c1e8a7fcf91916d4bf96278fdb",
             "candidate": "99e84e6b07c0fb9644411decb922a6c9390dec41c7b6b26aca1c6d574ae89be5",
             "referenceControlTree": "333d954fb6ef58168ce5d6209ba40598e6c676b581f28fe516ec6add28c2a8fc",
@@ -2987,7 +2987,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 41,
       "fgIoU": 0.9994697502032738,
       "maxSwatchDelta": null,
@@ -3381,7 +3381,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 41,
       "fgIoU": 0.9993066558313176,
       "maxSwatchDelta": null,
@@ -3775,7 +3775,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 41,
       "fgIoU": 0.9995732965432249,
       "maxSwatchDelta": null,
@@ -4169,7 +4169,7 @@
     {
       "key": "kit-chrome/main/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 41,
       "fgIoU": 0.9995596044075009,
       "maxSwatchDelta": null,
@@ -4563,7 +4563,7 @@
     {
       "key": "kit-chrome/main/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 8,
       "fgIoU": 0.9995430503951881,
       "maxSwatchDelta": null,
@@ -4619,7 +4619,7 @@
     {
       "key": "kit-chrome/main/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 8,
       "fgIoU": 0.9992978301757813,
       "maxSwatchDelta": null,
@@ -4699,7 +4699,7 @@
     {
       "key": "kit-chrome/main/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 8,
       "fgIoU": 0.9995663683100982,
       "maxSwatchDelta": null,
@@ -4755,7 +4755,7 @@
     {
       "key": "kit-chrome/main/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 8,
       "fgIoU": 0.9991885146892144,
       "maxSwatchDelta": null,
@@ -4835,7 +4835,7 @@
     {
       "key": "kit-chrome/icons/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9886442831959988,
       "maxSwatchDelta": null,
@@ -4878,7 +4878,7 @@
     {
       "key": "kit-chrome/icons/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9837693099897014,
       "maxSwatchDelta": null,
@@ -4921,7 +4921,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9792230890496787,
       "maxSwatchDelta": null,
@@ -4964,7 +4964,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9707226333454648,
       "maxSwatchDelta": null,
@@ -5007,7 +5007,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9957632247911875,
       "maxSwatchDelta": null,
@@ -5050,7 +5050,7 @@
     {
       "key": "kit-chrome/icons/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9957630538293923,
       "maxSwatchDelta": null,
@@ -5093,7 +5093,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9801873527746836,
       "maxSwatchDelta": null,
@@ -5136,7 +5136,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9745142239692979,
       "maxSwatchDelta": null,
@@ -5183,7 +5183,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.998383816372485,
       "maxSwatchDelta": null,
@@ -5226,7 +5226,7 @@
     {
       "key": "kit-chrome/icons/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9953907629402472,
       "maxSwatchDelta": null,
@@ -5273,7 +5273,7 @@
     {
       "key": "kit-chrome/projects/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9909884339743135,
       "maxSwatchDelta": null,
@@ -5288,7 +5288,7 @@
     {
       "key": "kit-chrome/projects/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9901953818827709,
       "maxSwatchDelta": null,
@@ -5303,7 +5303,7 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9857203151378728,
       "maxSwatchDelta": null,
@@ -5318,7 +5318,7 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9839493136219641,
       "maxSwatchDelta": null,
@@ -5333,7 +5333,7 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.994168071950534,
       "maxSwatchDelta": null,
@@ -5348,7 +5348,7 @@
     {
       "key": "kit-chrome/projects/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9946617967268385,
       "maxSwatchDelta": null,
@@ -5363,7 +5363,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9937799361362427,
       "maxSwatchDelta": null,
@@ -5378,7 +5378,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9916156732817202,
       "maxSwatchDelta": null,
@@ -5393,7 +5393,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9985063728093467,
       "maxSwatchDelta": null,
@@ -5408,7 +5408,7 @@
     {
       "key": "kit-chrome/projects/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9974302620456467,
       "maxSwatchDelta": null,
@@ -5423,7 +5423,7 @@
     {
       "key": "kit-chrome/colorful/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9909884339743135,
       "maxSwatchDelta": null,
@@ -5438,7 +5438,7 @@
     {
       "key": "kit-chrome/colorful/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9853641207815276,
       "maxSwatchDelta": null,
@@ -5453,7 +5453,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9859343132428441,
       "maxSwatchDelta": null,
@@ -5468,7 +5468,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9819026829096542,
       "maxSwatchDelta": null,
@@ -5483,7 +5483,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9941750298266545,
       "maxSwatchDelta": null,
@@ -5498,7 +5498,7 @@
     {
       "key": "kit-chrome/colorful/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9937482438887328,
       "maxSwatchDelta": null,
@@ -5513,7 +5513,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9940480148965884,
       "maxSwatchDelta": null,
@@ -5528,7 +5528,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9908906197087708,
       "maxSwatchDelta": null,
@@ -5543,7 +5543,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9984737889847379,
       "maxSwatchDelta": null,
@@ -5558,7 +5558,7 @@
     {
       "key": "kit-chrome/colorful/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9965462364135035,
       "maxSwatchDelta": null,
@@ -5573,7 +5573,7 @@
     {
       "key": "kit-chrome/indicators/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9894948591864103,
       "maxSwatchDelta": null,
@@ -5613,7 +5613,7 @@
     {
       "key": "kit-chrome/indicators/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9920206788042256,
       "maxSwatchDelta": null,
@@ -5653,7 +5653,7 @@
     {
       "key": "kit-chrome/indicators/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9707884911047661,
       "maxSwatchDelta": null,
@@ -5693,7 +5693,7 @@
     {
       "key": "kit-chrome/indicators/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9645725602376499,
       "maxSwatchDelta": null,
@@ -5733,7 +5733,7 @@
     {
       "key": "kit-chrome/indicators/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9962493105350249,
       "maxSwatchDelta": null,
@@ -5773,7 +5773,7 @@
     {
       "key": "kit-chrome/indicators/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.995923314235346,
       "maxSwatchDelta": null,
@@ -5813,7 +5813,7 @@
     {
       "key": "kit-chrome/indicators/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9829750903977501,
       "maxSwatchDelta": null,
@@ -5853,7 +5853,7 @@
     {
       "key": "kit-chrome/indicators/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9714923668085991,
       "maxSwatchDelta": null,
@@ -5893,7 +5893,7 @@
     {
       "key": "kit-chrome/indicators/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9994978911427997,
       "maxSwatchDelta": null,
@@ -5933,7 +5933,7 @@
     {
       "key": "kit-chrome/indicators/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 3,
       "fgIoU": 0.9985465870750065,
       "maxSwatchDelta": null,
@@ -5973,7 +5973,7 @@
     {
       "key": "kit-chrome/filemarks/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -5988,7 +5988,7 @@
     {
       "key": "kit-chrome/filemarks/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6003,7 +6003,7 @@
     {
       "key": "kit-chrome/filemarks/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6018,7 +6018,7 @@
     {
       "key": "kit-chrome/filemarks/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6033,7 +6033,7 @@
     {
       "key": "kit-chrome/filemarks/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6048,7 +6048,7 @@
     {
       "key": "kit-chrome/filemarks/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6063,7 +6063,7 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6078,7 +6078,7 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6093,7 +6093,7 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6108,7 +6108,7 @@
     {
       "key": "kit-chrome/filemarks/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 1,
       "maxSwatchDelta": null,
@@ -6123,7 +6123,7 @@
     {
       "key": "kit-chrome/artmarks/electron/dark/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9827372594366895,
       "maxSwatchDelta": null,
@@ -6138,7 +6138,7 @@
     {
       "key": "kit-chrome/artmarks/electron/light/1280x800/metal",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9858436213991769,
       "maxSwatchDelta": null,
@@ -6153,7 +6153,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/dark/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.970285070059591,
       "maxSwatchDelta": null,
@@ -6168,7 +6168,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/light/1280x800/webgpu",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9854873820849794,
       "maxSwatchDelta": null,
@@ -6183,7 +6183,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/dark/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9721372201642776,
       "maxSwatchDelta": null,
@@ -6198,7 +6198,7 @@
     {
       "key": "kit-chrome/artmarks/desktop-pwa/light/1280x800/canvas",
       "dpr": 2,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9871030146703208,
       "maxSwatchDelta": null,
@@ -6213,7 +6213,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/dark/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9904652370705647,
       "maxSwatchDelta": null,
@@ -6228,7 +6228,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/light/390x844/webgpu",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9927416321925536,
       "maxSwatchDelta": null,
@@ -6243,7 +6243,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/dark/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9904652370705647,
       "maxSwatchDelta": null,
@@ -6258,7 +6258,7 @@
     {
       "key": "kit-chrome/artmarks/mobile-pwa/light/390x844/canvas",
       "dpr": 3,
-      "uidiff": "1.1.0/r2",
+      "uidiff": "1.2.5/r2",
       "comparedControls": 0,
       "fgIoU": 0.9935711868867251,
       "maxSwatchDelta": null,

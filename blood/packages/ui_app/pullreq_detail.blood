@@ -67,7 +67,7 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sma
                 v.row("title-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     poraui.text(mut v, "title", detail_title(s), t, poraui.Text { size: 20.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                     poraui.text(mut v, "number", "#${p.detail_number}", t, poraui.Text { size: 14.0, muted: true, face: ui.FACE_MONO })
-                    pr_guide_toggle_button(s, mut v, t)
+
                     if p.can_edit_pr() {
                         let edit = s.catalog.text("Edit title")
                         action(mut v, "edit-title", edit, "", t, ActionStyle {
@@ -96,7 +96,11 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, sma
             }
         }
         if !small {detail_tabs(s,mut v,t,false)}
-        else {pr_guide_toggle_button(s,mut v,t)}
+        let rail=if v.width()<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+        if small || v.width()-(if rail {48.0} else {350.0})<460.0 {
+            v.row("detail-tools",ui.Box {gap:6.0,align:.Center}) {mut v=>detail_tools(s,mut v,t,small)}
+        }
+        detail_watch_panel(s,mut v,t)
         if s.pr_flow.view().guide_open {pr_guide_panel(s,mut v,t)}
         match p.tab {
             .Summary => summary_tab(s, mut v, t, small)

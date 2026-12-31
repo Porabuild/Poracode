@@ -1,0 +1,142 @@
+namespace ui_app
+
+test "review header binds automation reads to the selected pull request and discards late results" {
+    let model=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    model.page=.Home
+    model.open_pullreq()
+    model.connection.scopes=protocol.ALL_SCOPES
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    pr_hdr_open(mut h)
+    pr_hdr_set(mut h,"open",false,false,true,false,false)
+    let header="surface/pullreq/desktop/detail/detail-pane/header"
+    assert h.find("$header/guide/action").is_some()
+    assert h.model.detail_watch.view().head_branch=="feat/hdr"
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    assert req.operation=="pr-watch-read" && h.model.detail_watch.view().pr_number==9
+    assert h.click("$header/automation/action")
+    assert h.model.detail_watch.view().popover_open
+    h.model.pullreq_action(.Back)
+    assert !h.model.detail_watch.view().popover_open
+    let _=h.model.connection.accept(req,200,r#"{"watch":null}"#,"")
+    h.model.update_pullreq()
+    assert h.model.detail_watch.view().pr_number==0
+}
+
+test "review wrap keeps tabs and wide graphemes intact and respects the shared default" {
+    let row=poradiff.Line {kind:.Add,text:"ab界c\tde"}
+    assert patch_breaks(row,3,4)==[0u64,2,5,8]
+    let m=new(.Desktop,true)
+    m.code_wrap=true
+    assert repo_wrap(m)
+    m.repository_action(.Wrap)
+    assert !repo_wrap(m) && m.code_wrap
+}
+
+test "review editor highlights track the source baseline and clear when text is restored" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.open_changed_file("a.txt",false,.Modal)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert m.connection.accept(read,200,r#"{"result":{"path":"a.txt","status":"ready","content":"alpha\ngamma","modifiedAtMs":12}}"#,"")
+    m.update_editor()
+    let .Some(source)=m.connection.take() else {assert false;return}
+    assert protocol.call_name(source.body)?=="getGitFileContent"
+    assert m.connection.accept(source,200,r#"{"result":{"oldContent":"alpha\nbeta","newContent":"alpha\ngamma"}}"#,"")
+    m.update_editor()
+    assert m.explorer.gutter.added.contains(2) && m.explorer.gutter.removed.contains(2)
+    assert m.explorer.session.set_text("a.txt","alpha\nbeta")
+    m.explorer.project_edits()
+    assert m.explorer.gutter.added.is_empty() && m.explorer.gutter.removed.is_empty()
+}
+
+test "wrapped Git viewport keeps long lines bounded and exposes the last continuation" {
+    let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
+    let text=std.text.repeat("x",10000)
+    model.git.repo.patch=state.Patch.parse("lib/example.ts",false,"--- a/lib/example.ts\n+++ b/lib/example.ts\n@@ -0,0 +1 @@\n+$text\n")?
+    model.git.wrap=.Some(true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.model.prepare_review_tables(1440.0)
+    let path="surface/workspace/git/review/files/changes/#0/patch/window"
+    h.redraw()
+    let .Some(window)=h.find(path) else {assert false;return}
+    assert h.find("$path/#0").is_some() && h.find("$path/#60").is_none()
+    h.input(.Wheel {x:window.x+90.0,y:window.y+60.0,dy:200000.0})
+    h.redraw()
+    assert h.model.git.repo.patch.top>1000.0 && h.find("$path/#0").is_none()
+    h.redraw()
+    let before=std.perf.heap_allocs()
+    redraw_wrapped(mut h)
+    assert std.perf.heap_allocs()==before
+    assert h.click("surface/workspace/git/review/bar/wrap/action")
+    h.redraw()
+    assert !repo_wrap(h.model)
+}
+
+test "viewed fingerprints match React splitUnifiedDiff across two files including UTF-16 and the last newline" {
+    let raw="diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+🍎\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-b\n+c\n"
+    let doc=poradiff.FileDiff.from_patch_series("",move raw)?
+    assert doc.sections.len()==2
+    assert viewed_fingerprint(doc,"a",1,1)=="ready:1:1:53:3856458940"
+    assert viewed_fingerprint(doc,"b",1,1)=="ready:1:1:53:775664533"
+}
+
+@budget(max_heap_allocs:0)
+priv fn redraw_wrapped(mut h:poraui.scene.Harness<Model,Msg>) {
+    h.model.prepare_review_tables(1440.0)
+    h.redraw()
+}
+
+test "detail automation keeps its read on reopen and disables unsupported non-off modes" {
+    let model=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    model.page=.Home
+    model.open_pullreq()
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    pr_hdr_open(mut h)
+    let .Some(read)=h.model.connection.take() else {assert false;return}
+    assert read.operation=="pr-watch-read"
+    assert h.model.connection.accept(read,200,r#"{"watch":null}"#,"")
+    h.model.update_pullreq()
+    assert h.model.detail_watch.view().watch_loaded
+    let generation=h.model.pullreq.view().detail_generation
+    for _i in 0..3 {
+        h.model.detail_automation(generation,"toggle")
+        assert h.model.detail_watch.view().watch_loaded && h.model.connection.take().is_none()
+    }
+    let watch=state.PrFlowWatchState.new()
+    watch.watch_loaded=true
+    watch.auto_fix_available=.Some(false)
+    watch.watch=.Some(protocol.PrFlowWatch {watch_enabled:true})
+    assert detail_watch_disabled(watch,"fix") && detail_watch_disabled(watch,"merge")
+    assert !detail_watch_disabled(watch,"off")
+    watch.auto_fix_available=.Some(true)
+    watch.watch=.Some(protocol.PrFlowWatch {watch_enabled:true,review_scope_unsupported:true})
+    assert detail_watch_disabled(watch,"fix") && !detail_watch_disabled(watch,"off")
+    let pr=h.model.pullreq.view_of_mut()
+    let .Some(details)=pr[0].details.take() else {assert false;return}
+    details.head_branch=""
+    pr[0].details=.Some(move details)
+    assert !detail_automation_available(h.model)
+}
+
+test "review guide uses the selected commit language instead of the interface locale" {
+    let model=provide {std.sys.Host} {ui_pr_model(.Desktop)?}
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,1280.0,900.0,true)
+    pr_flow_test_open_detail(mut h)
+    h.model.prefs.local=r#"{"gitTextLanguage":"uk"}"#
+    assert pr_guide_configure_for_current(mut h.model)
+    assert h.model.pr_flow.view().guide.language=="Ukrainian"
+}
+
+test "Git and PR diff digits remain readable on both addition and deletion gutters" {
+    for dark in [true,false] {
+        for surface in [Surface.Desktop,.Browser] {
+            let model=new(surface,dark)
+            let t=patch_theme(model,page_theme(model))
+            let amount=if dark {0.32f32} else {0.35f32}
+            for tint in [t.success,t.danger] {
+                let rail=poraui.core.mix_oklab(t.surface,tint,amount)
+                assert protocol.contrast(packed_channels(rail),packed_channels(t.muted))>=4.5
+            }
+        }
+    }
+}
