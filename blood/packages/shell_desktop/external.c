@@ -218,20 +218,36 @@ uint32_t pc_stdin_gate_wait(uint64_t handle) {
 #if defined(_WIN32)
     HANDLE in_handle = GetStdHandle(STD_INPUT_HANDLE);
     if (!in_handle || in_handle == INVALID_HANDLE_VALUE) return 2;
-    for (;;) {
-        if (WaitForSingleObject(gate->stop, 0) == WAIT_OBJECT_0) return 0;
-        DWORD avail = 0;
-        if (PeekNamedPipe(in_handle, NULL, 0, NULL, &avail, NULL)) {
-            if (avail > 0) return 1;
-        } else {
-            DWORD err = GetLastError();
-            if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF || err == ERROR_INVALID_HANDLE) {
-                return 2;
+    DWORD file_type = GetFileType(in_handle);
+    if (file_type == FILE_TYPE_PIPE) {
+        for (;;) {
+            if (WaitForSingleObject(gate->stop, 0) == WAIT_OBJECT_0) return 0;
+            DWORD avail = 0;
+            if (PeekNamedPipe(in_handle, NULL, 0, NULL, &avail, NULL)) {
+                if (avail > 0) return 1;
+            } else {
+                DWORD err = GetLastError();
+                if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF ||
+                    err == ERROR_INVALID_HANDLE) {
+                    return 2;
+                }
+                return 1;
             }
-            return 1;
+            if (WaitForSingleObject(gate->stop, 50) == WAIT_OBJECT_0) return 0;
         }
-        if (WaitForSingleObject(gate->stop, 50) == WAIT_OBJECT_0) return 0;
     }
+    if (file_type == FILE_TYPE_CHAR) {
+        HANDLE handles[2] = { gate->stop, in_handle };
+        DWORD wait_rc = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+        if (wait_rc == WAIT_OBJECT_0) return 0;
+        if (wait_rc == WAIT_OBJECT_0 + 1) return 1;
+        return 2;
+    }
+    if (file_type == FILE_TYPE_DISK) {
+        if (WaitForSingleObject(gate->stop, 0) == WAIT_OBJECT_0) return 0;
+        return 1;
+    }
+    return 2;
 #else
     struct pollfd fds[2];
     fds[0].fd = STDIN_FILENO;

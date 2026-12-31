@@ -190,4 +190,49 @@ describe("launchManagedBloodFrontend", () => {
     expect(recordFallback).not.toHaveBeenCalled();
     expect(openElectronStartupWindow).not.toHaveBeenCalled();
   });
+
+  it("keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show", async () => {
+    const launch = vi.fn<LaunchFn>(async () => ({ launched: true }));
+    const recordFallback = vi.fn<RecordFallbackFn>();
+    const openElectronStartupWindow = vi.fn<() => void>();
+    const showAndFocusElectronWindow = vi.fn<() => void>();
+    const callService = vi.fn<BootstrapCallFn>(async () => ({
+      endpoint: "http://127.0.0.1:41234/",
+      pairingUrl: "http://127.0.0.1:41234/#token=hidden-secret",
+    }));
+
+    await launchManagedBloodFrontend({
+      bloodFrontend: { launch, recordFallback },
+      backendHost: { callService },
+      ownerLease: createLease(),
+      rootDir: "/tmp/poracode-root",
+      channel: "nightly",
+      showOnReady: false,
+      isQuitting: () => false,
+      openElectronStartupWindow,
+      showAndFocusElectronWindow,
+      onCleanExit: vi.fn<() => void>(),
+    });
+
+    const onFallback = launch.mock.calls[0]![0].onFallback!;
+
+    // Hidden child crashes post-ready before ever shown -> stay hidden via openElectronStartupWindow.
+    onFallback({
+      reason: "crashed",
+      detail: "hidden crash",
+      afterReady: true,
+      wasVisible: false,
+    });
+    expect(openElectronStartupWindow).toHaveBeenCalledOnce();
+    expect(showAndFocusElectronWindow).not.toHaveBeenCalled();
+
+    // Pre-ready failure after user clicked Show on a --start-hidden launch -> show and focus Electron.
+    onFallback({
+      reason: "timeout",
+      detail: "timed out",
+      afterReady: false,
+      wasVisible: true,
+    });
+    expect(showAndFocusElectronWindow).toHaveBeenCalledOnce();
+  });
 });

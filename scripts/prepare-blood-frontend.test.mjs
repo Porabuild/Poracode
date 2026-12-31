@@ -22,6 +22,7 @@ import {
   stageBloodFrontend,
   validateFrontendHello,
   verifyMacBloodFrontendSignatures,
+  verifyUniversalMachoSlices,
 } from "./prepare-blood-frontend.mjs";
 
 function scratch(t) {
@@ -537,6 +538,14 @@ void test("pruneForeignBloodFrontend preserves assets/** and verifyBloodFrontend
   );
   rmSync(join(bundle, "stray-dir"), { recursive: true });
 
+  // Stray empty subdirectory inside a declared target directory is rejected
+  mkdirSync(join(bundle, "darwin-arm64/empty-subdir"));
+  assert.throws(
+    () => bloodFrontend.verifyBloodFrontend(bundle, "darwin", ["arm64"]),
+    /Unexpected Blood frontend resources/u,
+  );
+  rmSync(join(bundle, "darwin-arm64/empty-subdir"), { recursive: true });
+
   // Symlink inside assets/ is rejected
   if (process.platform !== "win32") {
     const external = join(root, "outside-asset.json");
@@ -554,6 +563,63 @@ void test("pruneForeignBloodFrontend preserves assets/** and verifyBloodFrontend
     assert.throws(
       () => bloodFrontend.verifyBloodFrontend(bundle, "darwin", ["arm64"]),
       /Invalid Blood frontend assets directory/u,
+    );
+  }
+});
+
+void test("stageBloodFrontend rejects thin darwin-universal binaries and symlinked sourcePath", (t) => {
+  const root = scratch(t);
+  const srcDir = join(root, "dist");
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(join(srcDir, "Poracode"), "thin-arm64", { mode: 0o755 });
+  writeFileSync(join(srcDir, "contract.json"), "{}");
+
+  const runHello = () =>
+    JSON.stringify({
+      frontend: "poracode-blood-frontend",
+      frontendVersion: "2.0.0",
+      protocolVersion: 1,
+      platform: "darwin",
+      arch: "arm64",
+    });
+
+  // Thin arm64 binary rejected when staging darwin-universal via lipo check
+  assert.throws(
+    () =>
+      stageBloodFrontend({
+        sourcePath: srcDir,
+        outDir: join(root, "out-thin"),
+        target: "darwin-universal",
+        run: runHello,
+        verifyUniversalSlices: (bin) => verifyUniversalMachoSlices(bin, () => "arm64\n"),
+      }),
+    /both arm64 and x86_64 slices/u,
+  );
+
+  // Fat arm64 + x86_64 binary accepted when staging darwin-universal
+  const fatOut = join(root, "out-fat");
+  stageBloodFrontend({
+    sourcePath: srcDir,
+    outDir: fatOut,
+    target: "darwin-universal",
+    run: runHello,
+    verifyUniversalSlices: (bin) => verifyUniversalMachoSlices(bin, () => "x86_64 arm64\n"),
+  });
+  assert.equal(checkBloodFrontend(fatOut, "darwin-universal").length, 1);
+
+  // Symlinked sourcePath directory is rejected up front
+  if (process.platform !== "win32") {
+    const linkedDir = join(root, "linked-dist");
+    symlinkSync(srcDir, linkedDir);
+    assert.throws(
+      () =>
+        stageBloodFrontend({
+          sourcePath: linkedDir,
+          outDir: join(root, "out-linked"),
+          target: "darwin-arm64",
+          run: runHello,
+        }),
+      /source cannot be a symlink/u,
     );
   }
 });

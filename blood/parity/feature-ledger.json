@@ -3731,7 +3731,7 @@
     {
       "id": "shell:src/main/backend/desktopBloodFrontend.ts",
       "source": "src/main/backend/desktopBloodFrontend.ts",
-      "digest": "b8b01b4ed3be4614997d9cb4a21cf45f616584a6b60fd3d6580bc83c2ec4fcb0",
+      "digest": "57dfeea9496e4fc36f506fb31ffd14b4bf672c1c99192b29028693ff53b4575d",
       "exports": [
         "DesktopBloodFrontend",
         "mergeBloodFrontendRuntime",
@@ -4409,7 +4409,7 @@
     {
       "id": "shell:src/main/desktopAppReady.ts",
       "source": "src/main/desktopAppReady.ts",
-      "digest": "97c12ac5fac302511503b62854e5d8eb2e4b06e99aacf6bd855c956c943b9a4d",
+      "digest": "9c353afb27c43ad81709e472f6eb6df89ed7e02c1912cb9f0e1d4e1924ab2074",
       "exports": ["launchManagedBloodFrontend", "startDesktopApp"],
       "status": "partial",
       "proofs": ["managed"]

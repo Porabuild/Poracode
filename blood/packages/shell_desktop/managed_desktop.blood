@@ -317,15 +317,11 @@ priv fn drain_managed_stdin_lines(
             if pending[i] == 10u8 { nl = .Some(i); break }
         }
         let .Some(pos) = nl else { break }
-        if discarding {
-            discarding = false
-        } else {
-            let end = if pos > start && pending[pos - 1] == 13u8 { pos - 1 } else { pos }
-            if end - start <= MANAGED_STDIN_LINE_MAX {
-                let text = std.text.from_utf8_slice(pending[start..end]) ?? ""
-                if parse_managed_control_command(text) is .Some(cmd) {
-                    if !emit_managed_command(window, out, cmd) { return false }
-                }
+        let end = if pos > start && pending[pos - 1] == 13u8 { pos - 1 } else { pos }
+        if end - start <= MANAGED_STDIN_LINE_MAX {
+            let text = std.text.from_utf8_slice(pending[start..end]) ?? ""
+            if parse_managed_control_command(text) is .Some(cmd) {
+                if !emit_managed_command(window, out, cmd) { return false }
             }
         }
         start = pos + 1

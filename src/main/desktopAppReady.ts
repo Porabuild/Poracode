@@ -120,9 +120,13 @@ export async function launchManagedBloodFrontend(
     pairingUrl,
     showOnReady: deps.showOnReady,
     ...(deps.assignWindowsJobPid ? { assignWindowsJobPid: deps.assignWindowsJobPid } : {}),
-    onFallback: ({ afterReady }) => {
+    onFallback: ({ afterReady, wasVisible }) => {
       if (deps.isQuitting()) return;
-      if (afterReady) {
+      const effectiveVisible = wasVisible ?? afterReady;
+      if (
+        (afterReady && effectiveVisible) ||
+        (!afterReady && effectiveVisible && deps.showOnReady === false)
+      ) {
         deps.showAndFocusElectronWindow();
       } else {
         deps.openElectronStartupWindow();

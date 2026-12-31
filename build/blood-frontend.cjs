@@ -129,18 +129,22 @@ function assertSafeRelativePath(relativePath, target, filename) {
   );
 }
 
+function satisfiesArch(normalizedPlatform, uniqueTargets, arch) {
+  if (normalizedPlatform === "darwin") {
+    return arch === "universal"
+      ? uniqueTargets.has("darwin-universal") ||
+          (uniqueTargets.has("darwin-arm64") && uniqueTargets.has("darwin-x64"))
+      : uniqueTargets.has(`darwin-${arch}`) || uniqueTargets.has("darwin-universal");
+  }
+  if (normalizedPlatform === "win32") {
+    return arch === "x64" && uniqueTargets.has("win32-x64");
+  }
+  return uniqueTargets.has(`${normalizedPlatform}-${arch}`);
+}
+
 function satisfiesArches(normalizedPlatform, manifestTargets, arches) {
   const uniqueTargets = new Set(manifestTargets);
-  return arches.every((arch) =>
-    normalizedPlatform === "darwin"
-      ? arch === "universal"
-        ? uniqueTargets.has("darwin-universal") ||
-          (uniqueTargets.has("darwin-arm64") && uniqueTargets.has("darwin-x64"))
-        : uniqueTargets.has(`darwin-${arch}`) || uniqueTargets.has("darwin-universal")
-      : normalizedPlatform === "win32"
-        ? arch === "x64" && uniqueTargets.has("win32-x64")
-        : uniqueTargets.has(`${normalizedPlatform}-${arch}`),
-  );
+  return arches.every((arch) => satisfiesArch(normalizedPlatform, uniqueTargets, arch));
 }
 
 /**
@@ -273,15 +277,8 @@ function verifyBloodFrontend(root, platform, arches, { refresh = false } = {}) {
     );
   }
   for (const arch of arches) {
-    const satisfied =
-      normalized === "darwin"
-        ? arch === "universal"
-          ? uniqueTargets.has("darwin-universal") ||
-            (uniqueTargets.has("darwin-arm64") && uniqueTargets.has("darwin-x64"))
-          : uniqueTargets.has(`darwin-${arch}`) || uniqueTargets.has("darwin-universal")
-        : uniqueTargets.has(`${normalized}-${arch}`);
     assert(
-      satisfied,
+      satisfiesArch(normalized, uniqueTargets, arch),
       `Missing Blood frontend target for ${normalized}-${arch} in [${manifest.targets.join(", ")}]`,
     );
   }
@@ -325,26 +322,30 @@ function verifyBloodFrontend(root, platform, arches, { refresh = false } = {}) {
     );
   }
 
-  for (const topEntry of readdirSync(root)) {
-    if (
-      topEntry === "manifest.json" ||
-      topEntry === ASSETS_DIRNAME ||
-      uniqueTargets.has(topEntry)
-    ) {
-      continue;
-    }
-    const topStat = lstatSync(join(root, topEntry));
-    assert(!topStat.isSymbolicLink(), `Linked Blood frontend resource: ${topEntry}`);
-    assert.fail(`Unexpected Blood frontend resources: ${topEntry}`);
-  }
-
   const actual = [];
   for (const name of readdirSync(root, { recursive: true })) {
     const entry = lstatSync(join(root, name));
     assert(!entry.isSymbolicLink(), `Linked Blood frontend resource: ${name}`);
-    if (entry.isDirectory()) continue;
-    assert(entry.isFile(), `Invalid Blood frontend resource: ${name}`);
     const normalizedName = name.replaceAll("\\", "/");
+    const [topEntry] = normalizedName.split("/");
+    if (
+      topEntry !== "manifest.json" &&
+      topEntry !== ASSETS_DIRNAME &&
+      !uniqueTargets.has(topEntry)
+    ) {
+      assert.fail(`Unexpected Blood frontend resources: ${name}`);
+    }
+    if (entry.isDirectory()) {
+      if (
+        normalizedName !== ASSETS_DIRNAME &&
+        !normalizedName.startsWith(`${ASSETS_DIRNAME}/`) &&
+        !uniqueTargets.has(normalizedName)
+      ) {
+        assert.fail(`Unexpected Blood frontend resources: ${name}`);
+      }
+      continue;
+    }
+    assert(entry.isFile(), `Invalid Blood frontend resource: ${name}`);
     if (normalizedName.startsWith(`${ASSETS_DIRNAME}/`)) continue;
     actual.push(name);
   }
@@ -358,9 +359,11 @@ function verifyBloodFrontend(root, platform, arches, { refresh = false } = {}) {
 
 module.exports = {
   FRONTEND_NAME,
+  ASSETS_DIRNAME,
   MANIFEST_FORMAT_VERSION,
   PROTOCOL_VERSION,
   MAX_BINARY_BYTES,
+  SEMVER_RE,
   VALID_TARGETS,
   normalizePlatform,
   binaryFilename,

@@ -17,7 +17,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -28,7 +27,7 @@ import { verifyMacCodeSignature } from "./sign-mac-execd.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const defaultOutDir = join(repoRoot, "resources", "blood-frontend");
-const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
+const { ASSETS_DIRNAME, SEMVER_RE } = bloodFrontend;
 const RUNTIME_ASSET_FILES = [
   "artwork.json",
   "provider-commands.json",
@@ -195,14 +194,15 @@ function isExcludedAssetBinary(name) {
 }
 
 function resolveBinaryFromSource(sourcePath, target) {
-  const stat = statSync(sourcePath, { throwIfNoEntry: false });
-  if (!stat) {
+  const sourceStat = lstatSync(sourcePath, { throwIfNoEntry: false });
+  if (!sourceStat) {
     throw new Error(`Blood frontend source not found: ${sourcePath}`);
   }
+  assert(!sourceStat.isSymbolicLink(), `Blood frontend source cannot be a symlink: ${sourcePath}`);
   const filename = bloodFrontend.binaryFilename(target);
   const altFilename = altBinaryFilename(target);
-  if (stat.isFile()) return sourcePath;
-  if (stat.isDirectory()) {
+  if (sourceStat.isFile()) return sourcePath;
+  if (sourceStat.isDirectory()) {
     for (const candidate of [
       join(sourcePath, target, filename),
       join(sourcePath, filename),
@@ -219,15 +219,18 @@ function resolveBinaryFromSource(sourcePath, target) {
 function resolveAssetsSourceDir(sourcePath, binarySource) {
   const candidates = [dirname(binarySource)];
   const sourceStat = lstatSync(sourcePath, { throwIfNoEntry: false });
-  if (sourceStat && !sourceStat.isSymbolicLink() && sourceStat.isDirectory()) {
+  const nestedAssetsPath =
+    sourceStat && !sourceStat.isSymbolicLink() && sourceStat.isDirectory()
+      ? join(sourcePath, ASSETS_DIRNAME)
+      : null;
+  if (nestedAssetsPath) {
     if (!candidates.includes(sourcePath)) candidates.push(sourcePath);
-    candidates.push(join(sourcePath, "assets"));
+    candidates.push(nestedAssetsPath);
   }
-  const nestedAssetsPath = join(sourcePath, "assets");
   for (const dir of candidates) {
     const dirStat = lstatSync(dir, { throwIfNoEntry: false });
     if (!dirStat) continue;
-    if (dir === nestedAssetsPath && dirStat.isSymbolicLink()) {
+    if (nestedAssetsPath && dir === nestedAssetsPath && dirStat.isSymbolicLink()) {
       throw new Error(`Blood frontend assets directory cannot be a symlink: ${dir}`);
     }
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
@@ -328,6 +331,28 @@ export function verifyMacBloodFrontendSignatures(
   return binaries;
 }
 
+export function verifyUniversalMachoSlices(binaryPath, run = execFileSync) {
+  let stdout;
+  try {
+    stdout = run("lipo", ["-archs", binaryPath], {
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 64 * 1024,
+    });
+  } catch (error) {
+    throw new Error(
+      `Blood frontend darwin-universal lipo check failed for ${binaryPath}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  const arches = new Set(String(stdout).trim().split(/\s+/u).filter(Boolean));
+  assert(
+    arches.has("arm64") && arches.has("x86_64"),
+    `Blood frontend darwin-universal binary must include both arm64 and x86_64 slices: ${[...arches].join(" ") || "(none)"}`,
+  );
+  return [...arches];
+}
+
 export function stageBloodFrontend({
   sourcePath,
   outDir = defaultOutDir,
@@ -337,6 +362,7 @@ export function stageBloodFrontend({
   now = () => new Date().toISOString(),
   macSignatureTeam = null,
   verifySignature = verifyMacCodeSignature,
+  verifyUniversalSlices = null,
 }) {
   const { platform, arch } = bloodFrontend.parseTarget(target);
   const binarySource = resolveBinaryFromSource(sourcePath, target);
@@ -359,7 +385,16 @@ export function stageBloodFrontend({
 
     const assetsSourceDir = resolveAssetsSourceDir(sourcePath, binarySource);
     if (assetsSourceDir) {
-      stageRuntimeAssets(assetsSourceDir, join(nextDir, "assets"));
+      stageRuntimeAssets(assetsSourceDir, join(nextDir, ASSETS_DIRNAME));
+    }
+
+    if (
+      target === "darwin-universal" &&
+      (verifyUniversalSlices || (process.platform === "darwin" && run === execFileSync))
+    ) {
+      const checkUniversal =
+        verifyUniversalSlices ?? ((bin) => verifyUniversalMachoSlices(bin, run));
+      checkUniversal(stagedBin);
     }
 
     if (platform === "darwin" && macSignatureTeam) {
@@ -388,7 +423,6 @@ export function stageBloodFrontend({
     bloodFrontend.verifyBloodFrontend(nextDir, platform, [arch]);
   });
 
-  bloodFrontend.verifyBloodFrontend(resolve(outDir), platform, [arch]);
   return manifest;
 }
 

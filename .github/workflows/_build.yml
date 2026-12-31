@@ -1076,6 +1076,15 @@ jobs:
                 fi
               done < <(find "$app" -type f -print0)
             fi
+            if [[ "$expected_arch" == *x86_64* ]]; then
+              while IFS= read -r -d '' binary; do
+                binary_arches="$(lipo -archs "$binary" 2>/dev/null || true)"
+                if [[ -n "$binary_arches" && "$binary_arches" != *x86_64* ]]; then
+                  echo "::error file=$binary::Intel/universal app contains a Mach-O binary without an x86_64 slice: $binary_arches"
+                  exit 1
+                fi
+              done < <(find "$app" -type f -print0)
+            fi
           }
 
           apps=(release/mac*/${{ matrix.app_pattern }}*.app)

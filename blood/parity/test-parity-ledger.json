@@ -4,7 +4,7 @@
     "renderer": 1363,
     "main": 136,
     "protocol": 17,
-    "declarations": 14807
+    "declarations": 14811
   },
   "suites": [
     {
@@ -589,7 +589,7 @@
     {
       "source": "src/main/backend/desktopBloodFrontend.test.ts",
       "domain": "src/main/backend",
-      "digest": "9b8b851dc029c6f0e3a61e2cdde83fbe4dae6c9c26bba40674f4904bba179bb7",
+      "digest": "3a7a66648cd664af4805faa9ec931193295ef8e167048509bc50190218450b78",
       "cases": [
         "reports unavailable without fallback when resources/blood-frontend is absent and saved is false",
         "latches missing fallback when resources/blood-frontend is absent and saved is true",
@@ -614,6 +614,9 @@
         "treats clean exit (code 0) after stability window as clean exit without crash fallback",
         "latches crashed fallback on non-zero exit after stability window",
         "escalates to SIGKILL when a child ignores SIGTERM during dispose",
+        "closes stdin first during dispose so active children exit cleanly without SIGTERM",
+        "queues pre-launch focus() to suppress --start-hidden and prevents duplicate windows",
+        "flushes focus() queued during launching immediately upon ready and tracks hidden crash visibility",
         "delivers bootstrap pairingUrl privately over stdin before ready and never in argv or env",
         "latches handshake fallback without spawning when pairingUrl is empty",
         "handles stdin write failure safely during bootstrap without unhandled exceptions",
@@ -1537,12 +1540,13 @@
     {
       "source": "src/main/desktopAppReady.test.ts",
       "domain": "src/main",
-      "digest": "ad60471cd9c4567da782820c6c1151ba4f0c7116a20726b5dffb71146058ac84",
+      "digest": "f168e36428dc9f1c81a39f74886cfef707464f260918b682588e9d62559cd08e",
       "cases": [
         "fetches managed loopback bootstrap and passes pairingUrl to bloodFrontend.launch",
         "falls back cleanly to Electron and latches fallback when getManagedLoopbackBootstrap rejects",
         "falls back cleanly to Electron and latches fallback when bootstrap returns %s",
-        "does not launch or open a fallback window if the app starts quitting while fetching bootstrap"
+        "does not launch or open a fallback window if the app starts quitting while fetching bootstrap",
+        "keeps --start-hidden post-ready fallback hidden when never shown, and focuses when user requested show"
       ],
       "mapped": {},
       "verifiedCases": 0,
