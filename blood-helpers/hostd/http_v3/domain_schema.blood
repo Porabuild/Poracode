@@ -1,0 +1,149 @@
+namespace hostd_http_v3
+
+// These are the pattern families used by the domain requests in the v3 IR.
+priv fn domain_pattern(pattern: str, s: str) -> bool {
+    if pattern.contains("00000000-") { return s == "00000000-0000-0000-0000-000000000000" || s == "ffffffff-ffff-ffff-ffff-ffffffffffff" || hostd_core.valid_uuid_rfc9562(s) }
+    if pattern.contains("-02-29") {
+        for i in 0..s.len() { if s.byte(i) >= 128 { return false } }
+        return s.trim() == s && hostd_durable.is_valid_utc_iso(s)
+    }
+    if pattern.starts_with("^([01]") {
+        if s.len() != 5 || s.byte(2) != 58 { return false }
+        for i in [0u64, 1, 3, 4] {
+            if s.byte(i) < 48 || s.byte(i) > 57 { return false }
+        }
+        return s.byte(3) <= 53 && (s.byte(0) < 50 || (s.byte(0) == 50 && s.byte(1) <= 51))
+    }
+    let sha = pattern.contains("{40}")
+    let slug = pattern.contains("{0,31}")
+    if sha && s.len() != 40 && s.len() != 64 { return false }
+    if s.is_empty() || (slug && s.len() > 32) { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 48 && c <= 57 { continue }
+        if c >= 97 && c <= 122 && (!sha || c <= 102) { continue }
+        if sha || i == 0 { return false }
+        if c != 45 && (slug || (c != 95 && c != 58 && c != 46)) { return false }
+    }
+    true
+}
+
+priv fn domain_type(name: str, v: hostdb.J) -> bool {
+    match name {
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.is_str(),
+        "boolean" => v.is_bool(),
+        "null" => v.is_null(),
+        "number" => v.is_number(),
+        "integer" => if v.as_real() is .Some(n) { n == std.f64.floor(n) } else { false },
+        _ => true,
+    }
+}
+
+priv fn domain_within(schema: hostdb.J, low: str, high: str, n: u64) -> bool {
+    if schema.unsigned_at(low) is .Some(m) && n < m { return false }
+    if schema.unsigned_at(high) is .Some(m) && n > m { return false }
+    true
+}
+
+priv fn domain_definition(root: hostdb.J, schema: hostdb.J) -> Option<view hostdb.J> from { root } {
+    let path = schema.str_at(r#"$ref"#)?
+    if !path.starts_with(r#"#/$defs/"#) { return .None }
+    root.get(r#"$defs"#)?.get(path[8..path.len()])
+}
+
+// Validate and materialize defaults in one pass. A rejected union arm cannot
+// change the input passed to the next arm.
+priv fn domain_checked(root: hostdb.J, schema: hostdb.J, v: hostdb.J) -> Option<hostdb.J> {
+    if domain_definition(root, schema) is .Some(def) { return domain_checked(root, def, v) }
+    if schema.str_at("type") is .Some(name) && !domain_type(name, v) { return .None }
+    if schema.array_at("type") is .Some(names) {
+        let valid = for n in names { if domain_type(n.as_str() ?? "", v) { break true } } else { false }
+        if !valid { return .None }
+    }
+    if schema.get("const") is .Some(c) && !c.same(v) { return .None }
+    if schema.array_at("enum") is .Some(values) {
+        let found = for item in values { if v.same(item) { break true } } else { false }
+        if !found { return .None }
+    }
+    for key in ["oneOf", "anyOf"] {
+        if schema.array_at(key) is .Some(arms) {
+            for arm in arms {
+                if domain_checked(root, arm, v) is .Some(checked) { return .Some(checked) }
+            }
+            return .None
+        }
+    }
+    if v.is_object() {
+        if schema.array_at("required") is .Some(names) {
+            for n in names { if !v.has(n.as_str() ?? "") { return .None } }
+        }
+        let out = hostdb.J.object()
+        let properties = schema.object_at("properties")
+        for key in v.keys() {
+            let item = v.get(key)?
+            if properties is .Some(props) && props.get(key) is .Some(sub) {
+                out.set(key, domain_checked(root, sub, item)?)
+            } else {
+                if schema.bool_at("additionalProperties") == .Some(false) { return .None }
+                if schema.object_at("propertyNames") is .Some(names) {
+                    let _ = domain_checked(root, names, hostdb.J.string(key))?
+                }
+                if schema.object_at("additionalProperties") is .Some(rest) {
+                    out.set(key, domain_checked(root, rest, item)?)
+                } else { out.set(key, item.to_owned()) }
+            }
+        }
+        if properties is .Some(props) {
+            for key in props.keys() {
+                if out.has(key) { continue }
+                let sub = props.get(key)?
+                let def = domain_definition(root, sub) ?? sub
+                if def.get("default") is .Some(value) { out.set(key, value.to_owned()) }
+            }
+        }
+        return .Some(out)
+    }
+    if v.as_array() is .Some(items) {
+        if !domain_within(schema, "minItems", "maxItems", items.len()) { return .None }
+        if schema.get("items") is .Some(sub) {
+            let out = hostdb.J.array()
+            for item in items { out.push(domain_checked(root, sub, item)?) }
+            return .Some(out)
+        }
+    }
+    if v.as_str() is .Some(raw) {
+        let s = raw.to_owned()
+        for transform in schema.array_at("x-poracode-transforms") ?? [] {
+            if transform.as_str() == .Some("string.trim") { s = s.trim() }
+        }
+        if !domain_within(schema, "minLength", "maxLength", hostd_core.utf16_len(s)) { return .None }
+        if schema.str_at("pattern") is .Some(pattern) && !domain_pattern(pattern, s) { return .None }
+        return .Some(.Str(s))
+    }
+    if v.as_real() is .Some(n) {
+        if schema.real_at("minimum") is .Some(m) && n < m { return .None }
+        if schema.real_at("maximum") is .Some(m) && n > m { return .None }
+        if schema.real_at("exclusiveMinimum") is .Some(m) && n <= m { return .None }
+    }
+    .Some(v.clone())
+}
+
+priv fn checked_domain_body(id: str, req: hostd_transport.HttpRequest) -> Result<hostdb.J, hostd_transport.HttpResponse> {
+    if req.body.is_empty() { return .Ok(hostdb.J.object()) }
+    let body = match parse_json_body(req) {
+        .Ok(v) => v,
+        // Syntax errors are reported by the experiment handler after its
+        // locality and command-id checks. Valid JSON still goes through IR.
+        .Err(_) => if id == "experiment-command" { return .Ok(.Null) } else {
+            return .Err(hostd_transport.error_response(400, "invalid_request", "Request payload must be valid JSON.", req.keep_alive))
+        },
+    }
+    if body.is_null() { return .Ok(.Null) }
+    let .Some(raw) = hostd_generated.route_request_schema(id) else { return .Ok(body) }
+    if (try hostdb.parse_json(raw)).ok() is .Some(schema) {
+        if domain_checked(schema, schema, body) is .Some(checked) { return .Ok(checked) }
+    }
+    .Err(hostd_transport.error_response(400, "invalid_request", "Request payload is invalid.", req.keep_alive))
+}
