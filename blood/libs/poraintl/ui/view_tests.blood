@@ -26,8 +26,15 @@ priv fn paint_frame(mut scene: ui.Scene<u64>, msg: PreparedMessage, mut shell: u
     let _ = scene.step_with(msg, mut shell, ui.TestText {}, draw_msg)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn reuse_rich_buffer(mut buf: RichBuffer) {
+    let args = [poraintl.Arg { name: "branch", value: .Str("feat/long-branch-name-for-zero-alloc-test") }]
+    let ok = buf.format_rich("en", "Switch workspace to <0>{branch}</0> immediately", args, map_tag)
+    assert ok
+}
+
 test "plain prepared message mounts and replays without heap allocation" {
-    let msg = prepare_plain("Hello Poracode", Theme {})
+    let msg = prepare_plain("Hello Poracode — a span well over twenty-three bytes long!", Theme {})
     assert msg.span_count() == 1
     let scene = ui.Scene.open<u64>(128, 320.0, 120.0)
     let shell = ui.FakeShell {}
@@ -36,6 +43,29 @@ test "plain prepared message mounts and replays without heap allocation" {
     assert scene.rect_of(root.index(0).child("text")).is_some()
     paint_frame(mut scene, msg, mut shell)
     paint_frame(mut scene, msg, mut shell)
+}
+
+test "nested bold inside link preserves link action and RichBuffer reuses without allocation" {
+    let .Some(msg) = prepare_rich("en", "<2>Read the <0>complete documentation guide</0></2>", [], Theme {}, map_tag) else {
+        assert false
+        return
+    }
+    assert msg.text == "Read the complete documentation guide"
+    let found_bold_link = false
+    for i in 0..msg.spans.len() {
+        let s = msg.spans[i]
+        if s.style == .Bold && s.has_link && s.link_id == 42 { found_bold_link = true }
+    }
+    assert found_bold_link
+    let scene = ui.Scene.open<u64>(128, 480.0, 120.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(msg, mut shell, ui.TestText {}, draw_msg)
+    paint_frame(mut scene, msg, mut shell)
+    let buf = RichBuffer.new(256, 16)
+    let warm = buf.format_rich("en", "Warmup <0>text</0>", [], map_tag)
+    assert warm
+    reuse_rich_buffer(mut buf)
+    reuse_rich_buffer(mut buf)
 }
 
 test "rich ICU message renders bold, code, link, and self-closing slot with zero alloc replay" {

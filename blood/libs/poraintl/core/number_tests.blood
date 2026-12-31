@@ -114,6 +114,15 @@ test "edge numbers: negative zero, rounding, min/max i64, NaN/Inf, integer style
     assert fmt_num_str("en", nan, s).is_none()
     assert fmt_num_str("en", inf, s).is_none()
     assert fmt_num_str("en", -inf, s).is_none()
+    // IEEE 754 ULP >= 1.0 boundary (2^52 .. 2^53 - 1) must not round odd integers up by +1
+    assert (fmt_num_str("en", 9_007_199_254_740_991.0, s) ?? "") == "9,007,199,254,740,991"
+    assert (fmt_num_str("en", 4_503_599_627_370_497.0, s) ?? "") == "4,503,599,627,370,497"
+    // Required trailing zeros preserved even when eff_max was reduced below min_frac
+    let fixed2 = NumberStyle { kind: NUM_DECIMAL, min_frac: 2, max_frac: 2, use_grouping: true }
+    assert (fmt_num_str("en", 1_000_000_000_000_000.0, fixed2) ?? "") == "1,000,000,000,000,000.00"
+    // format_int_into clamps min_frac to max_frac
+    let clamped = NumberStyle { kind: NUM_DECIMAL, min_frac: 4, max_frac: 2, use_grouping: true }
+    assert (fmt_int_str("en", 7, clamped) ?? "") == "7.00"
 }
 
 test "short buffer never partially mutates caller buffer" {

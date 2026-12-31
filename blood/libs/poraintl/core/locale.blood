@@ -85,39 +85,12 @@ priv fn classify_subtag(seg: [u8], idx: u64, stage: u8, in_priv: bool,
     (0, stage, in_priv, need_ext_val)
 }
 
-priv fn validate_bcp47(raw: [u8]) -> bool {
-    let len = raw.len()
-    if len == 0 || len > MAX_LOCALE_LEN { return false }
-    if locale_sep(raw[0]) || locale_sep(raw[len - 1]) { return false }
-    let i = 0u64
-    let idx = 0u64
-    let stage = 0u8
-    let in_priv = false
-    let need_ext = false
-    while i < len {
-        let start = i
-        while i < len && !locale_sep(raw[i]) { i += 1 }
-        let (mode, next_stage, next_priv, next_need) =
-            classify_subtag(raw[start..i], idx, stage, in_priv, need_ext)
-        if mode == 0 { return false }
-        stage = next_stage
-        in_priv = next_priv
-        need_ext = next_need
-        idx += 1
-        if i < len {
-            if i + 1 == len || locale_sep(raw[i + 1]) { return false }
-            i += 1
-        }
-    }
-    !need_ext
-}
-
-/// Validates and canonicalizes a BCP-47 locale tag into `out` with zero heap
-/// allocations. Writes to `out` only when `out.len() >= needed`.
+/// Validates and canonicalizes a BCP-47 locale tag into `out` in a single pass
+/// with zero heap allocations. Writes to `out` only when `out.len() >= needed`.
 pub fn canonicalize_locale_into(raw: [u8], mut out: [u8]) -> Option<u64> {
-    if !validate_bcp47(raw) { return .None }
     let len = raw.len()
-    if out.len() < len { return .Some(len) }
+    if len == 0 || len > MAX_LOCALE_LEN { return .None }
+    let scratch: [u8; 128] = [0; 128]
     let i = 0u64
     let idx = 0u64
     let stage = 0u8
@@ -128,12 +101,13 @@ pub fn canonicalize_locale_into(raw: [u8], mut out: [u8]) -> Option<u64> {
         while i < len && !locale_sep(raw[i]) { i += 1 }
         let (mode, next_stage, next_priv, next_need) =
             classify_subtag(raw[start..i], idx, stage, in_priv, need_ext)
+        if mode == 0 { return .None }
         stage = next_stage
         in_priv = next_priv
         need_ext = next_need
         for k in start..i {
             let b = raw[k]
-            out[k] = if mode == 3 {
+            scratch[k] = if mode == 3 {
                 ascii_upper(b)
             } else if mode == 2 && k == start {
                 ascii_upper(b)
@@ -143,19 +117,24 @@ pub fn canonicalize_locale_into(raw: [u8], mut out: [u8]) -> Option<u64> {
         }
         idx += 1
         if i < len {
-            out[i] = '-'
+            if i + 1 == len { return .None }
+            scratch[i] = '-'
             i += 1
         }
+    }
+    if need_ext { return .None }
+    if out.len() >= len {
+        let _ = std.slice.copy_bytes(mut out[0..len], scratch[0..len])
     }
     .Some(len)
 }
 
 pub fn canonicalize_locale(raw: str) -> Option<str> {
     let bytes = std.bytes.of_str(raw)
-    if !validate_bcp47(bytes) { return .None }
-    let buf = Vec.filled(bytes.len(), 0u8)
-    let _ = canonicalize_locale_into(bytes, mut buf)
-    try { .Some(std.text.from_utf8(buf)?) } catch { std.Malformed { .. } => .None }
+    if bytes.len() == 0 || bytes.len() > MAX_LOCALE_LEN { return .None }
+    let scratch: [u8; 128] = [0; 128]
+    let .Some(n) = canonicalize_locale_into(bytes, mut scratch) else { return .None }
+    try { .Some(std.text.from_utf8_slice(scratch[0..n])?) } catch { std.Malformed { .. } => .None }
 }
 
 priv fn push_unique(mut chain: Vec<str>, tag: str) {
@@ -190,11 +169,16 @@ pub fn fallback_chain_with_default(raw: str, default_loc: str) -> Vec<str> {
             has_region = true
             region_idx = 1
         }
-        // Push full tag and strip trailing variants/extensions down to base
+        // Push full tag and strip trailing variants/extensions down to base,
+        // skipping invalid truncated tags (e.g. dangling `-u`/`-x` singletons) per RFC 4647 §3.4.
         let base_end = if has_region { region_idx + 1 } else if has_script { 2u64 } else { 1u64 }
         let cur = n
+        let probe: [u8; 0] = []
         while cur > base_end {
-            push_unique(mut chain, join_subtags(parts, cur))
+            let cand = join_subtags(parts, cur)
+            if canonicalize_locale_into(std.bytes.of_str(cand), mut probe).is_some() {
+                push_unique(mut chain, cand)
+            }
             cur -= 1
         }
         push_unique(mut chain, join_subtags(parts, base_end))
@@ -299,10 +283,14 @@ pub fn locale_profile(locale: [u8]) -> LocaleProfile {
         p.group_sep0 = 0xC2
         p.group_sep1 = 0xA0
         p.dec_sep = ','
-        if lang_id == pack2('p', 'l') { p.min_group_digits = 2 }
+        if lang_id == pack2('p', 'l') || lang_id == pack2('h', 'u') ||
+            lang_id == pack2('l', 'v') {
+            p.min_group_digits = 2
+        }
         if lang_id == pack2('r', 'u') || lang_id == pack2('c', 's') ||
             lang_id == pack2('s', 'k') || lang_id == pack2('f', 'i') ||
-            lang_id == pack2('s', 'v') || lang_id == pack2('n', 'b') {
+            lang_id == pack2('s', 'v') || lang_id == pack2('n', 'b') ||
+            lang_id == pack2('l', 't') {
             p.percent_space = true
         }
         return p
@@ -317,8 +305,13 @@ pub fn locale_profile(locale: [u8]) -> LocaleProfile {
         p.group_sep_len = 1
         p.group_sep0 = '.'
         p.dec_sep = ','
-        if lang_id == pack2('e', 's') { p.min_group_digits = 2 }
-        if lang_id == pack2('d', 'e') || lang_id == pack2('e', 's') {
+        if lang_id == pack2('e', 's') || lang_id == pack2('i', 't') ||
+            lang_id == pack2('s', 'l') {
+            p.min_group_digits = 2
+        }
+        if lang_id == pack2('d', 'e') || lang_id == pack2('e', 's') ||
+            lang_id == pack2('d', 'a') || lang_id == pack2('r', 'o') ||
+            lang_id == pack2('s', 'l') {
             p.percent_space = true
         }
         if lang_id == pack2('t', 'r') { p.percent_prefix = true }

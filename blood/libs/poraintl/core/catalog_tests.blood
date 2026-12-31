@@ -137,6 +137,10 @@ test "catalog_lookup and resolve_message allocate zero heap bytes at scale" {
         return
     }
     assert catalog_count(primary.view_of()) == 350
+    // Corrupted slot hash must be rejected by validate_catalog
+    let bad = primary.clone()
+    bad[32] = bad[32] ^ 0x01u8
+    assert !validate_catalog(bad.view_of())
     let before = std.perf.heap_allocs()
     let sum = zero_alloc_lookup_loop(primary.view_of(), fallback.view_of())
     assert std.perf.heap_allocs() == before

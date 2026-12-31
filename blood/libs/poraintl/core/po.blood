@@ -33,6 +33,7 @@ priv struct PoBuilder {
     has_plural_id: bool = false
     has_str: bool = false
     has_plurals: bool = false
+    plural_seen: u8 = 0
     field: u8 = FIELD_NONE
     plural_idx: u64 = 0
     ctx: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -146,10 +147,6 @@ priv fn decode_quoted(line: [u8], start_pos: u64, mut out: std.bytes.Bytes) -> b
     false
 }
 
-priv fn is_valid_utf8(b: [u8]) -> bool {
-    try { std.bytes.validate_utf8(b)?; true } catch { std.Malformed { .. } => false }
-}
-
 priv fn bytes_to_str(b: [u8]) -> Option<str> {
     try { .Some(std.text.from_utf8_slice(b)?) } catch { std.Malformed { .. } => .None }
 }
@@ -227,11 +224,6 @@ priv fn plural_form_label(lang: u32, count: u64, idx: u64) -> str {
 }
 
 priv fn synthesize_plural_icu(locale: str, forms: [std.bytes.Bytes]) -> Option<str> {
-    let any_non_empty = false
-    for i in 0u64..forms.len() {
-        if !forms[i].is_empty() { any_non_empty = true }
-    }
-    if !any_non_empty { return .None }
     let tag = parse_lang_tag(std.bytes.of_str(locale))
     let out = std.bytes.Bytes.new()
     out.push_str("{0, plural,")
@@ -239,7 +231,10 @@ priv fn synthesize_plural_icu(locale: str, forms: [std.bytes.Bytes]) -> Option<s
     let n = forms.len()
     for i in 0u64..n {
         let lbl = plural_form_label(tag.lang, n, i)
-        if lbl == "other" { has_other = true }
+        if lbl == "other" {
+            if has_other { return .None }
+            has_other = true
+        }
         out.push_byte(' ')
         out.push_str(lbl)
         out.push_str(" {")
@@ -263,6 +258,7 @@ priv fn reset_entry(mut b: PoBuilder) {
     b.has_plural_id = false
     b.has_str = false
     b.has_plurals = false
+    b.plural_seen = 0
     b.field = FIELD_NONE
     b.plural_idx = 0
     b.ctx.clear()
@@ -298,9 +294,28 @@ priv fn flush_entry(mut b: PoBuilder) -> bool {
         reset_entry(mut b)
         return false
     }
-    if b.has_plural_id && b.has_plurals {
-        if synthesize_plural_icu(b.locale, b.plurals.view_of()) is .Some(icu) {
-            b.entries.push(PoEntry { ctx: ctx_s, id: id_s, val: icu })
+    if b.has_plural_id {
+        if !std.bytes.is_valid_utf8(b.id_plural.view_of()) {
+            reset_entry(mut b)
+            return false
+        }
+        if b.has_plurals {
+            let any_non_empty = false
+            for i in 0u64..b.plurals.len() {
+                let form = b.plurals[i].view_of()
+                if !std.bytes.is_valid_utf8(form) {
+                    reset_entry(mut b)
+                    return false
+                }
+                if form.len() > 0 { any_non_empty = true }
+            }
+            if any_non_empty {
+                let .Some(icu) = synthesize_plural_icu(b.locale, b.plurals.view_of()) else {
+                    reset_entry(mut b)
+                    return false
+                }
+                b.entries.push(PoEntry { ctx: ctx_s, id: id_s, val: icu })
+            }
         }
         reset_entry(mut b)
         return true
@@ -382,7 +397,9 @@ priv fn parse_line(mut b: PoBuilder, raw_line: [u8]) -> bool {
         return decode_quoted(rest, 7, mut b.ctx)
     }
     if starts_with_bytes(rest, b"msgid_plural") && rest.len() > 12 && is_hspace(rest[12]) {
-        if !b.has_entry || !b.has_id || b.has_plural_id { return false }
+        if !b.has_entry || !b.has_id || b.has_plural_id || b.has_str || b.has_plurals {
+            return false
+        }
         b.has_plural_id = true
         b.field = FIELD_ID_PLURAL
         return decode_quoted(rest, 12, mut b.id_plural)
@@ -397,8 +414,11 @@ priv fn parse_line(mut b: PoBuilder, raw_line: [u8]) -> bool {
         return decode_quoted(rest, 5, mut b.id)
     }
     if starts_with_bytes(rest, b"msgstr[") {
-        if !b.has_entry || !b.has_id { return false }
+        if !b.has_entry || !b.has_id || !b.has_plural_id || b.has_str { return false }
         let .Some((idx, after)) = parse_msgstr_plural_idx(rest) else { return false }
+        let bit = 1u8 << idx.to_u8()
+        if (b.plural_seen & bit) != 0 { return false }
+        b.plural_seen |= bit
         while b.plurals.len() <= idx {
             b.plurals.push(std.bytes.Bytes.new())
         }
@@ -408,7 +428,9 @@ priv fn parse_line(mut b: PoBuilder, raw_line: [u8]) -> bool {
         return decode_quoted(rest, after, mut b.plurals[idx])
     }
     if starts_with_bytes(rest, b"msgstr") && rest.len() > 6 && is_hspace(rest[6]) {
-        if !b.has_entry || !b.has_id || b.has_str { return false }
+        if !b.has_entry || !b.has_id || b.has_str || b.has_plural_id || b.has_plurals {
+            return false
+        }
         b.has_str = true
         b.field = FIELD_STR
         return decode_quoted(rest, 6, mut b.val)
@@ -423,7 +445,7 @@ pub fn parse_po(po_bytes: [u8]) -> Option<PoFile> {
     let start = if po_bytes.len() >= 3 && po_bytes[0] == 0xEF &&
         po_bytes[1] == 0xBB && po_bytes[2] == 0xBF { 3u64 } else { 0u64 }
     let src = po_bytes[start..po_bytes.len()]
-    if !is_valid_utf8(src) { return .None }
+    if !std.bytes.is_valid_utf8(src) { return .None }
     let b = PoBuilder {}
     let i = 0u64
     let n = src.len()

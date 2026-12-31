@@ -86,19 +86,35 @@ priv fn scan_quoted_end(src: [u8], pos: u64, end: u64, in_plural: bool) -> Optio
     .None
 }
 
-// Finds matching `}` for `{` at `open_pos`, respecting nested braces and ICU quotes.
-priv fn find_matching_brace(src: [u8], open_pos: u64, end: u64, in_plural: bool) -> Option<u64> {
+// Peeks `{name, plural, ...}` or `{name, selectordinal, ...}` at `open_pos`.
+priv fn is_plural_arg_open(src: [u8], open_pos: u64, end: u64) -> bool {
+    let .Some(c1) = find_top_comma(src, open_pos + 1, end) else { return false }
+    let .Some(c2) = find_top_comma(src, c1 + 1, end) else { return false }
+    let typ = trim_span(src, c1 + 1, c2)
+    let slice = src[typ.start..typ.end]
+    std.bytes.eq(slice, b"plural") || std.bytes.eq(slice, b"selectordinal")
+}
+
+// Finds matching `}` for `{` at `open_pos`, tracking per-depth plural state so
+// ICU apostrophe quoting of `#` inside plural branches never breaks brace balance.
+priv fn find_matching_brace(src: [u8], open_pos: u64, end: u64, in_plural: bool, is_branch: bool) -> Option<u64> {
     if open_pos >= end || src[open_pos] != '{' { return .None }
+    let is_branch_stack: [bool; 40] = [false; 40]
+    let in_plural_stack: [bool; 40] = [false; 40]
+    is_branch_stack[0] = is_branch
+    in_plural_stack[0] = if is_branch { in_plural } else { is_plural_arg_open(src, open_pos, end) }
     let depth = 1u32
     let i = open_pos + 1
     while i < end {
         let b = src[i]
+        let top = (depth - 1).to_u64()
         if b == '\'' {
             if i + 1 < end && src[i + 1] == '\'' {
                 i += 2
                 continue
             }
-            let .Some(qend) = scan_quoted_end(src, i, end, in_plural) else {
+            let q_plural = is_branch_stack[top] && in_plural_stack[top]
+            let .Some(qend) = scan_quoted_end(src, i, end, q_plural) else {
                 i += 1
                 continue
             }
@@ -106,8 +122,15 @@ priv fn find_matching_brace(src: [u8], open_pos: u64, end: u64, in_plural: bool)
             continue
         }
         if b == '{' {
+            if depth >= 40 { return .None }
+            let next_branch = !is_branch_stack[top]
+            is_branch_stack[depth.to_u64()] = next_branch
+            in_plural_stack[depth.to_u64()] = if next_branch {
+                in_plural_stack[top]
+            } else {
+                is_plural_arg_open(src, i, end)
+            }
             depth += 1
-            if depth > MAX_ICU_DEPTH + 4 { return .None }
         } else if b == '}' {
             depth -= 1
             if depth == 0 { return .Some(i) }
@@ -189,7 +212,7 @@ priv fn parse_i64_digits(s: [u8]) -> Option<i64> {
         i += 1
     }
     if neg {
-        if acc == 9_223_372_036_854_775_808u64 { return .Some(-9_223_372_036_854_775_807i64 - 1i64) }
+        if acc == 9_223_372_036_854_775_808u64 { return .Some(std.i64.MIN) }
         .Some(0i64 - acc.to_i64())
     } else {
         .Some(acc.to_i64())
@@ -219,7 +242,7 @@ priv fn next_branch(src: [u8], pos: u64, end: u64, is_plural: bool) -> Option<Br
     let s_end = i
     let brace = skip_ws(src, s_end, end)
     if brace >= end || src[brace] != '{' { return .None }
-    let .Some(close) = find_matching_brace(src, brace, end, is_plural) else { return .None }
+    let .Some(close) = find_matching_brace(src, brace, end, is_plural, true) else { return .None }
     .Some(Branch {
         selector: Span { start: s_start, end: s_end },
         body: Span { start: brace + 1, end: close },
@@ -314,7 +337,7 @@ priv fn find_matching_close_tag(src: [u8], start: u64, end: u64, name: [u8], in_
             continue
         }
         if b == '{' {
-            let .Some(close) = find_matching_brace(src, i, end, in_plural) else { return .None }
+            let .Some(close) = find_matching_brace(src, i, end, in_plural, false) else { return .None }
             i = close + 1
             continue
         }
@@ -349,7 +372,7 @@ priv fn validate_range(src: [u8], start: u64, end: u64, in_plural: bool, depth: 
         }
         if b == '}' { return false }
         if b == '{' {
-            let .Some(close) = find_matching_brace(src, i, end, in_plural) else { return false }
+            let .Some(close) = find_matching_brace(src, i, end, in_plural, false) else { return false }
             let .Some(hdr) = parse_arg_header(src, i + 1, close) else { return false }
             if hdr.kind == ICU_NUMBER {
                 let tok = trim_span(src, hdr.body_start, hdr.body_end)

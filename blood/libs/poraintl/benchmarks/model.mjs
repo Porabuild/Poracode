@@ -1,5 +1,38 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { wasm } from "./runtime.mjs";
+
+export function loadLingui() {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [resolve(here, "../../../../package.json")];
+  try {
+    const commonGit = execFileSync("git", ["rev-parse", "--git-common-dir"], {
+      cwd: here,
+      encoding: "utf8",
+    }).trim();
+    candidates.push(join(dirname(resolve(here, commonGit)), "package.json"));
+  } catch {
+    // Ignore when run outside a git repository.
+  }
+  for (const pkgPath of candidates) {
+    if (!existsSync(pkgPath)) continue;
+    try {
+      const req = createRequire(pkgPath);
+      return {
+        formatPo: req("@lingui/format-po"),
+        core: req("@lingui/core"),
+        compileMessage: req("@lingui/message-utils/compileMessage").compileMessage,
+      };
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return null;
+}
 
 export const PLURAL_NAMES = ["zero", "one", "two", "few", "many", "other"];
 export const ARG_STRING = 0;
@@ -100,7 +133,7 @@ export function model({
         strLen = valBytes.length;
         poolOff += valBytes.length;
       } else if (kind === ARG_INT) {
-        intVal = BigInt(Math.trunc(Number(a.value)));
+        intVal = typeof a.value === "bigint" ? a.value : BigInt(Math.trunc(Number(a.value)));
         floatVal = Number(a.value);
       } else {
         floatVal = Number(a.value);
@@ -126,6 +159,18 @@ export function model({
     const wrote = Number(api.poraintl_compile_po(poBuf, poLen, dst, need));
     assert.equal(wrote, need);
     return Buffer.from(bytes(dst, need));
+  }
+
+  function allocCatalogSlot(cap = poCapacity) {
+    return { ptr: allocate(cap), cap };
+  }
+
+  function compilePoInto(po, slot) {
+    const poLen = write(poBuf, poCapacity, po);
+    const res = Number(api.poraintl_compile_po(poBuf, poLen, slot.ptr, slot.cap));
+    if (res === 0) return null;
+    assert.ok(res <= slot.cap, `catalog overflow: ${res} > ${slot.cap}`);
+    return { ptr: slot.ptr, len: res, count: api.poraintl_catalog_count(slot.ptr, res) >>> 0 };
   }
 
   function loadCatalog(catBytes) {
@@ -195,7 +240,7 @@ export function model({
     return decoder.decode(bytes(outBuf, need));
   }
 
-  function readRuns(runCount) {
+  function readRuns(runCount, patternBytes = null, textLen = null) {
     const fields = new Uint32Array(api.memory.buffer, runsBuf, runCount * 8);
     const runs = [];
     for (let i = 0; i < runCount; i++) {
@@ -203,14 +248,20 @@ export function model({
         i * 8,
         i * 8 + 8,
       );
-      runs.push({ kind, tagId, tagOff, tagLen, start, end, depth, parent });
+      if (textLen !== null) assert.ok(start <= end && end <= textLen);
+      const tagName =
+        patternBytes && tagLen > 0
+          ? decoder.decode(patternBytes.subarray(tagOff, tagOff + tagLen))
+          : "";
+      runs.push({ kind, tagId, tagOff, tagLen, tagName, start, end, depth, parent });
     }
     return runs;
   }
 
   function formatRich(locale, pattern, args = {}) {
     const locLen = write(locBuf, 256, locale);
-    const patLen = write(patBuf, 65536, pattern);
+    const patBytes = toBytes(pattern);
+    const patLen = write(patBuf, 65536, patBytes);
     const { count, poolLen } = stageArgs(args);
     const res = api.poraintl_format_rich(
       locBuf,
@@ -232,7 +283,7 @@ export function model({
     assert.ok(runCount >= 0 && runCount <= maxRuns && textLen <= outCapacity);
     return {
       text: decoder.decode(bytes(outBuf, textLen)),
-      runs: readRuns(runCount),
+      runs: readRuns(runCount, patBytes, textLen),
       raw: res,
       textBytes: Buffer.from(bytes(outBuf, textLen)),
       runBytes: Buffer.from(bytes(runsBuf, runCount * runStride)),
@@ -321,6 +372,8 @@ export function model({
     maxRuns,
     stageArgs,
     compilePo,
+    allocCatalogSlot,
+    compilePoInto,
     loadCatalog,
     catalogCount,
     lookup,

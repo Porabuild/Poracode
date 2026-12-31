@@ -213,6 +213,21 @@ test "ordinal rules match ICU 79.1 across 0..200 for all 14 locales and extra fa
     assert plural_ordinal_int(b"sv", 22) == .One && plural_ordinal_int(b"sv", 12) == .Other
     assert plural_ordinal_int(b"hu", 5) == .One && plural_ordinal_int(b"cy", 9) == .Zero
     assert plural_category(b"en", .Ordinal, 23.0, 0) == .Few
+    // Fractional and huge-float ordinals must evaluate to Other (CLDR / ICU 79.1)
+    assert plural_category(b"en", .Ordinal, 1.5, 0) == .Other
+    assert plural_category(b"uk", .Ordinal, 3.5, 0) == .Other
+    assert plural_category(b"cy", .Ordinal, 1.0e20, 0) == .Other
+    assert plural_category(b"en", .Ordinal, 1.0, 1) == .One
+    // Norwegian Bokmål cardinal `1.0` with v=1 is `one` (n = 1), and 7-decimal precision holds
+    assert plural_cardinal(b"nb", 1.0, 1) == .One
+    assert plural_cardinal(b"en", 1.0000001, 0) == .Other
+    // RFC 4647 fallback_chain skips trailing 1-char extension/private-use singletons
+    let ext_chain = fallback_chain("en-US-u-ca-gregory")
+    assert ext_chain.len() == 4 && ext_chain[0] == "en-US-u-ca-gregory" &&
+        ext_chain[1] == "en-US-u-ca" && ext_chain[2] == "en-US" && ext_chain[3] == "en"
+    let priv_chain = fallback_chain("en-x-custom-1")
+    assert priv_chain.len() == 3 && priv_chain[0] == "en-x-custom-1" &&
+        priv_chain[1] == "en-x-custom" && priv_chain[2] == "en"
     assert PluralCategory.from_u8(PluralCategory.Many.to_u8()) == .Many
 }
 

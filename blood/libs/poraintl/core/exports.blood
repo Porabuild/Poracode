@@ -126,7 +126,7 @@ pub fn ffi_format_number(
     mut out: [u8],
 ) -> u64 {
     if style > NUM_COMPACT_SHORT || !value.is_finite() { return 0 }
-    if min_frac > 18 || max_frac > 18 || min_frac > max_frac { return 0 }
+    if min_frac > 15 || max_frac > 15 || min_frac > max_frac { return 0 }
     if !std.bytes.is_valid_utf8(locale) { return 0 }
     let ns = NumberStyle {
         kind: style,

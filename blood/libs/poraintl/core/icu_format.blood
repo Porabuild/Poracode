@@ -91,7 +91,7 @@ priv fn parse_str_number(s: [u8]) -> PluralNum {
         if dot == t.len() { return PluralNum {} }
         let neg = t[0] == '-'
         let start = if neg { 1u64 } else { 0u64 }
-        if dot == start || dot + 1 >= t.len() { return PluralNum {} }
+        if dot == start || dot + 1 >= t.len() || t[start] == '-' { return PluralNum {} }
         let .Some(ip) = parse_i64_digits(t[start..dot]) else { return PluralNum {} }
         let fp = 0.0f64
         let scale = 1.0f64
@@ -228,8 +228,7 @@ priv fn format_plural_arg(
     let raw = arg_to_plural_num(find_arg(args, src[hdr.name.start..hdr.name.end]))
     let adj = if raw.valid {
         if raw.is_int {
-            let min_i64 = -9_223_372_036_854_775_807i64 - 1i64
-            if off.offset > 0 && raw.int_val < min_i64 + off.offset { st.failed = true; return }
+            if off.offset > 0 && raw.int_val < std.i64.MIN + off.offset { st.failed = true; return }
             let av = raw.int_val - off.offset
             PluralNum { valid: true, is_int: true, int_val: av, float_val: av.to_f64(), frac_digits: 0 }
         } else {
@@ -238,7 +237,11 @@ priv fn format_plural_arg(
     } else { PluralNum {} }
     let target_cat: [u8] = if !adj.valid { b"other" }
         else if hdr.kind == ICU_SELECTORDINAL {
-            category_bytes(plural_ordinal_int(locale, if adj.is_int { adj.int_val } else { adj.float_val.to_i64() }))
+            category_bytes(if adj.is_int {
+                plural_ordinal_int(locale, adj.int_val)
+            } else {
+                plural_category(locale, .Ordinal, adj.float_val, adj.frac_digits)
+            })
         } else if adj.is_int { category_bytes(plural_cardinal_int(locale, adj.int_val)) }
         else { category_bytes(plural_cardinal(locale, adj.float_val, adj.frac_digits)) }
     let exact_found = false
@@ -327,7 +330,8 @@ priv fn handle_rich_tag(mut st: FormatState, src: [u8], pos: u64, end: u64, in_p
     }
     if st.tag_depth > 0 {
         let top = (st.tag_depth - 1).to_u64()
-        if std.bytes.eq(src[st.tag_name_start[top]..st.tag_name_end[top]], tname) {
+        if pos == st.tag_close_limit[top] &&
+            std.bytes.eq(src[st.tag_name_start[top]..st.tag_name_end[top]], tname) {
             st.tag_depth -= 1
             let ridx = st.tag_run_idx[top].to_u64()
             if st.write && ridx < runs_out.len() { runs_out[ridx].end = st.text_len.to_u32() }
@@ -372,7 +376,7 @@ priv fn format_range(
             continue
         }
         if b == '{' {
-            let .Some(close) = find_matching_brace(src, i, end, pctx.active) else { st.failed = true; return }
+            let .Some(close) = find_matching_brace(src, i, end, pctx.active, false) else { st.failed = true; return }
             let .Some(hdr) = parse_arg_header(src, i + 1, close) else { st.failed = true; return }
             if hdr.kind == ICU_SIMPLE {
                 emit_simple_arg(mut st, find_arg(args, src[hdr.name.start..hdr.name.end]), mut text_out, mut runs_out)
@@ -439,11 +443,17 @@ pub fn format_icu_rich_ffi_into(locale: [u8], pattern: [u8], args: [FfiArg], arg
 }
 
 pub fn format_icu(locale: str, pattern: str, args: [Arg]) -> Option<str> {
+    let ef: [FfiArg; 0] = []; let er: [RichRun; 0] = []
+    let src = ArgsSource { use_ffi: false, args, ffi_args: ef, arg_pool: b"" }
+    if !validate_icu(pattern) || !validate_args_source(src) { return .None }
     let probe: [u8; 0] = []
-    let .Some(needed) = format_icu_into(locale, pattern, args, mut probe) else { return .None }
-    let buf = Vec.filled(needed, 0u8)
-    let .Some(written) = format_icu_into(locale, pattern, args, mut buf) else { return .None }
-    if written != needed { return .None }
-    let text = std.text.from_utf8_slice(buf[0..needed]) catch { std.Malformed { .. } => return .None }
+    let st = FormatState { write: false, rich: false }
+    format_range(mut st, locale, pattern, 0, pattern.len(), src, PluralCtx {}, 0, mut probe, mut er)
+    if st.failed { return .None }
+    let buf = Vec.filled(st.text_len, 0u8)
+    let st2 = FormatState { write: true, rich: false }
+    format_range(mut st2, locale, pattern, 0, pattern.len(), src, PluralCtx {}, 0, mut buf, mut er)
+    if st2.failed || st2.text_len != st.text_len { return .None }
+    let text = std.text.from_utf8_slice(buf[0..st.text_len]) catch { std.Malformed { .. } => return .None }
     .Some(text)
 }

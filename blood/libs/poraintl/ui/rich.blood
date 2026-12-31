@@ -8,7 +8,6 @@ pub struct Theme {
     pub italic: u8 = ui.FACE_MEDIUM
     pub mono: u8 = ui.FACE_MONO
     pub ink: ui.Color = ui.Color.from_rgb(0x21242a, 1.0)
-    pub muted: ui.Color = ui.Color.from_rgb(0x757b86, 1.0)
     pub link: ui.Color = ui.Color.from_rgb(0x225eca, 1.0)
     pub code_bg: ui.Color = ui.Color.from_rgb(0xeff1f4, 1.0)
     pub code_radius: f32 = 4.0
@@ -35,6 +34,8 @@ pub struct StyledSpan {
     pub style: TagStyle
     pub tag_id: u32
     pub self_closing: bool
+    pub has_link: bool = false
+    pub link_id: u64 = 0
 }
 
 /// Pre-formatted message holding owned UTF-8 text and flat non-overlapping spans.
@@ -59,19 +60,9 @@ pub struct RichBuffer {
 pub fn RichBuffer.new(text_cap: u64 = 1024, run_cap: u64 = 64) -> RichBuffer {
     let t_cap = std.num.max(text_cap, 64)
     let r_cap = std.num.max(run_cap, 8)
-    let empty_run = poraintl.RichRun {
-        kind: poraintl.RUN_TEXT,
-        tag_id: poraintl.NO_TAG_ID,
-        tag_off: 0,
-        tag_len: 0,
-        start: 0,
-        end: 0,
-        depth: 0,
-        parent: poraintl.NO_TAG_ID,
-    }
     RichBuffer {
         text_bytes: Vec.filled(t_cap, 0u8),
-        runs: Vec.filled(r_cap, empty_run),
+        runs: Vec.filled(r_cap, poraintl.RichRun {}),
         spans: Vec.with_capacity(r_cap),
     }
 }
@@ -91,25 +82,32 @@ pub fn prepare_plain(text: str, theme: Theme) -> PreparedMessage {
     PreparedMessage { text: text.clone(), spans, theme: theme.clone() }
 }
 
-priv fn has_child(runs: [poraintl.RichRun], count: u64, parent_ix: u32) -> bool {
-    for i in 0..count {
-        if runs[i].parent == parent_ix { return true }
-    }
-    false
-}
-
 priv fn resolve_tag_style(
     runs: [poraintl.RichRun],
     count: u64,
     ix: u64,
     tag_style: u32 -> TagStyle,
-) -> (TagStyle, u32) {
+) -> (TagStyle, u32, bool, u64) {
     let cur = ix
     let steps = 0u32
+    let found_style = false
+    let style: TagStyle = .Plain
+    let tag_id = poraintl.NO_TAG_ID
+    let has_link = false
+    let link_id = 0u64
     while steps < 32 {
         let r = runs[cur]
         if r.kind == poraintl.RUN_TAG_SPAN && r.tag_id != poraintl.NO_TAG_ID {
-            return (tag_style(r.tag_id), r.tag_id)
+            let st = tag_style(r.tag_id)
+            if !found_style {
+                style = st
+                tag_id = r.tag_id
+                found_style = true
+            }
+            if !has_link && st is .Link(id) {
+                has_link = true
+                link_id = id
+            }
         }
         if r.parent == poraintl.NO_TAG_ID || r.parent.to_u64() >= count || r.parent.to_u64() == cur {
             break
@@ -117,7 +115,7 @@ priv fn resolve_tag_style(
         cur = r.parent.to_u64()
         steps += 1
     }
-    (.Plain, poraintl.NO_TAG_ID)
+    (style, tag_id, has_link, link_id)
 }
 
 priv fn emit_gap_if_needed(
@@ -130,8 +128,8 @@ priv fn emit_gap_if_needed(
     tag_style: u32 -> TagStyle,
 ) {
     if from >= to { return }
-    let (style, tag_id) = resolve_tag_style(runs, count, parent_ix, tag_style)
-    out.push(StyledSpan { start: from, end: to, style, tag_id, self_closing: false })
+    let (style, tag_id, has_link, link_id) = resolve_tag_style(runs, count, parent_ix, tag_style)
+    out.push(StyledSpan { start: from, end: to, style, tag_id, self_closing: false, has_link, link_id })
 }
 
 priv fn flatten_subtree(
@@ -144,36 +142,48 @@ priv fn flatten_subtree(
 ) {
     if depth > 32 { return }
     let parent = runs[parent_ix]
-    if !has_child(runs, count, parent_ix.to_u32()) {
+    let parent_id = parent_ix.to_u32()
+    let cursor = parent.start
+    let has_children = false
+    let i = parent_ix + 1
+    while i < count && runs[i].depth > parent.depth {
+        let child = runs[i]
+        if child.parent == parent_id {
+            has_children = true
+            if child.start > cursor {
+                emit_gap_if_needed(mut out, runs, count, parent_ix, cursor, child.start, tag_style)
+            }
+            flatten_subtree(mut out, runs, count, i, depth + 1, tag_style)
+            if child.end > cursor { cursor = child.end }
+        }
+        i += 1
+    }
+    if !has_children {
         if parent.kind == poraintl.RUN_SELF_CLOSING {
+            let st = tag_style(parent.tag_id)
+            let (has_link, link_id) = if st is .Link(id) { (true, id) } else { (false, 0u64) }
             out.push(StyledSpan {
                 start: parent.start,
                 end: parent.end,
-                style: tag_style(parent.tag_id),
+                style: st,
                 tag_id: parent.tag_id,
                 self_closing: true,
+                has_link,
+                link_id,
             })
         } else if parent.end > parent.start {
-            let (style, tag_id) = resolve_tag_style(runs, count, parent_ix, tag_style)
+            let (style, tag_id, has_link, link_id) = resolve_tag_style(runs, count, parent_ix, tag_style)
             out.push(StyledSpan {
                 start: parent.start,
                 end: parent.end,
                 style,
                 tag_id,
                 self_closing: false,
+                has_link,
+                link_id,
             })
         }
         return
-    }
-    let cursor = parent.start
-    for i in 0..count {
-        let child = runs[i]
-        if child.parent != parent_ix.to_u32() { continue }
-        if child.start > cursor {
-            emit_gap_if_needed(mut out, runs, count, parent_ix, cursor, child.start, tag_style)
-        }
-        flatten_subtree(mut out, runs, count, i, depth + 1, tag_style)
-        if child.end > cursor { cursor = child.end }
     }
     if parent.end > cursor {
         emit_gap_if_needed(mut out, runs, count, parent_ix, cursor, parent.end, tag_style)
@@ -250,17 +260,7 @@ pub fn RichBuffer.format_rich(
         grew = true
     }
     if res.run_count > buf.runs.len() {
-        let empty_run = poraintl.RichRun {
-            kind: poraintl.RUN_TEXT,
-            tag_id: poraintl.NO_TAG_ID,
-            tag_off: 0,
-            tag_len: 0,
-            start: 0,
-            end: 0,
-            depth: 0,
-            parent: poraintl.NO_TAG_ID,
-        }
-        buf.runs = Vec.filled(res.run_count, empty_run)
+        buf.runs = Vec.filled(res.run_count, poraintl.RichRun {})
         grew = true
     }
     let final_res = if grew {
@@ -295,5 +295,5 @@ pub fn prepare_rich(
     let text = std.text.from_utf8_slice(buf.text_bytes[0..buf.text_len]) catch {
         std.Malformed { .. } => return .None
     }
-    .Some(PreparedMessage { text: text.clone(), spans: buf.spans, theme: theme.clone() })
+    .Some(PreparedMessage { text: move text, spans: buf.spans, theme: theme.clone() })
 }

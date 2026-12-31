@@ -1,40 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { loadCorpus, WORKLOAD } from "./corpus.mjs";
-import { model, ARG_STRING, ARG_INT } from "./model.mjs";
+import { model, loadLingui, ARG_STRING, ARG_INT } from "./model.mjs";
 import { native } from "./runtime.mjs";
-
-function loadLingui() {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const candidates = [resolve(here, "../../../../package.json")];
-  try {
-    const commonGit = execFileSync("git", ["rev-parse", "--git-common-dir"], {
-      cwd: here,
-      encoding: "utf8",
-    }).trim();
-    candidates.push(join(dirname(resolve(here, commonGit)), "package.json"));
-  } catch {
-    // Ignore when run outside a git repository.
-  }
-  for (const pkgPath of candidates) {
-    if (!existsSync(pkgPath)) continue;
-    try {
-      const req = createRequire(pkgPath);
-      return {
-        formatPo: req("@lingui/format-po"),
-        core: req("@lingui/core"),
-      };
-    } catch {
-      // Try next candidate.
-    }
-  }
-  return null;
-}
 
 function time(count, fn, counter) {
   const values = new Float64Array(count);
@@ -354,15 +323,27 @@ try {
     );
 
     const ukParsed = poFmt.parse(ukStr);
-    const ukMsgs = {};
-    for (const [k, v] of Object.entries(ukParsed)) ukMsgs[k] = v.translation || v.message || k;
-    const i18nUk = lingui.core.setupI18n({ locale: "uk", messages: { uk: ukMsgs } });
+    const ukByKey = new Map();
+    const ukCompiled = {};
+    for (const v of Object.values(ukParsed)) {
+      const fullKey = (v.context ? `${v.context}\u0004` : "") + v.message;
+      const tr = v.translation || v.message;
+      ukByKey.set(fullKey, tr);
+      if (v.message === WORKLOAD.pluralId && !v.context) {
+        ukCompiled[WORKLOAD.pluralId] = lingui.compileMessage(tr);
+      }
+    }
+    const lookupFullKey = `${WORKLOAD.lookupCtx}\u0004${WORKLOAD.lookupId}`;
+    assert.equal(ukByKey.get(lookupFullKey), "Усі");
+    assert.ok(ukCompiled[WORKLOAD.pluralId], "missing Ukrainian plural entry in corpus");
+
+    const i18nUk = lingui.core.setupI18n({ locale: "uk", messages: { uk: ukCompiled } });
     const i18nEn = lingui.core.setupI18n({
       locale: "en",
       messages: {
         en: {
-          plain: WORKLOAD.plainPattern,
-          rich: WORKLOAD.richPatternEn,
+          plain: lingui.compileMessage(WORKLOAD.plainPattern),
+          rich: lingui.compileMessage(WORKLOAD.richPatternEn),
         },
       },
     });
@@ -371,10 +352,21 @@ try {
       maximumFractionDigits: 2,
     });
 
+    assert.equal(i18nUk._(WORKLOAD.pluralId, { 0: 23 }), "23 змінені файли");
+    assert.equal(
+      i18nEn._("plain", { branch: "feat/intl", count: 42, base: "main" }),
+      "Branch feat/intl has 42 commits ahead of main",
+    );
+    const stripTags = (s) => s.replace(/<\/?[0-9]+\/?>/g, "");
+    assert.equal(
+      stripTags(i18nEn._("rich", { branch: "feat/intl", count: 42 })),
+      " Switch to feat/intl (42 files)",
+    );
+
     for (let i = 0; i < 32; i++) i18nUk._(WORKLOAD.pluralId, { 0: 23 });
     jsRows.set(
       "lookup",
-      time(501, () => ukMsgs[WORKLOAD.lookupId] ?? "All"),
+      time(501, () => ukByKey.get(lookupFullKey)),
     );
     jsRows.set(
       "format_plain",
@@ -386,7 +378,7 @@ try {
     );
     jsRows.set(
       "format_rich",
-      time(501, () => i18nEn._("rich", { branch: "feat/intl", count: 42 })),
+      time(501, () => stripTags(i18nEn._("rich", { branch: "feat/intl", count: 42 }))),
     );
     jsRows.set(
       "resolve_format",

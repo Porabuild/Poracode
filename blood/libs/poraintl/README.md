@@ -49,8 +49,8 @@ let text = std.text.from_utf8_slice(out[0..n]) catch { std.Malformed { .. } => r
   apostrophe quoting (`'{branch}'`, `''`, contractions like `can't`),
   simple `{arg}` interpolation, `{n, plural, [offset:N] ...}`,
   `{n, selectordinal, [offset:N] ...}`, `{k, select, ...}`, inline
-  `{n, number[, integer|percent]}`, `#` substitution inside plurals, and
-  nesting up to `MAX_ICU_DEPTH` (16).
+  `{n, number[, decimal|integer|percent|compact|compact-short]}`, `#`
+  substitution inside plurals, and nesting up to `MAX_ICU_DEPTH` (16).
   - **Plain mode** (`format_icu_into`) preserves `<0>...</0>` literally.
   - **Rich mode** (`format_icu_rich_into`) strips matched inline tag
     delimiters (`<0>...</0>`, `<1/>`, `<bold>...</bold>`) while keeping
@@ -117,16 +117,47 @@ aligned buffers with `blood_alloc(n, 16)` / `blood_free(ptr, n)`.
 | `poraintl_format_number(locale, value, style, min_frac, max_frac, out)`            | `0` on refusal, else `required_bytes + 1`                    |
 | `poraintl_canonical_locale(raw, out)`                                              | `0` on refusal, else `required_bytes + 1`                    |
 
+ABI parameter bounds and struct layouts (`@repr(C)`):
+
+- `poraintl_plural`: `ordinal` is `0` (cardinal) or `1` (ordinal); `frac_digits`
+  is `0..=18`; `n` must be finite.
+- `poraintl_format_number`: `style` is `0` (decimal), `1` (integer), `2`
+  (percent), or `3` (compact short); `0 <= min_frac <= max_frac <= 15`.
+- `poraintl_FfiArg` (40 bytes): `{ name_off: u32, name_len: u32, kind: u32, flags: u32, str_off: u32, str_len: u32, int_val: i64, float_val: f64 }`
+  where `kind` is `0` (string), `1` (int), or `2` (float).
+- `poraintl_RichRun` (32 bytes): `{ kind: u32, tag_id: u32, tag_off: u32, tag_len: u32, start: u32, end: u32, depth: u32, parent: u32 }`
+  where `kind` is `0` (text), `1` (tag span), or `2` (self-closing) and
+  `NO_TAG_ID = 0xFFFFFFFF`.
+
 See [abi.c](abi.c) for both generated C11 headers (`poraintl.h` and
 `poraintl-static.h`) and [abi.mjs](abi.mjs) for the import-free Wasm harness
 and byte-for-byte Static C / Dynamic C / Wasm parity verification.
+
+## Benchmarks
+
+Recorded on Apple Silicon (macOS, Blood `0.0.28`, Node 26, real 5,509-entry
+Poracode `en`/`uk` `.po` catalogs vs `@lingui/format-po` + precompiled
+`@lingui/core` + `Intl.NumberFormat`):
+
+| Workload                        | Native C median | Wasm median | JS median | Blood hot allocs |
+| ------------------------------- | --------------: | ----------: | --------: | ---------------: |
+| `compile_po_en` (5,509 entries) |         1.79 ms |     2.56 ms |  15.32 ms |           10,266 |
+| `compile_po_uk` (5,509 entries) |         2.31 ms |     2.69 ms |  15.88 ms |           12,372 |
+| `lookup` (`msgctxt`+`msgid`)    |           83 ns |      291 ns |     42 ns |                0 |
+| `format_plain`                  |          375 ns |    1,167 ns |    666 ns |                0 |
+| `format_plural_uk`              |        1,167 ns |    2,458 ns |  1,500 ns |                0 |
+| `format_rich`                   |          583 ns |    1,625 ns |  1,333 ns |                0 |
+| `resolve_format` (`uk->en`)     |        1,250 ns |    2,291 ns |  1,375 ns |                0 |
+| `format_number` (`uk`)          |           42 ns |      125 ns |    292 ns |                0 |
 
 ## Reproduce
 
 Requires Blood 0.0.28, a C11 compiler (`cc`), `wasm-ld`, and Node 26+. The
 Blood packages and ABI test have zero JS dependencies; `differential.mjs`
-and `benchmarks/run.mjs` optionally compare against `@lingui/format-po` and
-`@lingui/core` when present in the repository.
+and `benchmarks/run.mjs` optionally compare against `@lingui/format-po`,
+`@lingui/core`, and `@lingui/message-utils` when present in the repository
+(otherwise running standalone `Intl.PluralRules` / `Intl.NumberFormat` and
+Native/Wasm checks).
 
 ```sh
 out=$(mktemp -d)
@@ -136,6 +167,7 @@ sh build.sh "$out"
 blood check
 blood lint
 blood test --guard
+blood test --fuzz 256 -k 'tape-driven ICU'
 node abi.mjs "$out"
 node differential.mjs "$out"
 node benchmarks/run.mjs "$out"

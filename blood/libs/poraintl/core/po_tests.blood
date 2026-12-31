@@ -94,4 +94,16 @@ test "po parser rejects malformed inputs cleanly without trapping" {
     // Empty file is valid (0 entries)
     let .Some(empty) = parse_po(b"") else { assert false; return }
     assert empty.entries.len() == 0
+    // Malformed UTF-8 escape inside plural fields must be rejected, not silently dropped
+    assert parse_po(b"msgid \"a\"\nmsgid_plural \"\\xFF\"\nmsgstr[0] \"x\"\n").is_none()
+    assert parse_po(b"msgid \"a\"\nmsgid_plural \"as\"\nmsgstr[0] \"\\xFF\"\n").is_none()
+    // Plural/singular mutual exclusion and duplicate msgstr[N] rejection
+    assert parse_po(b"msgid \"a\"\nmsgstr[0] \"b\"\n").is_none()
+    assert parse_po(b"msgid \"a\"\nmsgid_plural \"as\"\nmsgstr \"b\"\n").is_none()
+    assert parse_po(b"msgid \"a\"\nmsgstr \"b\"\nmsgstr[0] \"c\"\n").is_none()
+    assert parse_po(b"msgid \"a\"\nmsgid_plural \"as\"\nmsgstr[0] \"x\"\nmsgstr[0] \"y\"\n").is_none()
+    // Excess plural forms that would emit duplicate `other` branches must be rejected
+    assert parse_po(
+        b"msgid \"\"\nmsgstr \"Language: uk\\n\"\n\nmsgid \"a\"\nmsgid_plural \"as\"\nmsgstr[0] \"0\"\nmsgstr[1] \"1\"\nmsgstr[2] \"2\"\nmsgstr[3] \"3\"\nmsgstr[4] \"4\"\n"
+    ).is_none()
 }

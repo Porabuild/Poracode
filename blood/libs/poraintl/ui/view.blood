@@ -49,6 +49,8 @@ pub fn message<Msg: std.Storable>(
         },
     })
     let link_style = v.style(ui.Style { color: .Some(theme.link), font: regular_font })
+    let link_bold_style = v.style(ui.Style { color: .Some(theme.link), font: bold_font })
+    let link_italic_style = v.style(ui.Style { color: .Some(theme.link), font: italic_font })
     let text_len = msg.text.len()
     for i in 0..msg.spans.len() {
         let span = msg.spans[i]
@@ -60,22 +62,24 @@ pub fn message<Msg: std.Storable>(
         }
         let s = span.start.to_u64()
         let e = span.end.to_u64()
-        if s >= e || e > text_len { continue }
-        let piece = msg.text[s..e]
+        if s >= e || e > text_len || !msg.text.is_char_boundary(s) || !msg.text.is_char_boundary(e) {
+            continue
+        }
+        let piece: view str = msg.text[s..e]
         match span.style {
             .Plain => {
                 let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
-                v.text("text", piece, plain_style)
+                v.text("text", piece, if span.has_link { link_style } else { plain_style })
                 v.end(move item)
             }
             .Bold => {
                 let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
-                v.text("text", piece, bold_style)
+                v.text("text", piece, if span.has_link { link_bold_style } else { bold_style })
                 v.end(move item)
             }
             .Italic => {
                 let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
-                v.text("text", piece, italic_style)
+                v.text("text", piece, if span.has_link { link_italic_style } else { italic_style })
                 v.end(move item)
             }
             .Code => {
@@ -83,21 +87,23 @@ pub fn message<Msg: std.Storable>(
                 v.text("text", piece, code_text_style)
                 v.end(move item)
             }
-            .Link(link_id) => {
+            .Link(_) => {
                 let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
                 v.text("text", piece, link_style)
                 v.end(move item)
-                v.on_click(on_link(link_id))
-                v.on_key(.Enter, ui.Mods {}, on_link(link_id))
             }
             .Custom(custom_id) => {
                 let item = v.open_stack_ix(i, ui.Box { w: .Hug, h: .Hug })
                 let painted = on_slot(mut v, Slot { index: i, tag_id: custom_id })
                 if !painted {
-                    v.text("text", piece, plain_style)
+                    v.text("text", piece, if span.has_link { link_style } else { plain_style })
                 }
                 v.end(move item)
             }
+        }
+        if span.has_link {
+            v.on_click(on_link(span.link_id))
+            v.on_key(.Enter, ui.Mods {}, on_link(span.link_id))
         }
     }
     v.end(move row)

@@ -31,15 +31,6 @@ priv fn read_u64_le(b: [u8], off: u64) -> u64 {
     read_u32_le(b, off).to_u64() | (read_u32_le(b, off + 4).to_u64() << 32)
 }
 
-@inline
-priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0u64..a.len() {
-        if a[i] != b[i] { return false }
-    }
-    true
-}
-
 priv fn cmp_str_bytes(a: str, b: str) -> std.Ordering {
     let ab = std.bytes.of_str(a)
     let bb = std.bytes.of_str(b)
@@ -53,20 +44,20 @@ priv fn cmp_str_bytes(a: str, b: str) -> std.Ordering {
     else { .Equal }
 }
 
-priv struct IndexedEntry {
+@derive(Copy)
+priv struct IndexSlot {
     hash: u64
     order: u64
-    ctx: str
-    id: str
-    val: str
 }
 
-priv fn cmp_indexed(a: IndexedEntry, b: IndexedEntry) -> std.Ordering {
+priv fn cmp_slot(entries: [PoEntry], a: IndexSlot, b: IndexSlot) -> std.Ordering {
     if a.hash < b.hash { return .Less }
     if a.hash > b.hash { return .Greater }
-    let c = cmp_str_bytes(a.ctx, b.ctx)
+    let ea = entries[a.order]
+    let eb = entries[b.order]
+    let c = cmp_str_bytes(ea.ctx, eb.ctx)
     if !(c is .Equal) { return c }
-    let d = cmp_str_bytes(a.id, b.id)
+    let d = cmp_str_bytes(ea.id, eb.id)
     if !(d is .Equal) { return d }
     if a.order < b.order { .Less }
     else if a.order > b.order { .Greater }
@@ -76,37 +67,36 @@ priv fn cmp_indexed(a: IndexedEntry, b: IndexedEntry) -> std.Ordering {
 /// Compiles a `.po` catalog into the compact `PINT` v1 binary format.
 pub fn compile_po(po_bytes: [u8]) -> Option<Vec<u8>> {
     let .Some(parsed) = parse_po(po_bytes) else { return .None }
-    let indexed = Vec.with_capacity<IndexedEntry>(parsed.entries.len())
-    for i in 0u64..parsed.entries.len() {
-        let e = parsed.entries[i]
+    let entries = parsed.entries.view_of()
+    let slots = Vec.with_capacity<IndexSlot>(entries.len())
+    for i in 0u64..entries.len() {
+        let e = entries[i]
         let h = fnv1a_key(std.bytes.of_str(e.ctx), std.bytes.of_str(e.id))
-        indexed.push(IndexedEntry {
-            hash: h, order: i, ctx: e.ctx.clone(), id: e.id.clone(), val: e.val.clone()
-        })
+        slots.push(IndexSlot { hash: h, order: i })
     }
-    indexed.sort_by { a, b => cmp_indexed(a, b) }
+    slots.sort_by { a, b => cmp_slot(entries, a, b) }
     // Deduplicate identical (ctx, id) keys: last entry in source order wins
-    let dedup = Vec.with_capacity<IndexedEntry>(indexed.len())
-    for i in 0u64..indexed.len() {
-        let cur = indexed[i]
-        if i + 1 < indexed.len() {
-            let next = indexed[i + 1]
-            if cur.hash == next.hash && cur.ctx == next.ctx && cur.id == next.id {
-                continue
+    let kept = Vec.with_capacity<IndexSlot>(slots.len())
+    for i in 0u64..slots.len() {
+        let cur = slots[i]
+        if i + 1 < slots.len() {
+            let next = slots[i + 1]
+            if cur.hash == next.hash {
+                let ec = entries[cur.order]
+                let en = entries[next.order]
+                if ec.ctx == en.ctx && ec.id == en.id { continue }
             }
         }
-        dedup.push(IndexedEntry {
-            hash: cur.hash, order: cur.order,
-            ctx: cur.ctx.clone(), id: cur.id.clone(), val: cur.val.clone()
-        })
+        kept.push(cur)
     }
-    let count = dedup.len()
+    let count = kept.len()
     let loc_bytes = std.bytes.of_str(parsed.locale)
     let index_off = HEADER_BYTES
     let pool_off = index_off + count * SLOT_BYTES
     let total_pool = loc_bytes.len()
     for i in 0u64..count {
-        total_pool += dedup[i].ctx.len() + dedup[i].id.len() + dedup[i].val.len()
+        let e = entries[kept[i].order]
+        total_pool += e.ctx.len() + e.id.len() + e.val.len()
     }
     let total = pool_off + total_pool
     if total > 0x7FFF_FFFFu64 { return .None }
@@ -123,7 +113,8 @@ pub fn compile_po(po_bytes: [u8]) -> Option<Vec<u8>> {
     // Entry slots (32 bytes each)
     let cursor = pool_off + loc_bytes.len()
     for i in 0u64..count {
-        let e = dedup[i]
+        let slot = kept[i]
+        let e = entries[slot.order]
         let ctx_len = e.ctx.len()
         let id_len = e.id.len()
         let val_len = e.val.len()
@@ -133,7 +124,7 @@ pub fn compile_po(po_bytes: [u8]) -> Option<Vec<u8>> {
         cursor += id_len
         let val_off = if val_len == 0 { pool_off } else { cursor }
         cursor += val_len
-        out.push_u64_le(e.hash)
+        out.push_u64_le(slot.hash)
         out.push_u32_le(ctx_off.to_u32())
         out.push_u32_le(ctx_len.to_u32())
         out.push_u32_le(id_off.to_u32())
@@ -144,7 +135,7 @@ pub fn compile_po(po_bytes: [u8]) -> Option<Vec<u8>> {
     // String pool
     out.push_bytes(loc_bytes)
     for i in 0u64..count {
-        let e = dedup[i]
+        let e = entries[kept[i].order]
         if !e.ctx.is_empty() { out.push_str(e.ctx) }
         if !e.id.is_empty() { out.push_str(e.id) }
         if !e.val.is_empty() { out.push_str(e.val) }
@@ -191,7 +182,7 @@ pub fn validate_catalog(blob: [u8]) -> bool {
     let loc_off = read_u32_le(blob, 16).to_u64()
     let loc_len = read_u32_le(blob, 20).to_u64()
     let pool_off = read_u32_le(blob, 28).to_u64()
-    if !is_valid_utf8(blob[loc_off..loc_off + loc_len]) { return false }
+    if !std.bytes.is_valid_utf8(blob[loc_off..loc_off + loc_len]) { return false }
     let prev_hash = 0u64
     for i in 0u64..count {
         let base = HEADER_BYTES + i * SLOT_BYTES
@@ -207,9 +198,12 @@ pub fn validate_catalog(blob: [u8]) -> bool {
         if !slice_in_pool(blob, pool_off, ctx_off, ctx_len) { return false }
         if !slice_in_pool(blob, pool_off, id_off, id_len) { return false }
         if !slice_in_pool(blob, pool_off, val_off, val_len) { return false }
-        if !is_valid_utf8(blob[ctx_off..ctx_off + ctx_len]) { return false }
-        if !is_valid_utf8(blob[id_off..id_off + id_len]) { return false }
-        if !is_valid_utf8(blob[val_off..val_off + val_len]) { return false }
+        let ctx_slice = blob[ctx_off..ctx_off + ctx_len]
+        let id_slice = blob[id_off..id_off + id_len]
+        if !std.bytes.is_valid_utf8(ctx_slice) { return false }
+        if !std.bytes.is_valid_utf8(id_slice) { return false }
+        if !std.bytes.is_valid_utf8(blob[val_off..val_off + val_len]) { return false }
+        if h != fnv1a_key(ctx_slice, id_slice) { return false }
     }
     true
 }
@@ -256,8 +250,8 @@ pub fn catalog_lookup(blob: [u8], ctx: [u8], id: [u8]) -> Option<[u8]> {
             !slice_in_pool(blob, pool_off, val_off, val_len) {
             return .None
         }
-        if bytes_eq(blob[ctx_off..ctx_off + ctx_len], ctx) &&
-            bytes_eq(blob[id_off..id_off + id_len], id) {
+        if std.bytes.eq(blob[ctx_off..ctx_off + ctx_len], ctx) &&
+            std.bytes.eq(blob[id_off..id_off + id_len], id) {
             return .Some(blob[val_off..val_off + val_len])
         }
         idx += 1

@@ -146,3 +146,28 @@ test "strict validation rejects malformed ICU and short buffers stay untouched" 
     for b in small_t { assert b == 0xCC }
     assert small_r[0].kind == 99
 }
+
+test "deep-review ICU regressions: quoted pound brace, large float ordinal, inner close tag, double minus" {
+    // Quoted `#` crossing `}` inside plural must balance braces cleanly
+    let c1 = [Arg { name: "c", value: .Int(1) }]
+    assert (format_icu("en", "{c, plural, one {'#}'} other {x}}", c1) ?? "") == "#}"
+    assert (format_icu("en", "{c, plural, one {'# {'} other {x}}", c1) ?? "") == "# {"
+
+    // Large float in selectordinal must not trap (falls back to `other`)
+    let big = [Arg { name: "n", value: .Float(1.0e19) }]
+    assert format_icu("en", "{n, selectordinal, one {#st} other {big}}", big) == .Some("big")
+    let frac = [Arg { name: "n", value: .Float(1.5) }]
+    assert format_icu("en", "{n, selectordinal, one {first} other {other}}", frac) == .Some("other")
+
+    // Double minus string must not parse as positive number
+    let dneg = [Arg { name: "n", value: .Str("--5.5") }]
+    assert (format_icu("en", "{n, number}", dneg) ?? "") == "NaN"
+
+    // Literal `</0>` inside plural branch must not pop enclosing outer `<0>`
+    let text: [u8; 64] = [0; 64]
+    let runs: [RichRun; 8] = [RichRun {}; 8]
+    let pat = "<0>hello {c, plural, one {a</0>b} other {ok}}</0>"
+    let .Some(r) = format_icu_rich_into("en", pat, c1, mut text, mut runs) else { assert false; return }
+    assert std.bytes.eq(text[0..r.text_len], b"hello a</0>b")
+    assert runs[0].kind == RUN_TAG_SPAN && runs[0].tag_id == 0 && runs[0].start == 0 && runs[0].end == 12
+}

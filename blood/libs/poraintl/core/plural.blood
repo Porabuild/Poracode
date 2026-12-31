@@ -10,7 +10,6 @@ priv struct LangTag {
 priv struct Operands {
     i: u64 = 0
     v: u8 = 0
-    w: u8 = 0
     f: u64 = 0
     t: u64 = 0
 }
@@ -72,7 +71,7 @@ priv fn extract_operands(n: f64, frac_digits: u8) -> Operands {
         } else {
             abs_n.to_u64()
         }
-        return Operands { i: clamped, v: frac_digits, w: 0, f: 0, t: 0 }
+        return Operands { i: clamped, v: frac_digits, f: 0, t: 0 }
     }
     let int_part = abs_n.floor().to_u64()
     let rem = abs_n - int_part.to_f64()
@@ -85,32 +84,29 @@ priv fn extract_operands(n: f64, frac_digits: u8) -> Operands {
             f -= scale
         }
         let t = f
-        let w = d
         while t > 0 && t % 10 == 0 {
             t /= 10
-            w -= 1
         }
-        if t == 0 { w = 0 }
-        return Operands { i: int_part, v: d, w, f, t }
+        return Operands { i: int_part, v: d, f, t }
     }
     if rem <= 0.0000000005 {
-        return Operands { i: int_part, v: 0, w: 0, f: 0, t: 0 }
+        return Operands { i: int_part, v: 0, f: 0, t: 0 }
     }
     if 1.0 - rem <= 0.0000000005 {
-        return Operands { i: int_part + 1, v: 0, w: 0, f: 0, t: 0 }
+        return Operands { i: int_part + 1, v: 0, f: 0, t: 0 }
     }
-    let scale = 1_000_000u64
-    let f = (rem * 1_000_000.0 + 0.5).floor().to_u64()
+    let scale = 1_000_000_000u64
+    let f = (rem * 1_000_000_000.0 + 0.5).floor().to_u64()
     if f >= scale {
-        return Operands { i: int_part + 1, v: 0, w: 0, f: 0, t: 0 }
+        return Operands { i: int_part + 1, v: 0, f: 0, t: 0 }
     }
-    let d = 6u8
+    let d = 9u8
     while f > 0 && f % 10 == 0 {
         f /= 10
         d -= 1
     }
     if f == 0 { d = 0 }
-    Operands { i: int_part, v: d, w: d, f, t: f }
+    Operands { i: int_part, v: d, f, t: f }
 }
 
 priv fn eval_cardinal(tag: LangTag, op: Operands) -> PluralCategory {
@@ -128,11 +124,12 @@ priv fn eval_cardinal(tag: LangTag, op: Operands) -> PluralCategory {
     // Germanic + Finnish: one = (i == 1 && v == 0)
     if lang == code2('e', 'n') || lang == code2('d', 'e') ||
         lang == code2('n', 'l') || lang == code2('s', 'v') ||
-        lang == code2('n', 'b') || lang == code2('f', 'i') {
+        lang == code2('f', 'i') {
         return if i == 1 && v == 0 { .One } else { .Other }
     }
-    // Turkish & Hungarian: one = (n == 1)
-    if lang == code2('t', 'r') || lang == code2('h', 'u') {
+    // Turkish, Hungarian & Norwegian Bokmål: one = (n == 1)
+    if lang == code2('t', 'r') || lang == code2('h', 'u') ||
+        lang == code2('n', 'b') {
         return if i == 1 && t == 0 { .One } else { .Other }
     }
     // Vietnamese (CLDR 48+ / ICU 79.1): one = (0 <= |n| <= 1)
@@ -352,14 +349,12 @@ pub fn plural_category(locale: [u8], kind: PluralType, n: f64, frac_digits: u8) 
     match kind {
         .Cardinal => plural_cardinal(locale, n, frac_digits)
         .Ordinal => {
-            let tag = parse_lang_tag(locale)
             let abs_n = if n < 0.0 { -n } else { n }
-            let int_n = if abs_n > 18_000_000_000_000_000_000.0 {
-                0u64
-            } else {
-                abs_n.floor().to_u64()
-            }
-            eval_ordinal(tag.lang, int_n)
+            if abs_n > 18_000_000_000_000_000_000.0 { return .Other }
+            let op = extract_operands(n, frac_digits)
+            if op.t != 0 { return .Other }
+            let tag = parse_lang_tag(locale)
+            eval_ordinal(tag.lang, op.i)
         }
     }
 }

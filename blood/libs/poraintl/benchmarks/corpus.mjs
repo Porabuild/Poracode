@@ -14,7 +14,6 @@ export const WORKLOAD = {
   pluralPatternUk:
     "{0, plural, one {# змінений файл} few {# змінені файли} many {# змінених файлів} other {# зміненого файлу}}",
   plainPattern: "Branch {branch} has {count} commits ahead of {base}",
-  richPatternUk: "<0>{envLabel}</0> виконав {percent}% ваших запитів за тиждень",
   richPatternEn: "<1/> Switch to <0>{branch}</0> ({count, plural, one {# file} other {# files}})",
   numberValue: 1234567.89,
 };
