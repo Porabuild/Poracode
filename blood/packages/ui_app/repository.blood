@@ -31,6 +31,7 @@ pub enum GitMessage {
     StageAll { stage: bool }
     ToggleFile { choice: FileSlot }
     Review { choice: FileSlot }
+    Wrap
     ContinueDiff
     Layout {revision:u64,value:poradiff.Layout}
     ExpandGap {revision:u64,gap:u64,version:u64}
@@ -97,6 +98,8 @@ pub struct GitPanel {
     pub removal: Option<protocol.Worktree> = .None
     pub repo: state.Repository = state.Repository.new()
     pub flow: std.Box<GitFlowUi> = std.Box.new(git_flow_ui_new())
+    pub table:WrapTable=WrapTable {}
+    pub wrap:Option<bool>=.None
     pub limit: u64 = 400
     pub invalid: bool = false
     pub observed: u64 = 0
@@ -286,7 +289,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
         .OpenChange(slot)=>{
             if s.git.file(slot) is .Some(entry) {
                 let path=entry.path.clone()
-                s.open_editor_tab(path,.Modal,false)
+                s.open_changed_file(path,entry.staged,.Modal)
             }
         }
         .EditFile(small) => {
@@ -295,7 +298,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
                 s.git.dialog = .Closed
                 // Review commands target the center without changing the
                 // selected dock, diff, scroll position or commit draft.
-                s.open_editor_tab(path,if small {.Fullscreen} else {.Modal},false)
+                s.open_changed_file(path,file.staged,if small {.Fullscreen} else {.Modal})
             }
         }
         .Maximize => s.git.maximized = !s.git.maximized
@@ -305,7 +308,10 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
         }
         .CommitEdit(change) => { let _ = s.git.edit_commit(change) }
         .Name(value) => s.git.names = value.clone()
-        .Refresh => s.git.invalid = !s.git.repo.refresh(mut s.connection)
+        .Refresh => {
+            if s.git.dialog==.Options {s.git.dialog=.Closed}
+            s.git.invalid = !s.git.repo.refresh(mut s.connection)
+        }
         .Generate => s.generate_commit(false)
         .Commit => {
             if !s.git.visible || s.git.files || s.git.dialog!=.Closed || !can_commit(s) {return}
@@ -331,6 +337,11 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
                     s.git.repo.patch = state.Patch {}
                 } else { s.git.invalid = !s.git.repo.diff(mut s.connection, file) }
             }
+        }
+        .Wrap=>{
+            s.git.wrap=.Some(!(s.git.wrap??s.code_wrap))
+            s.git.repo.patch.column=0
+            s.git.dialog=.Closed
         }
         .Layout {revision,value}=>{
             if revision==s.git.repo.revision && s.git.visible && !s.git.files {
@@ -404,5 +415,13 @@ pub fn Model.generate_commit(mut s: Model, commit: bool) {
     let name=s.connection.providers[index].kind.clone()
     s.git.generated_from=s.git.commit_doc.value().to_owned()
     s.git.after_generate=commit
-    s.git.invalid=!s.git.repo.generate(mut s.connection,name,selection)
+    let language=s.git_language()
+    s.git.invalid=!s.git.repo.generate(mut s.connection,name,selection,language)
+}
+
+fn Model.git_language(s:Model) -> str {
+    let saved=std.json.Cursor.new(s.prefs.local).str_or("gitTextLanguage","en")??"en"
+    let locale=if saved=="match-app" {s.catalog.locale} else {saved}
+    if locale=="en" {return ""}
+    std.json.Cursor.new(protocol.LOCALE_ENGLISH_NAMES).str_or(locale,"")??""
 }

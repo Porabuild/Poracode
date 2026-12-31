@@ -28,6 +28,8 @@ pub enum PullRequestsAction {
     ScrollFocus {generation:u64,selection:u64,top:f32,column:u64}
     ExpandChecks
     Reveal {section:state.ReviewSection,generation:u64}
+    PatchWrap {generation:u64}
+    WrapPage {generation:u64,row:u64,offset:u64}
     PatchLayout {generation:u64,layout:poradiff.Layout}
     OpenCheck {index:u64,generation:u64,target:str,in_app:bool}
     CloseSearch
@@ -65,6 +67,7 @@ pub enum PullRequestsAction {
     RetryWithAdmin
     OpenSource {generation:u64}
     CopyLink
+    Automation {generation:u64,mode:str}
     CopyNumber
     DismissNotice
 }
@@ -83,6 +86,7 @@ pub fn Model.open_pullreq(mut s: Model) {
 }
 
 pub fn Model.close_pullreq(mut s: Model) {
+    s.detail_watch_close()
     s.pr_ask_close_all()
     s.pr_flow_on_pullreq_close()
     s.pr_events.reset()
@@ -112,6 +116,14 @@ pub fn Model.update_pullreq(mut s: Model) {
     s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)
     s.pr_activity_ui_sync_comment_edit()
     s.reconcile_pr_ask()
+    s.detail_watch_update()
+    s.prepare_pr_files()
+    let p=s.pullreq.view()
+    let pf=s.pr_flow.view()
+    let stale=pf.viewed.input.is_none() || pf.viewed_generation!=p.detail_generation || pf.viewed_head!=p.detail_head ||
+        !pf.viewed.same_owner(s.connection)
+    if p.tab==.Changes && !p.read_only() && viewed_host(p) && stale &&
+        s.connection.can_call("forgeGetPrViewedFiles") {pr_flow_refresh_viewed(mut s)}
 }
 
 pub fn Model.select_pullreq(mut s: Model, key: str) -> bool {
@@ -142,6 +154,7 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
     defer {s.pr_events.refresh(s.pullreq.view(),s.pr_activity,s.catalog,s.connection.wall_ms)}
     let t = s.theme
     match event {
+        .Automation {generation,mode}=>s.detail_automation(generation,mode)
         .Close => s.close_pullreq()
         .Sidebar {visible} => {
             let pr = s.pullreq.view_of_mut()
@@ -250,6 +263,23 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
                 pr[0].revision+=1
             }
             s.pr_flow_restore_text_drafts()
+        }
+        .WrapPage {generation,row,offset}=>if generation==s.pullreq.view().detail_generation {
+            let flow=s.pr_flow.view_of_mut()
+            let diff=flow[0].changes_diff.view_of_mut()
+            diff[0].wrap_generation=generation
+            diff[0].wrap_row=row
+            diff[0].wrap_offset=offset
+        }
+        .PatchWrap(generation)=>if generation==s.pullreq.view().detail_generation {
+            let flow=s.pr_flow.view_of_mut()
+            let diff=flow[0].changes_diff.view_of_mut()
+            diff[0].wrap_offset=0
+            diff[0].wrap=.Some(!(diff[0].wrap??s.code_wrap))
+            let pr=s.pullreq.view_of_mut()
+            pr[0].focus.patch.column=0
+            pr[0].patch.column=0
+            pr[0].focus.scrolled=false
         }
         .PatchLayout {generation,layout}=>{
             let pr = s.pullreq.view_of_mut()

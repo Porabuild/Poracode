@@ -1,0 +1,59 @@
+namespace state
+
+test "Experimental runtime choices do not infer missing fields or leak host values into device state" {
+    let old=runtime_choices("{}")
+    assert !old.offered && !old.frontend.enabled && !old.backend.enabled
+    let unavailable=runtime_choices(r#"{"experimentalRuntime":{"available":true,"frontendAvailable":true,"environmentOverride":false}}"#)
+    assert !unavailable.frontend.enabled && !unavailable.backend.enabled
+    let raw=r#"{"bloodFrontend":true,"bloodHelpersBackend":"blood","experimentalRuntime":{"environmentOverride":false,"available":false,"fallbackReason":"credentials","frontendFallbackReason":"crashed"}}"#
+    let status=runtime_choices(raw)
+    assert device_fields(raw)?=="{}"
+    assert status.backend.enabled && status.frontend.enabled && !status.backend.pending && !status.frontend.pending
+    assert status.backend.status=="Fallback to Rust" && status.frontend.status=="Fallback to Electron"
+    assert status.frontend.warning=="The Blood frontend exited unexpectedly."
+    assert status.backend.warning=="The Blood credential store is unavailable."
+    let forced=runtime_choices(r#"{"bloodFrontend":true,"bloodHelpersBackend":"blood","experimentalRuntime":{"available":true,"frontendAvailable":true,"environmentOverride":true,"frontendEnvironmentOverride":true}}"#)
+    assert !forced.backend.enabled && !forced.frontend.enabled && !forced.backend.pending && !forced.frontend.pending
+    let pending=runtime_choices(r#"{"bloodFrontend":false,"bloodHelpersBackend":"rust","experimentalRuntime":{"activeFrontend":"blood","activeBackend":"blood","environmentOverride":false}}"#)
+    assert pending.backend.pending && pending.frontend.pending
+}
+
+test "Experimental sidebar indexes localized runtime controls and hides unsupported destinations" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings="{}"
+    let d=Directory {}
+    d.refresh(c,Catalog.source(),false)
+    assert d.index("experimental").is_none()
+    c.settings=r#"{"experimentalRuntime":{"available":true}}"#
+    c.model_revision+=1
+    d.refresh(c,Catalog.source(),false)
+    assert d.index("experimental").is_some()
+    assert d.host_pages.any {row=>row.id=="experimental" && row.index.is_some()}
+    assert settings_search_ids(d,"rust helpers").contains("experimental")
+    assert search_settings("interface runtime",Catalog.source()).any {hit=>hit.anchor=="experimental.frontend"}
+}
+
+test "a concurrent settings push forces one runtime readback without replaying a write" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.scopes=protocol.ALL_SCOPES
+    let snapshot=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?}
+    let body=protocol.field_json(std.json.Cursor.new(snapshot),"settingsResponse")?
+    let previous=protocol.field_json(std.json.Cursor.new(body),"settings")?
+    let requested=protocol.model_choice_json_set(previous,"bloodHelpersBackend","\"blood\"")
+    let fresh=protocol.model_choice_json_set(requested,"installedPlugins",r#"{"demo":{"version":"1","enabled":false,"disabledSkillIds":[],"disabledMcpServerNames":[]}}"#)
+    c.publish_settings("settings-read",body)?
+    let p=Preferences {}
+    assert p.start(mut c,"bloodHelpersBackend","\"blood\"")
+    let .Some(write)=c.take() else {assert false;return}
+    assert write.body==r#"{"bloodHelpersBackend":"blood"}"#
+    let pushed="{\"settings\":$fresh}"
+    c.publish_settings("settings-read",pushed)?
+    assert c.accept(write,200,"{\"settings\":$requested}","")
+    p.complete(mut c)
+    assert p.pending && c.settings.contains("demo")
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="settings-read"
+    assert c.accept(read,200,pushed,"")
+    p.complete(mut c)
+    assert !p.failed && !p.pending && c.settings.contains("demo")
+}

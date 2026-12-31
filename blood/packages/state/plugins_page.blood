@@ -1,0 +1,116 @@
+namespace state
+
+/// The settings scan has its own lifetime, independent of the MCP page's
+/// owner lookup. Discard its receipt on dismissal or an authority change.
+pub struct PluginsPage {
+    pub market:PluginMarket=PluginMarket {}
+    pub installed_only:bool=false
+    pub owner:Option<CatalogAuthority>=.None
+    pub project:str=""
+    pub location:str=""
+    pub rows:Vec<protocol.PluginPackage>=[]
+    pub matches:Vec<u64>=[]
+    pub query:str=""
+    pub limit:u64=32
+    pub generation:u64=0
+    pub read:u64=0
+    pub failed:bool=false
+    pub installed:str=""
+    pub model:u64=0
+    pub expanded:Option<u64>=.None
+}
+
+pub fn PluginsPage.leave(mut page:PluginsPage,mut c:Connection) {
+    if page.owner is .Some(owner) && owner.matches(c) {c.release_read(page.read);c.release_read(page.market.read)}
+    page=PluginsPage {generation:page.generation+1}
+}
+
+pub fn PluginsPage.filter(mut page:PluginsPage,value:str) {
+    page.query=value.clone()
+    page.matches.clear()
+    page.limit=32
+    let needle=std.text.lower(value.trim())
+    for i in 0..page.rows.len() {
+        let row=page.rows[i]
+        if page.installed_only && !row.installed {continue}
+        if needle.is_empty() || std.text.lower("${row.name} ${row.title} ${row.description}").contains(needle) ||
+            (row.skills.any {skill=>std.text.lower(skill).contains(needle)}) ||
+            (row.servers.any {server=>std.text.lower(server).contains(needle)}) {
+            page.matches.push(i)
+        }
+    }
+    page.market.matches.clear()
+    if page.market.open {
+        for i in 0..page.market.entries.len() {
+            let item=page.market.entries[i]
+            if needle.is_empty() || std.text.lower("${item.catalog} ${item.name} ${item.description}").contains(needle) {
+                page.market.matches.push(i)
+            }
+        }
+    }
+}
+
+pub fn PluginsPage.reload(mut page:PluginsPage,mut c:Connection,project:str,location:str) {
+    page.leave(mut c)
+    page.owner=.Some(CatalogAuthority.capture(c))
+    page.project=project.clone()
+    page.location=location.clone()
+    page.model=c.model_revision
+    page.installed=protocol.field_json(std.json.Cursor.new(c.settings),"installedPlugins")??""
+    if page.installed.is_empty() {return}
+    let payload=plugin_scan_payload(location)
+    page.read=c.call("refreshPlugins",payload)??0
+    page.failed=page.read==0
+}
+
+pub fn PluginsPage.update(mut page:PluginsPage,mut c:Connection,project:str,location:str) {
+    if c.phase!=.Live || c.awaiting_baseline() {
+        if page.owner.is_some() {page.leave(mut c)}
+        return
+    }
+    if !(page.owner is .Some(owner) && owner.matches(c)) || page.project!=project || page.location!=location {
+        page.reload(mut c,project,location)
+        return
+    }
+    page.update_market(mut c)
+    let changed=page.model!=c.model_revision
+    if changed {
+        page.model=c.model_revision
+        let current=protocol.field_json(std.json.Cursor.new(c.settings),"installedPlugins")??""
+        if current.is_empty()!=page.installed.is_empty() {
+            page.reload(mut c,project,location)
+            return
+        }
+        changed=current!=page.installed
+        if changed {
+            page.installed=move current
+            page.generation+=1
+        }
+    }
+    if page.read!=0 {
+        let .Some(reply)=c.receipt(page.read) else {return}
+        page.read=0
+        page.failed=true
+        if !reply.ok() {return}
+        let platform=if c.descriptor is .Some(env) {env.platform.clone()} else {""}
+        let kind=std.json.Cursor.new(location).str_or("kind","")??""
+        let decoded:Option<Vec<protocol.PluginPackage>>=try protocol.plugin_packages(reply.data,platform,kind)
+        let .Some(rows)=decoded else {return}
+        page.rows=move rows
+        let query=page.query.clone()
+        page.filter(query)
+        changed=true
+        page.failed=false
+    }
+    if changed && !page.installed.is_empty() {
+        let applied:Option<()>=try protocol.plugin_apply_settings(mut page.rows,page.installed)
+        if applied.is_none() {page.failed=true}
+        if page.installed_only {let query=page.query.clone();page.filter(query)}
+    }
+}
+
+pub fn PluginsPage.writable(page:PluginsPage,c:Connection,p:Preferences) -> bool {
+    page.owner is .Some(owner) && owner.matches(c) && c.phase==.Live && !c.awaiting_baseline() &&
+        page.model==c.model_revision && page.read==0 && !page.failed && !page.installed.is_empty() &&
+        c.permits("settings-write") && !p.pending
+}

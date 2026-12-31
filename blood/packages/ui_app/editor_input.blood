@@ -30,6 +30,12 @@ pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,field_h:f32)
                 if start>=e.lines.len() {break}
                 let end=e.lines.find_from("\n",start)??e.lines.len()
                 v.row_ix(i,ui.Box {h:.Fixed(m.editor_line.line_height)}) {mut v=>
+                    if e.gutter.removed.contains(i+1) {
+                        v.rect("deleted",ui.Box {w:.Fixed(3.0),h:.Fixed(4.0),style:v.style(ui.Style {bg:.Some(poraui.ink(t.danger))})})
+                    }
+                    if e.gutter.added.contains(i+1) {
+                        v.rect("added",ui.Box {w:.Fixed(3.0),h:.Fill,style:v.style(ui.Style {bg:.Some(poraui.ink(t.success))})})
+                    }
                     editor_line(s,mut v,"number",e.lines[start..end],t.muted,.Fill,m.editor_line,m.editor_cap_baseline,.Right)
                 }
                 start=end+1

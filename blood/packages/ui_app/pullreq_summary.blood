@@ -17,8 +17,9 @@ priv fn summary_description_card(s: Model, mut v: ui.View<Msg>, details: protoco
             poraui.text(mut v, "label", heading, t, poraui.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
             if p.can_edit_pr() {
                 let label = s.catalog.text("Edit description")
+                let edit_width=std.f32.min(body_w*0.5,advance(s,mut v,s.catalog.text("Edit"),ui.Font {size_pt:11.0,face:ui.FACE_MEDIUM})+38.0)
                 action(mut v, "edit-body", label, s.catalog.text("Edit"), t, ActionStyle {
-                    icon: .Some(.Pencil), height: 24.0, size: 11.0, muted: true
+                    icon: .Some(.Pencil), width: edit_width, height: 24.0, size: 11.0, muted: true
                 }, .PullRequests(.BeginEditBody))
             }
             if s.pr_activity.description_can_edit(p) && !inline_editing {
@@ -56,7 +57,6 @@ priv fn summary_description_card(s: Model, mut v: ui.View<Msg>, details: protoco
 
 priv fn summary_status_card(s: Model, mut v: ui.View<Msg>, details: protocol.Details, ready: protocol.PrReadiness, t: poraui.theme.Theme) {
     let p = s.pullreq.view()
-    let surface = content_fill(s)
     v.col("status", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
         poraui.text(mut v, "heading", s.catalog.text("Merge status"), t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
         v.row("state", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
@@ -78,20 +78,6 @@ priv fn summary_status_card(s: Model, mut v: ui.View<Msg>, details: protocol.Det
             let message=s.catalog.text(protocol.queue_state_message(queue.state)).to_owned()
             if queue.eta is .Some(seconds) {message.push(" · ${state.queue_eta(seconds.to_f64(),s.catalog.locale)}")}
             poraui.text(mut v,"queue",message,t,poraui.Text {size:11.5,width:.Fill,muted:true})
-        }
-        if !details.labels.is_empty() {
-            v.row("labels", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                poraui.text(mut v, "label", s.catalog.text("Labels"), t, poraui.Text { size: 11.0, muted: true })
-                for i in 0..details.labels.len() {
-                    v.col_ix(i,ui.Box {w:.Hug}) {mut v=>
-                        pr_label_chip(mut v, t, surface, details.labels[i], false)
-                    }
-                }
-            }
-        }
-        if !details.requested_reviewers.is_empty() {
-            let logins = std.text.join(details.requested_reviewers.map { item => item.login.clone() }, ", ")
-            poraui.text(mut v, "reviewers", "${s.catalog.text("Reviewers")}: $logins", t, poraui.Text { size: 11.0, muted: true, width: .Fill })
         }
         pullreq_checks(s,mut v,t,details.checks)
     }

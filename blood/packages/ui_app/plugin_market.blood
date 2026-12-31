@@ -1,0 +1,76 @@
+namespace ui_app
+
+priv fn market_list(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let page=s.plugins
+    let market=page.market
+    let generation=page.generation
+    if market.read!=0 {
+        utility_loader(s,mut v,"loading",s.catalog.text("Loading plugins and marketplaces…"),t,false)
+        return
+    }
+    if market.failed {
+        inline_alert(s,mut v,"failed",InlineAlert {tone:.Danger},ui.Box {},s.catalog.text("Couldn't load plugins."))
+        return
+    }
+    if market.partial {
+        inline_alert(s,mut v,"partial",InlineAlert {tone:.Warning},ui.Box {},s.catalog.text("Couldn't load plugins."))
+    }
+    if market.review is .Some(review) && market.selected is .Some(index) && index<market.entries.len() {
+        let item=review.item
+        let entry=market.entries[index]
+        section_heading(s,mut v,"heading","Plugin review")
+        content_group(s,mut v,"review",ui.Box {gap:8.0,pad:ui.Insets.all(12.0)}) {mut v=>
+            row_title(s,mut v,"title",item.title,false)
+            row_desc(s,mut v,"source",entry.catalog,false)
+            row_desc(s,mut v,"revision",review.revision,false)
+            if !item.skills.is_empty() {
+                section_heading(s,mut v,"skills","Skills")
+                for i in 0..item.skills.len() {
+                    v.col_at("skill",i,ui.Box {}) {mut v=>row_desc(s,mut v,"name",item.skills[i],false)}
+                }
+            }
+            if !item.servers.is_empty() {
+                section_heading(s,mut v,"servers","MCP servers")
+                for i in 0..item.servers.len() {
+                    v.col_at("server",i,ui.Box {}) {mut v=>row_desc(s,mut v,"name",item.servers[i],false)}
+                }
+                row_desc(s,mut v,"origin",review.origin,false)
+            }
+            if page.receipt_collision() {
+                inline_alert(s,mut v,"collision",InlineAlert {tone:.Warning},ui.Box {},
+                    s.catalog.text("A different plugin already uses this identifier. It will not be replaced."))
+            }
+            if !item.supported {
+                inline_alert(s,mut v,"unavailable",InlineAlert {tone:.Warning},ui.Box {},s.catalog.text("Unavailable on this device"))
+            }
+            v.row("actions",ui.Box {align:.Center,gap:6.0}) {mut v=>
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,poraui.Button {size:.Sm,variant:.Ghost},.Options(.Plugin(.CancelReview)))
+                let label=s.catalog.text(if entry.installed {"Update plugin"} else {"Install plugin"})
+                app_button(s,mut v,"install",label,t,poraui.Button {size:.Sm,variant:.Tertiary,
+                    disabled:!page.installable() || !page.writable(s.connection,s.prefs)},
+                    .Options(.Plugin(.Inspect {index,generation,install:true})))
+            }
+        }
+        return
+    }
+    if market.matches.is_empty() {
+        poraui.text(mut v,"empty",s.catalog.text("No plugins match your search."),t,poraui.Text {muted:true})
+    }
+    for i in 0..std.num.min(page.limit,market.matches.len()) {
+        let index=market.matches[i]
+        let entry=market.entries[index]
+        v.col_ix(index,ui.Box {}) {mut v=>
+            content_group(s,mut v,"package",ui.Box {gap:6.0,pad:ui.Insets.all(12.0)}) {mut v=>
+                row_title(s,mut v,"name",entry.name,false)
+                row_desc(s,mut v,"source",entry.catalog,false)
+                row_desc(s,mut v,"description",entry.description,false)
+                app_button(s,mut v,"inspect",s.catalog.text(if entry.installed {"Review update"} else {"Review"}),t,
+                    poraui.Button {size:.Sm,variant:.Tertiary,disabled:entry.unavailable},
+                    .Options(.Plugin(.Inspect {index,generation,install:false})))
+            }
+        }
+    }
+    if page.limit<market.matches.len() {
+        app_button(s,mut v,"more",s.catalog.text("Show more"),t,poraui.Button {variant:.Ghost},.Options(.Plugin(.More)))
+    }
+}

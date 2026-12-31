@@ -1,0 +1,122 @@
+namespace state
+
+/// An inspection authorizes only the selected entry and exact reviewed digest.
+/// Any new scan, host change or dismissal removes the review.
+pub struct PluginMarket {
+    pub open:bool=false
+    pub entries:Vec<protocol.MarketplaceEntry>=[]
+    pub receipts:Vec<protocol.MarketReceipt>=[]
+    pub refresh_ids:Vec<str>=[]
+    pub refreshing:bool=false
+    pub force_refresh:bool=false
+    pub partial:bool=false
+    pub matches:Vec<u64>=[]
+    pub selected:Option<u64>=.None
+    pub review:Option<protocol.PluginInspection>=.None
+    pub read:u64=0
+    pub failed:bool=false
+    pub writing:bool=false
+}
+
+pub fn PluginsPage.open_market(mut page:PluginsPage,mut c:Connection,force:bool=false) {
+    if page.market.writing || !(page.owner is .Some(owner) && owner.matches(c)) {return}
+    if page.market.read!=0 {c.release_read(page.market.read)}
+    let read=c.call("pluginCatalog",r#"{"action":"list"}"#)??0
+    page.market=PluginMarket {open:true,read,failed:read==0,force_refresh:force}
+    page.generation+=1
+}
+
+pub fn PluginsPage.installable(page:PluginsPage) -> bool {
+    let .Some(index)=page.market.selected else {return false}
+    let .Some(review)=page.market.review else {return false}
+    if index>=page.market.entries.len() || page.market.writing || page.market.read!=0 {return false}
+    let item=review.item
+    if !item.supported || (item.skills.is_empty() && item.servers.is_empty()) {return false}
+    let entry=page.market.entries[index]
+    !entry.unavailable && !page.receipt_collision()
+}
+
+pub fn PluginsPage.receipt_collision(page:PluginsPage) -> bool {
+    let .Some(index)=page.market.selected else {return false}
+    let .Some(review)=page.market.review else {return false}
+    if index>=page.market.entries.len() {return false}
+    let entry=page.market.entries[index]
+    for receipt in page.market.receipts {
+        if receipt.plugin==review.item.name && (receipt.catalog_id!=entry.catalog_id || receipt.entry!=entry.name) {return true}
+    }
+    page.rows.any {row=>row.name==review.item.name && !(entry.installed && row.source=="user")}
+}
+
+/// Consume a finite list captured by the initial response. A source may
+/// still have refreshedAt=0 after an error. Never enqueue it twice.
+priv fn next_catalog(mut page:PluginsPage,mut c:Connection) {
+    page.market.refreshing=false
+    while page.market.refresh_ids.try_remove(0) is .Some(id) {
+        let body="{\"action\":\"refresh\",\"catalogId\":${std.json.encode(id)}}"
+        page.market.read=c.call("pluginCatalog",body)??0
+        if page.market.read!=0 {page.market.refreshing=true;return}
+        page.market.partial=true
+    }
+}
+
+pub fn PluginsPage.inspect_package(mut page:PluginsPage,mut c:Connection,index:u64,install:bool) {
+    if !page.market.open || page.market.read!=0 || index>=page.market.entries.len() ||
+        page.market.entries[index].unavailable || !(page.owner is .Some(owner) && owner.matches(c)) {return}
+    let digest=""
+    if install {
+        if page.market.selected!=.Some(index) || !page.installable() {return}
+        let .Some(review)=page.market.review else {return}
+        digest=review.digest.clone()
+    }
+    let body=protocol.marketplace_request(page.market.entries[index],digest)
+    page.market.read=c.call("pluginCatalog",body)??0
+    page.market.failed=page.market.read==0
+    page.market.selected=.Some(index)
+    page.market.review=.None
+    page.market.writing=install && !page.market.failed
+    page.generation+=1
+}
+
+fn PluginsPage.update_market(mut page:PluginsPage,mut c:Connection) {
+    if page.market.read==0 {return}
+    let .Some(reply)=c.receipt(page.market.read) else {return}
+    page.market.read=0
+    let writing=page.market.writing
+    page.market.writing=false
+    page.market.failed=true
+    page.generation+=1
+    if !reply.ok() {
+        if page.market.refreshing {
+            page.market.failed=false
+            page.market.partial=true
+            next_catalog(mut page,mut c)
+        }
+        return
+    }
+    if writing {
+        let id=page.project.clone()
+        let location=page.location.clone()
+        page.reload(mut c,id,location)
+        return
+    }
+    if page.market.selected.is_some() {
+        let platform=if c.descriptor is .Some(env) {env.platform.clone()} else {""}
+        let kind=std.json.Cursor.new(page.location).str_or("kind","")??""
+        page.market.review=try protocol.marketplace_inspection(reply.data,platform,kind)
+        if page.market.review.is_none() {return}
+    } else {
+        let result:Option<protocol.MarketInventory>=try protocol.marketplace_entries(reply.data)
+        let .Some(snapshot)=result else {return}
+        if !page.market.refreshing {
+            for source in snapshot.sources {
+                if source.refreshed_at==0 || page.market.force_refresh {page.market.refresh_ids.push(source.id.clone())}
+            }
+        }
+        page.market.entries=move snapshot.entries
+        page.market.receipts=move snapshot.receipts
+        let query=page.query.clone()
+        page.filter(query)
+        next_catalog(mut page,mut c)
+    }
+    page.market.failed=false
+}

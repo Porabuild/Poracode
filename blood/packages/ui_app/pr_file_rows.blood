@@ -1,0 +1,91 @@
+namespace ui_app
+
+pub struct PrFileRow {
+    pub file:protocol.PrFile
+    pub fingerprint:str
+    pub label:str
+    pub added:str
+    pub removed:str
+}
+
+pub struct PrFileList {
+    pub generation:u64=0
+    pub revision:u64=0
+    pub bytes:u64=0
+    pub locale:str=""
+    pub rows:Vec<PrFileRow>=[]
+}
+
+fn PrFileList.current(list:PrFileList,p:state.PullRequests) -> bool {
+    list.generation==p.detail_generation && list.revision==p.patch.doc.revision &&
+        list.rows.len()==p.detail_files.len() && list.bytes==p.patch.doc.source.len()
+}
+
+priv fn viewed_fingerprint(doc:poradiff.FileDiff,path:str,additions:i64,deletions:i64) -> str {
+    for i in 0..doc.sections.len() {
+        let part=doc.sections[i]
+        if part.name!=path || part.start_byte>=part.end_byte || part.end_byte>doc.source.len() {continue}
+        // React splitUnifiedDiff removes the separator LF, not the final LF.
+        let end=part.end_byte
+        if i+1<doc.sections.len() && doc.source.byte(end-1)==10 {end-=1}
+        return protocol.pr_actions_ready_fingerprint(doc.source[part.start_byte..end],additions,deletions)
+    }
+    protocol.pr_actions_viewed_fingerprint(.None,additions,deletions)
+}
+
+priv fn pr_files(p:state.PullRequests,catalog:state.Catalog) -> PrFileList {
+    let list=PrFileList {generation:p.detail_generation,revision:p.patch.doc.revision,
+        bytes:p.patch.doc.source.len(),locale:catalog.locale.clone()}
+    let files=pr_changes_ordered_files(p.detail_files)
+    for file in files {
+        list.rows.push(PrFileRow {
+            file:file.clone(),fingerprint:viewed_fingerprint(p.patch.doc,file.path,file.additions,file.deletions)
+            label:catalog.text("Mark {0} viewed").to_owned().replace("{0}",file.path)
+            added:"+${file.additions}",removed:"−${file.deletions}"
+        })
+    }
+    move list
+}
+
+fn Model.prepare_pr_files(mut s:Model) {
+    let p=s.pullreq.view()
+    let cached=s.pr_flow.view().changes_diff.view().files
+    if !p.open || !p.selected {
+        if cached.rows.is_empty() {return}
+        let pf=s.pr_flow.view_of_mut()
+        let cd=pf[0].changes_diff.view_of_mut()
+        cd[0].files=PrFileList {}
+        return
+    }
+    if cached.current(p) && cached.locale==s.catalog.locale {return}
+    let list=pr_files(p,s.catalog)
+    let pf=s.pr_flow.view_of_mut()
+    let cd=pf[0].changes_diff.view_of_mut()
+    cd[0].files=move list
+}
+
+priv fn pr_file_rows(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,rows:Vec<PrFileRow>) {
+    let p=s.pullreq.view()
+    let pf=s.pr_flow.view()
+    for i in 0..std.num.min(rows.len(),p.limits.files) {
+        let file=rows[i].file
+        let fp=rows[i].fingerprint
+        let viewed_state = pf.viewed.state(s.connection, file.path, fp)
+        let is_viewed = viewed_state == .Viewed
+        v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
+            bg: .Some(poraui.ink(t.surface)), radius: 6.0
+        }) }) { mut v =>
+            let toggle_label=rows[i].label
+            app_checkbox(s, mut v, "viewed", toggle_label, is_viewed, t,
+                poraui.Choice { compact: true, disabled: viewed_disabled(s) },
+                .PrFlow(.ToggleFileViewed { path: file.path.clone(), additions: file.additions, deletions: file.deletions }))
+            file_mark(s,mut v,"icon",file.path,false,16.0,t)
+            poraui.text(mut v, "path", file.path, t, poraui.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO, muted: is_viewed })
+            if viewed_state == .Changed {
+                poraui.text(mut v, "changed", s.catalog.text("Changed"), t, poraui.Text { size: 10.5, color: .Some(t.warning) })
+            }
+            poraui.text(mut v, "adds", rows[i].added, t, poraui.Text { size: 11.0, color: .Some(t.success) })
+            poraui.text(mut v, "dels", rows[i].removed, t, poraui.Text { size: 11.0, color: .Some(t.danger) })
+        }
+    }
+}

@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import { session, key } from "./settings-session.mjs";
+import { DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY } from "../packages/app_web/browser/font-access.js";
 import { releaseStorage } from "../packages/app_web/browser/releases.js";
 
 const current = JSON.parse(
@@ -16,10 +17,15 @@ async function scrollSettings(page, end = true) {
 
 await test("device controls persist across restart, follow storage events and preserve unrelated fields", async () => {
   await session(async ({ page, link, pair, target, press, stored }) => {
-    await page.addInitScript((k) => {
-      if (!localStorage.getItem(k))
-        localStorage.setItem(k, JSON.stringify({ chatWidth: "wide", unknownFuture: { a: 42 } }));
-    }, key);
+    await page.addInitScript(
+      ([k, dismissal]) => {
+        // The desktop font prompt otherwise covers the Word wrap switch.
+        localStorage.setItem(dismissal, "dismissed");
+        if (!localStorage.getItem(k))
+          localStorage.setItem(k, JSON.stringify({ chatWidth: "wide", unknownFuture: { a: 42 } }));
+      },
+      [key, DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY],
+    );
     await page.goto(link);
     await press("Settings");
     await press("Appearance");
@@ -421,5 +427,30 @@ await test("device appearance applies and clears the renderer's width, density, 
     await page.keyboard.press("Escape");
     assert.equal((await stored()).uiFontFamily, "Aegean Sans");
     assert.equal(await font.inputValue(), "Aegean Sans");
+  });
+});
+
+await test("commit language survives a fresh browser client without changing interface language", async () => {
+  await session(async ({ page, link, pair, press, stored }) => {
+    await page.goto(link);
+    await press("Settings");
+    await press("General");
+    await press("Commit & PR language");
+    await press("Deutsch");
+    await page.waitForFunction(
+      (k) => JSON.parse(localStorage.getItem(k)).gitTextLanguage === "de",
+      key,
+    );
+    assert.notEqual((await stored()).locale, "de");
+    await page.goto(new URL("/index.html", link).href);
+    await page.goto(pair());
+    await press("Settings");
+    await press("General");
+    await press("Commit & PR language");
+    await press("Match app language");
+    await page.waitForFunction(
+      (k) => JSON.parse(localStorage.getItem(k)).gitTextLanguage === "match-app",
+      key,
+    );
   });
 });

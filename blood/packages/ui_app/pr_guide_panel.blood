@@ -38,7 +38,9 @@ priv fn pr_guide_configure_for_current(mut s: Model) -> bool {
         (ok, scope, input, surface)
     }
     if !valid { return false }
+    let language=s.git_language()
     let pf = s.pr_flow.view_of_mut()
+    pf[0].guide.language=move language
     pf[0].guide_scope = scope
     pf[0].guide.configure(mut s.connection, input, surface)
     true

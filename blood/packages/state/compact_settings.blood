@@ -49,9 +49,11 @@ pub fn Directory.phone_pages(mut d:Directory,labels:Catalog) {
         ("worktrees","Worktrees","Storage location and base folder")
         ("threads","Threads","Follow-up and archive behavior")
         ("search","Search","File search exclusions")
+        ("experimental","Experimental","")
         ("archived","Archived Threads","Restore or delete")
     ] {
         let index=d.index(id)
+        if id=="experimental" && index.is_none() {continue}
         d.host_pages.push(phone_page(id,title,hint,labels,index))
     }
 }

@@ -11,6 +11,8 @@ pub struct Preferences {
     pub key:str = ""
     pub value:str = ""
     pub base:str = ""
+    pub host_model:u64=0
+    pub rechecking:bool=false
     pub pins:str=""
     pub hidden_base:str=""
     pub pending:bool = false
@@ -22,7 +24,7 @@ pub struct Preferences {
 
 pub fn host_field(key:str) -> bool {
     match key {
-        "memory" | "searchUseIgnoreFiles" | "searchExclude" | "prMergeMethod" | "prAutomationDefault" |
+        "installedPlugins" | "bloodHelpersBackend" | "bloodFrontend" | "memory" | "searchUseIgnoreFiles" | "searchExclude" | "prMergeMethod" | "prAutomationDefault" |
         "worktreeStorageMode" | "worktreeBasePath" | "wslWorktreeBasePath" |
         "hiddenModels" | "disabledAgents" | "providerOrder" | "usage" | "enabledMcpServers" |
         "disabledBuiltInMcpServers" | "titleGenProvider" | "titleGenModel" | "titleGenEffort" | "titleGenFast" |
@@ -45,7 +47,7 @@ pub fn device_field(key:str) -> bool {
         "lastUsedProjectDirs" | "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |
         "chatWidth" | "uiDensity" | "interfaceContrast" | "uiFontFamily" | "codeFontFamily" |
         "colorfulProjectBadges" | "sidebarTranslucency" | "sidebarGlassTint" |
-        "locale" | "usageDisplayMode" | "usageDisplay" | "gitReviewMode" | "prCreateMode" |
+        "gitTextLanguage" | "locale" | "usageDisplayMode" | "usageDisplay" | "gitReviewMode" | "prCreateMode" |
         "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
         "notificationsEnabled" | "notificationSound" | "notificationFilter" | "notificationStatuses" |
         "notifyL2Cli" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
@@ -110,6 +112,8 @@ pub fn Preferences.start(mut p:Preferences, mut s:Connection, key:str, value:str
     let body="{${std.json.encode(key)}:$value}"
     if host_field(key) {
         let .Ok(token)=try s.request_json("settings-write",Command {body:move body}) else {return false}
+        p.rechecking=false
+        p.host_model=s.model_revision
         p.ticket=token
         p.epoch=s.epoch
         p.endpoint=s.endpoint.clone()
@@ -152,13 +156,28 @@ pub fn Preferences.complete(mut p:Preferences, mut s:Connection) {
     if p.drop_stale(mut s) {return}
     if p.ticket==0 {return}
     let .Some(reply)=s.receipt(p.ticket) else {return}
+    // A settings push can win while a host operation is outstanding. Read
+    // again once, never replay the write or apply an older whole-map echo.
+    let plugins=p.key=="installedPlugins"
+    let conflict=s.model_revision!=p.host_model
+    if conflict && !p.rechecking && reply.ok() {
+        p.rechecking=true
+        p.host_model=s.model_revision
+        p.ticket=s.request_json("settings-read",Command {})??0
+        if p.ticket!=0 {return}
+    }
+    let op=if p.rechecking {"settings-read"} else {"settings-write"}
+    p.rechecking=false
     p.ticket=0
     p.epoch=0
     p.endpoint=""
     p.client=""
     p.pending=false
-    let ok:Option<()> = if reply.ok() {try s.publish_settings("settings-write",reply.data)} else {.None}
-    p.failed=ok.is_none()
+    let ok:Option<()> = if reply.ok() && !conflict {try s.publish_settings(op,reply.data)} else {.None}
+    let incomplete=plugins && !protocol.model_choice_json_same(
+        protocol.field_json(std.json.Cursor.new(s.settings),p.key)??"",p.value)
+    p.failed=ok.is_none() || incomplete || ((p.key=="bloodHelpersBackend" || p.key=="bloodFrontend") &&
+        (protocol.field_json(std.json.Cursor.new(s.settings),p.key)??"")!=p.value)
     p.revision+=1
 }
 

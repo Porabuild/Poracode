@@ -24,6 +24,7 @@ const localFields = [
   "sidebarTranslucency",
   "sidebarGlassTint",
   "locale",
+  "gitTextLanguage",
   "usageDisplayMode",
   "usageDisplay",
   "gitReviewMode",

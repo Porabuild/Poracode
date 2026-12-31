@@ -65,6 +65,10 @@ priv fn sync_options(s: Model, mut v: ui.View<Msg>) {
     let labels = ["Fetch", "Pull", "Push", "Sync"]
     let procedures = ["gitFetch", "gitPull", "gitPush", "gitSync"]
     let status = s.git.repo.snapshot.status
+    let wrap=s.catalog.text(if repo_wrap(s) {"No wrap"} else {"Wrap lines"})
+    action(mut v,"wrap",wrap,wrap,s.theme,ActionStyle {icon:.Some(.WrapText)},.Git(.Wrap))
+    let refresh=s.catalog.text("Refresh")
+    action(mut v,"refresh",refresh,refresh,s.theme,ActionStyle {icon:.Some(.RefreshCw),disabled:s.git.repo.loading},.Git(.Refresh))
     for i in 0..4u64 {
         v.row_ix(i, ui.Box {}) { mut v =>
             let label = s.catalog.text(labels[i])

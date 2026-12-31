@@ -8,7 +8,7 @@ pub struct ReviewFocus {
     pub position:Option<poradiff.Position>=.None
     priv unified:Option<u64>=.None
     priv split:Option<u64>=.None
-    priv scrolled:bool=false
+    pub scrolled:bool=false
     pub loading:bool=false
     pub failed:bool=false
     priv token:u64=0

@@ -38729,5 +38729,117 @@
         "cases": [1]
       }
     }
+  },
+  "experimental-runtime-controls": {
+    "complete": false,
+    "features": ["catalog:settings:experimental", "view:SettingsOverlay"],
+    "implementation": [
+      "packages/state/experimental.blood",
+      "packages/state/settings_pages.blood",
+      "packages/state/compact_settings.blood",
+      "packages/state/preferences.blood",
+      "packages/state/settings_search_index.blood",
+      "packages/ui_app/experimental.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/state/experimental_tests.blood#Experimental runtime choices do not infer missing fields",
+      "packages/state/experimental_tests.blood#Experimental sidebar indexes",
+      "packages/state/experimental_tests.blood#a concurrent settings push forces one runtime readback",
+      "packages/ui_app/experimental_tests.blood#Experimental writes one runtime field",
+      "packages/ui_app/experimental_tests.blood#Experimental opt-in honors capability",
+      "tests/experimental-browser.test.mjs#all shipped catalogs translate runtime choices",
+      "tests/experimental-browser.test.mjs#paired runtime controls change only the backend"
+    ]
+  },
+  "settings-plugin-inventory": {
+    "complete": false,
+    "features": ["component:plugins", "view:SettingsOverlay"],
+    "implementation": [
+      "packages/protocol/plugin_settings.blood",
+      "packages/protocol/plugin_market.blood",
+      "packages/state/plugin_market.blood",
+      "packages/state/plugins_page.blood",
+      "packages/ui_app/plugins_page.blood",
+      "packages/ui_app/plugin_market.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/protocol/plugin_settings_tests.blood#plugin settings preserve sibling entries",
+      "packages/state/plugin_market_tests.blood#plugin marketplace binds installation",
+      "packages/state/plugin_market_tests.blood#marketplace loads a fresh catalog once",
+      "packages/state/plugin_market_tests.blood#marketplace repairs an unloaded same-source installation",
+      "packages/ui_app/plugins_page_tests.blood#Plugins settings refresh through the selected owner"
+    ]
+  },
+  "settings-language-and-panel": {
+    "complete": false,
+    "features": ["view:SettingsOverlay", "catalog:settings:general"],
+    "implementation": [
+      "packages/state/setting_rows.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/side_memory.blood",
+      "packages/ui_app/side_events.blood",
+      "packages/app_web/browser/device-settings.js",
+      "packages/app_web/browser/sidebar-memory.js"
+    ],
+    "checks": [
+      "packages/ui_app/experimental_tests.blood#General language and following controls",
+      "packages/ui_app/experimental_tests.blood#General centers the 920px desktop body",
+      "packages/ui_app/experimental_tests.blood#explicit panel actions retarget",
+      "tests/device-settings.test.mjs#commit language survives device reload",
+      "tests/sidebar-memory.test.mjs#panel follow supports React slices",
+      "tests/sidebar-memory.test.mjs#1.8.x panels migrate once",
+      "tests/settings-browser.test.mjs#commit language survives a fresh browser client"
+    ]
+  },
+  "selected-review-controls": {
+    "complete": false,
+    "features": ["view:PullRequestsOverlay"],
+    "implementation": [
+      "packages/ui_app/pr_detail_controls.blood",
+      "packages/ui_app/pr_file_rows.blood",
+      "packages/ui_app/pr_guide_panel.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/ui_app/pullreq_navigation.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/pullreq.blood"
+    ],
+    "checks": [
+      "packages/ui_app/review_controls_tests.blood#review header binds automation reads",
+      "packages/ui_app/review_controls_tests.blood#viewed fingerprints match React splitUnifiedDiff",
+      "packages/ui_app/review_controls_tests.blood#detail automation keeps its read",
+      "packages/ui_app/review_controls_tests.blood#review guide uses the selected commit language"
+    ]
+  },
+  "review-editor-gutter": {
+    "complete": false,
+    "features": ["view:FileEditorOverlay"],
+    "implementation": [
+      "packages/ui_app/editor_gutter.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/state/file_tabs.blood"
+    ],
+    "checks": ["packages/ui_app/review_controls_tests.blood#review editor highlights track"]
+  },
+  "review-wrap-control": {
+    "complete": false,
+    "features": ["view:GitReviewOverlay"],
+    "implementation": [
+      "packages/ui_app/patch_wrap.blood",
+      "packages/ui_app/patch_table.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/branch.blood"
+    ],
+    "checks": [
+      "packages/ui_app/review_controls_tests.blood#Git and PR diff digits remain readable",
+      "packages/ui_app/review_controls_tests.blood#review wrap keeps tabs",
+      "packages/ui_app/review_controls_tests.blood#wrapped Git viewport keeps long lines"
+    ]
   }
 }

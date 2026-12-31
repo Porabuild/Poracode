@@ -74,22 +74,25 @@ pub fn Model.pr_sidebar_reset(mut s: Model) {
     sb[0] = pr_sidebar_ui_new()
 }
 
-priv fn pr_sidebar_watch_context(s: Model) -> state.PrFlowWatchResolutionContext {
-    let settings_cursor = std.json.Cursor.new(s.connection.settings)
-    let settings = protocol.PrFlowWatchSettings {
-        provider: settings_cursor.str_or("prWatchProvider", "") ?? ""
-        model: settings_cursor.str_or("prWatchModel", "") ?? ""
-        effort: settings_cursor.str_or("prWatchEffort", "") ?? ""
-        selection_json: protocol.field_json(settings_cursor, "prWatchSelection") ?? ""
+priv fn pr_sidebar_watch_context(s: Model,location:str="") -> state.PrFlowWatchResolutionContext {
+    let source=if location.is_empty() {s.git.repo.location} else {location}
+    let place=std.json.Cursor.new(source)
+    let kind=place.str_or("kind","posix")??"posix"
+    let config=state.git_flow_read_conflict_settings(kind,s.connection.settings)
+    let settings=protocol.PrFlowWatchSettings {
+        provider:config.provider.clone(),model:config.model.clone(),effort:config.effort.clone(),fast:config.fast
+        selection_json:if config.canonical {config.selection.json()} else {""}
     }
-    let agents: Vec<protocol.PrFlowWatchAgent> = []
+    let agents:Vec<protocol.PrFlowWatchAgent>=[]
+    let wsl:Vec<protocol.PrFlowWatchAgent>=[]
     for p in s.connection.providers {
         if protocol.pr_flow_watch_agent_from_raw(p.raw) is .Some(agent) {
-            agents.push(move agent)
+            if p.environment=="wsl" {agent.env_distro=p.distro.clone();wsl.push(move agent)}
+            else {agents.push(move agent)}
         }
     }
     state.PrFlowWatchResolutionContext {
-        location_kind: "posix", distro: "", windows_agents: agents, wsl_agents: [], settings
+        location_kind:kind,distro:place.str_or("distro","")??"",windows_agents:agents,wsl_agents:wsl,settings
     }
 }
 
@@ -202,7 +205,7 @@ pub fn Model.pr_sidebar_action(mut s: Model, event: PrSidebarAction) {
             let kind = if s.connection.commit_agent() is .Some(idx) {
                 s.connection.providers[idx].kind.clone()
             } else { "" }
-            let locale = s.catalog.locale.clone()
+            let locale = s.git_language()
             let pf = s.pr_flow.view_of_mut()
             let sb = pf[0].sidebar.view_of_mut()
             let _ = sb[0].create.generate_summary(mut s.connection, kind, "", locale)
@@ -211,7 +214,7 @@ pub fn Model.pr_sidebar_action(mut s: Model, event: PrSidebarAction) {
             let kind = if s.connection.commit_agent() is .Some(idx) {
                 s.connection.providers[idx].kind.clone()
             } else { "" }
-            let locale = s.catalog.locale.clone()
+            let locale = s.git_language()
             let pf = s.pr_flow.view_of_mut()
             let sb = pf[0].sidebar.view_of_mut()
             let _ = sb[0].create.submit(mut s.connection, draft, kind, "", locale)

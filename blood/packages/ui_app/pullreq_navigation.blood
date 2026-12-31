@@ -78,7 +78,7 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, widt
     } else { ready.status_label.clone() }
     let rail=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
     let room=width-(if rail {48.0} else {350.0})
-    let tight=room<664.0
+    let tight=room<778.0
     let icon=ActionStyle {height:32.0,width:32.0,label:false,center:true,muted:false,glyph:14.0,inset:0.0}
     let label=s.catalog.text(queued_label).to_owned()
     let state_width=if tight {32.0f32} else {advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0}
@@ -94,7 +94,7 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, widt
             trailing:if tight || state_items(s).is_empty() {.None} else {.Some(.ChevronDown)}
         },.PullRequests(.OpenMenu("state"))) {mut v=>pr_state_icon(s,mut v,"icon",t,pr_state,status,tone)}
         if !tight {
-            poraui.text(mut v,"where",where_text,t,poraui.Text {size:12.0,muted:true,width:.Fixed(std.f32.min(location,room-540.0))})
+            poraui.text(mut v,"where",where_text,t,poraui.Text {size:12.0,muted:true,width:.Fixed(std.f32.min(location,room-654.0))})
         }
         if p.loading_detail && p.details.is_none() {
             pixel_loader(s, mut v, "loading-label", 16.0, t.muted, s.catalog.text("Loading"))
@@ -109,6 +109,7 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, widt
             }
         }
         v.spacer("gap",.Fill,.Hug)
+        if room>=460.0 && p.details.is_some() {detail_tools(s,mut v,t,false)}
         if room>=268.0 {checkout_button(s,mut v,t,room)}
         if room>=236.0 {merge_control(s,mut v,t,false)}
         action(mut v,"more",s.catalog.text("More actions"),"",t,

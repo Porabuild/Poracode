@@ -1,0 +1,90 @@
+namespace protocol
+
+pub struct MarketplaceEntry {
+    pub catalog_id:str
+    pub catalog:str
+    pub name:str
+    pub description:str
+    pub unavailable:bool
+    pub installed:bool
+}
+
+pub struct PluginInspection {
+    pub digest:str
+    pub item:PluginPackage
+    pub revision:str
+    pub origin:str
+}
+
+pub struct MarketReceipt {
+    pub catalog_id:str
+    pub entry:str
+    pub plugin:str
+}
+
+pub struct MarketSource {
+    pub id:str
+    pub refreshed_at:u64
+}
+
+pub struct MarketInventory {
+    pub sources:Vec<MarketSource>=[]
+    pub entries:Vec<MarketplaceEntry>=[]
+    pub receipts:Vec<MarketReceipt>=[]
+}
+
+pub fn marketplace_entries(raw:str) -> MarketInventory fails {std.json.Bad,Rejection} {
+    let doc=std.json.Cursor.new(raw)
+    let result=MarketInventory {}
+    let receipts=Set.new<str>()
+    let installed=doc.field("installations")?
+    while installed.next_elem()? is .Some(row) {
+        let catalog=required(row,"catalogId")?
+        let name=required(row,"entryName")?
+        result.receipts.push(MarketReceipt {catalog_id:catalog.clone(),entry:name.clone(),plugin:required(row,"pluginName")?})
+        let _=receipts.insert("$catalog/$name")
+    }
+    let sources=doc.field("catalogs")?
+    while sources.next_elem()? is .Some(source) {
+        let catalog=required(source,"id")?
+        let title=required(source,"name")?
+        result.sources.push(MarketSource {id:catalog.clone(),refreshed_at:source.field("refreshedAt")?.as_u64()?})
+        let entries=source.field("entries")?
+        while entries.next_elem()? is .Some(entry) {
+            let name=required(entry,"name")?
+            let unavailable=entry.field("unavailable")?
+            let unsupported=entry.field("source")?.str_or("type","unsupported")?=="unsupported"
+            result.entries.push(MarketplaceEntry {
+                catalog_id:catalog.clone(),catalog:title.clone(),name:name.clone(),description:entry.str_or("description","")?
+                unavailable:unsupported || unavailable.next_elem()?.is_some()
+                installed:receipts.contains("$catalog/$name")
+            })
+        }
+    }
+    move result
+}
+
+pub fn marketplace_inspection(raw:str,platform:str,kind:str) -> PluginInspection fails {std.json.Bad,Rejection} {
+    let inspection=std.json.Cursor.new(raw).field("inspection")?
+    let plugin=field_json(inspection,"plugin")?
+    let rows=plugin_packages("{\"plugins\":[$plugin]}",platform,kind)?
+    let .Some(item)=rows.try_remove(0) else {fail .Invalid}
+    let servers=inspection.field("plugin")?.field("mcpServers")?
+    let origin=""
+    while servers.next_elem()? is .Some(row) {
+        let entry=row.field("entry")?
+        if !origin.is_empty() {origin.push("\n")}
+        if entry.str_or("type","")?=="stdio" {
+            origin.push(required(entry,"command")?)
+            let args=entry.field("args")?
+            while args.next_elem()? is .Some(arg) {origin.push(" ");origin.push(arg.as_str()?)}
+        } else {origin.push(required(entry,"url")?)}
+    }
+    PluginInspection {digest:required(inspection,"digest")?,revision:required(inspection,"revision")?,item:move item,origin:move origin}
+}
+
+pub fn marketplace_request(entry:MarketplaceEntry,digest:str) -> str {
+    let op=if digest.is_empty() {"inspect"} else if entry.installed {"update"} else {"install"}
+    let pin=if digest.is_empty() {""} else {",\"reviewDigest\":${std.json.encode(digest)}"}
+    "{\"action\":${std.json.encode(op)},\"catalogId\":${std.json.encode(entry.catalog_id)},\"entryName\":${std.json.encode(entry.name)}$pin}"
+}

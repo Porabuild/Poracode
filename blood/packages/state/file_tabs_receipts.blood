@@ -252,6 +252,7 @@ priv fn file_tabs_apply_refresh(mut f: FileTabs, batch: FileTabsRefreshBatch) {
         }
         let git_diff = f.buffers[index].git_diff.clone()
         let buffer = file_tabs_buffer_from_read(mut f, result, read.path, git_diff)
+        buffer.review_base=f.buffers[index].review_base.clone()
         f.buffers[index] = move buffer
         mut_changed = true
     }

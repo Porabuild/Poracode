@@ -61,6 +61,8 @@ pub struct PrFlowUi {
     pub viewed: state.PrViewedSync = state.PrViewedSync.new("", .None, .None)
     pub viewed_pending: bool = false
     pub viewed_scope: str = ""
+    pub viewed_generation:u64=0
+    pub viewed_head:str=""
     pub viewed_last_write: str = ""
     pub viewed_error: str = ""
     pub line_drafts: state.PrReviewDrafts = state.PrReviewDrafts.new()
@@ -326,6 +328,7 @@ pub fn Model.pr_flow_on_pullreq_selection_change(mut s: Model) {
     let key = pr_flow_draft_key(s.pullreq.view())
     let scope_changed = s.pr_flow.view().checks_eta_scope != key || s.pr_flow.view().viewed_scope != key
     if scope_changed {
+        s.detail_watch_close()
         let pf = s.pr_flow.view_of_mut()
         pf[0].checks_eta.close(mut s.connection)
         pf[0].checks_eta_requested = false
@@ -336,6 +339,7 @@ pub fn Model.pr_flow_on_pullreq_selection_change(mut s: Model) {
         pf[0].guide_scope = ""
         pf[0].viewed_pending = false
         pf[0].viewed_scope = key.clone()
+        pf[0].viewed_error=""
         if key.is_empty() {
             pf[0].viewed.dispose(mut s.connection)
         } else {
@@ -356,6 +360,7 @@ pub fn Model.pr_flow_clear_feedback(mut s: Model) {
 }
 
 pub fn Model.reset_pr_flow(mut s: Model) {
+    s.detail_watch_close()
     s.pr_sidebar_reset()
     s.pr_write_reset()
     let pf = s.pr_flow.view_of_mut()
@@ -534,48 +539,6 @@ priv fn pr_flow_sync_checks_eta(mut s: Model, now_ms: i64) {
     pf[0].checks_eta_scope = scope
     let _ = pf[0].checks_eta.sync(mut s.connection, project_id, location,
         has_source, forge, source_host, source_repo, checks, now_ms)
-}
-
-priv fn pr_flow_toggle_viewed(mut s: Model, path: str, additions: i64, deletions: i64) {
-    let scope = pr_flow_draft_key(s.pullreq.view())
-    if scope.is_empty() { return }
-    let fp = protocol.pr_actions_viewed_fingerprint(.None, additions, deletions)
-    let pf = s.pr_flow.view_of_mut()
-    if pf[0].viewed_scope != scope {
-        pf[0].viewed_scope = scope.clone()
-        pf[0].viewed.configure(mut s.connection, scope, .None)
-    }
-    let current = pf[0].viewed.state(s.connection, path, fp)
-    let changed = if current == .Viewed {
-        pf[0].viewed.clear(mut s.connection, path)
-    } else {
-        pf[0].viewed.mark(mut s.connection, path, fp)
-    }
-    if changed {
-        if pf[0].viewed.input.is_some() {
-            pf[0].viewed_pending = true
-        } else if pf[0].viewed.take_local_write() is .Some(raw) {
-            pf[0].viewed_last_write = move raw
-        }
-    }
-}
-
-priv fn pr_flow_refresh_viewed(mut s: Model) {
-    let (ok, scope, input) = {
-        let p = s.pullreq.view()
-        let sc = pr_flow_draft_key(p)
-        let valid = !sc.is_empty() && p.detail_source.is_some() && !p.detail_location.is_empty()
-        let inp = state.PrViewedInput {
-            location: p.detail_location.clone(), source: p.detail_source.clone(), number: p.detail_number
-        }
-        (valid, sc, inp)
-    }
-    if !ok { return }
-    let pf = s.pr_flow.view_of_mut()
-    pf[0].viewed_scope = scope.clone()
-    pf[0].viewed.configure(mut s.connection, scope, .Some(input))
-    if pf[0].viewed.refresh(mut s.connection) { pf[0].viewed_pending = true }
-    else { let err = pf[0].viewed.take_error(); pf[0].viewed_error = move err }
 }
 
 priv fn pr_flow_save_line_draft(mut s: Model) {

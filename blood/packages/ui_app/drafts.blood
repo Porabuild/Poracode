@@ -377,9 +377,10 @@ pub fn Model.reconcile(mut s: Model) {
     s.transfer_tick()
     s.servers.update(mut s.connection)
     s.update_pref_owner()
+    if s.connection.phase == .Live {s.prefs.complete(mut s.connection)}
+    s.update_plugins()
     if s.connection.phase == .Live {
         s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
-        s.prefs.complete(mut s.connection)
         s.links.refresh(s.directory,s.prefs,s.catalog)
         if s.media.menu {s.refresh_additions()}
         if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}

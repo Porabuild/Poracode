@@ -1,0 +1,117 @@
+namespace ui_app
+
+test "Experimental writes one runtime field and keeps paired frontend read only" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let m=provide {std.sys.Host} {prepared_composer_model(surface,true)?}
+        m.managed=surface==.Desktop
+        m.remote_session=!m.managed
+        m.connection.settings=r#"{"bloodFrontend":true,"bloodHelpersBackend":"rust","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"rust","frontendAvailable":true,"activeFrontend":"blood"}}"#
+        m.connection.model_revision+=1
+        m.open_options("experimental",true)
+        assert m.directory.active=="experimental"
+        let h=poraui.scene.Harness.open<Model,Msg>(move m,if surface==.Desktop {1280.0} else {390.0},844.0,true)
+        h.redraw()
+        let rows="surface/settings/detail/page/runtimes/rows"
+        let front="$rows/experimental.frontend/toggle/action"
+        assert h.find(front).is_some()
+        let _=h.click(front)
+        if surface==.Browser {
+            assert !h.model.prefs.pending
+            assert h.click("$rows/experimental.backend/toggle/action")
+        }
+        assert h.model.prefs.pending
+        let .Some(write)=h.model.connection.take() else {assert false;return}
+        assert write.operation=="settings-write"
+        assert write.body==if surface==.Desktop {r#"{"bloodFrontend":false}"#} else {r#"{"bloodHelpersBackend":"blood"}"#}
+        assert h.model.connection.accept(write,503,"","")
+        h.model.reconcile()
+        assert h.model.prefs.failed && !h.model.prefs.pending
+    }
+}
+
+test "Experimental opt-in honors capability, override and stale host generations" {
+    let m=provide {std.sys.Host} {prepared_composer_model(.Desktop,true)?}
+    m.managed=true
+    m.remote_session=false
+    m.connection.settings=r#"{"bloodFrontend":false,"bloodHelpersBackend":"blood","experimentalRuntime":{"environmentOverride":false,"available":true,"activeBackend":"blood","frontendAvailable":true,"activeFrontend":"electron"}}"#
+    m.connection.model_revision+=1
+    m.open_options("experimental",true)
+    let epoch=m.connection.epoch
+    let revision=m.form.revision
+    m.options_action(.Runtime {frontend:true,revision,epoch:epoch+1})
+    assert !m.prefs.pending
+    m.options_action(.Runtime {frontend:true,revision,epoch})
+    let .Some(write)=m.connection.take() else {assert false;return}
+    assert write.body==r#"{"bloodFrontend":true}"#
+    assert m.connection.accept(write,503,"","")
+    m.reconcile()
+    m.options_action(.Runtime {frontend:false,revision:m.form.revision,epoch})
+    let .Some(revert)=m.connection.take() else {assert false;return}
+    assert revert.body==r#"{"bloodHelpersBackend":"rust"}"#
+}
+
+test "General language and following controls use independent device and panel state" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.managed=true
+    m.remote_session=false
+    m.open_options("general",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,1280.0,900.0,true)
+    h.redraw()
+    assert h.click("surface/settings/detail/page/workspace-interface/rows/general.rightPanelFollowsThread/toggle/action")
+    assert !h.model.terminal_hub.panel.right_panel_follows_thread && !h.model.prefs.pending
+    let saved=h.model.side_memory_snapshot()
+    assert h.model.restore_side_memory(r#"{"version":1,"threadListLayout":"flat"}"#)
+    assert h.model.terminal_hub.panel.right_panel_follows_thread
+    assert h.model.restore_side_memory(saved)
+    assert !h.model.terminal_hub.panel.right_panel_follows_thread
+    assert h.model.form.rows[1].field=="gitTextLanguage"
+    assert h.model.form.rows[1].value=="English"
+    assert h.model.form.rows[1].items.len()==14
+    h.model.options_action(.Commit {index:1,revision:h.model.form.revision,target:8})
+    assert h.model.prefs.value=="\"de\""
+    h.model.device_result(h.model.prefs.revision,true,r#"{"gitTextLanguage":"de"}"#)
+    assert h.model.git_language()=="German"
+    h.model.options_action(.Search("commit message"))
+    let .Some(hit)=h.model.directory.matches.find_index {entry=>entry.anchor=="general.commitPrLanguage"} else {assert false;return}
+    h.redraw()
+    assert h.find("surface/settings/sidebar/sections/empty").is_none()
+    assert h.click("surface/settings/sidebar/sections/result/#$hit/jump/action")
+    h.redraw()
+    assert h.model.directory.active=="general" && h.model.directory.query.is_empty()
+}
+
+test "explicit panel actions retarget a pinned checkout and repeated toggles stay on that checkout" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    m.terminal_hub.panel.right_panel_follows_thread=false
+    m.panel_scope=.Some(PanelScope {project:"different",worktree:"worktree"})
+    m.git.repo.project="different"
+    m.git.repo.worktree="worktree"
+    assert m.target_thread_panel()
+    assert m.panel_scope is .Some(scope) && scope.project==m.selected_project && scope.worktree==m.thread_worktree()
+    m.refresh_repository()
+    assert !m.target_thread_panel()
+    let project=m.git.repo.project.clone()
+    m.selected_project="different"
+    m.refresh_repository()
+    assert m.git.repo.project==project
+}
+
+test "General centers the 920px desktop body and keeps the compact shortcut button touch sized" {
+    for surface in [Surface.Desktop,.Browser] {
+        let model=provide {std.sys.Host} {ready_model(surface)?}
+        model.open_options("general",true)
+        let h=poraui.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+        h.redraw()
+        let root="surface/settings/detail/page"
+        let .Some(box)=h.find("$root/language") else {assert false;return}
+        assert box.w==920.0 && box.x==435.0
+        let .Some(pick)=h.find("$root/language/rows/general.commitPrLanguage/value/action") else {assert false;return}
+        assert pick.x==1158.0 && pick.w==180.0 && pick.h==36.0
+    }
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.open_options("general",true)
+    let h=poraui.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    let .Some(box)=h.find("surface/settings/detail/page/workspace-interface/rows/pin-control/count/action") else {assert false;return}
+    assert box.h==44.0 && box.w==72.0 && std.f32.abs(box.x-291.8)<0.1
+}

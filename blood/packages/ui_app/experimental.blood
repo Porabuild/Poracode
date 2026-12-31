@@ -1,0 +1,65 @@
+namespace ui_app
+
+priv fn Model.local_runtime(s:Model) -> bool {
+    s.surface==.Desktop && s.managed && !s.remote_session
+}
+
+priv fn Model.runtime_writable(s:Model,frontend:bool) -> bool {
+    s.page==.Settings && s.directory.active=="experimental" && !s.directory.suspended &&
+        s.form.model==s.connection.model_revision && s.directory.host==s.connection.host_id &&
+        s.connection.phase==.Live && !s.connection.awaiting_baseline() &&
+        s.connection.permits("settings-write") && !s.prefs.pending &&
+        (if frontend {s.local_runtime() && s.form.runtime.frontend.enabled} else {s.form.runtime.backend.enabled})
+}
+
+fn Model.toggle_runtime(mut s:Model,frontend:bool,revision:u64,epoch:u64) {
+    if revision!=s.form.revision || epoch!=s.connection.epoch || !s.runtime_writable(frontend) {return}
+    let key=if frontend {"bloodFrontend"} else {"bloodHelpersBackend"}
+    let value=if frontend {
+        if s.form.runtime.frontend.selected {"false"} else {"true"}
+    } else if s.form.runtime.backend.selected {"\"rust\""} else {"\"blood\""}
+    if !s.prefs.start(mut s.connection,key,value) {s.prefs.failed=true}
+}
+
+priv fn runtime_row(s:Model,mut v:ui.View<Msg>,choice:state.RuntimeChoice,frontend:bool) {
+    let title=s.catalog.text(if frontend {"Blood Frontend"} else {"Blood Backend"})
+    let local=!frontend || s.local_runtime()
+    let status=s.catalog.text(if local {choice.status} else {"Desktop app only"})
+    let key=if frontend {"experimental.frontend"} else {"experimental.backend"}
+    let phone=compact(s.surface,v.width())
+    scoped_setting_row(s,mut v,key,title,status,phone,false) {mut v=>
+        app_switch(s,mut v,"toggle",title,local && choice.selected,page_theme(s),
+            poraui.Choice {compact:true,disabled:!s.runtime_writable(frontend)},
+            .Options(.Runtime {frontend,revision:s.form.revision,epoch:s.connection.epoch}))
+    }
+}
+
+priv fn runtime_notices(s:Model,mut v:ui.View<Msg>,choice:state.RuntimeChoice,frontend:bool) {
+    if !choice.warning.is_empty() {
+        inline_alert(s,mut v,if frontend {"frontend-warning"} else {"backend-warning"},
+            InlineAlert {tone:.Warning},ui.Box {},s.catalog.text(choice.warning))
+    }
+    if choice.forced {
+        let message=if frontend {"An environment variable selects the frontend."} else {"An environment variable selects the backend."}
+        inline_alert(s,mut v,if frontend {"frontend-override"} else {"backend-override"},
+            InlineAlert {},ui.Box {},s.catalog.text(message))
+    }
+}
+
+priv fn experimental_settings(s:Model,mut v:ui.View<Msg>) {
+    let runtime=s.form.runtime
+    v.col("runtimes",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        general_heading(s,mut v,"Runtimes")
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) {mut v=>
+            runtime_row(s,mut v,runtime.backend,false)
+            content_divider(s,mut v,"divider")
+            runtime_row(s,mut v,runtime.frontend,true)
+        }
+        runtime_notices(s,mut v,runtime.backend,false)
+        if s.local_runtime() {runtime_notices(s,mut v,runtime.frontend,true)}
+        if !s.prefs.pending && (runtime.backend.pending || (s.local_runtime() && runtime.frontend.pending)) {
+            inline_alert(s,mut v,"restart",InlineAlert {},ui.Box {},s.catalog.text(
+                if s.local_runtime() {"Restart to apply"} else {"Restart the host to apply this change."}))
+        }
+    }
+}

@@ -58,6 +58,7 @@ fn ProjectEditor.use_host_copy(mut e:ProjectEditor) {
     if copy.file.path!=path || e.tabs.buffers[index].instance!=copy.instance {return}
     let diff=e.tabs.buffers[index].git_diff.clone()
     let fresh=file_tabs_buffer_from_read(mut e.tabs,copy.file,path,diff)
+    fresh.review_base=e.tabs.buffers[index].review_base.clone()
     e.tabs.buffers[index]=move fresh
     e.tabs.revision+=1
     e.error=""

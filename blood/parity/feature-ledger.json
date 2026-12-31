@@ -69,13 +69,13 @@
     },
     {
       "id": "catalog:settings:experimental",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["experimental-runtime-controls"]
     },
     {
       "id": "catalog:settings:general",
       "status": "verified",
-      "proofs": ["preference-pages", "settings-catalog-and-shortcut"]
+      "proofs": ["preference-pages", "settings-catalog-and-shortcut", "settings-language-and-panel"]
     },
     {
       "id": "catalog:settings:memory",
@@ -303,8 +303,8 @@
     {
       "id": "component:plugins",
       "source": "src/renderer/components/plugins",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["settings-plugin-inventory"]
     },
     {
       "id": "component:privacy",
@@ -5549,7 +5549,7 @@
       "id": "view:FileEditorOverlay",
       "source": "src/renderer/views/FileEditorOverlay",
       "status": "partial",
-      "proofs": ["compact-workspace", "editor-remaining"]
+      "proofs": ["compact-workspace", "editor-remaining", "review-editor-gutter"]
     },
     {
       "id": "view:GitHubActionsView",
@@ -5565,6 +5565,7 @@
         "compact-workspace",
         "git-review",
         "review-annotation-surface",
+        "review-wrap-control",
         "shared-diff-controls"
       ]
     },
@@ -5608,7 +5609,7 @@
       "id": "view:PullRequestsOverlay",
       "source": "src/renderer/views/PullRequestsOverlay",
       "status": "partial",
-      "proofs": ["pending-pr-ask", "review-workspace"]
+      "proofs": ["pending-pr-ask", "review-workspace", "selected-review-controls"]
     },
     {
       "id": "view:PullRequestsView",
@@ -5629,10 +5630,13 @@
       "proofs": [
         "archive-manage",
         "device-themes",
+        "experimental-runtime-controls",
         "helper-settings",
         "preference-pages",
         "project-search-overrides",
         "scoped-settings",
+        "settings-language-and-panel",
+        "settings-plugin-inventory",
         "terminal-window-effects",
         "usage-preferences",
         "worktree-folders"

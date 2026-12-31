@@ -8,6 +8,14 @@ priv fn pr_flow_test_open_detail(mut h: poraui.scene.Harness<Model, Msg>) {
     ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", std.text.repeat("a", 40))
 }
 
+priv fn pr_flow_settle_initial_watch(mut h:poraui.scene.Harness<Model,Msg>) {
+    let .Some(read)=h.model.connection.take() else {assert false;return}
+    assert read.operation=="pr-watch-read" && read.path.ends_with("&prNumber=1")
+    assert h.model.connection.accept(read,200,r#"{"watch":null}"#,"")
+    h.model.update_pullreq()
+    assert h.model.detail_watch.view().watch_loaded && h.model.detail_watch.view().mode()=="off"
+}
+
 test "pr_flow linked PR ordering, row menu and mark-ready/convert-to-draft control mapping" {
     let model = provide { std.sys.Host } { ready_model(.Desktop)? }
     let project_id = model.connection.workspace.threads[0].project.clone()
@@ -44,6 +52,7 @@ test "pr_flow Link PR dialog selects filtered visible item and closes on receipt
     let thread_id = model.connection.workspace.threads[0].id.clone()
     let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_flow_test_open_detail(mut h)
+    pr_flow_settle_initial_watch(mut h)
     let cmds = ui.Cmds.new<Msg>()
     h.model.pr_flow_action(.OpenLink { thread_id }, mut cmds)
     let .Some(list_req) = h.model.connection.take() else { assert false; return }
@@ -360,6 +369,7 @@ test "pr_flow Link PR dialog locks Escape and CloseLink while submitting" {
     let thread_id = model.connection.workspace.threads[0].id.clone()
     let h = poraui.scene.Harness.open<Model, Msg>(move model, 1280.0, 900.0, true)
     pr_flow_test_open_detail(mut h)
+    pr_flow_settle_initial_watch(mut h)
     let cmds = ui.Cmds.new<Msg>()
     h.model.pr_flow_action(.OpenLink { thread_id }, mut cmds)
     if h.model.connection.take() is .Some(list_req) {

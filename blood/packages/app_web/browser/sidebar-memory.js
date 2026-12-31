@@ -56,6 +56,30 @@ function readOverlay(storage) {
   return { kind: "malformed" };
 }
 
+// React writes a flat slice now. Older versions used a Zustand envelope.
+// Neither an unreadable document nor an unknown version may be overwritten.
+function readPanel(storage) {
+  const raw = storage.getItem(panelKey);
+  if (raw === null) return { kind: "absent", slice: {} };
+  const doc = read(storage, panelKey);
+  if (!doc) return { kind: "malformed" };
+  const nested = Object.hasOwn(doc, "state");
+  const slice = nested ? record(doc.state) : doc;
+  if (!slice) return { kind: "malformed" };
+  for (const version of [doc.version, slice.version]) {
+    if (version == null || version === 0 || version === 1) continue;
+    return { kind: Number.isInteger(version) && version > 1 ? "future" : "malformed" };
+  }
+  return { kind: slice.version === 1 ? "v1" : "legacy", slice, envelope: nested ? doc : null };
+}
+
+function savePanel(storage, panel, patch) {
+  if (!panel.slice) return;
+  const state = { ...panel.slice, ...patch };
+  const value = panel.envelope ? { ...panel.envelope, state } : state;
+  storage.setItem(panelKey, JSON.stringify(value));
+}
+
 // Only fields that are present are passed on. The rest keep their defaults.
 export function readSidebar(storage) {
   const uiRaw = storage.getItem(uiKey);
@@ -63,7 +87,7 @@ export function readSidebar(storage) {
   const kept = ui?.version === 1 ? (record(ui.state) ?? {}) : {};
   const legacyProjects = uiRaw === null ? read(storage, legacyProjectsKey) : undefined;
   const overlay = readOverlay(storage);
-  const panel = record(read(storage, panelKey)?.state) ?? {};
+  const panel = readPanel(storage).slice ?? {};
   const out = { version: 1 };
   if (isBoolMap(kept.collapsedProjects)) out.collapsedProjects = kept.collapsedProjects;
   else if (isBoolMap(legacyProjects)) out.collapsedProjects = legacyProjects;
@@ -75,6 +99,8 @@ export function readSidebar(storage) {
   if (overlay.kind === "v2" && typeof overlay.isCollapsed === "boolean")
     out.isCollapsed = overlay.isCollapsed;
   else if (overlay.kind === "legacy") out.isCollapsed = false;
+  if (panel.version === 1 && typeof panel.rightPanelFollowsThread === "boolean")
+    out.rightPanelFollowsThread = panel.rightPanelFollowsThread;
   if (typeof panel.threadSortMode === "string") out.threadSortMode = panel.threadSortMode;
   if (typeof panel.threadListLayout === "string") out.threadListLayout = panel.threadListLayout;
   return out;
@@ -104,11 +130,13 @@ export function writeSidebar(storage, value) {
   const overlay = readOverlay(storage);
   if (overlay.kind === "absent" || overlay.kind === "legacy" || overlay.kind === "v2")
     storage.setItem(overlayKey, JSON.stringify({ version: 2, isCollapsed }));
-  const panel = read(storage, panelKey);
-  if (panel && panel.version !== 1) return;
-  const { threadSortMode, threadListLayout } = value;
-  const state = { ...record(panel?.state), threadSortMode, threadListLayout };
-  storage.setItem(panelKey, JSON.stringify({ ...panel, state, version: 1 }));
+  const { threadSortMode, threadListLayout, rightPanelFollowsThread } = value;
+  const patch = { threadSortMode, threadListLayout };
+  if (typeof rightPanelFollowsThread === "boolean") {
+    patch.version = 1;
+    patch.rightPanelFollowsThread = rightPanelFollowsThread;
+  }
+  savePanel(storage, readPanel(storage), patch);
 }
 
 export function sidebarMemory(port, browser = globalThis) {
@@ -116,6 +144,14 @@ export function sidebarMemory(port, browser = globalThis) {
   try {
     storage = browser.localStorage;
     port.restoreSidebar(JSON.stringify(readSidebar(storage)));
+    const panel = readPanel(storage);
+    if (panel.kind === "legacy") {
+      try {
+        savePanel(storage, panel, { version: 1, rightPanelFollowsThread: true });
+      } catch {
+        // Keep the lock default in memory when the device store is full.
+      }
+    }
     if (readOverlay(storage).kind === "legacy") {
       try {
         storage.setItem(overlayKey, JSON.stringify({ version: 2, isCollapsed: false }));

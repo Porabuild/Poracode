@@ -76,6 +76,11 @@ pub fn pr_actions_viewed_fingerprint(patch: Option<str>, additions: i64,
     let .Some(text) = patch else {
         return "pending:$additions:$deletions"
     }
+    pr_actions_ready_fingerprint(text,additions,deletions)
+}
+
+/// Hash a borrowed block without copying the patch into an owned Option.
+pub fn pr_actions_ready_fingerprint(text:str,additions:i64,deletions:i64) -> str {
     let length = pr_actions_utf16_len(text)
     let hash = pr_actions_fnv1a32_utf16(text)
     "ready:$additions:$deletions:$length:$hash"

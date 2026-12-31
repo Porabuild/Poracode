@@ -227,6 +227,7 @@ pub struct Model {
     pub child_runs:std.Box<ChildRunsUi>=std.Box.new(child_runs_ui_new())
     pub session_import:std.Box<SessionImportUi>=std.Box.new(session_import_ui_new())
     pub thread_transfer:std.Box<ThreadTransferUi>=std.Box.new(thread_transfer_ui_new())
+    pub detail_watch:std.Box<state.PrFlowWatchState>=std.Box.new(state.PrFlowWatchState.new())
     pub pr_flow:std.Box<PrFlowUi>=std.Box.new(pr_flow_ui_new())
     pub quick_draft_ui:std.Box<QuickDraftUi>=std.Box.new(quick_draft_ui_new())
     pub login_flow:std.Box<LoginSessionUi>=std.Box.new(login_session_ui_new())
@@ -292,6 +293,7 @@ pub struct Model {
     pub skill_page:state.SkillPage=state.SkillPage.new()
     pub skill_ui:SkillUi=SkillUi {}
     pub memory_page:MemoryPage=MemoryPage {}
+    pub plugins:state.PluginsPage=state.PluginsPage {}
     pub server_page:state.ServerPage=state.ServerPage {}
     pub crew_page:CrewPage=CrewPage {}
     pub helper_models:state.HelperModelsState=state.HelperModelsState.new()

@@ -1,0 +1,29 @@
+namespace ui_app
+
+test "Plugins settings refresh through the selected owner, filter contributions and retire abandoned reads" {
+    let m=provide {std.sys.Host} {ready_model(.Browser)?}
+    m.connection.scopes=protocol.ALL_SCOPES
+    m.connection.settings=r#"{"installedPlugins":{}}"#
+    m.connection.model_revision+=1
+    m.open_options("plugins",true)
+    let .Some(read)=m.connection.take() else {assert false;return}
+    assert protocol.call_name(read.body)?=="refreshPlugins"
+    let raw=r#"{"result":{"plugins":[{"name":"demo","source":"user","poracode":{},"manifest":{"description":"Demo package"},"skills":[{"folder":"support"}],"mcpServers":[]}],"userPluginsDir":"/plugins"}}"#
+    assert m.connection.accept(read,200,raw,"")
+    m.reconcile()
+    assert m.plugins.rows.len()==1 && !m.plugins.rows[0].installed
+    m.options_action(.Plugin(.Filter("absent")))
+    assert m.plugins.matches.is_empty()
+    m.options_action(.Plugin(.Filter("Support")))
+    assert m.plugins.matches==[0u64]
+    let h=poraui.scene.Harness.open<Model,Msg>(move m,390.0,844.0,true)
+    h.redraw()
+    assert h.find("surface/settings/detail/page/plugins.marketplace/#0/card/top/install/action").is_some()
+    h.model.options_action(.Plugin(.Refresh))
+    let .Some(other)=h.model.connection.take() else {assert false;return}
+    h.model.open_options("general",true)
+    assert h.model.plugins.rows.is_empty()
+    let _=h.model.connection.accept(other,200,raw,"")
+    h.model.reconcile()
+    assert h.model.plugins.rows.is_empty()
+}

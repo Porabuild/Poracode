@@ -3,6 +3,12 @@
 namespace ui_app
 
 pub struct PrChangesDiffUi {
+    pub files:PrFileList=PrFileList {}
+    pub table:WrapTable=WrapTable {}
+    pub wrap:Option<bool>=.None
+    pub wrap_generation:u64=0
+    pub wrap_row:u64=0
+    pub wrap_offset:u64=0
     pub hide_whitespace: bool = false
     pub cached_key: str = ""
     pub cached_patch: state.Patch = state.Patch {}

@@ -182,3 +182,63 @@ await test("a window without storage still works and an unchanged list is not sa
   memory.frame();
   assert.deepEqual(readSidebar(storage), { ...value, pinnedGitHubWorkflows: {} });
 });
+
+await test("panel follow supports React slices and legacy envelopes and leaves future versions untouched", () => {
+  for (const nested of [false, true]) {
+    const state = { version: 1, rightPanelFollowsThread: false, browserOverlayDrawerWidth: 431 };
+    const storage = store({ "poracode-panel": nested ? { version: 1, state } : state });
+    assert.equal(readSidebar(storage).rightPanelFollowsThread, false);
+    writeSidebar(storage, { ...value, rightPanelFollowsThread: true });
+    const panel = storage.json("poracode-panel");
+    assert.equal((panel.state ?? panel).browserOverlayDrawerWidth, 431);
+    assert.equal(readSidebar(storage).rightPanelFollowsThread, true);
+  }
+  const future = { version: 1, state: { version: 2, rightPanelFollowsThread: false } };
+  const storage = store({ "poracode-panel": future });
+  writeSidebar(storage, { ...value, rightPanelFollowsThread: true });
+  assert.deepEqual(storage.json("poracode-panel"), future);
+});
+
+await test("1.8.x panels migrate once, allow subsequent unlock and preserve unrelated fields", () => {
+  for (const version of [undefined, null, 0]) {
+    const legacy = {
+      browserOverlayDrawerWidth: 640,
+      gitReviewContext: { projectId: "p1" },
+      version,
+      rightPanelFollowsThread: false,
+    };
+    const storage = store({ "poracode-panel": legacy });
+    const restore = () =>
+      sidebarMemory({ restoreSidebar() {}, sidebarSnapshot: () => "" }, { localStorage: storage });
+    restore();
+    assert.deepEqual(storage.json("poracode-panel"), {
+      ...legacy,
+      version: 1,
+      rightPanelFollowsThread: true,
+    });
+    writeSidebar(storage, { ...value, rightPanelFollowsThread: false });
+    restore();
+    const saved = storage.json("poracode-panel");
+    assert.equal(saved.rightPanelFollowsThread, false);
+    assert.deepEqual(saved.gitReviewContext, legacy.gitReviewContext);
+    assert.equal(saved.browserOverlayDrawerWidth, 640);
+    assert.equal(saved.threadListLayout, "grouped");
+    assert.equal(saved.threadSortMode, "created");
+  }
+  const wrapped = store({
+    "poracode-panel": { state: { version: 1, rightPanelFollowsThread: true } },
+  });
+  writeSidebar(wrapped, { ...value, rightPanelFollowsThread: false });
+  assert.equal(wrapped.json("poracode-panel").state.rightPanelFollowsThread, false);
+  for (const bad of [
+    { version: "1" },
+    { version: 2 },
+    { state: [] },
+    { state: { version: -1 } },
+    "unreadable",
+  ]) {
+    const storage = store({ "poracode-panel": bad });
+    writeSidebar(storage, { ...value, rightPanelFollowsThread: false });
+    assert.deepEqual(storage.json("poracode-panel"), bad);
+  }
+});

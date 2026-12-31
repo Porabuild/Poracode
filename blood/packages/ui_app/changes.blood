@@ -133,7 +133,16 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
                 action(mut v, "switch", s.catalog.text("Switch branch"), status.branch, branch_pill, ActionStyle {
                     width: 174.0, height: 24.0, radius: 12.0, active: true, icon: .Some(.GitBranch), muted: true
                 }, .Git(.Show(.Branch)))
-                v.spacer("gap", .Fill, .Hug)
+                v.spacer("gap",.Fill,.Hug)
+                let sync=git.flow.view().sync_control
+                if sync.visible && sync.command.is_some() && width>=340.0 {
+                    let op=if sync.pushes {"gitPush"} else {"gitSync"}
+                    let text=s.catalog.text(sync.label)
+                    let extent=advance(s,mut v,text,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+38.0
+                    action(mut v,"sync",s.catalog.text(sync.accessible_label),text,t,
+                        ActionStyle {icon:.Some(.RefreshCw),width:std.f32.min(width-232.0,extent),height:24.0,size:12.0,disabled:sync.disabled || repo.loading || !s.connection.can_call(op)},
+                        .Git(.Sync(if sync.pushes {2} else {3})))
+                }
                 compact_action(mut v, "options", s.catalog.text("More branch options"), .Ellipsis, t, 24.0, .Git(.Show(.Options)))
             }
             if !status.remote_problem.is_empty() { poraui.field_error(mut v, "warning", status.remote_problem, t) }

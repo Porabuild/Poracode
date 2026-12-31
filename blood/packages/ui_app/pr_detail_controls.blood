@@ -1,0 +1,178 @@
+namespace ui_app
+
+/// A detail selection can differ from the branch shown in the Git dock.
+priv fn detail_automation_available(s:Model) -> bool {
+    let p=s.pullreq.view()
+    p.open && p.selected && !p.read_only() && !p.detail_project.is_empty() &&
+        p.pr is .Some(pr) && pr.state=="open" && p.details is .Some(det) && !det.head_branch.is_empty() &&
+        s.connection.phase==.Live && s.connection.permits("pr-watch-read")
+}
+
+fn Model.detail_automation(mut s:Model,generation:u64,mode:str) {
+    let p=s.pullreq.view()
+    if generation!=p.detail_generation || !detail_automation_available(s) {return}
+    if !detail_watch_matches(s) {return}
+    if mode=="toggle" {
+        let target=s.detail_watch.view_of_mut()
+        target[0].toggle_popover()
+        return
+    }
+    let watch=s.detail_watch.view()
+    if !watch.popover_open || detail_watch_disabled(watch,mode) {return}
+    let ctx=pr_sidebar_watch_context(s,p.detail_location)
+    let target=s.detail_watch.view_of_mut()
+    if mode=="retry" {let _=target[0].rearm(mut s.connection,ctx)}
+    else {let _=target[0].set_mode(mut s.connection,mode,ctx)}
+}
+
+fn Model.detail_watch_close(mut s:Model) {
+    let target=s.detail_watch.view_of_mut()
+    target[0].close(mut s.connection)
+}
+
+priv fn detail_watch_matches(s:Model) -> bool {
+    let watch=s.detail_watch.view()
+    let p=s.pullreq.view()
+    watch.pr_number!=0 && p.detail_project==watch.project_id && p.detail_number==watch.pr_number &&
+        p.details is .Some(det) && det.head_branch==watch.head_branch &&
+        watch.host==s.connection.host_id && watch.epoch==s.connection.epoch &&
+        watch.endpoint==s.connection.endpoint && watch.nonce==s.connection.nonce
+}
+
+priv fn detail_watch_disabled(watch:state.PrFlowWatchState,mode:str) -> bool {
+    watch.slider_disabled() || (mode!="off" && (watch.auto_fix_available==.Some(false) ||
+        (watch.watch is .Some(current) && current.review_scope_unsupported))) ||
+        (mode=="merge" && watch.auto_merge_available==.Some(false))
+}
+
+fn Model.detail_watch_update(mut s:Model) {
+    if !detail_automation_available(s) {
+        if s.detail_watch.view().pr_number!=0 {s.detail_watch_close()}
+        return
+    }
+    let now=pr_flow_now_ms(s).to_u64()
+    let p=s.pullreq.view()
+    let .Some(det)=p.details else {return}
+    if !detail_watch_matches(s) {
+        let fix:Option<bool>=if p.detail_source is .Some(src) {.Some(src.capabilities.auto_fix)} else {.None}
+        let merge:Option<bool>=if p.detail_source is .Some(src) {.Some(src.capabilities.auto_merge)} else {.None}
+        let target=s.detail_watch.view_of_mut()
+        target[0].open(mut s.connection,p.detail_project,p.detail_number,det.head_branch,
+            p.detail_source,p.detail_worktree,.None,fix,merge,now)
+    }
+    let target=s.detail_watch.view_of_mut()
+    target[0].update(mut s.connection)
+    target[0].tick(mut s.connection,now)
+}
+
+priv fn detail_tools(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme,small:bool) {
+    let watch=s.detail_watch.view()
+    let gen=s.pullreq.view().detail_generation
+    let icon=ActionStyle {height:32.0,width:32.0,label:false,center:true,glyph:15.0,inset:0.0}
+    if !small && s.pr_ask.session.available {
+        let open=s.pr_ask_open()
+        action(mut v,"ask",s.catalog.text("Ask about this pull request"),"",t,
+            ActionStyle {icon:.Some(.MessageCircleQuestion),active:open,toggle:.Some(open),..icon},
+            if open {.PrAsk(.Close)} else {.PrAsk(.Open)})
+    }
+    if small {pr_guide_toggle_button(s,mut v,t)}
+    else {
+        let open=s.pr_flow.view().guide_open
+        action(mut v,"guide",s.catalog.text("Review guide"),"",t,
+            ActionStyle {icon:.Some(.BookOpen),active:open,toggle:.Some(open),..icon},.PrFlow(.ToggleGuide))
+    }
+    if detail_automation_available(s) {
+        action(mut v,"automation",s.catalog.text("PR automation"),"",t,
+            ActionStyle {icon:.Some(.Workflow),expanded:watch.popover_open,active:watch.popover_open || watch.mode()!="off",..icon},
+            .PullRequests(.Automation {generation:gen,mode:"toggle"}))
+    }
+}
+
+priv fn detail_watch_panel(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let watch=s.detail_watch.view()
+    if !watch.popover_open || !detail_automation_available(s) {return}
+    let generation=s.pullreq.view().detail_generation
+    content_group(s,mut v,"automation-options",ui.Box {gap:6.0,pad:ui.Insets.all(10.0)}) {mut v=>
+        section_heading(s,mut v,"heading","PR automation")
+        let mode=watch.mode()
+        for step in 0..watch.slider_max()+1 {
+            let value=protocol.pr_flow_watch_slider_mode(step)
+            let label=s.catalog.text(if value=="merge" {"Auto Merge"} else if value=="fix" {"Auto Fix"} else {"Off"})
+            let selected=mode==value && watch.watch_loaded
+            action(mut v,value,label,label,t,ActionStyle {
+                active:selected,toggle:.Some(selected),height:32.0,disabled:detail_watch_disabled(watch,value) || selected
+            },.PullRequests(.Automation {generation,mode:value.clone()}))
+        }
+        if watch.rearm_available() {
+            app_button(s,mut v,"retry",s.catalog.text("Retry"),t,poraui.Button {size:.Sm,variant:.Tertiary,disabled:watch.busy},
+                .PullRequests(.Automation {generation,mode:"retry"}))
+        }
+        let status=watch.status()
+        if !status.text.is_empty() {
+            inline_alert(s,mut v,"status",InlineAlert {tone:if status.warning {.Warning} else if status.kind=="error" {.Danger} else {.Info}},
+                ui.Box {},s.catalog.text(status.text))
+        }
+        if !watch.toast_warning.is_empty() {inline_alert(s,mut v,"warning",InlineAlert {tone:.Warning},ui.Box {},s.catalog.text(watch.toast_warning))}
+        if !watch.toast_error.is_empty() {inline_alert(s,mut v,"error",InlineAlert {tone:.Danger},ui.Box {},s.catalog.text(watch.toast_error))}
+    }
+}
+
+priv fn viewed_host(p:state.PullRequests) -> bool {
+    p.detail_source is .Some(src) && src.account.is_some() && !src.capabilities.viewed_files.is_empty()
+}
+
+priv fn viewed_disabled(s:Model) -> bool {
+    let pf=s.pr_flow.view()
+    let p=s.pullreq.view()
+    p.read_only() || pf.viewed_pending || pf.viewed.loading(s.connection) ||
+        (viewed_host(p) && (!s.connection.can_call("forgeSetPrFileViewed") || pf.viewed.input.is_none()))
+}
+
+priv fn pr_flow_toggle_viewed(mut s: Model, path: str, additions: i64, deletions: i64) {
+    let scope = pr_flow_draft_key(s.pullreq.view())
+    if scope.is_empty() || viewed_disabled(s) {return}
+    let cached=s.pr_flow.view().changes_diff.view().files
+    let fp=if cached.current(s.pullreq.view()) && cached.rows.find_index({row=>row.file.path==path}) is .Some(i) {
+        cached.rows[i].fingerprint.clone()
+    } else {viewed_fingerprint(s.pullreq.view().patch.doc,path,additions,deletions)}
+    let pf = s.pr_flow.view_of_mut()
+    if pf[0].viewed_scope != scope {
+        pf[0].viewed_scope = scope.clone()
+        pf[0].viewed.configure(mut s.connection, scope, .None)
+    }
+    let current = pf[0].viewed.state(s.connection, path, fp)
+    let changed = if current == .Viewed {
+        pf[0].viewed.clear(mut s.connection, path)
+    } else {
+        pf[0].viewed.mark(mut s.connection, path, fp)
+    }
+    if !changed {pf[0].viewed_error=pf[0].viewed.take_error()}
+    if changed {
+        if pf[0].viewed.input.is_some() {
+            pf[0].viewed_pending = true
+        } else if pf[0].viewed.take_local_write() is .Some(raw) {
+            pf[0].viewed_last_write = move raw
+        }
+    }
+}
+
+priv fn pr_flow_refresh_viewed(mut s: Model) {
+    let (ok, scope, input) = {
+        let p = s.pullreq.view()
+        let sc = pr_flow_draft_key(p)
+        let valid = !sc.is_empty() && p.detail_source.is_some() && !p.detail_location.is_empty()
+        let inp = state.PrViewedInput {
+            location: p.detail_location.clone(), source: p.detail_source.clone(), number: p.detail_number
+        }
+        (valid, sc, inp)
+    }
+    if !ok { return }
+    let pf = s.pr_flow.view_of_mut()
+    pf[0].viewed_generation=s.pullreq.view().detail_generation
+    pf[0].viewed_head=s.pullreq.view().detail_head.clone()
+    pf[0].viewed_error=""
+    pf[0].viewed_scope = scope.clone()
+    pf[0].viewed.configure(mut s.connection, scope, .Some(input))
+    if pf[0].viewed.refresh(mut s.connection) { pf[0].viewed_pending = true }
+    else { let err = pf[0].viewed.take_error(); pf[0].viewed_error = move err }
+}

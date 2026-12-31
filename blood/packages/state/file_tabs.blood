@@ -30,6 +30,7 @@ pub struct FileTabsBuffer {
     pub status: str = "ready"
     pub modified_at: str = "0"
     pub text: str = ""
+    pub review_base:Option<str>=.None
     pub saved: str = ""
     pub line_ending: str = "lf"
     pub bom: bool = false

@@ -1,0 +1,163 @@
+namespace ui_app
+
+pub enum PluginAction {
+    Refresh, More, CancelReview
+    Browse {market:bool,installed:bool}
+    Inspect {index:u64,generation:u64,install:bool}
+    Filter {value:str}
+    Details {index:u64,generation:u64}
+    Change {index:u64,generation:u64,edit:protocol.PluginEdit,part:u64}
+}
+
+priv fn Model.plugin_location(s:Model) -> view str from {s} {
+    if s.selected_project!="__lightcode_home__" {
+        if s.project_index() is .Some(i) {return s.connection.workspace.projects[i].location}
+    }
+    ""
+}
+
+fn Model.update_plugins(mut s:Model) {
+    if s.page==.Settings && s.directory.active=="plugins" && !s.directory.suspended {
+        let location=s.plugin_location().to_owned()
+        s.plugins.update(mut s.connection,s.selected_project,location)
+    } else if s.plugins.owner.is_some() {s.plugins.leave(mut s.connection)}
+}
+
+fn Model.plugin_action(mut s:Model,action:PluginAction) {
+    if s.directory.active!="plugins" || s.directory.suspended {return}
+    match action {
+        .Refresh=>{
+            if s.plugins.market.open {s.plugins.open_market(mut s.connection,true)}
+            else {s.plugins.leave(mut s.connection);s.update_plugins()}
+        }
+        .Browse {market,installed}=>{
+            if s.plugins.market.writing {return}
+            if market {s.plugins.open_market(mut s.connection)}
+            else {
+                if s.plugins.owner is .Some(owner) && owner.matches(s.connection) {s.connection.release_read(s.plugins.market.read)}
+                s.plugins.market=state.PluginMarket {}
+                s.plugins.installed_only=installed
+                s.plugins.filter("")
+            }
+        }
+        .CancelReview=>{s.plugins.market.review=.None;s.plugins.market.selected=.None;s.plugins.generation+=1}
+        .Inspect {index,generation,install}=>{
+            if generation!=s.plugins.generation || (install && !s.plugins.writable(s.connection,s.prefs)) ||
+                s.plugins.project!=s.selected_project || s.plugins.location!=s.plugin_location() {return}
+            s.plugins.inspect_package(mut s.connection,index,install)
+        }
+        .More=>s.plugins.limit+=32
+        .Filter(value)=>s.plugins.filter(value)
+        .Details {index,generation}=>{
+            if generation!=s.plugins.generation || index>=s.plugins.rows.len() {return}
+            s.plugins.expanded=if s.plugins.expanded==.Some(index) {.None} else {.Some(index)}
+        }
+        .Change {index,generation,edit,part}=>{
+            if generation!=s.plugins.generation || index>=s.plugins.rows.len() ||
+                s.plugins.project!=s.selected_project || s.plugins.location!=s.plugin_location() ||
+                !s.plugins.writable(s.connection,s.prefs) {return}
+            let .Some(next)=protocol.plugin_edit(s.plugins.installed,s.plugins.rows[index],edit,part) else {return}
+            if !s.prefs.start(mut s.connection,"installedPlugins",next) {s.prefs.failed=true}
+        }
+    }
+}
+
+priv fn plugin_change(s:Model,index:u64,edit:protocol.PluginEdit,part:u64=0) -> Msg {
+    .Options(.Plugin(.Change {index,generation:s.plugins.generation,edit,part}))
+}
+
+priv fn plugin_contributions(s:Model,mut v:ui.View<Msg>,index:u64,skill:bool,disabled:bool) {
+    let item=s.plugins.rows[index]
+    let parts=if skill {item.skills} else {item.servers}
+    if parts.is_empty() {return}
+    let off=if skill {item.disabled_skills} else {item.disabled_servers}
+    let t=page_theme(s)
+    v.col(if skill {"skills"} else {"servers"},ui.Box {gap:6.0}) {mut v=>
+        section_heading(s,mut v,"heading",if skill {"Skills"} else {"MCP servers"})
+        for j in 0..parts.len() {
+            v.row_ix(j,ui.Box {gap:8.0,align:.Center}) {mut v=>
+                let name=parts[j]
+                poraui.text(mut v,"name",name,t,poraui.Text {size:13.0,width:.Fill})
+                if item.installed && !item.locked {
+                    app_switch(s,mut v,"toggle",name,!off.contains(name),t,
+                        poraui.Choice {compact:true,disabled:disabled || !item.enabled},
+                        plugin_change(s,index,if skill {.Skill} else {.Server},j))
+                }
+            }
+        }
+    }
+}
+
+priv fn plugin_card(s:Model,mut v:ui.View<Msg>,index:u64) {
+    let page=s.plugins
+    let item=page.rows[index]
+    let t=page_theme(s)
+    let expanded=page.expanded==.Some(index)
+    let disabled=!item.supported || !page.writable(s.connection,s.prefs)
+    let phone=compact(s.surface,v.width())
+    content_group(s,mut v,"card",ui.Box {gap:8.0,pad:row_padding(s,phone)}) {mut v=>
+        v.row("top",ui.Box {align:.Center,gap:8.0}) {mut v=>
+            action(mut v,"details",item.title,item.title,t,ActionStyle {
+                icon:.Some(if expanded {.ChevronDown} else {.ChevronRight}),expanded
+            },.Options(.Plugin(.Details {index,generation:page.generation})))
+            if item.installed && !item.locked {
+                app_switch(s,mut v,"enabled",s.catalog.text("Enable plugin"),item.enabled,t,
+                    poraui.Choice {compact:true,disabled},plugin_change(s,index,.Enable))
+            } else if !item.installed && item.supported {
+                app_button(s,mut v,"install",s.catalog.text("Install"),t,poraui.Button {size:.Sm,variant:.Secondary,disabled},
+                    plugin_change(s,index,.Install))
+            }
+        }
+        if !item.description.is_empty() {row_desc(s,mut v,"description",item.description,phone)}
+        if !item.supported {poraui.text(mut v,"unsupported",s.catalog.text("Unavailable on this device"),t,poraui.Text {muted:true})}
+        if expanded {
+            content_divider(s,mut v,"divider")
+            let source=if item.source=="project" {"Project"} else if item.source=="bundled" {"Built-in"} else {"Community"}
+            v.row("metadata",ui.Box {gap:8.0}) {mut v=>
+                poraui.text(mut v,"source",s.catalog.text(source),t,poraui.Text {size:12.0,muted:true})
+                poraui.text(mut v,"version",item.version,t,poraui.Text {size:12.0,muted:true})
+            }
+            plugin_contributions(s,mut v,index,true,disabled)
+            plugin_contributions(s,mut v,index,false,disabled)
+            if item.installed && !item.built_in && !item.locked {
+                app_button(s,mut v,"remove",s.catalog.text("Uninstall"),t,
+                    poraui.Button {size:.Sm,variant:.Tertiary,disabled},plugin_change(s,index,.Uninstall))
+            }
+        }
+    }
+}
+
+priv fn plugins_settings(s:Model,mut v:ui.View<Msg>,t:poraui.theme.Theme) {
+    let page=s.plugins
+    v.col("plugins.marketplace",ui.Box {gap:8.0,w:.Fill}) {mut v=>
+        v.row("filter",ui.Box {gap:6.0,align:.Center}) {mut v=>
+            for (key,name,market,installed) in [("all","All plugins",false,false),("installed","Installed",false,true),("market","Marketplace",true,false)] {
+                if market && !s.connection.can_call("pluginCatalog") {continue}
+                let label=s.catalog.text(name)
+                let active=if market {page.market.open} else {!page.market.open && installed==page.installed_only}
+                action(mut v,key,label,label,t,ActionStyle {active,toggle:.Some(active),center:true,disabled:page.market.writing},
+                    .Options(.Plugin(.Browse {market,installed})))
+            }
+        }
+        v.row("tools",ui.Box {gap:8.0,align:.Center}) {mut v=>
+            app_input(s,mut v,"search",s.catalog.text("Search plugins"),page.query.clone(),t,
+                poraui.Input {size:.Sm}) {move value=>.Options(.Plugin(.Filter {value}))}
+            app_button(s,mut v,"refresh",s.catalog.text("Refresh"),t,
+                poraui.Button {size:.Sm,variant:.Tertiary,icon:.Some(.RefreshCw),disabled:page.read!=0 || page.market.read!=0},.Options(.Plugin(.Refresh)))
+        }
+        if page.failed {inline_alert(s,mut v,"error",InlineAlert {tone:.Danger},ui.Box {},s.catalog.text("Couldn't load plugins."))}
+        else if page.read!=0 || page.owner.is_none() {utility_loader(s,mut v,"loading",s.catalog.text("Loading plugins…"),t,false)}
+        else if page.installed.is_empty() {inline_alert(s,mut v,"unsupported",InlineAlert {},ui.Box {},s.catalog.text("Update the remote server first."))}
+        else if page.market.open {market_list(s,mut v,t)}
+        else if page.matches.is_empty() {poraui.text(mut v,"empty",s.catalog.text("No plugins match your search."),t,poraui.Text {muted:true})}
+        else {
+            for j in 0..std.num.min(page.limit,page.matches.len()) {
+                let index=page.matches[j]
+                v.col_ix(index,ui.Box {}) {mut v=>plugin_card(s,mut v,index)}
+            }
+            if page.limit<page.matches.len() {
+                app_button(s,mut v,"more",s.catalog.text("Show more"),t,poraui.Button {variant:.Ghost},.Options(.Plugin(.More)))
+            }
+        }
+    }
+}
