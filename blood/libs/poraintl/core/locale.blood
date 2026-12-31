@@ -1,0 +1,322 @@
+namespace poraintl
+
+priv const MAX_LOCALE_LEN: u64 = 128
+
+@inline
+priv fn ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+@inline
+priv fn ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+@inline
+priv fn ascii_alnum(b: u8) -> bool { ascii_alpha(b) || ascii_digit(b) }
+
+@inline
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+@inline
+priv fn ascii_upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32 } else { b }
+}
+
+@inline
+priv fn locale_sep(b: u8) -> bool { b == '-' || b == '_' }
+
+priv fn all_alpha(s: [u8]) -> bool {
+    for i in 0u64..s.len() {
+        if !ascii_alpha(s[i]) { return false }
+    }
+    s.len() > 0
+}
+
+priv fn all_digit(s: [u8]) -> bool {
+    for i in 0u64..s.len() {
+        if !ascii_digit(s[i]) { return false }
+    }
+    s.len() > 0
+}
+
+priv fn all_alnum(s: [u8]) -> bool {
+    for i in 0u64..s.len() {
+        if !ascii_alnum(s[i]) { return false }
+    }
+    s.len() > 0
+}
+
+// 0 = invalid, 1 = lower, 2 = title (script), 3 = upper (region)
+priv fn classify_subtag(seg: [u8], idx: u64, stage: u8, in_priv: bool,
+    need_ext_val: bool) -> (u8, u8, bool, bool) {
+    let n = seg.len()
+    if n == 0 || n > 8 || !all_alnum(seg) { return (0, stage, in_priv, need_ext_val) }
+    if idx == 0 {
+        if (n == 2 || n == 3) && all_alpha(seg) {
+            return (1, 1, false, false)
+        }
+        return (0, stage, in_priv, need_ext_val)
+    }
+    if in_priv {
+        return (1, 5, true, false)
+    }
+    if need_ext_val {
+        if n >= 2 { return (1, 4, false, false) }
+        return (0, stage, in_priv, need_ext_val)
+    }
+    if n == 1 {
+        let lo = ascii_lower(seg[0])
+        if lo == 'x' { return (1, 5, true, true) }
+        return (1, 4, false, true)
+    }
+    if stage < 2 && n == 4 && all_alpha(seg) {
+        return (2, 2, false, false)
+    }
+    if stage < 3 && ((n == 2 && all_alpha(seg)) || (n == 3 && all_digit(seg))) {
+        return (3, 3, false, false)
+    }
+    if stage <= 3 && ((n >= 5 && n <= 8) || (n == 4 && ascii_digit(seg[0]))) {
+        return (1, 3, false, false)
+    }
+    if stage == 4 && n >= 2 {
+        return (1, 4, false, false)
+    }
+    (0, stage, in_priv, need_ext_val)
+}
+
+/// Validates and canonicalizes a BCP-47 locale tag into `out` in a single pass
+/// with zero heap allocations. Writes to `out` only when `out.len() >= needed`.
+pub fn canonicalize_locale_into(raw: [u8], mut out: [u8]) -> Option<u64> {
+    let len = raw.len()
+    if len == 0 || len > MAX_LOCALE_LEN { return .None }
+    let scratch: [u8; 128] = [0; 128]
+    let i = 0u64
+    let idx = 0u64
+    let stage = 0u8
+    let in_priv = false
+    let need_ext = false
+    while i < len {
+        let start = i
+        while i < len && !locale_sep(raw[i]) { i += 1 }
+        let (mode, next_stage, next_priv, next_need) =
+            classify_subtag(raw[start..i], idx, stage, in_priv, need_ext)
+        if mode == 0 { return .None }
+        stage = next_stage
+        in_priv = next_priv
+        need_ext = next_need
+        for k in start..i {
+            let b = raw[k]
+            scratch[k] = if mode == 3 {
+                ascii_upper(b)
+            } else if mode == 2 && k == start {
+                ascii_upper(b)
+            } else {
+                ascii_lower(b)
+            }
+        }
+        idx += 1
+        if i < len {
+            if i + 1 == len { return .None }
+            scratch[i] = '-'
+            i += 1
+        }
+    }
+    if need_ext { return .None }
+    if out.len() >= len {
+        let _ = std.slice.copy_bytes(mut out[0..len], scratch[0..len])
+    }
+    .Some(len)
+}
+
+pub fn canonicalize_locale(raw: str) -> Option<str> {
+    let bytes = std.bytes.of_str(raw)
+    if bytes.len() == 0 || bytes.len() > MAX_LOCALE_LEN { return .None }
+    let scratch: [u8; 128] = [0; 128]
+    let .Some(n) = canonicalize_locale_into(bytes, mut scratch) else { return .None }
+    try { .Some(std.text.from_utf8_slice(scratch[0..n])?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn push_unique(mut chain: Vec<str>, tag: str) {
+    if tag.is_empty() { return }
+    for i in 0u64..chain.len() {
+        if chain[i] == tag { return }
+    }
+    chain.push(tag.clone())
+}
+
+priv fn join_subtags(parts: [str], count: u64) -> str {
+    let out = ""
+    for i in 0u64..count {
+        if i > 0 { out.push("-") }
+        out.push(parts[i])
+    }
+    out
+}
+
+pub fn fallback_chain_with_default(raw: str, default_loc: str) -> Vec<str> {
+    let chain = Vec.new<str>()
+    if canonicalize_locale(raw) is .Some(canon) {
+        let parts = canon.split("-")
+        let n = parts.len()
+        let has_script = n >= 2 && parts[1].len() == 4 && all_alpha(std.bytes.of_str(parts[1]))
+        let has_region = false
+        let region_idx = 0u64
+        if has_script && n >= 3 && (parts[2].len() == 2 || parts[2].len() == 3) {
+            has_region = true
+            region_idx = 2
+        } else if !has_script && n >= 2 && (parts[1].len() == 2 || parts[1].len() == 3) {
+            has_region = true
+            region_idx = 1
+        }
+        // Push full tag and strip trailing variants/extensions down to base,
+        // skipping invalid truncated tags (e.g. dangling `-u`/`-x` singletons) per RFC 4647 §3.4.
+        let base_end = if has_region { region_idx + 1 } else if has_script { 2u64 } else { 1u64 }
+        let cur = n
+        let probe: [u8; 0] = []
+        while cur > base_end {
+            let cand = join_subtags(parts, cur)
+            if canonicalize_locale_into(std.bytes.of_str(cand), mut probe).is_some() {
+                push_unique(mut chain, cand)
+            }
+            cur -= 1
+        }
+        push_unique(mut chain, join_subtags(parts, base_end))
+        if has_script && has_region {
+            let lr = "${parts[0]}-${parts[2]}"
+            push_unique(mut chain, lr)
+            let ls = "${parts[0]}-${parts[1]}"
+            push_unique(mut chain, ls)
+        }
+        push_unique(mut chain, parts[0])
+    }
+    if canonicalize_locale(default_loc) is .Some(def_canon) {
+        push_unique(mut chain, def_canon)
+    }
+    chain
+}
+
+pub fn fallback_chain(raw: str) -> Vec<str> {
+    fallback_chain_with_default(raw, "en")
+}
+
+@inline
+priv fn pack2(a: u8, b: u8) -> u16 {
+    (a.to_u16() << 8) | b.to_u16()
+}
+
+@inline
+priv fn eq4_ci(s: [u8], a: u8, b: u8, c: u8, d: u8) -> bool {
+    s.len() == 4 && ascii_lower(s[0]) == a && ascii_lower(s[1]) == b &&
+        ascii_lower(s[2]) == c && ascii_lower(s[3]) == d
+}
+
+priv fn parse_script_id(s: [u8]) -> u8 {
+    if eq4_ci(s, 'l', 'a', 't', 'n') { return SCRIPT_LATN }
+    if eq4_ci(s, 'h', 'a', 'n', 's') { return SCRIPT_HANS }
+    if eq4_ci(s, 'h', 'a', 'n', 't') { return SCRIPT_HANT }
+    if eq4_ci(s, 'c', 'y', 'r', 'l') { return SCRIPT_CYRL }
+    if eq4_ci(s, 'a', 'r', 'a', 'b') { return SCRIPT_ARAB }
+    if eq4_ci(s, 'j', 'p', 'a', 'n') { return SCRIPT_JPAN }
+    if eq4_ci(s, 'k', 'o', 'r', 'e') { return SCRIPT_KORE }
+    if eq4_ci(s, 'h', 'e', 'b', 'r') { return SCRIPT_HEBR }
+    if eq4_ci(s, 'g', 'r', 'e', 'k') { return SCRIPT_GREK }
+    SCRIPT_NONE
+}
+
+/// Zero-allocation lookup of locale number-formatting conventions matching
+/// CLDR / ICU 79.1 `Intl.NumberFormat`.
+pub fn locale_profile(locale: [u8]) -> LocaleProfile {
+    let len = locale.len()
+    let i = 0u64
+    while i < len && !locale_sep(locale[i]) { i += 1 }
+    let lang_len = i
+    let lang_id = if lang_len == 2 {
+        pack2(ascii_lower(locale[0]), ascii_lower(locale[1]))
+    } else if lang_len == 3 {
+        0u16
+    } else {
+        pack2('e', 'n')
+    }
+    let script_id = SCRIPT_NONE
+    let region_id = 0u16
+    if i < len { i += 1 }
+    if i < len {
+        let s1 = i
+        while i < len && !locale_sep(locale[i]) { i += 1 }
+        let seg1 = locale[s1..i]
+        if seg1.len() == 4 && all_alpha(seg1) {
+            script_id = parse_script_id(seg1)
+            if i < len { i += 1 }
+            if i < len {
+                let s2 = i
+                while i < len && !locale_sep(locale[i]) { i += 1 }
+                let seg2 = locale[s2..i]
+                if seg2.len() == 2 && all_alpha(seg2) {
+                    region_id = pack2(ascii_upper(seg2[0]), ascii_upper(seg2[1]))
+                }
+            }
+        } else if seg1.len() == 2 && all_alpha(seg1) {
+            region_id = pack2(ascii_upper(seg1[0]), ascii_upper(seg1[1]))
+        }
+    }
+    // Defaults: en-style (",", ".", min_group_digits=1)
+    let p = LocaleProfile { lang_id, region_id, script_id }
+    // French: U+202F narrow no-break space group, "," decimal, NBSP before %
+    if lang_id == pack2('f', 'r') {
+        p.group_sep_len = 3
+        p.group_sep0 = 0xE2
+        p.group_sep1 = 0x80
+        p.group_sep2 = 0xAF
+        p.dec_sep = ','
+        p.percent_space = true
+        return p
+    }
+    // Ukrainian, Russian, Polish, Czech, Slovak, Finnish, Swedish, Hungarian: U+00A0 NBSP + ","
+    if lang_id == pack2('u', 'k') || lang_id == pack2('r', 'u') ||
+        lang_id == pack2('p', 'l') || lang_id == pack2('c', 's') ||
+        lang_id == pack2('s', 'k') || lang_id == pack2('f', 'i') ||
+        lang_id == pack2('s', 'v') || lang_id == pack2('h', 'u') ||
+        lang_id == pack2('n', 'b') || lang_id == pack2('l', 'v') ||
+        lang_id == pack2('l', 't') {
+        p.group_sep_len = 2
+        p.group_sep0 = 0xC2
+        p.group_sep1 = 0xA0
+        p.dec_sep = ','
+        if lang_id == pack2('p', 'l') || lang_id == pack2('h', 'u') ||
+            lang_id == pack2('l', 'v') {
+            p.min_group_digits = 2
+        }
+        if lang_id == pack2('r', 'u') || lang_id == pack2('c', 's') ||
+            lang_id == pack2('s', 'k') || lang_id == pack2('f', 'i') ||
+            lang_id == pack2('s', 'v') || lang_id == pack2('n', 'b') ||
+            lang_id == pack2('l', 't') {
+            p.percent_space = true
+        }
+        return p
+    }
+    // German, Spanish, Portuguese, Turkish, Vietnamese, Italian, Dutch, Danish, Romanian, Slovenian: "." + ","
+    if lang_id == pack2('d', 'e') || lang_id == pack2('e', 's') ||
+        lang_id == pack2('p', 't') || lang_id == pack2('t', 'r') ||
+        lang_id == pack2('v', 'i') || lang_id == pack2('i', 't') ||
+        lang_id == pack2('n', 'l') || lang_id == pack2('d', 'a') ||
+        lang_id == pack2('r', 'o') || lang_id == pack2('s', 'l') ||
+        lang_id == pack2('i', 'd') {
+        p.group_sep_len = 1
+        p.group_sep0 = '.'
+        p.dec_sep = ','
+        if lang_id == pack2('e', 's') || lang_id == pack2('i', 't') ||
+            lang_id == pack2('s', 'l') {
+            p.min_group_digits = 2
+        }
+        if lang_id == pack2('d', 'e') || lang_id == pack2('e', 's') ||
+            lang_id == pack2('d', 'a') || lang_id == pack2('r', 'o') ||
+            lang_id == pack2('s', 'l') {
+            p.percent_space = true
+        }
+        if lang_id == pack2('t', 'r') { p.percent_prefix = true }
+        return p
+    }
+    // en, ja, ko, zh-CN, zh-TW, he, cy, ga, th, ar (default): "," + "."
+    p
+}

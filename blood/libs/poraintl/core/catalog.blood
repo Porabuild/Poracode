@@ -1,0 +1,337 @@
+namespace poraintl
+
+priv const HEADER_BYTES: u64 = 32
+priv const SLOT_BYTES: u64 = 32
+priv const KEY_SEP: u8 = 0x1F
+
+@overflow(wrap)
+priv fn fnv1a_key(ctx: [u8], id: [u8]) -> u64 {
+    let h = 14695981039346656037u64
+    let prime = 1099511628211u64
+    for i in 0u64..ctx.len() {
+        h = (h ^ ctx[i].to_u64()) * prime
+    }
+    h = (h ^ KEY_SEP.to_u64()) * prime
+    for i in 0u64..id.len() {
+        h = (h ^ id[i].to_u64()) * prime
+    }
+    h
+}
+
+@inline
+priv fn read_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32() |
+    (b[off + 1].to_u32() << 8) |
+    (b[off + 2].to_u32() << 16) |
+    (b[off + 3].to_u32() << 24)
+}
+
+@inline
+priv fn read_u64_le(b: [u8], off: u64) -> u64 {
+    read_u32_le(b, off).to_u64() | (read_u32_le(b, off + 4).to_u64() << 32)
+}
+
+priv fn cmp_str_bytes(a: str, b: str) -> std.Ordering {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let n = if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    for i in 0u64..n {
+        if ab[i] < bb[i] { return .Less }
+        if ab[i] > bb[i] { return .Greater }
+    }
+    if ab.len() < bb.len() { .Less }
+    else if ab.len() > bb.len() { .Greater }
+    else { .Equal }
+}
+
+@derive(Copy)
+priv struct IndexSlot {
+    hash: u64
+    order: u64
+}
+
+priv fn cmp_slot(entries: [PoEntry], a: IndexSlot, b: IndexSlot) -> std.Ordering {
+    if a.hash < b.hash { return .Less }
+    if a.hash > b.hash { return .Greater }
+    let ea = entries[a.order]
+    let eb = entries[b.order]
+    let c = cmp_str_bytes(ea.ctx, eb.ctx)
+    if !(c is .Equal) { return c }
+    let d = cmp_str_bytes(ea.id, eb.id)
+    if !(d is .Equal) { return d }
+    if a.order < b.order { .Less }
+    else if a.order > b.order { .Greater }
+    else { .Equal }
+}
+
+/// Compiles a `.po` catalog into the compact `PINT` v1 binary format.
+pub fn compile_po(po_bytes: [u8]) -> Option<Vec<u8>> {
+    let .Some(parsed) = parse_po(po_bytes) else { return .None }
+    let entries = parsed.entries.view_of()
+    let slots = Vec.with_capacity<IndexSlot>(entries.len())
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        let h = fnv1a_key(std.bytes.of_str(e.ctx), std.bytes.of_str(e.id))
+        slots.push(IndexSlot { hash: h, order: i })
+    }
+    slots.sort_by { a, b => cmp_slot(entries, a, b) }
+    // Deduplicate identical (ctx, id) keys: last entry in source order wins
+    let kept = Vec.with_capacity<IndexSlot>(slots.len())
+    for i in 0u64..slots.len() {
+        let cur = slots[i]
+        if i + 1 < slots.len() {
+            let next = slots[i + 1]
+            if cur.hash == next.hash {
+                let ec = entries[cur.order]
+                let en = entries[next.order]
+                if ec.ctx == en.ctx && ec.id == en.id { continue }
+            }
+        }
+        kept.push(cur)
+    }
+    let count = kept.len()
+    let loc_bytes = std.bytes.of_str(parsed.locale)
+    let index_off = HEADER_BYTES
+    let pool_off = index_off + count * SLOT_BYTES
+    let total_pool = loc_bytes.len()
+    for i in 0u64..count {
+        let e = entries[kept[i].order]
+        total_pool += e.ctx.len() + e.id.len() + e.val.len()
+    }
+    let total = pool_off + total_pool
+    if total > 0x7FFF_FFFFu64 { return .None }
+    let out = std.bytes.Bytes.with_capacity(total)
+    // Header (32 bytes)
+    out.push_u32_le(CATALOG_MAGIC)
+    out.push_u32_le(CATALOG_VERSION)
+    out.push_u32_le(0u32)
+    out.push_u32_le(count.to_u32())
+    out.push_u32_le(pool_off.to_u32())
+    out.push_u32_le(loc_bytes.len().to_u32())
+    out.push_u32_le(index_off.to_u32())
+    out.push_u32_le(pool_off.to_u32())
+    // Entry slots (32 bytes each)
+    let cursor = pool_off + loc_bytes.len()
+    for i in 0u64..count {
+        let slot = kept[i]
+        let e = entries[slot.order]
+        let ctx_len = e.ctx.len()
+        let id_len = e.id.len()
+        let val_len = e.val.len()
+        let ctx_off = if ctx_len == 0 { pool_off } else { cursor }
+        cursor += ctx_len
+        let id_off = if id_len == 0 { pool_off } else { cursor }
+        cursor += id_len
+        let val_off = if val_len == 0 { pool_off } else { cursor }
+        cursor += val_len
+        out.push_u64_le(slot.hash)
+        out.push_u32_le(ctx_off.to_u32())
+        out.push_u32_le(ctx_len.to_u32())
+        out.push_u32_le(id_off.to_u32())
+        out.push_u32_le(id_len.to_u32())
+        out.push_u32_le(val_off.to_u32())
+        out.push_u32_le(val_len.to_u32())
+    }
+    // String pool
+    out.push_bytes(loc_bytes)
+    for i in 0u64..count {
+        let e = entries[kept[i].order]
+        if !e.ctx.is_empty() { out.push_str(e.ctx) }
+        if !e.id.is_empty() { out.push_str(e.id) }
+        if !e.val.is_empty() { out.push_str(e.val) }
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Compiles `.po` bytes into `out`. Returns 0 on error, else the required byte
+/// length. Writes to `out` only when `out.len() >= needed`.
+pub fn compile_po_into(po_bytes: [u8], mut out: [u8]) -> u64 {
+    let .Some(blob) = compile_po(po_bytes) else { return 0 }
+    let needed = blob.len()
+    if out.len() >= needed {
+        let _ = std.slice.copy_bytes(mut out[0..needed], blob.view_of())
+    }
+    needed
+}
+
+priv fn valid_header(blob: [u8]) -> bool {
+    if blob.len() < HEADER_BYTES { return false }
+    if read_u32_le(blob, 0) != CATALOG_MAGIC { return false }
+    if read_u32_le(blob, 4) != CATALOG_VERSION { return false }
+    if read_u32_le(blob, 8) != 0 { return false }
+    let count = read_u32_le(blob, 12).to_u64()
+    let index_off = read_u32_le(blob, 24).to_u64()
+    let pool_off = read_u32_le(blob, 28).to_u64()
+    if index_off != HEADER_BYTES { return false }
+    let expected_pool = HEADER_BYTES + count * SLOT_BYTES
+    if pool_off != expected_pool || pool_off > blob.len() { return false }
+    let loc_off = read_u32_le(blob, 16).to_u64()
+    let loc_len = read_u32_le(blob, 20).to_u64()
+    if loc_off < pool_off || loc_off + loc_len > blob.len() { return false }
+    true
+}
+
+priv fn slice_in_pool(blob: [u8], pool_off: u64, off: u64, len: u64) -> bool {
+    off >= pool_off && off <= blob.len() && len <= blob.len() - off
+}
+
+/// Full structural and UTF-8 validation of a binary `PINT` v1 catalog blob.
+pub fn validate_catalog(blob: [u8]) -> bool {
+    if !valid_header(blob) { return false }
+    let count = read_u32_le(blob, 12).to_u64()
+    let loc_off = read_u32_le(blob, 16).to_u64()
+    let loc_len = read_u32_le(blob, 20).to_u64()
+    let pool_off = read_u32_le(blob, 28).to_u64()
+    if !std.bytes.is_valid_utf8(blob[loc_off..loc_off + loc_len]) { return false }
+    let prev_hash = 0u64
+    for i in 0u64..count {
+        let base = HEADER_BYTES + i * SLOT_BYTES
+        let h = read_u64_le(blob, base)
+        if i > 0 && h < prev_hash { return false }
+        prev_hash = h
+        let ctx_off = read_u32_le(blob, base + 8).to_u64()
+        let ctx_len = read_u32_le(blob, base + 12).to_u64()
+        let id_off = read_u32_le(blob, base + 16).to_u64()
+        let id_len = read_u32_le(blob, base + 20).to_u64()
+        let val_off = read_u32_le(blob, base + 24).to_u64()
+        let val_len = read_u32_le(blob, base + 28).to_u64()
+        if !slice_in_pool(blob, pool_off, ctx_off, ctx_len) { return false }
+        if !slice_in_pool(blob, pool_off, id_off, id_len) { return false }
+        if !slice_in_pool(blob, pool_off, val_off, val_len) { return false }
+        let ctx_slice = blob[ctx_off..ctx_off + ctx_len]
+        let id_slice = blob[id_off..id_off + id_len]
+        if !std.bytes.is_valid_utf8(ctx_slice) { return false }
+        if !std.bytes.is_valid_utf8(id_slice) { return false }
+        if !std.bytes.is_valid_utf8(blob[val_off..val_off + val_len]) { return false }
+        if h != fnv1a_key(ctx_slice, id_slice) { return false }
+    }
+    true
+}
+
+pub fn catalog_count(blob: [u8]) -> u32 {
+    if !valid_header(blob) { return 0 }
+    read_u32_le(blob, 12)
+}
+
+pub fn catalog_locale(blob: [u8]) -> Option<[u8]> {
+    if !valid_header(blob) { return .None }
+    let off = read_u32_le(blob, 16).to_u64()
+    let len = read_u32_le(blob, 20).to_u64()
+    .Some(blob[off..off + len])
+}
+
+/// Zero-allocation O(log N) binary-search lookup in a `PINT` v1 catalog blob.
+pub fn catalog_lookup(blob: [u8], ctx: [u8], id: [u8]) -> Option<[u8]> {
+    if !valid_header(blob) { return .None }
+    let count = read_u32_le(blob, 12).to_u64()
+    if count == 0 { return .None }
+    let pool_off = read_u32_le(blob, 28).to_u64()
+    let target = fnv1a_key(ctx, id)
+    // Lower-bound binary search for first slot with hash >= target
+    let lo = 0u64
+    let hi = count
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let h = read_u64_le(blob, HEADER_BYTES + mid * SLOT_BYTES)
+        if h < target { lo = mid + 1 } else { hi = mid }
+    }
+    let idx = lo
+    while idx < count {
+        let base = HEADER_BYTES + idx * SLOT_BYTES
+        if read_u64_le(blob, base) != target { break }
+        let ctx_off = read_u32_le(blob, base + 8).to_u64()
+        let ctx_len = read_u32_le(blob, base + 12).to_u64()
+        let id_off = read_u32_le(blob, base + 16).to_u64()
+        let id_len = read_u32_le(blob, base + 20).to_u64()
+        let val_off = read_u32_le(blob, base + 24).to_u64()
+        let val_len = read_u32_le(blob, base + 28).to_u64()
+        if !slice_in_pool(blob, pool_off, ctx_off, ctx_len) ||
+            !slice_in_pool(blob, pool_off, id_off, id_len) ||
+            !slice_in_pool(blob, pool_off, val_off, val_len) {
+            return .None
+        }
+        if std.bytes.eq(blob[ctx_off..ctx_off + ctx_len], ctx) &&
+            std.bytes.eq(blob[id_off..id_off + id_len], id) {
+            return .Some(blob[val_off..val_off + val_len])
+        }
+        idx += 1
+    }
+    .None
+}
+
+/// Zero-allocation message resolution: looks up `(ctx, id)` in `primary`,
+/// then `fallback`, otherwise returns `id` itself.
+pub fn resolve_message(primary: [u8], fallback: [u8], ctx: [u8], id: [u8]) -> [u8] {
+    if catalog_lookup(primary, ctx, id) is .Some(found) { return found }
+    if catalog_lookup(fallback, ctx, id) is .Some(found) { return found }
+    id
+}
+
+pub struct Catalog {
+    priv blob: Vec<u8>
+}
+
+pub fn Catalog.from_po(po_bytes: [u8]) -> Option<Catalog> {
+    let .Some(blob) = compile_po(po_bytes) else { return .None }
+    .Some(Catalog { blob: move blob })
+}
+
+pub fn Catalog.from_bytes(move blob: Vec<u8>) -> Option<Catalog> {
+    if !validate_catalog(blob.view_of()) { return .None }
+    .Some(Catalog { blob: move blob })
+}
+
+pub fn Catalog.as_bytes(c: Catalog) -> [u8] { c.blob.view_of() }
+pub fn Catalog.count(c: Catalog) -> u32 { catalog_count(c.blob.view_of()) }
+pub fn Catalog.locale(c: Catalog) -> Option<[u8]> { catalog_locale(c.blob.view_of()) }
+
+pub fn Catalog.lookup(c: Catalog, ctx: [u8], id: [u8]) -> Option<[u8]> {
+    catalog_lookup(c.blob.view_of(), ctx, id)
+}
+
+pub struct CatalogBundle {
+    priv locales: Vec<str> = []
+    priv catalogs: Vec<Catalog> = []
+    priv default_locale: str = "en"
+}
+
+pub fn CatalogBundle.new(default_locale: str = "en") -> CatalogBundle {
+    let def = canonicalize_locale(default_locale) ?? default_locale.clone()
+    CatalogBundle { default_locale: def }
+}
+
+pub fn CatalogBundle.add(mut b: CatalogBundle, locale: str, move cat: Catalog) {
+    let key = canonicalize_locale(locale) ?? locale.clone()
+    for i in 0u64..b.locales.len() {
+        if b.locales[i] == key {
+            b.catalogs[i] = move cat
+            return
+        }
+    }
+    b.locales.push(key)
+    b.catalogs.push(move cat)
+}
+
+pub fn CatalogBundle.add_po(mut b: CatalogBundle, locale: str, po_bytes: [u8]) -> bool {
+    let .Some(cat) = Catalog.from_po(po_bytes) else { return false }
+    b.add(locale, move cat)
+    true
+}
+
+pub fn CatalogBundle.lookup(b: CatalogBundle, locale: str, ctx: [u8], id: [u8]) -> Option<[u8]> {
+    let chain = fallback_chain_with_default(locale, b.default_locale)
+    for ci in 0u64..chain.len() {
+        let target = chain[ci]
+        for i in 0u64..b.locales.len() {
+            if b.locales[i] == target {
+                if b.catalogs[i].lookup(ctx, id) is .Some(val) { return .Some(val) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn CatalogBundle.resolve(b: CatalogBundle, locale: str, ctx: [u8], id: [u8]) -> [u8] {
+    if b.lookup(locale, ctx, id) is .Some(val) { return val }
+    id
+}

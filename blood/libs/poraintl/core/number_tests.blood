@@ -1,0 +1,159 @@
+namespace poraintl
+
+priv fn fmt_num_str(locale: str, value: f64, style: NumberStyle) -> Option<str> {
+    let buf: [u8; 128] = [0; 128]
+    let .Some(n) = format_number_into(locale, value, style, mut buf) else { return .None }
+    if n > 128 { return .None }
+    let s = std.text.from_utf8_slice(buf[0..n]) catch { std.Malformed { .. } => return .None }
+    .Some(s)
+}
+
+priv fn fmt_int_str(locale: str, value: i64, style: NumberStyle) -> Option<str> {
+    let buf: [u8; 128] = [0; 128]
+    let .Some(n) = format_int_into(locale, value, style, mut buf) else { return .None }
+    if n > 128 { return .None }
+    let s = std.text.from_utf8_slice(buf[0..n]) catch { std.Malformed { .. } => return .None }
+    .Some(s)
+}
+
+priv fn dec_style() -> NumberStyle {
+    NumberStyle { kind: NUM_DECIMAL, min_frac: 0, max_frac: 3, use_grouping: true }
+}
+
+priv fn pct_style() -> NumberStyle {
+    NumberStyle { kind: NUM_PERCENT, min_frac: 0, max_frac: 0, use_grouping: true }
+}
+
+priv fn compact_style() -> NumberStyle {
+    NumberStyle { kind: NUM_COMPACT_SHORT, min_frac: 0, max_frac: 1, use_grouping: true }
+}
+
+test "locale grouping and decimal separators match Intl.NumberFormat across all 14 locales" {
+    let s = dec_style()
+    assert (fmt_num_str("en", 1234.56, s) ?? "") == "1,234.56"
+    assert (fmt_num_str("ja", 1234.56, s) ?? "") == "1,234.56"
+    assert (fmt_num_str("ko", 1234.56, s) ?? "") == "1,234.56"
+    assert (fmt_num_str("zh-CN", 1234.56, s) ?? "") == "1,234.56"
+    assert (fmt_num_str("zh-TW", 1234.56, s) ?? "") == "1,234.56"
+    assert (fmt_num_str("de", 1234.56, s) ?? "") == "1.234,56"
+    assert (fmt_num_str("pt-BR", 1234.56, s) ?? "") == "1.234,56"
+    assert (fmt_num_str("tr", 1234.56, s) ?? "") == "1.234,56"
+    assert (fmt_num_str("vi", 1234.56, s) ?? "") == "1.234,56"
+    assert (fmt_num_str("fr", 1234.56, s) ?? "") == "1\u{202F}234,56"
+    assert (fmt_num_str("ru", 1234.56, s) ?? "") == "1\u{00A0}234,56"
+    assert (fmt_num_str("uk", 1234.56, s) ?? "") == "1\u{00A0}234,56"
+    // Spanish and Polish require 5+ digits (min_group_digits = 2).
+    assert (fmt_num_str("es", 1234.56, s) ?? "") == "1234,56"
+    assert (fmt_num_str("es", 10000.5, s) ?? "") == "10.000,5"
+    assert (fmt_num_str("pl", 1234.56, s) ?? "") == "1234,56"
+    assert (fmt_num_str("pl", 10000.5, s) ?? "") == "10\u{00A0}000,5"
+}
+
+test "percent formatting matches locale prefix, NBSP, and suffix conventions" {
+    let p = pct_style()
+    assert (fmt_num_str("en", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("ja", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("ko", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("pl", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("pt-BR", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("uk", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("vi", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("zh-CN", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("zh-TW", 0.42, p) ?? "") == "42%"
+    assert (fmt_num_str("de", 0.42, p) ?? "") == "42\u{00A0}%"
+    assert (fmt_num_str("es", 0.42, p) ?? "") == "42\u{00A0}%"
+    assert (fmt_num_str("fr", 0.42, p) ?? "") == "42\u{00A0}%"
+    assert (fmt_num_str("ru", 0.42, p) ?? "") == "42\u{00A0}%"
+    assert (fmt_num_str("tr", 0.42, p) ?? "") == "%42"
+    assert (fmt_num_str("tr", -0.42, p) ?? "") == "-%42"
+}
+
+test "compact short notation covers all 14 locales" {
+    let c = compact_style()
+    assert (fmt_num_str("en", 999.0, c) ?? "") == "999"
+    assert (fmt_num_str("en", 999999.0, c) ?? "") == "1M"
+    assert (fmt_num_str("en", 999400.0, c) ?? "") == "999K"
+    assert (fmt_num_str("en", 999999999.0, c) ?? "") == "1B"
+    assert (fmt_num_str("ja", 99999999.0, c) ?? "") == "1億"
+    assert (fmt_num_str("en", 1200.0, c) ?? "") == "1.2K"
+    assert (fmt_num_str("en", 1500000.0, c) ?? "") == "1.5M"
+    assert (fmt_num_str("en", 2000000000.0, c) ?? "") == "2B"
+    assert (fmt_num_str("en", 1000000000000.0, c) ?? "") == "1T"
+    assert (fmt_num_str("de", 1200.0, c) ?? "") == "1200"
+    assert (fmt_num_str("de", 10000.0, c) ?? "") == "10.000"
+    assert (fmt_num_str("de", 1500000.0, c) ?? "") == "1,5\u{00A0}Mio."
+    assert (fmt_num_str("de", 2000000000.0, c) ?? "") == "2\u{00A0}Mrd."
+    assert (fmt_num_str("es", 1200.0, c) ?? "") == "1,2\u{00A0}mil"
+    assert (fmt_num_str("es", 2000000000.0, c) ?? "") == "2000\u{00A0}M"
+    assert (fmt_num_str("fr", 1200.0, c) ?? "") == "1,2\u{00A0}k"
+    assert (fmt_num_str("fr", 2000000000.0, c) ?? "") == "2\u{00A0}Md"
+    assert (fmt_num_str("ja", 1200.0, c) ?? "") == "1200"
+    assert (fmt_num_str("ja", 1500000.0, c) ?? "") == "150万"
+    assert (fmt_num_str("ja", 2000000000.0, c) ?? "") == "20億"
+    assert (fmt_num_str("ko", 1200.0, c) ?? "") == "1.2천"
+    assert (fmt_num_str("ko", 1500000.0, c) ?? "") == "150만"
+    assert (fmt_num_str("uk", 1200.0, c) ?? "") == "1,2\u{00A0}тис."
+    assert (fmt_num_str("zh-CN", 2000000000.0, c) ?? "") == "20亿"
+    assert (fmt_num_str("zh-TW", 1500000.0, c) ?? "") == "150萬"
+    assert (fmt_num_str("zh-TW", 2000000000.0, c) ?? "") == "20億"
+}
+
+test "edge numbers: negative zero, rounding, min/max i64, NaN/Inf, integer style" {
+    let s = dec_style()
+    let neg_zero = -0.0f64
+    assert (fmt_num_str("en", neg_zero, s) ?? "") == "0"
+    assert (fmt_num_str("en", -0.0001, NumberStyle { kind: NUM_DECIMAL, min_frac: 0, max_frac: 2, use_grouping: true }) ?? "") == "0"
+    assert (fmt_num_str("en", 1.255, NumberStyle { kind: NUM_DECIMAL, min_frac: 2, max_frac: 2, use_grouping: true }) ?? "") == "1.26"
+    assert (fmt_num_str("en", 5.0, NumberStyle { kind: NUM_DECIMAL, min_frac: 2, max_frac: 2, use_grouping: false }) ?? "") == "5.00"
+    assert (fmt_num_str("en", 1234.6, NumberStyle { kind: NUM_INTEGER, min_frac: 0, max_frac: 0, use_grouping: true }) ?? "") == "1,235"
+    assert (fmt_int_str("en", -9_223_372_036_854_775_807i64 - 1i64, s) ?? "") == "-9,223,372,036,854,775,808"
+    assert (fmt_int_str("en", 9_223_372_036_854_775_807i64, s) ?? "") == "9,223,372,036,854,775,807"
+    let zero = 0.0f64
+    let nan = zero / zero
+    let inf = 1.0f64 / zero
+    assert fmt_num_str("en", nan, s).is_none()
+    assert fmt_num_str("en", inf, s).is_none()
+    assert fmt_num_str("en", -inf, s).is_none()
+    // IEEE 754 ULP >= 1.0 boundary (2^52 .. 2^53 - 1) must not round odd integers up by +1
+    assert (fmt_num_str("en", 9_007_199_254_740_991.0, s) ?? "") == "9,007,199,254,740,991"
+    assert (fmt_num_str("en", 4_503_599_627_370_497.0, s) ?? "") == "4,503,599,627,370,497"
+    // Required trailing zeros preserved even when eff_max was reduced below min_frac
+    let fixed2 = NumberStyle { kind: NUM_DECIMAL, min_frac: 2, max_frac: 2, use_grouping: true }
+    assert (fmt_num_str("en", 1_000_000_000_000_000.0, fixed2) ?? "") == "1,000,000,000,000,000.00"
+    // format_int_into clamps min_frac to max_frac
+    let clamped = NumberStyle { kind: NUM_DECIMAL, min_frac: 4, max_frac: 2, use_grouping: true }
+    assert (fmt_int_str("en", 7, clamped) ?? "") == "7.00"
+}
+
+test "short buffer never partially mutates caller buffer" {
+    let s = dec_style()
+    let small: [u8; 4] = [0xAA; 4]
+    let .Some(needed) = format_int_into("en", 1234567, s, mut small) else { assert false; return }
+    assert needed == 9
+    for b in small { assert b == 0xAA }
+    let small2: [u8; 3] = [0xBB; 3]
+    let .Some(needed2) = format_number_into("fr", 1234.5, s, mut small2) else { assert false; return }
+    assert needed2 == 9
+    for b in small2 { assert b == 0xBB }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_numbers(mut buf: [u8]) -> u64 {
+    let total = 0u64
+    let s = NumberStyle { kind: NUM_DECIMAL, min_frac: 0, max_frac: 2, use_grouping: true }
+    let p = NumberStyle { kind: NUM_PERCENT, min_frac: 0, max_frac: 0, use_grouping: true }
+    let c = NumberStyle { kind: NUM_COMPACT_SHORT, min_frac: 0, max_frac: 1, use_grouping: true }
+    for i in 0..20 {
+        total += format_int_into("uk", 12345 + i.to_i64(), s, mut buf) ?? 0
+        total += format_number_into("fr", 1234.56, s, mut buf) ?? 0
+        total += format_number_into("tr", 0.42, p, mut buf) ?? 0
+        total += format_number_into("en", 1500000.0, c, mut buf) ?? 0
+    }
+    total
+}
+
+test "number formatting allocates zero heap bytes on hot path" {
+    let buf: [u8; 64] = [0; 64]
+    let n = zero_alloc_numbers(mut buf)
+    assert n > 0
+}
