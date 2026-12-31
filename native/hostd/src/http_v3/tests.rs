@@ -1302,6 +1302,11 @@ fn internal_failures_reach_remote_clients_without_their_detail() {
 fn worded_refusals_and_conflicts_keep_their_message() {
     for (status, code, message) in [
         (409, "file_save_conflict", FILE_SAVE_CONFLICT_MESSAGE),
+        (
+            409,
+            "execution_retirement_unconfirmed",
+            "Previous thread execution retirement was not confirmed. Thread history is preserved; wait for the previous process to finish and retry, restart Poracode (or reboot if the prior executor crashed), or start a new thread.",
+        ),
         (422, "thread_launch_failed", "sign in required"),
         (422, "unknown_thread_session", "Unknown thread session: t1"),
         (

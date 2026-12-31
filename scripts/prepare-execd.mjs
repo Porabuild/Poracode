@@ -194,7 +194,7 @@ export function hello(run, executable, arch, platform = "win32") {
   const expectedRecovery = {
     ...expected,
     protocolVersion: 6,
-    capabilities: [...expected.capabilities, "executor-inventory-pages-v1"],
+    capabilities: [...expected.capabilities, "executor-inventory-pages-v1", "orphan-reconcile-v1"],
   };
   if (
     !recovery ||

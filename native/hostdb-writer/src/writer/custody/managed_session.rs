@@ -209,7 +209,7 @@ fn record_orphan_retirement(tx: &Transaction<'_>, params: &Value) -> OpResult<Va
         .ok_or_else(|| failed("Invalid orphan snapshot"))?;
     if !matches!(
         orphan["state"].as_str(),
-        Some("orphaned" | "exited" | "retiring" | "starting")
+        Some("orphaned" | "exited" | "retiring" | "starting" | "unresolved")
     ) || orphan["operationId"] != operation
         || orphan["executionGenerationId"] != generation
         || operation != generation
@@ -265,24 +265,165 @@ fn record_orphan_retirement(tx: &Transaction<'_>, params: &Value) -> OpResult<Va
     let scope = orphan["scopeKey"]
         .as_str()
         .ok_or_else(|| failed("Invalid orphan scope"))?;
-    let matching_claim: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM execution_claims c JOIN execution_operations o
-         ON o.execution_generation_id=c.execution_generation_id AND o.scope_key=c.scope_key
-         WHERE c.execution_generation_id=?1 AND c.root_id=?2 AND c.executor_instance_id=?3
-           AND c.lease_id=?4 AND c.state='reconciling' AND c.scope_key=?5 AND c.os_pid=?6
-           AND c.os_creation_time=?7 AND c.job_name=?8 AND o.operation_id=?9 AND o.kind='launch' AND o.operation_seq=?10)",
-        rusqlite::params![generation, authority["rootId"].as_str(), params["currentExecutorInstanceId"].as_str(),
-            evidence["leaseId"].as_str(), scope, orphan["pid"].as_i64(), orphan["creationTicks"].as_str(),
-            orphan["jobName"].as_str(), operation, evidence["operationSeq"].as_i64()],
-        |r| r.get(0),
-    ).map_err(sql_failed)?;
-    if !matching_claim {
+    let root_id = authority["rootId"]
+        .as_str()
+        .ok_or_else(|| failed("Invalid orphan root"))?;
+    let current_executor = params["currentExecutorInstanceId"]
+        .as_str()
+        .ok_or_else(|| failed("Invalid orphan executor"))?;
+    let orphan_pid = orphan["pid"].as_i64();
+    let orphan_ticks = orphan["creationTicks"].as_str();
+    let orphan_job = orphan["jobName"].as_str();
+    struct MatchedOrphanClaim {
+        executor: String,
+        state: String,
+        lease: Option<String>,
+        pid: Option<i64>,
+        ticks: Option<String>,
+        job: Option<String>,
+    }
+    let matching_claim = tx
+        .query_row(
+            "SELECT c.executor_instance_id,c.state,c.lease_id,c.os_pid,c.os_creation_time,c.job_name
+             FROM execution_claims c JOIN execution_operations o
+               ON o.execution_generation_id=c.execution_generation_id AND o.scope_key=c.scope_key
+             WHERE c.execution_generation_id=?1 AND c.root_id=?2
+               AND EXISTS(SELECT 1 FROM executor_instances old_i
+                          JOIN executor_instances cur_i
+                            ON cur_i.executor_instance_id=?3 AND cur_i.root_id=c.root_id
+                          WHERE old_i.executor_instance_id=c.executor_instance_id
+                            AND old_i.root_id=c.root_id
+                            AND old_i.executor_store_id=cur_i.executor_store_id)
+               AND c.root_epoch IS NOT NULL
+               AND c.state IN ('reconciling','unresolved','dispatching','retiring')
+               AND c.scope_key=?4
+               AND (c.os_pid IS NULL OR c.os_pid=?5)
+               AND (c.os_creation_time IS NULL OR c.os_creation_time=?6)
+               AND (c.job_name IS NULL OR c.job_name=?7)
+               AND o.operation_id=?8 AND o.kind='launch' AND o.operation_seq=?9",
+            rusqlite::params![
+                generation,
+                root_id,
+                current_executor,
+                scope,
+                orphan_pid,
+                orphan_ticks,
+                orphan_job,
+                operation,
+                evidence["operationSeq"].as_i64()
+            ],
+            |r| {
+                Ok(MatchedOrphanClaim {
+                    executor: r.get(0)?,
+                    state: r.get(1)?,
+                    lease: r.get(2)?,
+                    pid: r.get(3)?,
+                    ticks: r.get(4)?,
+                    job: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    let Some(MatchedOrphanClaim {
+        executor: claim_executor,
+        state: claim_state,
+        lease: claim_lease,
+        pid: claim_pid,
+        ticks: claim_ticks,
+        job: claim_job,
+    }) = matching_claim
+    else {
+        return Ok(json!({"blocked":true}));
+    };
+    if orphan_pid.is_some() != orphan_ticks.is_some()
+        || orphan_job
+            .is_some_and(|job| !super::expected_job_name(root_id, generation, job, orphan_pid))
+    {
+        return Err(failed("Invalid orphan retirement evidence"));
+    }
+    let claim_lease_val = claim_lease.map_or(Value::Null, Value::String);
+    if !super::inventory_v6::lease_forward(tx, generation, &claim_lease_val, &evidence["leaseId"])?
+    {
         return Ok(json!({"blocked":true}));
     }
     if is_scope_quarantined(tx, scope, None, true)? {
         return Ok(json!({"blocked":true}));
     }
+    let now = super::now_ms();
+    let new_lease = evidence["leaseId"]
+        .as_str()
+        .ok_or_else(|| failed("Invalid orphan lease"))?;
+    // Backfill missing process identity or forward-rotated lease atomically.
+    if claim_pid.is_none()
+        || claim_ticks.is_none()
+        || claim_job.is_none()
+        || claim_lease_val.as_str() != Some(new_lease)
+    {
+        tx.execute(
+            "UPDATE execution_claims
+             SET os_pid=COALESCE(os_pid,?1),os_creation_time=COALESCE(os_creation_time,?2),
+                 job_name=COALESCE(job_name,?3),lease_id=?4,updated_at=?5
+             WHERE execution_generation_id=?6",
+            rusqlite::params![
+                orphan_pid,
+                orphan_ticks,
+                orphan_job,
+                new_lease,
+                now,
+                generation
+            ],
+        )
+        .map_err(sql_failed)?;
+    }
+    tx.execute(
+        "UPDATE execution_operations
+         SET state=CASE WHEN state='prepared' THEN 'rejected' WHEN lease_id=?1 THEN 'completed' ELSE 'failed' END,
+             updated_at=?2
+         WHERE execution_generation_id=?3 AND kind='re-adopt'
+           AND state IN ('prepared','dispatching','acknowledged','ambiguous')",
+        rusqlite::params![new_lease, now, generation],
+    )
+    .map_err(sql_failed)?;
     let retirement_id = super::retirement::retirement_id(operation);
+    if claim_executor != current_executor || claim_state == "unresolved" {
+        tx.execute(
+            "UPDATE execution_claims SET state='retired',desired_state='retire',updated_at=?1
+             WHERE execution_generation_id=?2",
+            rusqlite::params![now, generation],
+        )
+        .map_err(sql_failed)?;
+        tx.execute(
+            "UPDATE execution_operations
+             SET state=CASE WHEN state IN ('dispatching','acknowledged','ambiguous') THEN 'completed' ELSE state END,
+                 outcome=?1,updated_at=?2
+             WHERE operation_id=?3 AND kind='launch'",
+            rusqlite::params![super::INVENTORY_RETIREMENT_OUTCOME, now, operation],
+        )
+        .map_err(sql_failed)?;
+        tx.execute(
+            "UPDATE execution_operations
+             SET state=CASE WHEN state='prepared' THEN 'rejected' ELSE 'completed' END,updated_at=?1
+             WHERE execution_generation_id=?2 AND kind='retire'
+               AND state IN ('prepared','dispatching','acknowledged','ambiguous')",
+            rusqlite::params![now, generation],
+        )
+        .map_err(sql_failed)?;
+        if let Some(seq) = evidence["operationSeq"].as_i64() {
+            tx.execute(
+                "UPDATE executor_instances
+                 SET highest_admitted_operation_seq=MAX(highest_admitted_operation_seq,?1),updated_at=?2
+                 WHERE executor_instance_id=?3",
+                rusqlite::params![seq, now, current_executor],
+            )
+            .map_err(sql_failed)?;
+        }
+        return Ok(json!({
+            "operationId": retirement_id,
+            "scopeKey": scope,
+            "retired": true
+        }));
+    }
     let existing: Option<String> = tx.query_row(
         "SELECT state FROM execution_operations WHERE operation_id=?1 AND execution_generation_id=?2 AND kind='retire'",
         rusqlite::params![retirement_id, generation], |r| r.get(0),
@@ -294,6 +435,13 @@ fn record_orphan_retirement(tx: &Transaction<'_>, params: &Value) -> OpResult<Va
         let mut dispatch = params.clone();
         dispatch["action"] = json!("dispatchRetirement");
         super::retirement::apply(tx, &dispatch)?;
+    } else if claim_state == "dispatching" {
+        tx.execute(
+            "UPDATE execution_claims SET state='reconciling',updated_at=?1
+             WHERE execution_generation_id=?2",
+            rusqlite::params![now, generation],
+        )
+        .map_err(sql_failed)?;
     }
     let mut complete = params.clone();
     complete["action"] = json!("completeExecutorRetirement");
@@ -459,8 +607,11 @@ mod tests {
             "exited",
             "retiring",
             "starting",
+            "unresolved",
             "dispatched",
             "missing_identity",
+            "mismatched_identity",
+            "prior_executor_same_store",
             "unknown",
             "altered",
             "stale",
@@ -519,11 +670,27 @@ mod tests {
                 generation.clone()
             };
             let orphan = json!({"executionGenerationId":inventory_generation,"operationId":inventory_generation,"operationSeq":seq,
-                "scopeKey":"worker","leaseId":lease,"state":if matches!(scenario, "exited" | "retiring" | "starting") { scenario } else { "orphaned" },"pid":123,"creationTicks":"12345",
+                "scopeKey":"worker","leaseId":lease,"state":if matches!(scenario, "exited" | "retiring" | "starting" | "unresolved") { scenario } else { "orphaned" },"pid":123,"creationTicks":"12345",
                 "jobName":job,"remainingLeaseMs":10,"proof":null,"exitCode":null,
                 "finalFromByte":null,"finalToByte":null,"outputDisposition":"unknown"});
+            let current_instance = if scenario == "prior_executor_same_store" {
+                let replacement = Uuid::new_v4().to_string();
+                let mut reg = base("recordExecutorInstance");
+                reg["rootId"] = authority["rootId"].clone();
+                reg["executorInstanceId"] = json!(replacement);
+                reg["executorStoreId"] = json!(store);
+                reg["bootId"] = json!(Uuid::new_v4().to_string());
+                reg["highestAcceptedEpoch"] = authority["rootEpoch"].clone();
+                reg["highestAdmittedOperationSeq"] = seq.clone();
+                reg["pid"] = json!(456);
+                reg["creationTicks"] = json!("67890");
+                session.commit(&reg).map_err(|e| e.message)?;
+                replacement
+            } else {
+                instance.clone()
+            };
             let binding = json!({"rootId":authority["rootId"],"rootEpoch":authority["rootEpoch"],
-                "authorityInstanceId":authority["authorityInstanceId"],"executorInstanceId":instance,"incarnation":1});
+                "authorityInstanceId":authority["authorityInstanceId"],"executorInstanceId":current_instance,"incarnation":1});
             let db = Connection::open(&path)?;
             db.execute("INSERT INTO inventory_v6_receipts(snapshot_id,binding,root_id,store_id,claim_revision,phase)
                 VALUES(?1,?2,?3,?4,0,'active')", rusqlite::params![snapshot,binding.to_string(),authority["rootId"].as_str(),store])?;
@@ -531,6 +698,15 @@ mod tests {
                 VALUES(?1,?2,?3,?4,?4,?5,'test',?6)", rusqlite::params![authority["rootId"].as_str(),store,seq.as_i64(),inventory_generation,lease.as_str(),orphan.to_string()])?;
             if scenario == "missing_identity" {
                 db.execute("UPDATE execution_claims SET os_pid=NULL,os_creation_time=NULL,job_name=NULL WHERE execution_generation_id=?1", [&generation])?;
+            }
+            if scenario == "mismatched_identity" {
+                db.execute(
+                    "UPDATE execution_claims SET os_pid=999 WHERE execution_generation_id=?1",
+                    [&generation],
+                )?;
+            }
+            if scenario == "unresolved" {
+                db.execute("UPDATE execution_claims SET state='unresolved' WHERE execution_generation_id=?1", [&generation])?;
             }
             if scenario == "quarantined" {
                 db.execute(
@@ -542,11 +718,11 @@ mod tests {
             action["operationId"] = json!(inventory_generation);
             action["executionGenerationId"] = json!(inventory_generation);
             action["snapshotId"] = json!(snapshot);
-            action["currentExecutorInstanceId"] = json!(instance);
+            action["currentExecutorInstanceId"] = json!(current_instance);
             action["currentExecutorOpenedEpoch"] = authority["rootEpoch"].clone();
             action["currentExecutorOpenedIncarnation"] = json!(1);
             action["orphan"] = orphan;
-            action["evidence"] = json!({"executorInstanceId":instance,"leaseId":lease,"operationSeq":seq,
+            action["evidence"] = json!({"executorInstanceId":current_instance,"leaseId":lease,"operationSeq":seq,
                 "executorConfirmed":true,"kernelEmpty":true,"resourcesJoined":true,"launchEffectsFenced":true});
             if scenario == "altered" {
                 action["orphan"]["remainingLeaseMs"] = json!(11);
@@ -556,30 +732,55 @@ mod tests {
             }
             let result = session.commit(&action);
             match scenario {
-                "valid" | "exited" | "retiring" | "starting" | "dispatched" => {
+                "valid"
+                | "exited"
+                | "retiring"
+                | "starting"
+                | "unresolved"
+                | "dispatched"
+                | "missing_identity"
+                | "prior_executor_same_store" => {
                     result.map_err(|e| e.message)?;
                 }
-                "quarantined" | "missing_identity" | "unknown" => {
+                "quarantined" | "mismatched_identity" | "unknown" => {
                     assert_eq!(result.map_err(|e| e.message)?["receipt"]["blocked"], true)
                 }
                 _ => assert!(result.is_err()),
             }
-            let state: String = db.query_row(
-                "SELECT state FROM execution_claims WHERE execution_generation_id=?1",
-                [&generation],
-                |r| r.get(0),
-            )?;
+            let (state, pid, ticks, stored_job): (String, Option<i64>, Option<String>, Option<String>) =
+                db.query_row(
+                    "SELECT state,os_pid,os_creation_time,job_name FROM execution_claims WHERE execution_generation_id=?1",
+                    [&generation],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+            let retired = matches!(
+                scenario,
+                "valid"
+                    | "exited"
+                    | "retiring"
+                    | "starting"
+                    | "unresolved"
+                    | "dispatched"
+                    | "missing_identity"
+                    | "prior_executor_same_store"
+            );
             assert_eq!(
                 state,
-                if matches!(
-                    scenario,
-                    "valid" | "exited" | "retiring" | "starting" | "dispatched"
-                ) {
-                    "retired"
-                } else {
-                    "reconciling"
-                }
+                if retired { "retired" } else { "reconciling" },
+                "{scenario}"
             );
+            if scenario == "missing_identity" {
+                assert_eq!(
+                    (pid, ticks.as_deref(), stored_job.as_deref()),
+                    (Some(123), Some("12345"), Some(job.as_str()))
+                );
+            }
+            if retired {
+                let clear = session
+                    .read(&json!({"path":path,"authority":authority,"query":"executionScopesClear","scopeKeys":["worker"]}))
+                    .map_err(|e| e.message)?;
+                assert_eq!(clear, true, "{scenario} left scope unproven");
+            }
         }
         Ok(())
     }

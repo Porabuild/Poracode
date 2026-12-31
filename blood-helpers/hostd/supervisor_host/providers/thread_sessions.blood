@@ -92,6 +92,9 @@ pub fn ThreadSessionService.open_session(
     if svc.runtime.launch_guard.check("thread-session-open") is .Err(msg) {
         return .Err(supervisor_host_core.sup_err(403, "launch_refused", msg))
     }
+    if !svc.thread_scopes_clear(req.thread_id) {
+        return .Err(supervisor_host_core.sup_err(409, "execution_retirement_unconfirmed", RETIREMENT_UNCONFIRMED_MSG))
+    }
     if find_entry_index(svc, req.thread_id).is_some() {
         return .Err(supervisor_host_core.sup_err(409, "session_already_open", "Thread already has an active session."))
     }

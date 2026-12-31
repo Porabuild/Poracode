@@ -41,4 +41,5 @@ void pc_capture_root(pc_job *capture, DWORD pid, HANDLE process);
 void pc_capture_stop(pc_job *capture);
 void pc_capture_current(pc_job *capture);
 int32_t pc_all_ended(pc_job *capture);
+int32_t pc_job_absent(const wchar_t *name);
 #endif

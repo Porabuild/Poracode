@@ -1469,6 +1469,35 @@ def wsl_rows_that_refuse_a_change():
     return j, [("!sql", "CREATE TRIGGER stop BEFORE UPDATE ON execution_claims BEGIN SELECT RAISE(IGNORE); END"), ask_, ("!sql", "DROP TRIGGER stop"), ask_]
 
 
+@case
+def paged_retires_rotated_readoption_lease():
+    """Active v6 inventory retires rotated lease (settling prepared re-adopt as rejected), unresolved, missing identity, and prior-executor same-store claims."""
+    j = (Journal().executor(witness=4).executor("old", store=STORE, epoch=EPOCH - 1, witness=4, keyed=False, at=3)
+         .claim("a", seq=1, state="reconciling", pid=5, ticks="6", jobname=job("a", 5))
+         .op("ra", "a", state="ambiguous", seq=2, lease="l2", incarnation=2)
+         .op("rp", "a", state="prepared", seq=None, lease="l3", incarnation=2)
+         .claim("u", seq=3, state="unresolved", pid=7, ticks="8", jobname=job("u", 7))
+         .claim("m", seq=4, state="reconciling", pid=None, ticks=None, jobname=None)
+         .claim("p", seq=5, state="reconciling", executor="old", epoch=EPOCH - 1, pid=9, ticks="10", jobname=job("p", 9)))
+    rows = [
+        paged(item("a", 1, "retired", 5, "6", lease="l2")),
+        paged(item("u", 3, "retired", 7, "8")),
+        paged(item("m", 4, "retired", 11, "12")),
+        paged(item("p", 5, "retired", 9, "10")),
+    ]
+    return j, [*pages(binding(5, 4, "p-rot"), rows), ask("projection"),
+               ask("claim", executionGenerationId=uid("a")), ask("operation", operationId=uid("ra")), ask("operation", operationId=uid("rp")),
+               ask("claim", executionGenerationId=uid("u")), ask("claim", executionGenerationId=uid("m")), ask("claim", executionGenerationId=uid("p"))]
+
+
+@case
+def paged_rejects_mismatched_identity():
+    """Active v6 inventory refuses a retired row whose non-NULL pid contradicts the claim."""
+    j = Journal().executor(witness=1).claim("bad", seq=1, state="reconciling", pid=5, ticks="6", jobname=job("bad", 5))
+    rows = [paged(item("bad", 1, "retired", 99, "6"))]
+    return j, [*pages(binding(1, 1, "p-mis"), rows, finish=False), ask("projection"), ask("claim", executionGenerationId=uid("bad"))]
+
+
 # Windows has no pipes in folders, and links need a privilege there.
 POSIX_ONLY = {"open_path_forms", "open_refuses_dangling_link", "open_refuses_link_to_journal", "open_refuses_pipe"}
 

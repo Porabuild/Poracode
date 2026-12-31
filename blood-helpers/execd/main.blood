@@ -16,7 +16,10 @@ priv fn capabilities(version: u64) -> Vec<str> {
             "pipe-custody-v1", "unix-socket-custody-v1", "mutual-hmac-v1", "lease-renewal-v1",
             "execution-readoption-v1", "stream-writeback-v1", "pipe-stderr-merge-v1", "pipe-stderr-tail-v1"]
     }
-    if version == INVENTORY_VERSION { values.push("executor-inventory-pages-v1") }
+    if version == INVENTORY_VERSION {
+        values.push("executor-inventory-pages-v1")
+        values.push("orphan-reconcile-v1")
+    }
     values
 }
 

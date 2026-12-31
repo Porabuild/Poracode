@@ -273,7 +273,7 @@ test "a managed session accepts repeated inventories" {
 
 test "an orphan retires only with exact active evidence" {
     provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
-        for scenario in ["orphaned", "exited", "retiring", "starting", "dispatched", "missing", "unknown", "altered", "stale", "quarantined", "global", "running", "unproven", "epoch"] {
+        for scenario in ["orphaned", "exited", "retiring", "starting", "unresolved", "dispatched", "missing", "mismatch", "half_id", "bad_job", "unknown", "altered", "stale", "quarantined", "global", "running", "unproven", "epoch"] {
             std.test.with_temp_dir("custody") { dir =>
                 let w = new_world(dir)?
                 defer w.end()
@@ -289,15 +289,19 @@ test "an orphan retires only with exact active evidence" {
                     let _ = w.commit("{\"action\":\"dispatchRetirement\",\"operationId\":\"$generation\"}")?
                     let _ = w.commit(lost)?
                 }
+                if scenario == "unresolved" { w.foreign("UPDATE execution_claims SET state='unresolved'")? }
                 let named = if scenario == "unknown" { hostdb.new_uuid()? } else { generation.clone() }
-                let state = if hostdb.listed(["exited", "retiring", "starting", "running"], scenario) { scenario } else { "orphaned" }
+                let state = if hostdb.listed(["exited", "retiring", "starting", "unresolved", "running"], scenario) { scenario } else { "orphaned" }
+                let ticks_json = if scenario == "half_id" { "null" } else { "\"12345\"" }
+                let job_json = if scenario == "bad_job" { "\"pgid:999:$generation\"" } else { "\"pgid:123:$generation\"" }
                 let orphan = "{\"executionGenerationId\":\"$named\",\"operationId\":\"$named\",\"operationSeq\":$sequence,\"scopeKey\":\"worker\",\"leaseId\":\"$lease\",\"state\":\"$state\",
-                    \"pid\":123,\"creationTicks\":\"12345\",\"jobName\":\"pgid:123:$generation\",\"remainingLeaseMs\":10,\"proof\":null}"
+                    \"pid\":123,\"creationTicks\":$ticks_json,\"jobName\":$job_json,\"remainingLeaseMs\":10,\"proof\":null}"
                 let snapshot = hostdb.new_uuid()?
                 let binding = "{\"rootEpoch\":1,\"authorityInstanceId\":\"${w.authority.text_at("authorityInstanceId")}\",\"executorInstanceId\":\"$instance\",\"incarnation\":1}"
                 w.foreign("INSERT INTO inventory_v6_receipts(snapshot_id,binding,root_id,store_id,claim_revision,phase) VALUES('$snapshot','$binding','${w.root()}','$store',0,'active');
                     INSERT INTO inventory_v6_evidence VALUES('${w.root()}','$store',$sequence,'$named','$named','$lease','test','$orphan')")?
-                if scenario == "missing" { w.foreign("UPDATE execution_claims SET os_pid=NULL,os_creation_time=NULL,job_name=NULL")? }
+                if hostdb.listed(["missing", "half_id", "bad_job"], scenario) { w.foreign("UPDATE execution_claims SET os_pid=NULL,os_creation_time=NULL,job_name=NULL")? }
+                if scenario == "mismatch" { w.foreign("UPDATE execution_claims SET os_pid=999")? }
                 if scenario == "quarantined" { w.foreign("INSERT INTO inventory_v6_quarantine VALUES('worker','$generation','$snapshot')")? }
                 if scenario == "global" {
                     w.foreign("INSERT INTO executor_contradictions(id,executor_instance_id,root_epoch,global,reason,evidence,created_at) VALUES(1,'$instance',1,1,'test','{}',1)")?
@@ -309,11 +313,19 @@ test "an orphan retires only with exact active evidence" {
                 let request = w.request("{\"action\":\"recordOrphanRetirement\",\"operationId\":\"$named\",\"executionGenerationId\":\"$named\",\"snapshotId\":\"$place\",
                     \"currentExecutorInstanceId\":\"$instance\",\"currentExecutorOpenedEpoch\":$opened,\"currentExecutorOpenedIncarnation\":1,\"orphan\":$shown,
                     \"evidence\":{\"executorInstanceId\":\"$instance\",\"leaseId\":\"$lease\",\"operationSeq\":$sequence,\"executorConfirmed\":true,\"kernelEmpty\":$empty,\"resourcesJoined\":true,\"launchEffectsFenced\":true}}")
-                if hostdb.listed(["orphaned", "exited", "retiring", "starting", "dispatched"], scenario) {
+                if hostdb.listed(["orphaned", "exited", "retiring", "starting", "unresolved", "dispatched", "missing"], scenario) {
                     let receipt = w.session.commit(request)?.copy_at("receipt")
                     assert receipt.is_true("retired") && w.state(generation)? == "retired"
+                    if scenario == "missing" {
+                        assert w.session.db.int("SELECT os_pid FROM execution_claims WHERE execution_generation_id=?1", [.Text(generation)])? == 123
+                        assert w.session.db.text("SELECT os_creation_time FROM execution_claims WHERE execution_generation_id=?1", [.Text(generation)])? == "12345"
+                    }
+                    if scenario == "unresolved" {
+                        assert w.session.db.text("SELECT outcome FROM execution_operations WHERE operation_id=?1", [.Text(generation)])? == INVENTORY_RETIRED
+                    }
+                    assert w.asks("executionScopesClear", "[\"worker\"]")?.serde() == "true"
                 } else {
-                    if hostdb.listed(["missing", "unknown", "quarantined", "global"], scenario) {
+                    if hostdb.listed(["mismatch", "half_id", "bad_job", "unknown", "quarantined", "global"], scenario) {
                         assert w.session.commit(request)?.copy_at("receipt").serde() == "{\"blocked\":true}"
                     } else {
                         let refused = try { let _ = w.session.commit(request)?; "" } catch { hostdb.Fault { message, .. } => message }
@@ -324,6 +336,63 @@ test "an orphan retires only with exact active evidence" {
                 }
             }?
         }
+    }
+}
+
+test "paged publish retires a claim with a forward-rotated re-adoption lease" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let w = new_world(dir)?
+            defer w.end()
+            let (instance, store) = w.register()?
+            let generation = hostdb.new_uuid()?
+            let old_lease = w.admit(generation, "worker", instance)?.text_at("leaseId")
+            let _ = w.commit(started(generation, instance, old_lease))?
+            let _ = w.commit("{\"action\":\"markOwnerLost\",\"operationId\":\"$generation\"}")?
+            let (new_lease, prep_lease) = (hostdb.new_uuid()?, hostdb.new_uuid()?)
+            let (readopt_op, prep_op) = (hostdb.new_uuid()?, hostdb.new_uuid()?)
+            w.foreign("INSERT INTO execution_operations(operation_id,execution_generation_id,scope_kind,scope_key,kind,request_digest,root_epoch,operation_seq,lease_id,controller_incarnation,state,created_at,updated_at)
+                VALUES('$readopt_op','$generation','controlled-windows-terminal','worker','re-adopt','$DIGEST',1,2,'$new_lease',1,'ambiguous',1,1),
+                      ('$prep_op','$generation','controlled-windows-terminal','worker','re-adopt','$DIGEST',1,NULL,'$prep_lease',1,'prepared',1,1);
+                UPDATE execution_sequence SET highest_assigned=2 WHERE id=1;
+                UPDATE executor_instances SET highest_minted_controller_incarnation=1 WHERE executor_instance_id='$instance'")?
+            let (snap, migration) = (hostdb.new_uuid()?, hostdb.new_uuid()?)
+            let binding = "{\"snapshotId\":\"$snap\",\"rootId\":\"${w.root()}\",\"executorStoreId\":\"$store\",\"migrationId\":\"$migration\",\"rootEpoch\":1,\"authorityInstanceId\":\"${w.authority.text_at("authorityInstanceId")}\",\"executorInstanceId\":\"$instance\",\"incarnation\":1,\"revision\":1,\"recordCount\":1,\"highestAdmittedOperationSeq\":2,\"highestAcceptedEpoch\":1}"
+            let row = "{\"operationId\":\"$generation\",\"executionGenerationId\":\"$generation\",\"operationSeq\":1,\"scopeKey\":\"worker\",\"leaseId\":\"$new_lease\",\"state\":\"retired\",\"pid\":123,\"creationTicks\":\"12345\",\"jobName\":\"pgid:123:$generation\",\"remainingLeaseMs\":null,\"exitCode\":0,\"finalFromByte\":null,\"finalToByte\":null,\"outputDisposition\":\"acknowledged\",\"proof\":{\"executorConfirmed\":true,\"kernelEmpty\":true,\"resourcesJoined\":true,\"launchEffectsFenced\":true}}"
+            let _ = w.commit("{\"action\":\"beginInventoryV6\",\"binding\":$binding}")?
+            let _ = w.commit("{\"action\":\"stageInventoryPageV6\",\"binding\":$binding,\"page\":{\"ordinal\":0,\"afterSeq\":0,\"items\":[$row]}}")?
+            let rcpt_json = w.commit("{\"action\":\"prepareInventoryV6\",\"binding\":$binding,\"end\":{\"pageCount\":1,\"lastSeq\":1}}")?.serde()
+            let _ = w.commit("{\"action\":\"fenceInventoryV6\",\"binding\":$binding,\"receipt\":$rcpt_json}")?
+            let _ = w.commit("{\"action\":\"activateInventoryV6\",\"binding\":$binding,\"receipt\":$rcpt_json}")?
+            assert w.state(generation)? == "retired" && w.asks("executionScopesClear", "[\"worker\"]")?.serde() == "true"
+            assert w.session.db.text("SELECT lease_id FROM execution_claims WHERE execution_generation_id=?1", [.Text(generation)])? == new_lease
+            assert w.session.db.text("SELECT state FROM execution_operations WHERE operation_id=?1", [.Text(readopt_op)])? == "completed" && w.session.db.text("SELECT state FROM execution_operations WHERE operation_id=?1", [.Text(prep_op)])? == "rejected"
+        }?
+    }
+}
+
+test "orphan retirement succeeds across prior executor instance in same store" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let w = new_world(dir)?
+            defer w.end()
+            let (old_exec, store) = w.register()?
+            let generation = hostdb.new_uuid()?
+            let admitted = w.admit(generation, "worker", old_exec)?
+            let (lease, sequence) = (admitted.text_at("leaseId"), admitted.int_at("operationSeq") ?? 0)
+            let _ = w.commit(started(generation, old_exec, lease))?
+            let _ = w.commit("{\"action\":\"markOwnerLost\",\"operationId\":\"$generation\"}")?
+            let new_exec = hostdb.new_uuid()?
+            let _ = w.commit("{\"action\":\"recordExecutorInstance\",\"rootId\":\"${w.root()}\",\"executorInstanceId\":\"$new_exec\",\"executorStoreId\":\"$store\",\"bootId\":\"$store\",\"highestAcceptedEpoch\":1,\"highestAdmittedOperationSeq\":$sequence,\"pid\":456,\"creationTicks\":\"54321\"}")?
+            let orphan = "{\"executionGenerationId\":\"$generation\",\"operationId\":\"$generation\",\"operationSeq\":$sequence,\"scopeKey\":\"worker\",\"leaseId\":\"$lease\",\"state\":\"unresolved\",\"pid\":123,\"creationTicks\":\"12345\",\"jobName\":\"pgid:123:$generation\",\"remainingLeaseMs\":null,\"proof\":null}"
+            let snapshot = hostdb.new_uuid()?
+            let binding = "{\"rootEpoch\":1,\"authorityInstanceId\":\"${w.authority.text_at("authorityInstanceId")}\",\"executorInstanceId\":\"$new_exec\",\"incarnation\":1}"
+            w.foreign("INSERT INTO inventory_v6_receipts(snapshot_id,binding,root_id,store_id,claim_revision,phase) VALUES('$snapshot','$binding','${w.root()}','$store',0,'active');
+                INSERT INTO inventory_v6_evidence VALUES('${w.root()}','$store',$sequence,'$generation','$generation','$lease','test','$orphan')")?
+            let request = w.request("{\"action\":\"recordOrphanRetirement\",\"operationId\":\"$generation\",\"executionGenerationId\":\"$generation\",\"snapshotId\":\"$snapshot\",\"currentExecutorInstanceId\":\"$new_exec\",\"currentExecutorOpenedEpoch\":1,\"currentExecutorOpenedIncarnation\":1,\"orphan\":$orphan,\"evidence\":{\"executorInstanceId\":\"$new_exec\",\"leaseId\":\"$lease\",\"operationSeq\":$sequence,\"executorConfirmed\":true,\"kernelEmpty\":true,\"resourcesJoined\":true,\"launchEffectsFenced\":true}}")
+            assert w.session.commit(request)?.copy_at("receipt").is_true("retired") && w.state(generation)? == "retired"
+            assert w.asks("executionScopesClear", "[\"worker\"]")?.serde() == "true"
+        }?
     }
 }
 

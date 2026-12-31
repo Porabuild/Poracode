@@ -282,6 +282,28 @@ test "retire_thread_runtime_settles_orphaned_launching_and_preserves_error" {
         svc.finish_pending_start("pending-launch")
         assert(svc.close_thread_confirmed(mut db, mut bus, "pending-launch", 1735689600007) is .Ok(true))
 
+        // Unconfirmed retirement fails closed (returns Ok(false), keeps row untouched,
+        // blocks start with 409 execution_retirement_unconfirmed) and resumes cleanly once cleared.
+        assert(insert_test_thread(mut db, "stuck-reconciling", "working", "none", .None))
+        svc.runtime.execd.mark_retirement_unconfirmed("stuck-reconciling")
+        let seq2 = bus.remote_current_seq()
+        assert(svc.retire_thread_runtime(mut db, mut bus, "stuck-reconciling", 1735689600008) is .Ok(false))
+        assert(svc.close_thread_confirmed(mut db, mut bus, "stuck-reconciling", 1735689600009) is .Ok(false))
+        assert(read_test_thread(mut db, "stuck-reconciling").str_at("status") == .Some("working"))
+        assert(bus.remote_current_seq() == seq2)
+        let blocked_body = hostdb.J.object()
+        blocked_body.set_text("agentKind", "qwen")
+        blocked_body.set_text("worktreePath", "/tmp/wt")
+        assert(dispatch_live_supervisor_command(mut svc, "start", "stuck-reconciling", blocked_body, 1735689600010)
+            is .Err(supervisor_host_core.SupervisorCommandResult { status: 409, code: "execution_retirement_unconfirmed", .. }))
+        svc.runtime.execd.clear_unconfirmed_retirement("stuck-reconciling")
+        assert(svc.retire_for_replacement(mut db, mut bus, "stuck-reconciling", 1735689600011) is .Ok(true))
+        assert(read_test_thread(mut db, "stuck-reconciling").str_at("status") == .Some("inactive"))
+        let ok_body = hostdb.J.object()
+        ok_body.set_text("agentKind", "qwen")
+        ok_body.set_text("worktreePath", "/tmp/wt")
+        assert(dispatch_live_supervisor_command(mut svc, "start", "stuck-reconciling", ok_body, 1735689600012) is .Ok(_))
+
         ThreadSessionService.dispose(move svc)
         db.clean_shutdown()
         let _ = try std.sys.Fs.remove(db_path)

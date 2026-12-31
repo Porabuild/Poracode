@@ -6,6 +6,7 @@ pub(super) const ALREADY_STARTING: &str = "Agent session is already starting.";
 pub(super) const STOPPED_BEFORE_OPEN: &str = "Thread was stopped before its terminal opened.";
 /// Something else took the thread over, or closed it, while it was opening.
 pub(super) const SESSION_REPLACED: &str = "Session was replaced before startup completed.";
+pub(super) const RETIREMENT_UNCONFIRMED: &str = "Previous thread execution retirement was not confirmed. Thread history is preserved; wait for the previous process to finish and retry, restart Poracode (or reboot if the prior executor crashed), or start a new thread.";
 
 impl ThreadSessionService {
     /// A failed launch that leaves its thread without a runtime ends it in
@@ -23,12 +24,13 @@ impl ThreadSessionService {
         else {
             return error;
         };
-        let (message, checked_first) = match &error {
+        let (message, checked_first, retirement_unconfirmed) = match &error {
             ThreadCommandError::MissingSession(_) | ThreadCommandError::ReadUnavailable => {
                 return error;
             }
-            ThreadCommandError::LaunchFailed(message) => (message.clone(), true),
-            ThreadCommandError::Other(message) => (message.clone(), false),
+            ThreadCommandError::LaunchFailed(message) => (message.clone(), true, false),
+            ThreadCommandError::RetirementUnconfirmed(message) => (message.clone(), false, true),
+            ThreadCommandError::Other(message) => (message.clone(), false, false),
         };
         // The thread is not failed: it is starting, stopped, taken over or gone.
         if [ALREADY_STARTING, STOPPED_BEFORE_OPEN, SESSION_REPLACED].contains(&message.as_str())
@@ -44,6 +46,9 @@ impl ThreadSessionService {
             return error;
         }
         self.publish_failed_start(thread_id, payload, &message);
+        if retirement_unconfirmed {
+            return error;
+        }
         // Admission refusals are answered under their own codes.
         let definite = checked_first
             || (!replacing

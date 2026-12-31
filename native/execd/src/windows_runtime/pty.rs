@@ -2,16 +2,22 @@
 use super::execution::LaunchGate;
 use super::job_capture::Capture;
 use crate::protocol::{Start, StartMode};
+use crate::reconcile_decision::{
+    AbsentJobDecision, JobCompletion, RootPidState, classify_absent_job, classify_job_completion,
+    classify_root_pid_creation,
+};
 use std::ffi::c_void;
 use std::fs::File;
 use std::mem::{ManuallyDrop, size_of};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
+use windows::Wdk::System::SystemInformation::{
+    NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS, SystemProcessInformation,
+};
 use windows::Win32::Foundation::{
-    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS,
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, GetLastError, HANDLE,
-    HANDLE_FLAG_INHERIT, SetHandleInformation, SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    WIN32_ERROR,
+    HANDLE_FLAG_INHERIT, STATUS_INFO_LENGTH_MISMATCH, SetHandleInformation, SetLastError,
+    UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Globalization::{
     CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
@@ -359,6 +365,7 @@ pub(super) fn process_identity_live(pid: u32, creation: &str) -> Result<bool, ()
 }
 pub(crate) struct Job {
     handle: Owned,
+    name: String,
     capture: Option<Capture>,
 }
 
@@ -372,6 +379,19 @@ impl std::ops::Deref for Job {
 impl Job {
     pub(crate) fn terminate(&self, known: Option<(u32, HANDLE)>) -> Result<Termination, ()> {
         terminate_job_with_capture(self.handle.0, known, self.capture.as_ref())
+    }
+
+    /// Drop this executor's `KILL_ON_JOB_CLOSE` handle and prove kernel
+    /// absence (`ERROR_FILE_NOT_FOUND`) plus root exit. Any external handle
+    /// holding the job open causes `OpenJobObjectW` to succeed and fails closed.
+    pub(crate) fn close_and_verify_absent(
+        self,
+        root: Option<HANDLE>,
+        deadline: std::time::Instant,
+    ) -> bool {
+        let name = self.name.clone();
+        drop(self);
+        verify_job_absent_and_root_exited(&name, root, deadline)
     }
 }
 
@@ -407,6 +427,7 @@ pub(crate) fn create_job(job_name: &str) -> Result<Job, ()> {
     let capture = Capture::attach(job.0).ok();
     Ok(Job {
         handle: job,
+        name: job_name.to_owned(),
         capture,
     })
 }
@@ -550,15 +571,187 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
                 .map_err(|()| LaunchFailure::Unconfirmed)?;
             let deadline = std::time::Instant::now() + super::DRAIN_LIMIT;
             loop {
-                match termination.complete(job.0) {
-                    Ok(true) => return Err(LaunchFailure::ConfirmedRetired),
-                    Err(()) => return Err(LaunchFailure::Unconfirmed),
-                    Ok(false) if std::time::Instant::now() < deadline => {
+                match termination.complete_status(job.0) {
+                    JobCompletion::Proven => return Err(LaunchFailure::ConfirmedRetired),
+                    JobCompletion::CaptureMismatchActiveZero => {
+                        return if job.close_and_verify_absent(None, deadline) {
+                            Err(LaunchFailure::ConfirmedRetired)
+                        } else {
+                            Err(LaunchFailure::Unconfirmed)
+                        };
+                    }
+                    JobCompletion::Failed => return Err(LaunchFailure::Unconfirmed),
+                    JobCompletion::Pending if std::time::Instant::now() < deadline => {
                         std::thread::sleep(super::POLL)
                     }
-                    Ok(false) => return Err(LaunchFailure::Unconfirmed),
+                    JobCompletion::Pending => return Err(LaunchFailure::Unconfirmed),
                 }
             }
+        }
+    }
+}
+
+/// Read one PID's creation timestamp from the kernel process snapshot without
+/// requiring `OpenProcess` rights (used only when `OpenProcess` returns
+/// `ERROR_ACCESS_DENIED`, e.g. PID reuse by an elevated/SYSTEM/PPL process).
+fn system_process_creation_time(pid: u32) -> Result<Option<String>, ()> {
+    #[repr(C)]
+    struct SystemProcessHeader {
+        next_entry_offset: u32,
+        number_of_threads: u32,
+        working_set_private_size: i64,
+        hard_fault_count: u32,
+        number_of_threads_high_watermark: u32,
+        cycle_time: u64,
+        create_time: i64,
+        user_time: i64,
+        kernel_time: i64,
+        image_name: UNICODE_STRING,
+        base_priority: i32,
+        unique_process_id: HANDLE,
+    }
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
+    let mut words = (64 * 1024) / size_of::<u64>();
+    let mut buffer;
+    let written: usize;
+    loop {
+        let byte_len = words.saturating_mul(size_of::<u64>());
+        if byte_len > MAX_BYTES {
+            return Err(());
+        }
+        buffer = vec![0u64; words];
+        let mut returned: u32 = 0;
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SystemProcessInformation,
+                buffer.as_mut_ptr().cast(),
+                u32::try_from(byte_len).map_err(|_| ())?,
+                &mut returned,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            let needed = (returned as usize).div_ceil(size_of::<u64>());
+            words = needed.max(words.saturating_mul(2));
+            continue;
+        }
+        if status.0 < 0 {
+            return Err(());
+        }
+        written = (returned as usize).min(byte_len);
+        break;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), written) };
+    let mut offset = 0usize;
+    let header_size = size_of::<SystemProcessHeader>();
+    let align = std::mem::align_of::<SystemProcessHeader>();
+    while offset
+        .checked_add(header_size)
+        .is_some_and(|end| end <= bytes.len())
+    {
+        if !offset.is_multiple_of(align) {
+            return Err(());
+        }
+        let header = unsafe { &*bytes.as_ptr().add(offset).cast::<SystemProcessHeader>() };
+        if header.unique_process_id.0 as usize == pid as usize {
+            let ticks = u64::try_from(header.create_time).map_err(|_| ())?;
+            return Ok(Some(ticks.to_string()));
+        }
+        if header.next_entry_offset == 0 {
+            break;
+        }
+        let next = offset
+            .checked_add(header.next_entry_offset as usize)
+            .ok_or(())?;
+        if next <= offset || next > bytes.len() {
+            return Err(());
+        }
+        offset = next;
+    }
+    Ok(None)
+}
+
+/// Inspect the recorded root PID using minimal rights first so PID reuse by an
+/// elevated or protected process never fails closed on `PROCESS_SYNCHRONIZE`.
+fn inspect_root_pid(
+    record: &crate::store::Record,
+) -> Result<(Option<Owned>, Option<Owned>, RootPidState), ()> {
+    let (Some(pid), Some(expected)) = (record.pid, record.creation.as_deref()) else {
+        return Ok((None, None, RootPidState::Gone));
+    };
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            let query_handle = Owned(handle);
+            let actual = creation_time(query_handle.0).ok_or(())?;
+            if actual != expected {
+                return Ok((None, Some(query_handle), RootPidState::Reused));
+            }
+            match unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
+            } {
+                Ok(sync_handle) => {
+                    let sync_handle = Owned(sync_handle);
+                    if creation_time(sync_handle.0).as_deref() != Some(expected) {
+                        return Ok((None, Some(sync_handle), RootPidState::Reused));
+                    }
+                    let live = process_exit(sync_handle.0)?.is_none();
+                    let state = classify_root_pid_creation(expected, Some(expected), live);
+                    Ok((Some(sync_handle), None, state))
+                }
+                Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                    Ok((None, None, RootPidState::Gone))
+                }
+                Err(_) => Ok((None, None, RootPidState::Unverifiable)),
+            }
+        }
+        Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+            Ok((None, None, RootPidState::Gone))
+        }
+        Err(error) if error.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+            match system_process_creation_time(pid) {
+                Ok(None) => Ok((None, None, RootPidState::Gone)),
+                Ok(Some(actual)) => {
+                    let state = classify_root_pid_creation(expected, Some(&actual), true);
+                    if state == RootPidState::Reused {
+                        Ok((None, None, RootPidState::Reused))
+                    } else {
+                        // Creation time matched an access-denied live process;
+                        // fail closed because we cannot wait on it safely.
+                        Ok((None, None, RootPidState::Unverifiable))
+                    }
+                }
+                Err(()) => Ok((None, None, RootPidState::Unverifiable)),
+            }
+        }
+        Err(_) => Err(()),
+    }
+}
+
+fn verify_job_absent_and_root_exited(
+    job_name: &str,
+    root: Option<HANDLE>,
+    deadline: std::time::Instant,
+) -> bool {
+    let name = wide(job_name);
+    loop {
+        match unsafe { OpenJobObjectW(0x0004, false, PCWSTR(name.as_ptr())) } {
+            Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
+                return match root {
+                    Some(handle) => wait_exit(handle, deadline).is_ok(),
+                    None => true,
+                };
+            }
+            Ok(handle) => {
+                let _ = Owned(handle);
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(super::POLL);
+            }
+            Err(_) => return false,
         }
     }
 }
@@ -580,31 +773,7 @@ pub(super) fn reconcile(
     if record.session != session {
         return Err(());
     }
-    let process = match record.pid {
-        Some(pid) => match unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                false,
-                pid,
-            )
-        } {
-            Ok(handle) => Some(Owned(handle)),
-            Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => None,
-            Err(_) => return Err(()),
-        },
-        None => None,
-    };
-    let mut reused = false;
-    let live = if let Some(process) = &process {
-        let live = process_exit(process.0)?.is_none();
-        if live {
-            let expected = record.creation.as_ref().ok_or(())?;
-            reused = creation_time(process.0).ok_or(())? != *expected;
-        }
-        live
-    } else {
-        false
-    };
+    let (process, reused_handle, root_state) = inspect_root_pid(record)?;
     let name = wide(&record.job);
     // JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, limited to the persisted name.
     let job = match unsafe { OpenJobObjectW(0x0004 | 0x0008, false, PCWSTR(name.as_ptr())) } {
@@ -613,27 +782,45 @@ pub(super) fn reconcile(
         // kill-on-close before its process joins the job, so that close ended the
         // whole tree. It ends asynchronously: also wait for the recorded root.
         Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
-            if record.pid.is_none() || record.creation.is_none() {
-                return Err(());
-            }
-            return match process {
-                // A process with another start time only reuses the root's PID.
-                // One stuck root must not use up the time of the records after it.
-                Some(process) if live && !reused => wait_exit(
-                    process.0,
-                    deadline.min(std::time::Instant::now() + ROOT_EXIT_LIMIT),
-                ),
-                _ => Ok(()),
+            let has_identity = record.pid.is_some() && record.creation.is_some();
+            return match classify_absent_job(has_identity, root_state) {
+                AbsentJobDecision::Retired => Ok(()),
+                AbsentJobDecision::WaitRoot => match process {
+                    Some(process) => wait_exit(
+                        process.0,
+                        deadline.min(std::time::Instant::now() + ROOT_EXIT_LIMIT),
+                    ),
+                    None => Err(()),
+                },
+                AbsentJobDecision::Unresolved => Err(()),
             };
         }
         Err(_) => return Err(()),
     };
-    if reused {
+    if root_state == RootPidState::Unverifiable {
         return Err(());
     }
+    // If a live process with a mismatched creation time is actually inside
+    // this named job, treat it as a contradictory claim and never signal it.
+    // Otherwise it is genuine PID reuse outside our job; proceed with known=None.
+    if root_state == RootPidState::Reused {
+        if let Some(foreign) = &reused_handle {
+            let mut member = windows::core::BOOL(0);
+            unsafe {
+                IsProcessInJob(foreign.0, Some(job.0), &mut member).map_err(|_| ())?;
+            }
+            if member.as_bool() {
+                return Err(());
+            }
+        } else if let Some(pid) = record.pid
+            && job_process_ids(job.0)?.contains(&pid)
+        {
+            return Err(());
+        }
+    }
     let mut known = None;
-    if let Some(process) = &process
-        && creation_time(process.0).as_ref() == record.creation.as_ref()
+    if root_state == RootPidState::LiveMatch
+        && let Some(process) = &process
     {
         let mut member = windows::core::BOOL(0);
         unsafe {
@@ -641,19 +828,38 @@ pub(super) fn reconcile(
         }
         if member.as_bool() {
             known = Some((record.pid.ok_or(())?, process.0));
-        } else if live {
+        } else {
             return Err(());
         }
     }
     let termination = terminate_job(job.0, known)?;
     loop {
-        if termination.complete(job.0)? {
-            return Ok(());
+        match termination.complete_status(job.0) {
+            JobCompletion::Proven => return Ok(()),
+            JobCompletion::CaptureMismatchActiveZero => {
+                // Historic children ran before the prior executor died so
+                // `capture` was unavailable, while ActiveProcesses is now 0
+                // and every live member signaled. Close our job handle and
+                // prove the named job vanished from the kernel.
+                drop(job);
+                return if verify_job_absent_and_root_exited(
+                    &record.job,
+                    process.as_ref().map(|p| p.0),
+                    deadline,
+                ) {
+                    Ok(())
+                } else {
+                    Err(())
+                };
+            }
+            JobCompletion::Failed => return Err(()),
+            JobCompletion::Pending => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(());
+                }
+                std::thread::sleep(super::POLL);
+            }
         }
-        if std::time::Instant::now() >= deadline {
-            return Err(());
-        }
-        std::thread::sleep(super::POLL);
     }
 }
 fn job_accounting(job: HANDLE) -> Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, ()> {
@@ -739,24 +945,33 @@ pub(crate) struct Termination {
     ended: usize,
 }
 impl Termination {
-    pub(crate) fn complete(&self, job: HANDLE) -> Result<bool, ()> {
+    pub(crate) fn complete_status(&self, job: HANDLE) -> JobCompletion {
         for process in &self.processes {
             match unsafe { WaitForSingleObject(process.0, 0) } {
                 WAIT_OBJECT_0 => (),
-                WAIT_TIMEOUT => return Ok(false),
-                _ => return Err(()),
+                WAIT_TIMEOUT => return JobCompletion::Pending,
+                _ => return JobCompletion::Failed,
             }
         }
-        let accounting = job_accounting(job)?;
-        // A missing historic or newly created member cannot be reconstructed
-        // after TerminateJobObject removes it from the job's PID list.
-        if accounting.TotalProcesses as usize != self.processes.len() + self.ended {
-            return Err(());
+        let Ok(accounting) = job_accounting(job) else {
+            return JobCompletion::Failed;
+        };
+        classify_job_completion(
+            true,
+            accounting.ActiveProcesses,
+            accounting.TotalProcesses,
+            self.processes.len(),
+            self.ended,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete(&self, job: HANDLE) -> Result<bool, ()> {
+        match self.complete_status(job) {
+            JobCompletion::Pending => Ok(false),
+            JobCompletion::Proven => Ok(true),
+            JobCompletion::CaptureMismatchActiveZero | JobCompletion::Failed => Err(()),
         }
-        if accounting.ActiveProcesses != 0 {
-            return Ok(false);
-        }
-        Ok(true)
     }
 }
 
@@ -1532,5 +1747,118 @@ mod reconciliation_tests {
         unsafe { IsProcessInJob(process, Some(job.0), &mut member).unwrap() };
         assert!(member.as_bool());
         assert!(!job_empty(job.0).unwrap());
+    }
+
+    #[test]
+    fn close_and_verify_absent_proves_retirement_when_job_capture_missed_child() {
+        use windows::Win32::System::JobObjects::{
+            JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JobObjectAssociateCompletionPortInformation,
+        };
+
+        let name = format!("Local\\poracode-execd-test-{}", Uuid::new_v4());
+        let job = create_job(&name).unwrap();
+        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT::default();
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectAssociateCompletionPortInformation,
+                (&association as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(),
+                size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+            )
+            .unwrap();
+        }
+        let mut child = ChildGuard(
+            hidden_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
+                ])
+                .env("PORACODE_JOB_CAPTURE_CHILD", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let root = HANDLE(child.0.as_raw_handle());
+        unsafe { AssignProcessToJobObject(job.0, root).unwrap() };
+        drop(child.0.stdin.take());
+        child.0.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job_process_ids(job.0).unwrap().is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let termination = job.terminate(None).unwrap();
+        assert_eq!(
+            termination.complete_status(job.0),
+            JobCompletion::CaptureMismatchActiveZero
+        );
+        // While our handle still holds the job open, the job is not yet absent.
+        assert!(!verify_job_absent_and_root_exited(
+            &name,
+            Some(root),
+            Instant::now() + Duration::from_millis(40),
+        ));
+        // Closing the sole KILL_ON_JOB_CLOSE handle makes OpenJobObjectW return
+        // ERROR_FILE_NOT_FOUND and proves retirement safely.
+        assert!(job.close_and_verify_absent(Some(root), Instant::now() + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn system_process_creation_time_matches_current_process() {
+        let expected = service_creation_time().unwrap();
+        let observed = system_process_creation_time(std::process::id()).unwrap();
+        assert_eq!(observed.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn reconcile_terminates_open_job_with_reused_root_pid_outside_job() {
+        let session = session_identity().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let name = format!("Local\\poracode-execd-test-{id}");
+        let job = create_job(&name).unwrap();
+        let mut job_member = ChildGuard(
+            hidden_command("ping.exe")
+                .args(["-n", "30", "127.0.0.1"])
+                .spawn()
+                .unwrap(),
+        );
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(job_member.0.as_raw_handle())).unwrap() };
+        // Unrelated live process outside the job simulates PID reuse of the dead root.
+        let mut unrelated = ChildGuard(
+            hidden_command("ping.exe")
+                .args(["-n", "30", "127.0.0.1"])
+                .spawn()
+                .unwrap(),
+        );
+        let unrelated_creation = creation_time(HANDLE(unrelated.0.as_raw_handle())).unwrap();
+        let prior_creation = (unrelated_creation.parse::<u64>().unwrap() - 1).to_string();
+        let record = Record {
+            execution: Execution {
+                operation_id: id.clone(),
+                operation_seq: 1,
+                generation_id: id,
+                lease_id: Uuid::new_v4().to_string(),
+                stream_id: Uuid::new_v4().to_string(),
+            },
+            scope: "scope".into(),
+            state: "running".into(),
+            pid: Some(unrelated.0.id()),
+            creation: Some(prior_creation),
+            job: name,
+            session: session.clone(),
+            proof: false,
+            exit_code: None,
+        };
+        // Drop our test handle so reconcile owns the sole handle after OpenJobObjectW,
+        // wait: OpenJobObjectW needs the job alive until reconcile opens it, so keep
+        // `job`? With no external handle after TerminateJobObject, active processes hit 0;
+        // if TotalProcesses matches we don't even need job drop. Here job_member is the
+        // only process in the job so TotalProcesses == 1 and reconcile succeeds directly!
+        assert!(reconcile(&record, &session, Instant::now() + Duration::from_secs(5)).is_ok());
+        assert!(job_member.0.wait().is_ok());
+        assert!(unrelated.0.try_wait().unwrap().is_none());
+        drop(job);
     }
 }

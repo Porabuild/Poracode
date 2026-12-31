@@ -33,7 +33,7 @@ priv fn settle_item(db: hostdb.Db, item: hostdb.J, historical: bool, snapshot: s
         if !historical { quarantine_item(db, scope, generation, snapshot)? }
         return
     }
-    let retired = is_proven_retired(item) && found.claim.same_at(item, "leaseId") && is_epoch_accepted(found.claim, highest)
+    let retired = is_proven_retired(item) && !is_blank(found.claim, "leaseId") && is_lease_forward(db, generation, found.claim, item)? && is_epoch_accepted(found.claim, highest)
     let refused = is_no_admission(item, found.claim, found.launch, highest)
     let free = release_scope(db, scope, generation, retired, refused)?
     let launch = text_or(found.launch, "operationId", "Invalid launch operation")?
@@ -44,12 +44,13 @@ priv fn settle_item(db: hostdb.Db, item: hostdb.J, historical: bool, snapshot: s
         close_retirements(db, generation, now)?
         set_claim(db, generation, "retired", "retire")?
     } else if free && retired {
-        let _ = db.run_cached(r#"UPDATE execution_claims SET os_pid=?1,os_creation_time=?2,job_name=?3,state='retired',desired_state='retire',updated_at=?4
-            WHERE execution_generation_id=?5"#,
-            [int_arg(item, "pid"), item.text_arg("creationTicks"), item.text_arg("jobName"), .Int(now), .Text(generation)])?
+        let _ = db.run_cached(r#"UPDATE execution_claims SET lease_id=?1,os_pid=?2,os_creation_time=?3,job_name=?4,state='retired',desired_state='retire',updated_at=?5
+            WHERE execution_generation_id=?6"#,
+            [item.text_arg("leaseId"), int_arg(item, "pid"), item.text_arg("creationTicks"), item.text_arg("jobName"), .Int(now), .Text(generation)])?
         let _ = db.run_cached(r#"UPDATE execution_operations SET state=CASE WHEN state IN ('dispatching','acknowledged','ambiguous') THEN 'completed' ELSE state END,
             outcome=?1,updated_at=?2 WHERE operation_id=?3"#,
             [.Text(INVENTORY_RETIRED), .Int(now), .Text(launch)])?
+        settle_readoptions(db, generation, item.text_at("leaseId"), now)?
         close_retirements(db, generation, now)?
     } else {
         let _ = db.run_cached(r#"UPDATE execution_operations SET state='ambiguous',updated_at=?1
@@ -58,7 +59,13 @@ priv fn settle_item(db: hostdb.Db, item: hostdb.J, historical: bool, snapshot: s
             WHERE execution_generation_id=?2 AND state NOT IN ('retired','prepared','unresolved')"#, [.Int(now), .Text(generation)])?
     }
 }
-priv fn close_retirements(db: hostdb.Db, generation: str, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+pub fn settle_readoptions(db: hostdb.Db, generation: str, lease_id: str, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run_cached(r#"UPDATE execution_operations
+        SET state=CASE WHEN state='prepared' THEN 'rejected' WHEN lease_id=?1 THEN 'completed' ELSE 'failed' END,updated_at=?2
+        WHERE execution_generation_id=?3 AND kind='re-adopt' AND state IN ('prepared','dispatching','acknowledged','ambiguous')"#,
+        [.Text(lease_id), .Int(now), .Text(generation)])?
+}
+pub fn close_retirements(db: hostdb.Db, generation: str, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
     let _ = db.run_cached(r#"UPDATE execution_operations SET state=CASE WHEN state='prepared' THEN 'rejected' ELSE 'completed' END,updated_at=?1
         WHERE execution_generation_id=?2 AND kind='retire' AND state IN ('prepared','dispatching','acknowledged','ambiguous')"#, [.Int(now), .Text(generation)])?
 }

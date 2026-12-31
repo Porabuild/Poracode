@@ -608,6 +608,9 @@ pub struct ThreadSessionService {
 pub(crate) enum ThreadCommandError {
     MissingSession(String),
     LaunchFailed(String),
+    /// Previous execution for this thread could not be proven retired, so the
+    /// replacement was refused before launch without losing thread history.
+    RetirementUnconfirmed(String),
     /// A launch mentioning a thread its agent could not read; nothing ran.
     ReadUnavailable,
     Other(String),
@@ -616,7 +619,10 @@ pub(crate) enum ThreadCommandError {
 impl ThreadCommandError {
     pub(crate) fn into_message(self) -> String {
         match self {
-            Self::MissingSession(msg) | Self::LaunchFailed(msg) | Self::Other(msg) => msg,
+            Self::MissingSession(msg)
+            | Self::LaunchFailed(msg)
+            | Self::RetirementUnconfirmed(msg)
+            | Self::Other(msg) => msg,
             Self::ReadUnavailable => turn_prep::MENTION_TOOLS_UNAVAILABLE.to_owned(),
         }
     }
@@ -1218,6 +1224,8 @@ impl ThreadSessionService {
         };
         drop(routing);
 
+        let mut thread_ids = Vec::with_capacity(drained.len());
+        let mut closers = VecDeque::with_capacity(drained.len());
         for DrainedSession {
             thread_id: tid,
             generation,
@@ -1228,16 +1236,71 @@ impl ThreadSessionService {
         {
             let _ = self.inner.sessions_registry.remove(&tid, generation);
             self.inner.publish_thread_state(&state_event);
-            if let Some(handle) = structured {
-                let _ = handle.close();
+            thread_ids.push(tid);
+            if structured.is_some() || pty.is_some() {
+                closers.push_back((structured, pty));
             }
-            if let Some(handle) = pty {
-                let _ = handle.close();
-            }
-            let _ = self.inner.scrollback.flush_thread(&tid);
         }
-        for (_, companion) in companions.into_values() {
-            companion.stop();
+        // Close sessions concurrently so multi-worker shutdowns finish within
+        // desktop quit budgets instead of paying each handle timeout serially.
+        let worker_count = closers.len().min(16);
+        if worker_count <= 1 {
+            for (structured, pty) in closers {
+                if let Some(handle) = structured {
+                    let _ = handle.close();
+                }
+                if let Some(handle) = pty {
+                    let _ = handle.close();
+                }
+            }
+        } else {
+            let queue = Mutex::new(closers);
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    scope.spawn(|| {
+                        loop {
+                            let next = lock_unpoisoned(&queue).pop_front();
+                            let Some((structured, pty)) = next else {
+                                break;
+                            };
+                            if let Some(handle) = structured {
+                                let _ = handle.close();
+                            }
+                            if let Some(handle) = pty {
+                                let _ = handle.close();
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        for tid in &thread_ids {
+            let _ = self.inner.scrollback.flush_thread(tid);
+        }
+        let companions: VecDeque<Arc<TerminalCompanion>> = companions
+            .into_values()
+            .map(|(_, companion)| companion)
+            .collect();
+        let companion_workers = companions.len().min(16);
+        if companion_workers <= 1 {
+            for companion in companions {
+                companion.stop();
+            }
+        } else {
+            let queue = Mutex::new(companions);
+            std::thread::scope(|scope| {
+                for _ in 0..companion_workers {
+                    scope.spawn(|| {
+                        loop {
+                            let next = lock_unpoisoned(&queue).pop_front();
+                            let Some(companion) = next else {
+                                break;
+                            };
+                            companion.stop();
+                        }
+                    });
+                }
+            });
         }
         if let Some(cu) = lock_unpoisoned(&self.inner.computer_use).clone() {
             cu.stop_all_vision();

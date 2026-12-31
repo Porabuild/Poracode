@@ -596,7 +596,7 @@ fn snapshot_digest(tx: &Transaction<'_>, snapshot: &str) -> OpResult<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn lease_forward(
+pub(super) fn lease_forward(
     tx: &Transaction<'_>,
     generation: &str,
     old: &Value,
@@ -1002,7 +1002,7 @@ fn publish(tx: &Transaction<'_>, b: &Value, snapshot: &str) -> OpResult<()> {
         // Other generations and global contradictions remain authoritative.
         let exact_retired = item["state"] == "retired"
             && super::has_retirement_proof(&item["proof"])
-            && c["leaseId"] == item["leaseId"]
+            && lease_forward(tx, generation, &c["leaseId"], &item["leaseId"])?
             && c["rootEpoch"]
                 .as_i64()
                 .is_some_and(|epoch| epoch <= highest);
@@ -1048,15 +1048,22 @@ fn publish(tx: &Transaction<'_>, b: &Value, snapshot: &str) -> OpResult<()> {
             tx.execute("UPDATE execution_claims SET state='retired',desired_state='retire',updated_at=?1 WHERE execution_generation_id=?2",
                 params![now_ms(),generation]).map_err(sql_failed)?;
         } else if !blocked && exact_retired {
-            tx.execute("UPDATE execution_claims SET os_pid=?1,os_creation_time=?2,job_name=?3,state='retired',desired_state='retire',updated_at=?4
-                WHERE execution_generation_id=?5",
-                params![item["pid"].as_i64(),item["creationTicks"].as_str(),item["jobName"].as_str(),now_ms(),generation]).map_err(sql_failed)?;
+            let now = now_ms();
+            tx.execute("UPDATE execution_claims SET os_pid=?1,os_creation_time=?2,job_name=?3,lease_id=?4,state='retired',desired_state='retire',updated_at=?5
+                WHERE execution_generation_id=?6",
+                params![item["pid"].as_i64(),item["creationTicks"].as_str(),item["jobName"].as_str(),item["leaseId"].as_str(),now,generation]).map_err(sql_failed)?;
             tx.execute("UPDATE execution_operations SET state=CASE WHEN state IN ('dispatching','acknowledged','ambiguous') THEN 'completed' ELSE state END,
                 outcome=?1,updated_at=?2 WHERE operation_id=?3",
-                params![super::INVENTORY_RETIREMENT_OUTCOME,now_ms(),launch_id]).map_err(sql_failed)?;
+                params![super::INVENTORY_RETIREMENT_OUTCOME,now,launch_id]).map_err(sql_failed)?;
             tx.execute("UPDATE execution_operations SET state=CASE WHEN state='prepared' THEN 'rejected' ELSE 'completed' END,updated_at=?1
                 WHERE execution_generation_id=?2 AND kind='retire' AND state IN ('prepared','dispatching','acknowledged','ambiguous')",
-                params![now_ms(),generation]).map_err(sql_failed)?;
+                params![now,generation]).map_err(sql_failed)?;
+            tx.execute(
+                "UPDATE execution_operations SET state=CASE WHEN state='prepared' THEN 'rejected' WHEN lease_id=?1 THEN 'completed' ELSE 'failed' END,updated_at=?2
+                WHERE execution_generation_id=?3 AND kind='re-adopt' AND state IN ('prepared','dispatching','acknowledged','ambiguous')",
+                params![item["leaseId"].as_str(),now,generation],
+            )
+            .map_err(sql_failed)?;
         } else {
             tx.execute(
                 "UPDATE execution_operations SET state='ambiguous',updated_at=?1
@@ -1381,6 +1388,104 @@ mod tests {
         assert!(require_open(&tx, &b, &id(), Some(1)).is_err());
         super::super::launch::admit(&tx, &launch).map_err(|e| e.message)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn publish_retires_claim_with_forward_rotated_readoption_lease()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut db, mut b) = fixture()?;
+        let root = b["rootId"].as_str().ok_or("root")?.to_owned();
+        let executor = b["executorInstanceId"]
+            .as_str()
+            .ok_or("executor")?
+            .to_owned();
+        let generation = id();
+        let old_lease = id();
+        let new_lease = id();
+        let readopt_op = id();
+        let job = format!("Local\\poracode-execd-{root}-{generation}");
+        db.execute(
+            "INSERT INTO execution_claims(execution_generation_id,root_id,scope_kind,scope_key,launch_digest,
+             launch_schema_version,lease_id,executor_instance_id,os_pid,os_creation_time,job_name,root_epoch,
+             state,desired_state,created_at,updated_at)
+             VALUES(?1,?2,'controlled-windows-terminal','pi:worker',?3,1,?4,?5,42,'12345',?6,1,'reconciling','run',1,1)",
+            params![generation, root, "a".repeat(64), old_lease, executor, job],
+        )?;
+        db.execute(
+            "INSERT INTO execution_operations(operation_id,execution_generation_id,scope_kind,scope_key,kind,
+             request_digest,lease_id,root_epoch,operation_seq,state,created_at,updated_at)
+             VALUES(?1,?1,'controlled-windows-terminal','pi:worker','launch',?2,?3,1,1,'completed',1,1)",
+            params![generation, "a".repeat(64), old_lease],
+        )?;
+        db.execute(
+            "INSERT INTO execution_operations(operation_id,execution_generation_id,scope_kind,scope_key,kind,
+             request_digest,lease_id,root_epoch,operation_seq,controller_incarnation,state,created_at,updated_at)
+             VALUES(?1,?2,'controlled-windows-terminal','pi:worker','re-adopt',?3,?4,1,2,1,'ambiguous',1,1)",
+            params![readopt_op, generation, "b".repeat(64), new_lease],
+        )?;
+        db.execute(
+            "UPDATE execution_sequence SET highest_assigned=2 WHERE id=1",
+            [],
+        )?;
+        b["recordCount"] = json!(1);
+        b["highestAdmittedOperationSeq"] = json!(2);
+        let row = json!({
+            "operationId": generation,
+            "executionGenerationId": generation,
+            "operationSeq": 1,
+            "scopeKey": "pi:worker",
+            "leaseId": new_lease,
+            "state": "retired",
+            "pid": 42,
+            "creationTicks": "12345",
+            "jobName": job,
+            "remainingLeaseMs": null,
+            "exitCode": 0,
+            "finalFromByte": null,
+            "finalToByte": null,
+            "outputDisposition": "acknowledged",
+            "proof": {
+                "executorConfirmed": true,
+                "kernelEmpty": true,
+                "resourcesJoined": true,
+                "launchEffectsFenced": true
+            }
+        });
+        call(&mut db, &b, "beginInventoryV6", Value::Null).map_err(|e| e.message)?;
+        call(
+            &mut db,
+            &b,
+            "stageInventoryPageV6",
+            json!({"page":{"ordinal":0,"afterSeq":0,"items":[row]}}),
+        )
+        .map_err(|e| e.message)?;
+        let receipt = call(
+            &mut db,
+            &b,
+            "prepareInventoryV6",
+            json!({"end":{"pageCount":1,"lastSeq":1}}),
+        )
+        .map_err(|e| e.message)?;
+        call(&mut db, &b, "fenceInventoryV6", json!({"receipt":receipt})).map_err(|e| e.message)?;
+        call(
+            &mut db,
+            &b,
+            "activateInventoryV6",
+            json!({"receipt":receipt}),
+        )
+        .map_err(|e| e.message)?;
+
+        let (claim_state, claim_lease, readopt_state): (String, String, String) = db.query_row(
+            "SELECT c.state,c.lease_id,o.state FROM execution_claims c
+             JOIN execution_operations o ON o.operation_id=?2
+             WHERE c.execution_generation_id=?1",
+            params![generation, readopt_op],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(claim_state, "retired");
+        assert_eq!(claim_lease, new_lease);
+        assert_eq!(readopt_state, "completed");
         Ok(())
     }
 }

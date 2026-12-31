@@ -961,10 +961,13 @@ fn concurrent_starts_are_sent_in_operation_sequence_order() {
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
         tails_stderr: AtomicBool::new(false),
+        orphan_reconcile: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
         pending_global: Mutex::new(None),
+        reconcile_waiters: Mutex::new(HashMap::new()),
+        next_reconcile_waiter: AtomicU64::new(1),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
@@ -1084,10 +1087,13 @@ pub(super) fn managed_test_connection()
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
         tails_stderr: AtomicBool::new(false),
+        orphan_reconcile: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
         pending_global: Mutex::new(None),
+        reconcile_waiters: Mutex::new(HashMap::new()),
+        next_reconcile_waiter: AtomicU64::new(1),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
@@ -1692,10 +1698,13 @@ fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
         tails_stderr: AtomicBool::new(false),
+        orphan_reconcile: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
         pending_global: Mutex::new(None),
+        reconcile_waiters: Mutex::new(HashMap::new()),
+        next_reconcile_waiter: AtomicU64::new(1),
         executions: Mutex::new(HashMap::new()),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
@@ -1764,6 +1773,7 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
         tails_stderr: AtomicBool::new(false),
+        orphan_reconcile: AtomicBool::new(false),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
         lost: Mutex::new(Vec::new()),
@@ -1771,6 +1781,8 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
         pending_global: Mutex::new(None),
+        reconcile_waiters: Mutex::new(HashMap::new()),
+        next_reconcile_waiter: AtomicU64::new(1),
         executions: Mutex::new(HashMap::new()),
         child: Mutex::new(None),
         worker: Mutex::new(None),
@@ -1946,4 +1958,115 @@ fn a_take_that_cannot_be_answered_does_not_hang() {
     handle.clear_stderr_tail();
     assert_eq!(handle.take_stderr_tail(), None);
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn orphan_reconcile_respects_capability_and_wakes_on_reconcile_unresolved() {
+    let (conn, mut rx) = managed_test_connection();
+    let gen_id = "00000000-0000-4000-8000-000000000010";
+    let lease_id = "00000000-0000-4000-8000-000000000011";
+    let mut orphans = HashMap::new();
+    orphans.insert(
+        gen_id.to_owned(),
+        json!({
+            "executionGenerationId": gen_id,
+            "operationId": gen_id,
+            "operationSeq": 7,
+            "scopeKey": "pi:thread-x",
+            "leaseId": lease_id,
+            "state": "unresolved"
+        }),
+    );
+    *lock_unpoisoned(&conn.recovery_receipt) =
+        Some(recovery::FencedInventory::test_active(orphans));
+
+    // Without capability: sends nothing and returns immediately.
+    recovery::retire_non_terminal_orphans(&conn);
+    recovery::reconcile_scopes(&conn, &["pi:thread-x".to_owned()], Duration::from_secs(5));
+    assert!(rx.try_recv().is_err());
+
+    // With capability: sends reconcile-scope and wakes promptly on reconcile-unresolved.
+    conn.orphan_reconcile.store(true, Ordering::Release);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            recovery::reconcile_scopes(&conn, &["pi:thread-x".to_owned()], Duration::from_secs(5));
+        });
+        let req = sent(&mut rx);
+        assert_eq!(req["type"], "reconcile-scope");
+        assert_eq!(req["executionGenerationId"], gen_id);
+        let reply = json!({
+            "v": 6,
+            "type": "reconcile-unresolved",
+            "rootId": conn.root_id,
+            "operationId": gen_id,
+            "operationSeq": 7,
+            "executionGenerationId": gen_id,
+            "leaseId": lease_id,
+            "state": "unresolved"
+        });
+        let generation = recovery::reconcile_unresolved(&conn, &reply).expect("valid reply");
+        conn.wake_reconcile_waiters(&generation, false);
+        waiter.join().expect("reconcile_scopes join");
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "reconcile-unresolved must wake waiter immediately"
+    );
+}
+
+#[test]
+fn duplicate_orphan_retired_is_idempotent_and_rejects_mismatched_proof() {
+    let (conn, _rx) = managed_test_connection();
+    let gen_id = "00000000-0000-4000-8000-000000000020";
+    let lease_id = "00000000-0000-4000-8000-000000000021";
+    let item = json!({
+        "executionGenerationId": gen_id,
+        "operationId": gen_id,
+        "operationSeq": 9,
+        "scopeKey": "pi:thread-dup",
+        "leaseId": lease_id,
+        "state": "orphaned"
+    });
+    let proof = json!({
+        "executorConfirmed": true,
+        "kernelEmpty": true,
+        "resourcesJoined": true,
+        "launchEffectsFenced": true
+    });
+    let mut inventory = recovery::FencedInventory::test_active(HashMap::new());
+    inventory
+        .retired_orphans
+        .insert(gen_id.to_owned(), (item, proof.clone()));
+    *lock_unpoisoned(&conn.recovery_receipt) = Some(inventory);
+
+    let frame = json!({
+        "v": 6,
+        "type": "orphan-retired",
+        "rootId": conn.root_id,
+        "operationId": gen_id,
+        "operationSeq": 9,
+        "executionGenerationId": gen_id,
+        "leaseId": lease_id,
+        "proof": proof
+    });
+    assert_eq!(
+        recovery::orphan_retired(&conn, &frame),
+        Ok((gen_id.to_owned(), true))
+    );
+
+    // Mismatched proof must still be rejected.
+    let mut bad_proof = frame.clone();
+    bad_proof["proof"]["kernelEmpty"] = json!(false);
+    assert!(recovery::orphan_retired(&conn, &bad_proof).is_err());
+
+    // Mismatched lease must still be rejected.
+    let mut bad_lease = frame.clone();
+    bad_lease["leaseId"] = json!("00000000-0000-4000-8000-000000000099");
+    assert!(recovery::orphan_retired(&conn, &bad_lease).is_err());
+
+    // Completely unknown generation must still be rejected.
+    let mut unknown = frame;
+    unknown["executionGenerationId"] = json!("00000000-0000-4000-8000-000000000098");
+    assert!(recovery::orphan_retired(&conn, &unknown).is_err());
 }

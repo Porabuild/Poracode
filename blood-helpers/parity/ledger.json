@@ -5410,6 +5410,10 @@
           "custody.paged_flow",
           "custody.paged_requests"
         ],
+        "src/writer/custody/inventory_v6.rs::publish_retires_claim_with_forward_rotated_readoption_lease": [
+          "custody.paged_retires_rotated_readoption_lease",
+          "blood:paged publish retires a claim with a forward-rotated re-adoption lease"
+        ],
         "src/writer/custody/managed_session.rs::managed_retirement_index_tracks_mutations_and_rollbacks": [
           "blood:the retirement index follows changes and rollbacks"
         ],

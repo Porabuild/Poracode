@@ -612,9 +612,9 @@ impl ThreadSessionService {
             PresentationMode::Gui => {
                 let replacing = self.has_session(&thread_id) || has_provider_switch;
                 if !self.retire_for_replacement(&thread_id, has_provider_switch)? {
-                    return Err("Previous thread execution retirement was not confirmed."
-                        .to_owned()
-                        .into());
+                    return Err(ThreadCommandError::RetirementUnconfirmed(
+                        failed_start::RETIREMENT_UNCONFIRMED.to_owned(),
+                    ));
                 }
                 self.start_gui_session(
                     replacing,
@@ -675,9 +675,9 @@ impl ThreadSessionService {
                 let terminal_mcp =
                     TerminalMcpLaunch::prepare(provider, &command, place, &config, hooks, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
-                    return Err("Previous thread execution retirement was not confirmed."
-                        .to_owned()
-                        .into());
+                    return Err(ThreadCommandError::RetirementUnconfirmed(
+                        failed_start::RETIREMENT_UNCONFIRMED.to_owned(),
+                    ));
                 }
                 let started = self.start_terminal_session(
                     thread_id.clone(),

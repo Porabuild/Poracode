@@ -396,3 +396,67 @@ fn settle_failed_start_with_stopped_before_open_resets_orphaned_launching_row() 
     assert_eq!(states[0]["status"], "inactive");
     assert_eq!(states[0]["forceCloseActiveTurn"], true);
 }
+
+#[test]
+fn unconfirmed_retirement_returns_typed_error_preserves_history_and_blocks_double_launch() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    lock_unpoisoned(&h.backend.next_state).fail_close = true;
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("chat", "mock-acp", "first"),
+        )
+        .expect("initial start");
+    assert_eq!(h.backend.opened_configs().len(), 1);
+    h.drain_events();
+
+    let mut reopen = gui_start_payload("chat", "mock-acp", "follow up");
+    reopen["userMessageItemId"] = json!("user-follow-up");
+    let result = h.service.dispatch_thread_command("startThread", &reopen);
+    let Err(ThreadCommandError::RetirementUnconfirmed(message)) = result else {
+        panic!("expected typed RetirementUnconfirmed error");
+    };
+    assert!(
+        message.starts_with("Previous thread execution retirement was not confirmed."),
+        "{message}"
+    );
+    assert!(message.contains("Thread history is preserved"), "{message}");
+    // Replacement must never launch concurrently when retirement is unconfirmed.
+    assert_eq!(h.backend.opened_configs().len(), 1);
+
+    let events = h.drain_events();
+    let states = thread_states(&events, "chat");
+    let last = states.last().expect("error state");
+    assert_eq!(last["status"], "error");
+    assert_eq!(last["canResumeWithConfig"], true);
+    assert_eq!(last["errorMessage"], json!(message));
+    let user_rows: Vec<_> = runtime_events(&events, "chat")
+        .into_iter()
+        .filter(|event| event["itemType"] == "user_message")
+        .collect();
+    assert!(
+        !user_rows.is_empty(),
+        "unsent user message must be preserved"
+    );
+}
+
+#[test]
+fn drain_sessions_closes_multiple_sessions_in_parallel() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    lock_unpoisoned(&h.backend.next_state).close_delay = Some(Duration::from_millis(150));
+    for idx in 0..4 {
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload(&format!("worker-{idx}"), "mock-acp", ""),
+            )
+            .expect("start worker");
+    }
+    let started = std::time::Instant::now();
+    h.service.drain_sessions();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "4 sessions with 150ms close should drain in parallel, took {elapsed:?}"
+    );
+}

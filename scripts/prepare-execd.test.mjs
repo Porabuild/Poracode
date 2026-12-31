@@ -130,7 +130,7 @@ function helloVersion(hello, args) {
     ? {
         ...hello,
         protocolVersion: 6,
-        capabilities: [...hello.capabilities, "executor-inventory-pages-v1"],
+        capabilities: [...hello.capabilities, "executor-inventory-pages-v1", "orphan-reconcile-v1"],
       }
     : hello;
 }
