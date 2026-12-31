@@ -342,7 +342,9 @@ elif args[:2] == ["pr","view"]:
     print(json.dumps(dict(pr, commits=[{"oid":pr["headRefOid"]}])))
 elif "graphql" in args:
     if "--input" in args:
-        assert json.load(sys.stdin)["variables"] == dict(org="acme",repo="app",number=7)
+        request = json.load(sys.stdin)
+        assert request["variables"] == dict(org="acme",repo="app",number=7)
+        assert "isMergeQueueEnabled" in request["query"]
         (base/"queried").touch()
     print(json.dumps(dict(data=dict(viewer={"login":"tester"},repository=dict(**repo,pullRequest=pr)))))
 else:

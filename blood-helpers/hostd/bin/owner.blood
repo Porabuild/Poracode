@@ -177,14 +177,17 @@ priv fn dispatch_job(
             let key = "session:$tid"
             if !owner.sessions.contains(key) {
                 if recovery.recovery is .Some(j) {
-                    let params = hostdb.record([("authority", j.authority.clone())])
-                    let .Ok(blocked) = j.read("startupBlockedScopes", params) else { return .Ok(.Some(.Bool(false))) }
-                    if !blocked.is_array() || hostd_http_v3.includes_string(blocked, tid) { return .Ok(.Some(.Bool(false))) }
+                    let params = hostdb.record([("authority", j.authority.clone()), ("scopeKeys", .strings([tid.clone()]))])
+                    if !(j.read("executionScopesClear", params) is .Ok(.Bool(true))) { return .Ok(.Some(.Bool(false))) }
+                    let query = hostdb.record([("authority", j.authority.clone())])
+                    let .Ok(blocked) = j.read("startupBlockedScopes", query) else { return .Ok(.Some(.Bool(false))) }
+                    if !retirement_scopes_clear(blocked, tid) { return .Ok(.Some(.Bool(false))) }
                 }
                 let clear = hostd_repositories.retire_thread_runtime_ordered(mut svc, ctx.db, ctx.bus, tid, hostd_core.now_unix_ms())?
                 return .Ok(.Some(.Bool(clear)))
             }
             let close = job.clone()
+            close.id = 0
             close.procedure = "closeThread"
             let _ = control_session(ctx, mut owner, mut svc, close)?
             let .Some(s) = owner.sessions.remove(key) else { return .Err(failed("Session lost.")) }
@@ -368,4 +371,13 @@ priv fn read_frames(mut pending: streams.LineBuffer, chunk: [u8]) -> Result<Vec<
         if !line.is_empty() { lines.push(line) }
     }
     .Ok(lines)
+}
+
+priv fn retirement_scopes_clear(blocked: hostdb.J, tid: str) -> bool {
+    let .Some(scopes) = blocked.as_array() else { return false }
+    for value in scopes {
+        let .Some(scope) = value.as_str() else { return false }
+        if scope == tid || scope.ends_with(":$tid") { return false }
+    }
+    true
 }

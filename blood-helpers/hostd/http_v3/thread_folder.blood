@@ -37,7 +37,7 @@ priv fn launch_owner(ctx: ServerContext, method: str, payload: hostdb.J)
             let session_id = body.owned_at("shellId") ?? tid
             if hostd_repositories.confirm_retirement(ctx.removals, session_id) {
                 discard_new_thread(ctx, tid, pid, folder.text_at("path"))
-                rollback_folder(ctx, folder.text_at("path"), folder.copy_at("rows"), folder.copy_at("rows").len())
+                rollback_folder(ctx, folder.text_at("path"), folder.copy_at("rows"), folder.copy_at("rows").len(), false)
             }
         }
         return answer
@@ -62,10 +62,21 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
     let seen: Set<str> = Set.new()
     let q = hostdb.record([("projectId", .string(pid))])
     let .Ok(choices) = domain_db(ctx, "read_project_repositories", q) else { return .Err(repository_error("Repository lookup failed.")) }
+    // A project checkout owns its relative path. Added repositories take
+    // top-level names only after all project paths have been reserved.
+    let added_ids: Set<str> = Set.new()
+    for stored in choices.array_at("repositories") ?? [] {
+        if stored.is_text("source", "added") { let _ = added_ids.insert(stored.text_at("repositoryId")) }
+    }
     let names: Set<str> = Set.new()
+    let taken: Set<str> = Set.new()
+    let _ = taken.insert(".git")
     let ordered = selected.to_vec()
     ordered.sort_by { a, b => std.text.cmp(a.text_at("repositoryId"), b.text_at("repositoryId")) }
-    for request in ordered {
+    let local = [request.clone() for request in ordered if !added_ids.contains(request.text_at("repositoryId"))]
+    let external = [request.clone() for request in ordered if added_ids.contains(request.text_at("repositoryId"))]
+    local.append_move(external)
+    for request in local {
         let .Some(id) = request.owned_at("repositoryId") else { return .Err(repository_error("repositoryId is required.")) }
         if !seen.insert(id.clone()) { return .Err(repository_error("A repository is selected twice.")) }
         if request.present("baseBranch").is_some() && request.text_at("baseBranch").is_empty() {
@@ -73,13 +84,12 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
         }
         let source = if id.is_empty() { root.clone() } else { std.path.join_in(std.path.host_flavor(), root, id) }
         let name = id.clone()
-        let added = false
+        let added = added_ids.contains(id)
         let base = request.owned_at("baseBranch") ?? "HEAD"
         for stored in choices.array_at("repositories") ?? [] {
             if !stored.is_text("repositoryId", id) { continue }
             if stored.is_true("hidden") { return .Err(repository_error("Repository is hidden.")) }
             if stored.is_text("source", "added") {
-                added = true
                 source = stored.text_at("path")
                 name = (std.path.file_name_view_in(std.path.host_flavor(), source) ?? "").to_owned()
             }
@@ -90,17 +100,22 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
         }
         if !name.is_empty() {
             for part in name.split("/") {
-                if part.is_empty() || part == "." || part == ".." || std.text.ascii_lower_str(part) == ".git" {
+                if part.is_empty() || part == "." || part == ".." || (!added && std.text.ascii_lower_str(part) == ".git") {
                     return .Err(repository_error("Invalid repository path."))
                 }
             }
         }
-        let original = name.clone()
-        let suffix: u64 = 1
-        while !names.insert(std.text.ascii_lower_str(name)) {
-            if !added { return .Err(repository_error("Duplicate checkout path.")) }
-            suffix += 1
-            name = "$original-$suffix"
+        if added {
+            let original = name.clone()
+            let suffix: u64 = 1
+            while !taken.insert(std.text.ascii_lower_str(name)) {
+                suffix += 1
+                name = "$original-$suffix"
+            }
+        } else {
+            let lower = std.text.ascii_lower_str(name)
+            if !names.insert(lower.clone()) { return .Err(repository_error("Duplicate checkout path.")) }
+            let _ = taken.insert(lower.split("/")[0].clone())
         }
         let path = if id.is_empty() { folder.clone() } else { std.path.join_in(std.path.host_flavor(), folder, name) }
         let row = hostdb.record([("projectId", .string(pid)), ("repositoryId", .Str(id)), ("sourcePath", .Str(source)),
@@ -115,11 +130,15 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
     if domain_db(ctx, "save_worktree_repositories", save).is_err() { return .Err(repository_error("Cannot record repository folder.")) }
     let made: u64 = 0
     let ready = false
+    let uncertain = false
     defer {
-        if !ready { rollback_folder(ctx, folder, rows, made) }
+        if !ready { rollback_folder(ctx, folder, rows, made, uncertain) }
     }
     for row in rows.as_array() ?? [] {
-        let _ = hostd_repositories.call_owner(ctx.removals, "addRepositoryCheckout", row)?
+        if hostd_repositories.call_owner(ctx.removals, "addRepositoryCheckout", row) is .Err(err) {
+            uncertain = err.code == "command_outcome_uncertain" || err.status >= 500
+            return .Err(err)
+        }
         made += 1
     }
     for i in 0..rows.len() {
@@ -177,7 +196,7 @@ pub fn discard_new_thread(ctx: ServerContext, tid: str, project: str, folder: st
     } }
 }
 
-priv fn rollback_folder(ctx: ServerContext, path: str, rows: hostdb.J, made: u64)
+priv fn rollback_folder(ctx: ServerContext, path: str, rows: hostdb.J, made: u64, uncertain: bool)
     needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
     let count = made
     let clean = true
@@ -191,7 +210,8 @@ priv fn rollback_folder(ctx: ServerContext, path: str, rows: hostdb.J, made: u64
         if hostd_repositories.call_owner(ctx.removals, "deleteRepositoryBranch", row).is_err() { clean = false }
     }
     // Preserve ownership records for any checkout Git could not retire.
-    if clean {
+    if clean && !uncertain {
+        if (try std.sys.Fs.remove(path)) is .Err(err) && !(err.kind is .NotFound) { return }
         let _ = domain_db(ctx, "delete_worktree_repositories", hostdb.record([("worktreePath", .string(path))]))
     }
 }

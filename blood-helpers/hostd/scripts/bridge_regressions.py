@@ -196,9 +196,12 @@ def scheduled_repositories(c, root, group, task):
         if partial:
             subprocess.run(["git", "branch", branch], cwd=folder / "two", check=True)
         before = [branches(name) for name in ("one", "two")]
+        prior_folders = set((root / "worktrees").iterdir())
         c.call(f"/api/threads/{tid}/command", dict(failed, worktreeBranch=branch), (400, 422, 503))
         assert not database_rows(root, "SELECT id FROM threads WHERE id=?", (tid,))
         assert not database_rows(root, "SELECT name FROM worktree_repositories WHERE operation_key=?", (tid,))
+        assert [branches(name) for name in ("one", "two")] == before
+        assert set((root / "worktrees").iterdir()) == prior_folders
 
 
 def closed_heartbeat(c, root, tid, base, checkout):
@@ -337,8 +340,12 @@ def registered_folders(binary):
         try:
             c = Client(ready)
             pid = c.call("/api/projects/command", dict(kind="add-existing", path=str(repo), name="Project"))["project"]["id"]
+            cached = next(row for row in c.call("/api/agent-statuses")["windows"] if row["kind"] == agent)
         finally:
             stop_hostd(proc)
+        variants = {"fixture": {"presentationMode": "gui", "installed": True, "capabilities": {"approvalPolicies": ["never"]}}}
+        cached["runtimeVariants"] = variants
+        (profile / "cache/agent-status-cache.json").write_text(json.dumps(dict(version=100, windows=[cached])))
         stamp = "2026-03-01T10:00:00.000Z"
         with closing(sqlite3.connect(profile / "state.sqlite")) as db, db:
             db.execute("""INSERT INTO worktree_repositories
@@ -346,27 +353,41 @@ def registered_folders(binary):
                          created_by_us,state,operation_key,created_at,updated_at)
                         VALUES (?,?,?,?,'posix',?,?,'ready',1,'ready','older-owner',?,?)""",
                        (str(outside), "one", pid, "one", str(repo), str(outside), stamp, stamp))
-            for name in ("left", "right"):
-                child = base / name / "duplicate"
+            paths = {"added:left": base / "left/duplicate", "added:right": base / "right/duplicate",
+                     "added:packages": base / "extra/packages", "duplicate": repo / "duplicate",
+                     "packages/api": repo / "packages/api"}
+            for name, child in paths.items():
                 child.mkdir(parents=True)
                 for params in [["init", "-q", "-b", "main"], ["-c", "user.name=Test", "-c",
                                "user.email=test@example.invalid", "commit", "-qm", "test", "--allow-empty"]]:
                     subprocess.run(["git", *params], cwd=child, env=env, check=True)
+                if not name.startswith("added:"):
+                    continue
                 db.execute("""INSERT INTO project_repositories(project_id,repository_id,source,path,created_at,updated_at)
                               VALUES (?,?,'added',?,?,?)""", (pid, name, str(child), stamp, stamp))
         proc, ready = start_hostd(binary, profile, args, env=env)
         try:
             c = Client(ready)
+            hydrated = next(row for row in c.call("/api/agent-statuses")["windows"] if row["kind"] == agent)
+            assert hydrated["runtimeVariants"] == variants
             start = dict(kind="start", title="Fixture", agentKind=agent, config={"model": "default"},
                          projectId=pid, presentationMode="gui", prompt="start")
             c.call(f"/api/threads/{uuid.uuid4()}/command", dict(start, worktreePath=str(outside),
                                                                worktreeBranch="ready", isNewWorktree=True))
             eventually((outside / "agent-ran").is_file)
-            members = [{"repositoryId": key} for key in ["left", "right"]]
+            members = [{"repositoryId": key} for key in paths]
             tid = str(uuid.uuid4())
             c.call(f"/api/threads/{tid}/command", dict(start, repositories=members))
-            rows = database_rows(profile, "SELECT checkout_path FROM worktree_repositories WHERE operation_key=?", (tid,))
-            assert len(set(rows)) == 2 and all((Path(row[0]) / ".git").exists() for row in rows), rows
+            rows = database_rows(profile, "SELECT repository_id,checkout_path,worktree_path FROM worktree_repositories WHERE operation_key=?", (tid,))
+            names = {key: Path(path).relative_to(folder).as_posix() for key, path, folder in rows}
+            assert names == {"duplicate": "duplicate", "packages/api": "packages/api", "added:left": "duplicate-2",
+                             "added:right": "duplicate-3", "added:packages": "packages-2"}, names
+            assert all((Path(path) / ".git").is_file() for _, path, _ in rows)
+            # A formerly registered path cannot be replaced by a link.
+            outside.rename(base / "moved")
+            outside.symlink_to(base / "moved", target_is_directory=True)
+            c.call(f"/api/threads/{uuid.uuid4()}/command", dict(kind="prepare-worktree", projectId=pid,
+                                                               worktreePath=str(outside)), (400, 422))
         finally:
             stop_hostd(proc)
         real = profile / "worktrees"

@@ -120,7 +120,7 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     }
     if !session.schedule_run.is_empty() {
         let data = std.text.from_utf8_lossy(session.tail)
-        hostd_http_v3.settle_automation(ctx, session.schedule_run, if session.started { .Running } else { .Launch }, session.exit_code, data, hostd_core.now_unix_ms(), false)
+        hostd_http_v3.settle_automation(ctx, session.schedule_run, if session.started { .Running } else { .Launch }, session.exit_code, data, hostd_core.now_unix_ms(), session.retirement != 0)
     }
     if session.agent || session.retirement != 0 {
         let clear = hostd_repositories.retire_thread_runtime_ordered(mut svc, ctx.db, ctx.bus, session.thread, hostd_core.now_unix_ms())

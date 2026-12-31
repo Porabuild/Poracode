@@ -39,6 +39,10 @@ test "transfer admission fences a target thread across different transfer ids" {
 test "MCP rejects unsafe bearer tokens, invalid lifetimes and empty refresh values" {
     let good = hostdb.record([("token_type", .Str("bearer")), ("access_token", .Str("allowed")), ("expires_in", .Int(2))])
     assert valid_tokens(good)
+    let nullable = good.clone()
+    nullable.set("refresh_token", .Null)
+    nullable.set("expires_in", .Null)
+    assert valid_tokens(nullable)
     let stamp = hostdb.record([("tokensSavedAt", .Int(10))])
     assert token_current(good, stamp, 2009)
     assert !token_current(good, stamp, 2010)
@@ -67,11 +71,19 @@ test "legacy OAuth migration seals all records and distinguishes access from ref
         let old = r#"{"servers":{"http://localhost:8123/mcp":{"accessToken":"fixture-value","refreshToken":"fixture-refresh","clientId":"app","tokenEndpoint":"http://localhost:8123/token","savedAtMs":1,"expiresAtMs":3000}}}"#
         hostd_core.replace_private_text(store_path(ctx), old)?
         let .Ok(doc) = read_store(ctx) else { assert false; return }
+        let rows = doc.lift("servers")
+        let missing = rows.copy_at(url)
+        missing.drop("savedAtMs")
+        rows.set("https://missing.invalid", missing)
+        let bad = rows.copy_at(url)
+        bad.set_text("accessToken", "invalid header")
+        rows.set("https://invalid.invalid", bad)
+        doc.set("servers", rows)
         assert write_store(ctx, doc).is_ok()
         let raw = hostd_core.read_private_text(store_path(ctx), 8192) ?? ""
         assert !raw.contains("fixture-value") && !raw.contains("fixture-refresh")
         let .Ok(saved) = read_store(ctx) else { assert false; return }
-        assert saved.int_at("version") == .Some(1)
+        assert saved.int_at("version") == .Some(1) && saved.copy_at("servers").len() == 1
         let .Ok(status) = read_sign_ins(ctx, 3001, true) else { assert false; return }
         assert includes_string(status.copy_at("authenticatedUrls"), url)
         let .Ok(usable) = read_sign_ins(ctx, 3001, false) else { assert false; return }
@@ -79,6 +91,12 @@ test "legacy OAuth migration seals all records and distinguishes access from ref
         let transport = hostdb.record([("url", .string(url)), ("type", .Str("http"))])
         assert open_probe(ctx, mut transport, 1000).is_ok()
         assert transport.copy_at("headers").is_text("Authorization", "Bearer fixture-value")
+        for unreadable in ["{", r#"{"version":99,"servers":{}}"#] {
+            hostd_core.replace_private_text(store_path(ctx), unreadable)?
+            let plain = hostdb.record([("url", .string(url)), ("type", .Str("http"))])
+            assert open_probe(ctx, mut plain, 1000).is_ok() && !plain.has("headers")
+            assert hostd_core.read_private_text(store_path(ctx), 8192) == .Some(unreadable.clone())
+        }
     }
 }
 

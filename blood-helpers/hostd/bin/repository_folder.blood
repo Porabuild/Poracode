@@ -49,7 +49,13 @@ priv fn recorded_folder(ctx: hostd_http_v3.ServerContext, pid: str, folder: str,
     needs { hostd_core.FsNative, hostdb.Engine } {
     if folder.is_empty() || hostd_core.has_parent_segment(folder) { return false }
     let base = std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees")
-    if inside_project(base, folder) && !safe_checkout_root(base) { return false }
+    let .Ok(.Some(info)) = hostd_core.lstat_info(folder) else { return false }
+    if !info.is_dir() || info.is_symlink() { return false }
+    if inside_project(base, folder) {
+        if !safe_checkout_root(base) { return false }
+        let .Some(real_base) = hostd_core.canonicalize_path(base) else { return false }
+        if !inside_project(real_base, cwd) { return false }
+    }
     let query = hostdb.record([("projectId", .string(pid)), ("worktreePath", .string(folder))])
     let .Ok(rows) = ctx.db.with_mutex { mut db => db.exec_op_code("read_worktree_repositories", query) } else { return false }
     if !rows.is_array() || rows.len() == 0 { return false }

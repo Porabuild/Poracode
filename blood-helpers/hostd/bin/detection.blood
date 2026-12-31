@@ -28,6 +28,7 @@ priv fn inventory(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
             for prev in cached.statuses {
                 if prev.str_at("kind") == .Some(spec.kind) && prev.str_at("executablePath") == .Some(exe) && !prev.is_text("envKind", "wsl") {
                     if prev.get("capabilities") is .Some(caps) && caps.is_object() { status.set("capabilities", caps.to_owned()) }
+                    if prev.get("runtimeVariants") is .Some(rv) && rv.is_object() { status.set("runtimeVariants", rv.to_owned()) }
                     if prev.str_at("version") is .Some(v) { status.set_text("version", v) }
                 }
             }
