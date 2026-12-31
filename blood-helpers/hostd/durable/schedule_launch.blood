@@ -143,6 +143,7 @@ priv fn schedule_launch_payload(input: ScheduleInput, sid: str, run_id: str, tid
     if input.automation.action is .Shell {
         let shell = shell_id(run_id)
         p.set_text("shellId", shell)
+        if input.repositories is .Some(repos) { p.set("repositories", repos.clone()) }
         p.set("initialSize", hostdb.record([("cols", .unsigned(SHELL_COLUMNS)), ("rows", .unsigned(SHELL_ROWS))]))
     } else {
         p.set_text("agentKind", input.agent_kind)

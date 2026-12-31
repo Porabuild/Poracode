@@ -132,7 +132,12 @@ pub fn cancel_schedule_run(
         let payload = build_settlement_payload(SettlementPayloadArgs {
             run_id: run_id.clone(), status: "cancelled", stop_reason: "cancelled", summary: "", now_iso: format_iso_ms(now_ms), unread: false,
         })
-        return save_schedule_settlement(mut db, mut bus, mut st, SettlementOutcome { payload }, run_id, sid, now_ms)
+        let cancelled = hostdb.record([("lastStatus", .Str("cancelled")), ("lastError", .Null), ("lastResult", .Null),
+            ("lastCompletedAt", .Str(format_iso_ms(now_ms))), ("updatedAt", .Str(format_iso_ms(now_ms)))])
+        let schedule_patch: Option<hostdb.J> = if retry {
+            .Some(hostdb.record([("id", .string(sid)), ("patch", cancelled)]))
+        } else { .None }
+        return save_schedule_settlement(mut db, mut bus, mut st, SettlementOutcome { payload, schedule_patch }, run_id, sid, now_ms)
     }
     if supervisor is .Deferred { st.stops.push(run.run_id.clone()) } else if run.evaluating {
         if run.evaluation_id is .Some(eid) {

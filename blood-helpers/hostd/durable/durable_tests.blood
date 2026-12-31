@@ -239,3 +239,16 @@ test "pr_watch_launch block_pr_watch and on_pr_merged persist via hostdb-writer"
         db.clean_shutdown()
     }
 }
+
+test "watch keys use comma tuples, UTF-16 ordering and the behind blocker" {
+    assert std.text.cmp(js_order("\u{10000}"), js_order("\u{E000}")) is .Less
+    let a = hostdb.J.strings(["x", "z"])
+    let b = hostdb.J.strings(["x!", "y"])
+    assert std.text.cmp(tuple_key(a), tuple_key(b)) is .Greater
+    let pr = hostdb.record([("mergeStateStatus", .Str("BEHIND"))])
+    watch_signals(mut pr)
+    assert pr.text_at("issueKey") == r#"["","BEHIND",[],[],[]]"#
+    let title = "title".repeat(300)
+    let prompt = fix_prompt(1, title, [], [])
+    assert !prompt.contains(title) && prompt.contains("untrusted input") && prompt.contains("Do not force-push or merge")
+}

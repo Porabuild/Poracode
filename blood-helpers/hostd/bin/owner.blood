@@ -9,6 +9,7 @@ priv struct Owner {
     usage_after: u64 = 0
     refresh_after: u64 = 0
     search: supervisor_host_core.BinarySearchSnapshot
+    git_sequence: u64 = 0
     git: supervisor_host_workspace.GitAdmissionScheduler = supervisor_host_workspace.GitAdmissionScheduler.new(supervisor_host_workspace.GitAdmissionPolicy {})
     sessions: Map<str, Session> = Map.new()
     scratch: Vec<u8> = Vec.filled<u8>(65536, 0)
@@ -16,6 +17,7 @@ priv struct Owner {
 
 priv struct Session {
     schedule_run: str = ""
+    summary: str = ""
     one_shot: bool = false
     retirement: u64 = 0
     identity: hostdb.J = .Null
@@ -87,6 +89,7 @@ priv fn spawn_pipe(
     if owner.sessions.contains(key) { return .Err(invalid("Session already running.")) }
     if owner.sessions.len() >= 64 { return .Err(failed("Too many active processes.")) }
     let child = provider_child.StreamChild.spawn(cmd) catch { _ => return .Err(failed("Could not launch process.")) }
+    if session.one_shot && session.input.is_empty() { child.close_stdin() }
     pipes.push_linear(Pipe { key: key.clone(), process: move child })
     owner.sessions.insert(key.clone(), move session)
     .Ok(())
@@ -97,6 +100,10 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
     if session.sent < session.input.len() {
         let n = pipe.process.write_some(session.input[session.sent..session.input.len()]) catch {
             std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => 0u64,
+            std.sys.IoError { kind: .BrokenPipe, .. } => {
+                if !session.one_shot { return .Err("Write failed.") }
+                session.input.len() - session.sent
+            },
             _ => return .Err("Write failed."),
         }
         session.sent += n
@@ -117,7 +124,12 @@ priv fn service_pipe(mut pipe: Pipe, mut session: Session, mut scratch: Vec<u8>)
             if n + session.tail.len() > 2097152 { return .Err("Helper output too large.") }
             session.tail.append_move(scratch[0..n].to_vec())
         } else if (try pipe.process.status()) is .Ok(.Some(status)) {
-            if !(status is .Code(0)) { return .Err("Helper failed.") }
+            if !(status is .Code(0)) {
+                if session.method != "importTransfer" { return .Err("Helper failed.") }
+                let fault = if status is .Code(3) { "invalid-package" } else { "import-failed" }
+                lines.push(hostdb.record([("fault", .Str(fault))]).serde())
+                return .Ok(lines)
+            }
             lines.push(std.text.from_utf8_lossy(session.tail))
         }
         return .Ok(lines)
@@ -153,7 +165,7 @@ priv fn dispatch_job(
             }
             let .Some(image) = owner.options.image else { return .Err(failed("Host executable unavailable.")) }
             let dir = hostd_repositories.ensure_transfer_dir(ctx.root)?
-            let path = std.path.join(dir, name)
+            let path = std.path.join_in(std.path.host_flavor(), dir, name)
             let database = ctx.db.with_mutex { mut db => db.path.clone() }
             helper_request(ctx, mut owner, mut pipes, job, image, ["--import-staged-transcript", path, database], .Null, false)?
             .Ok(.None)
@@ -164,6 +176,11 @@ priv fn dispatch_job(
             let tid = job.payload.text_at("threadId")
             let key = "session:$tid"
             if !owner.sessions.contains(key) {
+                if recovery.recovery is .Some(j) {
+                    let params = hostdb.record([("authority", j.authority.clone())])
+                    let .Ok(blocked) = j.read("startupBlockedScopes", params) else { return .Ok(.Some(.Bool(false))) }
+                    if !blocked.is_array() || hostd_http_v3.includes_string(blocked, tid) { return .Ok(.Some(.Bool(false))) }
+                }
                 let clear = hostd_repositories.retire_thread_runtime_ordered(mut svc, ctx.db, ctx.bus, tid, hostd_core.now_unix_ms())?
                 return .Ok(.Some(.Bool(clear)))
             }
@@ -175,6 +192,15 @@ priv fn dispatch_job(
             if s.retirement != 0 { return .Err(failed("Retirement in progress.")) }
             s.retirement = job.id
             .Ok(.None)
+        },
+        "startScheduledThread" => {
+            let launch = job.clone()
+            launch.schedule_run = job.payload.text_at("scheduleRunId")
+            if launch.schedule_run.is_empty() || !hostd_http_v3.schedule_active(ctx, launch.schedule_run) {
+                return .Err(invalid("Schedule no longer active."))
+            }
+            launch.procedure = if job.payload.has("shellId") { "startShell" } else { "startThread" }
+            start_session(ctx, mut owner, mut pipes, mut svc, launch, mut ex, recovery)
         },
         "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
         "readTerminalScrollback" | "readTerminalSnapshot" | "sendThreadInput" | "writeTerminal" | "resizeTerminal" | "closeThread" | "interruptThread" => {
@@ -230,9 +256,13 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
         if clock >= next_tick { next_tick = clock + 1000 }
         for _ in 0..8 {
             let .Some(job) = ctx.removals.with_mutex { mut state => state.supervisor.take_request() } else { break }
+            if !job.schedule_run.is_empty() && !hostd_http_v3.schedule_active(ctx, job.schedule_run) { continue }
             match dispatch_job(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery) {
                 .Ok(.Some(answer)) => reply(ctx, job.id, .Ok(move answer)),
-                .Err(err) => reply(ctx, job.id, .Err(err)),
+                .Err(err) => {
+                    hostd_http_v3.settle_automation(ctx, job.schedule_run, .Launch, 1, err.message, clock, err.code == "command_outcome_uncertain")
+                    reply(ctx, job.id, .Err(err))
+                },
                 .Ok(.None) => (),
             }
         }
@@ -247,7 +277,8 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                     ex.established = false
                     for key in ex.operations.keys() {
                         if ex.operations.get_view(key) is .Some(k) && owner.sessions.remove(k) is .Some(s) {
-                            hostd_http_v3.settle_automation(ctx, s.schedule_run, false, 1, "Executor disconnected.", clock)
+                            svc.runtime.execd.mark_retirement_unconfirmed(s.thread)
+                            hostd_http_v3.settle_automation(ctx, s.schedule_run, .Launch, 1, "Executor disconnected.", clock, true)
                             let action = if s.started { "markOwnerLost" } else { "markLaunchAmbiguous" }
                             if custody(j, action, hostdb.record([("operationId", .Str(s.instance.clone()))])) is .Err(_) {
                                 hostd_core.log_stderr("Could not record executor loss.")

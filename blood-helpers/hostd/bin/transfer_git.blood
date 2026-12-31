@@ -39,6 +39,13 @@ priv fn transfer_args(method: str, p: hostdb.J) -> Result<Vec<str>, hostd_reposi
             if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid_tree()) }
             .Ok(["worktree", "add", "--no-track", "-b", branch, "--", path, oid])
         },
+        "xferRemoveWorktree" => .Ok(["worktree", "remove", "--force", "--force", "--", p.text_at("path")]),
+        "xferPrune" => .Ok(["worktree", "prune"]),
+        "xferDeleteBranch" => {
+            let branch = p.text_at("branch")
+            if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid_tree()) }
+            .Ok(["branch", "-D", "--", branch])
+        },
         "xferRestore" => .Ok(["read-tree", "--reset", "-u", oid]),
         "xferRestoreIndex" => .Ok(["read-tree", oid]),
         _ => .Err(invalid("Unknown transfer procedure.")),

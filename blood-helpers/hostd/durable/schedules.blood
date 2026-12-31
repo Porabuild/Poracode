@@ -125,7 +125,7 @@ pub fn execute_schedule_attempt(
             let refused = build_run_settlement(active, "cancelled", "cancelled", "", true, now_ms)
             refused.schedule_patch = .None
             let _ = save_schedule_settlement(mut db, mut bus, mut st, move refused, run_id, sid, now_ms)
-            return "failed"
+            return "skipped"
         }
         publish_schedule_signal(mut bus, "schedule-upserted", .string(sid))
         let job = schedule_launch_payload(input, sid, run_id, thread_id)

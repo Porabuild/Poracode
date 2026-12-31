@@ -18,40 +18,52 @@ priv fn exchange_grant(ctx: ServerContext, grant: Grant, code: str, now: u64) ->
         params.push(escape_param(value))
     }
     let tokens = grant_http(grant.token_endpoint, params, true)?
-    if tokens.text_at("access_token").is_empty() { return .Err("The authorization server did not issue an access token.") }
-    tokens.set_text("issuer", grant.issuer)
+    if !valid_tokens(tokens) { return .Err("The authorization server did not issue a valid bearer token.") }
+    let issuer = grant.expected_issuer.clone() ?? grant.issuer
+    tokens.set_text("issuer", issuer)
     tokens.set_text("tokenEndpoint", grant.token_endpoint)
-    let path = std.path.join(ctx.root, "mcp-oauth.json")
-    let failed = "Could not save MCP sign-ins."
-    let doc = if hostd_core.lstat_info(path) is .Ok(.None) {
-        hostdb.record([("version", .Int(1)), ("servers", .object())])
-    } else {
-        let .Some(raw) = hostd_core.read_private_text(path, 8388608) else { return .Err(failed) }
-        let .Some(saved) = hostdb.read_json(raw) else { return .Err(failed) }
-        if saved.int_at("version") != .Some(1) || saved.object_at("servers").is_none() { return .Err(failed) }
-        saved
-    }
-    let keyring = ctx.load_keyring()?
-    let sealed = keyring.seal(tokens.serde())?
-    let client = ctx.load_keyring()?.seal(grant.client.serde())?
+    if !grant.resource.is_empty() { tokens.set_text("resource", grant.resource) }
+    let client = grant.client.clone()
+    client.set_text("issuer", issuer)
+    let doc = read_store(ctx)?
+    let entry = seal_entry(ctx, tokens, client, now)?
     let servers = doc.lift("servers")
-    servers.set(grant.server, hostdb.record([("tokens", .Str(sealed)), ("tokensSavedAt", .unsigned(now)), ("clientInformation", .Str(client))]))
+    servers.set(grant.server, entry)
     doc.set("servers", servers)
-    let raw = doc.serde()
-    if raw.len() > 8388608 || (try hostd_core.replace_private_text(path, raw)).is_err() { return .Err(failed) }
-    .Ok(())
+    write_store(ctx, doc)
+}
+
+priv fn callback_field(query: str, name: str) -> Result<Option<str>, ()> {
+    let req = hostd_transport.HttpRequest { method: "GET", target: "", path: "/callback", query: query.clone(),
+        version: "HTTP/1.1", headers: Map.new(), body: [], keep_alive: false }
+    req.unique_query_param(name)
 }
 
 priv fn finish_grant(ctx: ServerContext, mut grant: Grant, query: str, now: u64) -> bool
     needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
-    if !grant.outcome.is_null() || grant.expires <= now { return false }
-    if hostd_transport.query_param_value(query, "state") != .Some(grant.state.clone()) { return false }
-    if hostd_transport.query_param_value(query, "iss") is .Some(issuer) && issuer != grant.issuer { return false }
-    if hostd_transport.query_param_value(query, "error").is_some() {
+    if grant.expires <= now { return false }
+    let .Ok(.Some(state)) = callback_field(query, "state") else { return false }
+    if !oscrypto.same(std.bytes.of_str(state), std.bytes.of_str(grant.state)) { return false }
+    let .Ok(issuer) = callback_field(query, "iss") else { return false }
+    let wrong = if issuer is .Some(value) { grant.expected_issuer.is_some() && grant.expected_issuer != .Some(value.clone()) }
+        else { grant.iss_required }
+    let .Ok(code) = callback_field(query, "code") else { return false }
+    let declined = hostd_transport.query_param_value(query, "error").is_some()
+    if !grant.outcome.is_null() {
+        let .Some(value) = code else { return false }
+        let .Some(expected) = grant.accepted_code else { return false }
+        if wrong || declined || value.is_empty() || value.len() > 8192 { return false }
+        let .Some(actual) = oscrypto.sha256(std.bytes.of_str(value)) else { return false }
+        return oscrypto.same(actual, expected)
+    }
+    if wrong {
+        grant.outcome = auth_error("The sign-in response did not match the expected authorization server.")
+    } else if declined {
         grant.outcome = auth_error("Sign-in was declined.")
     } else {
-        let .Some(code) = hostd_transport.query_param_value(query, "code") else { return false }
+        let .Some(code) = code else { return false }
         if code.is_empty() || code.len() > 8192 { return false }
+        grant.accepted_code = oscrypto.sha256(std.bytes.of_str(code))
         grant.outcome = match exchange_grant(ctx, grant, code, now) {
             .Ok(()) => hostdb.record([("status", .Str("authorized"))]),
             .Err(msg) => auth_error(msg),
@@ -73,8 +85,9 @@ priv fn handle_grant(ctx: ServerContext, mut grants: Map<str, Grant>, job: hostd
             return
         }
         defer grants.insert(id, move grant)
-        if job.payload.object_at("callback") is .Some(cb) && grant.outcome.is_null() {
+        if job.payload.object_at("callback") is .Some(cb) {
             let url = cb.text_at("url")
+            if (try url.find("#")) is .Ok(at) { url = url[0..at].clone() }
             let prefix = grant.redirect.clone()
             prefix.push("?")
             if !cb.is_text("serverUrl", grant.server) || !url.starts_with(prefix) ||
@@ -99,7 +112,7 @@ priv fn handle_grant(ctx: ServerContext, mut grants: Map<str, Grant>, job: hostd
         }
     }
     if clear {
-        match mcp_store(ctx, server, now) {
+        match clear_sign_in(ctx, server) {
             .Ok(_) => auth_reply(ctx, ticket, .Null),
             .Err(msg) => ctx.removals.with_mutex { mut state => state.supervisor.respond(ticket,
                 .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", msg))) },
@@ -146,9 +159,8 @@ pub fn oauth_loop(move ctx: ServerContext)
                     let conn = hostd_transport.Conn { fd }
                     defer conn.close()
                     let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 1000)
-                    let buf = Vec.filled<u8>(16384, 0)
-                    let n = conn.read(mut buf[0..16384])
-                    if n > 0 && hostd_transport.parse_request_head(buf[0..n.to_u64()]) is .Some((req, _, _)) &&
+                    let buf = std.bytes.Bytes.new()
+                    if hostd_transport.read_http_request(conn, mut buf) is .Some(req) &&
                         req.method == "GET" && req.path == "/callback" && finish_grant(ctx, mut grant, req.query, now) {
                         let _ = conn.write_all(std.bytes.of_str("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
                     }

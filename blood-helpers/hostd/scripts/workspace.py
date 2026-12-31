@@ -270,7 +270,7 @@ def stage(
     for rel in hostd_members():
         dest = out / "hostd" / rel
         shutil.copytree(
-            HOSTD / rel, dest, ignore=shutil.ignore_patterns("__pycache__", ".blood")
+            HOSTD / rel, dest, ignore=shutil.ignore_patterns("__pycache__", ".blood", "*_fixture.json")
         )
         members.append(f"hostd/{rel}")
 

@@ -1,5 +1,28 @@
 namespace hostd_http_v3
 
+priv const MAX_ATTACHMENTS: u64 = 200
+priv const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024
+
+priv fn invalid_package(msg: str) -> hostd_repositories.DomainError {
+    hostd_repositories.domain_err(400, "thread_transfer_invalid_package", msg)
+}
+
+// Check the whole manifest before creating even the first output file.
+priv fn validate_attachments(package: hostdb.imports.Package) -> Result<(), hostd_repositories.DomainError> {
+    let list = package.header.array_at("attachments") ?? []
+    if list.len() > MAX_ATTACHMENTS { return .Err(invalid_package("Too many attachments in transfer package.")) }
+    let seen: Set<str> = Set.new()
+    let remaining = hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES
+    for item in list {
+        let .Ok(part) = try package.part(item.text_at("part")) else { return .Err(invalid_package("Missing attachment.")) }
+        if !part.name.starts_with("attachment-") || part.len > MAX_ATTACHMENT_BYTES || part.len > remaining || !seen.insert(part.name.clone()) {
+            return .Err(invalid_package("Invalid attachment."))
+        }
+        remaining -= part.len
+    }
+    .Ok(())
+}
+
 priv fn transfer_config(move config: hostdb.J) -> hostdb.J {
     if !config.is_object() { return hostdb.J.object() }
     for key in ["selectionBinding", "executionEnvironment", "importedFrom"] { config.drop(key) }
@@ -17,15 +40,17 @@ priv fn export_transfer(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<
     }
     let dir = hostd_repositories.ensure_transfer_dir(ctx.root)?
     let .Some(uid) = oscrypto.uuid() else { return .Err(transfer_error()) }
-    let work = std.path.join(std.path.join(std.path.join(dir, uid), "exports"), uid)
+    let job_root = std.path.join_in(std.path.host_flavor(), dir, uid)
+    if (try std.sys.Fs.create_dir(job_root)).is_err() { return .Err(transfer_error()) }
+    defer { let _ = try std.sys.Fs.remove_tree(job_root) }
+    let work = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), job_root, "exports"), uid)
     if (try std.sys.Fs.make_dir_all(work)).is_err() { return .Err(transfer_error()) }
-    let path = std.path.join(work, "items.json.gz")
+    let path = std.path.join_in(std.path.host_flavor(), work, "items.json.gz")
     let params = hostdb.record([("threadId", body.copy_at("threadId")), ("itemsGzipPath", .string(path))])
     let database = ctx.db.with_mutex { mut db => db.path.clone() }
     let .Ok(export) = try hostdb.history.Export.pin(database, params) else { return .Err(transfer_error()) }
     let .Ok(snapshot) = try export.stage() else { return .Err(transfer_error()) }
     if snapshot.is_null() { return .Err(hostd_repositories.domain_err(409, "thread_transfer_no_history", "Thread has no settled history.")) }
-    defer { let _ = try std.sys.Fs.remove(path) }
     let .Some(items) = hostd_core.read_regular_bounded(path, hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES) else { return .Err(transfer_error()) }
     let parts: Vec<hostd_repositories.TransferPartInput> = [hostd_repositories.TransferPartInput { name: "items", data: items }]
     let (git, git_summary) = export_git(ctx, thread, body, uid, mut parts)?
@@ -35,13 +60,18 @@ priv fn export_transfer(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<
         remaining -= part.data.len()
     }
     let files = hostdb.J.array()
-    let base = std.path.join(ctx.root, "attachments")
+    let base = std.path.join_in(std.path.host_flavor(), ctx.root, "attachments")
+    let real_base = hostd_core.canonicalize_path(base)
     for item in snapshot.array_at("attachmentCandidatePaths") ?? [] {
         let .Some(src) = item.as_str() else { continue }
-        if !hostd_core.is_contained_path(base, src) { continue }
-        let .Some(real) = hostd_core.canonicalize_path(src) else { return .Err(transfer_error()) }
-        if !hostd_core.is_contained_path(base, real) { return .Err(transfer_error()) }
-        let .Some(data) = hostd_core.read_regular_bounded(real, std.num.min(remaining, 67108864u64)) else { return .Err(transfer_error()) }
+        let .Some(owned) = real_base else { continue }
+        let .Some(real) = hostd_core.canonicalize_path(src) else {
+            if hostd_core.is_contained_path(base, src) { return .Err(transfer_error()) }
+            continue
+        }
+        if !hostd_core.is_contained_path(owned, real) { continue }
+        if files.len() >= MAX_ATTACHMENTS { return .Err(invalid_package("Too many attachments in transfer package.")) }
+        let .Some(data) = hostd_core.read_regular_bounded(real, std.num.min(remaining, MAX_ATTACHMENT_BYTES)) else { return .Err(transfer_error()) }
         remaining -= data.len()
         let name = (std.path.file_name_view_in(std.path.host_flavor(), real) ?? "attachment").to_owned()
         let i = files.len()
@@ -57,7 +87,7 @@ priv fn export_transfer(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<
     let header = hostdb.record([("createdAt", .Str(hostd_core.now_iso(now))), ("source", source), ("thread", title),
         ("transcript", transcript), ("attachments", files.clone()), ("git", git)])
     let (bytes, package) = hostd_repositories.encode_transfer_package(header, parts)?
-    let target = std.path.join(dir, "$uid.pct")
+    let target = std.path.join_in(std.path.host_flavor(), dir, "$uid.pct")
     if (try hostd_core.replace_private_file(target, bytes)).is_err() { return .Err(transfer_error()) }
     let summary = hostdb.record([("itemCount", snapshot.copy_at("itemCount")), ("turnCount", .unsigned(snapshot.copy_at("turns").len())),
         ("attachmentCount", .unsigned(files.len())), ("git", git_summary)])
@@ -66,7 +96,7 @@ priv fn export_transfer(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<
     .Ok(hostdb.record([("path", .Str(target)), ("threadId", body.copy_at("threadId")), ("result", reply)]))
 }
 
-priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, now: u64)
+priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, receipt: hostdb.J, now: u64)
     -> Result<hostdb.J, hostd_repositories.DomainError>
     needs { hostdb.Engine, std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     let .Some(tid) = body.owned_at("threadId") else { return .Err(transfer_invalid("threadId is required.")) }
@@ -74,7 +104,14 @@ priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, now
     let total = body.unsigned_at("byteLength") ?? 0
     if total < 1 || total > hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES { return .Err(transfer_invalid("Invalid byteLength.")) }
     let sha = std.text.ascii_lower_str(body.text_at("sha256"))
-    if !valid_hash(sha) { return .Err(transfer_invalid("Invalid sha256.")) }
+    if !hostd_core.is_valid_sha256_hex(sha) { return .Err(transfer_invalid("Invalid sha256.")) }
+    if !receipt.is_null() {
+        if !receipt.is_text("sha256", sha) || !receipt.same_at(body, "threadId") ||
+            !receipt.same_at(body, "projectId") || !receipt.same_at(body, "byteLength") { return .Err(transfer_mismatch()) }
+        let replay = receipt.copy_at("result")
+        replay.set("replayed", .Bool(true))
+        return .Ok(replay)
+    }
     let query = hostdb.record([("id", .string(tid))])
     let .Ok(source) = domain_db(ctx, "read_transfer_source", query) else { return .Err(transfer_error()) }
     let existing = source.copy_at("thread")
@@ -105,6 +142,7 @@ priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, now
     let .Ok(file) = try hostdb.imports.open_package(path) else { return .Err(transfer_error()) }
     defer std.sys.Fs.close_quiet(move file)
     let .Ok(package) = try hostdb.imports.read_layout(file, hostdb.imports.LIMITS) else { return .Err(transfer_invalid("Invalid package.")) }
+    validate_attachments(package)?
     let header = package.header
     let moved = hostdb.J.object()
     let saved: Vec<str> = []
@@ -114,11 +152,10 @@ priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, now
     }
     for item in header.array_at("attachments") ?? [] {
         let .Ok(part) = try package.part(item.text_at("part")) else { return .Err(transfer_invalid("Missing attachment.")) }
-        if !part.name.starts_with("attachment-") || part.len > 67108864 { return .Err(transfer_invalid("Invalid attachment.")) }
         let .Some(data) = hostd_core.read_exact_at(fd, part.at, part.len) else { return .Err(transfer_error()) }
         let .Some(sum) = oscrypto.sha256(data) else { return .Err(transfer_error()) }
         if std.enc.hex_str(sum) != part.sha256 { return .Err(transfer_invalid("Attachment checksum mismatch.")) }
-        let .Ok(dest) = hostd_media.save_attachment(std.path.join(ctx.root, "attachments"), tid, item.text_at("fileName"), data) else { return .Err(transfer_error()) }
+        let .Ok(dest) = hostd_media.save_attachment(std.path.join_in(std.path.host_flavor(), ctx.root, "attachments"), tid, item.text_at("fileName"), data) else { return .Err(transfer_error()) }
         saved.push(dest.clone())
         moved.set_text(item.text_at("sourcePath"), dest)
     }
@@ -148,6 +185,9 @@ priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, now
     if project.is_null() { return .Err(hostd_repositories.domain_err(404, "project_not_found", "Project not found.")) }
     if project.copy_at("location").is_text("kind", "wsl") { return .Err(transfer_invalid("WSL workspaces are not supported.")) }
     let checkout = import_git(ctx, pid, package, fd)?
+    defer {
+        if !committed && checkout.is_object() { rollback_git(ctx, checkout.copy_at("rollback")) }
+    }
     if checkout.is_object() {
         thread.set("worktreePath", checkout.copy_at("worktreePath"))
         thread.set_some("worktreeBranch", checkout.owned_at("branch"))

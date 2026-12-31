@@ -7,6 +7,12 @@ priv fn git_environment() -> supervisor_host_workspace.GitProcessEnvironment {
 priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
     let path = body.owned_at("filePath") ?? ""
     match method {
+        "removeRepositoryCheckout" => .Ok(["worktree", "remove", "--force", "--force", "--", body.text_at("checkoutPath")]),
+        "deleteRepositoryBranch" => {
+            let branch = body.text_at("branch")
+            if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid_tree()) }
+            .Ok(["branch", "-D", "--", branch])
+        },
         "resolveRepositoryBase" => {
             let base = body.text_at("baseRef")
             if base != "HEAD" && supervisor_host_workspace.validate_git_ref_name(base).is_err() { return .Err(invalid_tree()) }
@@ -30,7 +36,7 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
         "gitAddWorktree" => {
             let checkout = body.owned_at("path") ?? ""
             let branch = body.owned_at("branch") ?? ""
-            if !std.path.is_abs(checkout) || checkout.contains("\0") || supervisor_host_workspace.validate_git_ref_name(branch) is .Err(_) {
+            if !std.path.is_abs_in(std.path.host_flavor(), checkout) || checkout.contains("\0") || supervisor_host_workspace.validate_git_ref_name(branch) is .Err(_) {
                 return .Err(invalid("A worktree path and valid branch are required."))
             }
             if body.has("ownerToken") || body.has("copyIgnoredPatterns") || body.is_true("transferChanges") {
@@ -109,18 +115,28 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     let loc = project.copy_at("location")
     let cwd = if method == "relocateProject" { body.copy_at("newLocation").owned_at("path") ?? "" }
         else { loc.owned_at("path") ?? "" }
-    if method == "resolveRepositoryBase" || method == "addRepositoryCheckout" {
-        cwd = repository_source(ctx, project, body, method == "addRepositoryCheckout")?
+    if method == "prepareWorktree" {
+        let path = body.text_at("worktreePath")
+        if hostd_core.canonicalize_path(path) is .Some(real) && recorded_folder(ctx, pid, path, real) {
+            let setup = Session { project: pid.clone(), before: project.clone(), instance: path, ticket: job.id, deadline: job.deadline }
+            if enqueue_setup(ctx, setup)? { return .Ok(.None) }
+            return .Ok(.Some(hostdb.record([("ok", .Bool(true))])))
+        }
+    }
+    if method == "resolveRepositoryBase" || method == "addRepositoryCheckout" ||
+        method == "removeRepositoryCheckout" || method == "deleteRepositoryBranch" {
+        cwd = repository_source(ctx, project, body, method)?
     }
     if method.starts_with("xfer") {
+        if !safe_checkout_root(std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees")) { return .Err(invalid_tree()) }
         let job_id = body.text_at("job")
-        let dir = std.path.join(std.path.join(ctx.root, "cache"), "thread-transfers")
-        if body.text_at("bundle") != std.path.join(dir, "$job_id.bundle") { return .Err(invalid_tree()) }
-        let target = std.path.join(std.path.join(ctx.root, "worktrees"), job_id)
+        let dir = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "cache"), "thread-transfers")
+        if body.text_at("bundle") != std.path.join_in(std.path.host_flavor(), dir, "$job_id.bundle") { return .Err(invalid_tree()) }
+        let target = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"), job_id)
         if body.text_at("path") != target { return .Err(invalid_tree()) }
         if method == "xferRestore" || method == "xferRestoreIndex" {
             cwd = real_directory(target)?
-            if !inside_project(real_directory(std.path.join(ctx.root, "worktrees"))?, cwd) { return .Err(invalid_tree()) }
+            if !inside_project(real_directory(std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"))?, cwd) { return .Err(invalid_tree()) }
         }
     }
     if cwd.is_empty() { return .Err(invalid("A native project location is required.")) }
@@ -165,7 +181,9 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     if owner.git.try_acquire(class, git_environment()) is .Err(reason) {
         return .Err(hostd_repositories.domain_err(503, "git_admission_wait_timeout", reason))
     }
-    if spawn_pipe(mut owner, mut pipes, "git:${job.id}", cmd, move state) is .Err(err) {
+    owner.git_sequence += 1
+    let sequence = owner.git_sequence
+    if spawn_pipe(mut owner, mut pipes, "git:$sequence", cmd, move state) is .Err(err) {
         owner.git.release(class, git_environment())
         return .Err(err)
     }

@@ -1,35 +1,61 @@
 namespace hostd_bin
 
-priv fn repository_source(ctx: hostd_http_v3.ServerContext, project: hostdb.J, row: hostdb.J, creating: bool)
+priv fn repository_source(ctx: hostd_http_v3.ServerContext, project: hostdb.J, row: hostdb.J, method: str)
     -> Result<str, hostd_repositories.DomainError> needs { hostd_core.FsNative, hostdb.Engine } {
     let root = real_directory(project.copy_at("location").text_at("path"))?
     let source = real_directory(row.text_at("sourcePath"))?
     let id = row.text_at("repositoryId")
-    let parent = std.path.join(ctx.root, "worktrees")
+    let parent = std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees")
+    if !safe_checkout_root(parent) { return .Err(invalid_tree()) }
     let folder = row.text_at("worktreePath")
     let path = row.text_at("checkoutPath")
     if std.path.parent_view_in(std.path.host_flavor(), folder) != .Some(parent) ||
-        !inside_project(folder, path) || path.contains("/../") || path.contains("\\..\\") { return .Err(invalid_tree()) }
+        !inside_project(folder, path) || hostd_core.has_parent_segment(path) || hostd_core.has_parent_segment(folder) { return .Err(invalid_tree()) }
     if !inside_project(root, source) {
         let q = hostdb.record([("projectId", project.copy_at("id"))])
         let .Ok(list) = ctx.db.with_mutex { mut db => db.exec_op_code("read_project_repositories", q) } else { return .Err(invalid_tree()) }
         let known = for candidate in list.array_at("repositories") ?? [] {
             if candidate.is_text("source", "added") && candidate.is_text("repositoryId", id)
-                && candidate.is_text("path", source) { break true }
+                && hostd_core.canonicalize_path(candidate.text_at("path")) == .Some(source.clone()) { break true }
         } else { false }
         if !known { return .Err(invalid_tree()) }
     }
-    if hostd_core.lstat_info(std.path.join(source, ".git")) is .Ok(.Some(info)) && !info.is_symlink() {
-        if creating {
+    if hostd_core.lstat_info(std.path.join_in(std.path.host_flavor(), source, ".git")) is .Ok(.Some(info)) && !info.is_symlink() {
+        if method != "resolveRepositoryBase" {
             let query = hostdb.record([("projectId", project.copy_at("id")), ("worktreePath", .string(folder))])
             let .Ok(rows) = ctx.db.with_mutex { mut db => db.exec_op_code("read_worktree_repositories", query) } else { return .Err(invalid_tree()) }
             let recorded = for item in rows.as_array() ?? [] {
-                if item.is_text("state", "creating") && item.same_at(row, "checkoutPath") && item.same_at(row, "operationKey")
+                if (item.is_text("state", "creating") || item.is_text("state", "ready")) && item.is_true("createdByUs") && item.same_at(row, "checkoutPath") && item.same_at(row, "operationKey")
                     && item.same_at(row, "sourcePath") && item.same_at(row, "baseCommit") && item.same_at(row, "branch") { break true }
             } else { false }
-            if !recorded || !(hostd_core.lstat_info(path) is .Ok(.None)) { return .Err(invalid_tree()) }
+            if !recorded || (method == "addRepositoryCheckout" && !(hostd_core.lstat_info(path) is .Ok(.None))) { return .Err(invalid_tree()) }
         }
         return .Ok(source)
     }
     .Err(hostd_repositories.domain_err(404, "repository_not_found", "This repository is not in the project."))
+}
+
+priv fn safe_checkout_root(path: str) -> bool needs { hostd_core.FsNative } {
+    match hostd_core.lstat_info(path) {
+        .Ok(.None) => true,
+        .Ok(.Some(file)) => file.is_dir() && !file.is_symlink(),
+        .Err(_) => false,
+    }
+}
+
+// Older owners and user preferences may place folders elsewhere. Trust the
+// recorded operation and physical directory, never just a matching prefix.
+priv fn recorded_folder(ctx: hostd_http_v3.ServerContext, pid: str, folder: str, cwd: str) -> bool
+    needs { hostd_core.FsNative, hostdb.Engine } {
+    if folder.is_empty() || hostd_core.has_parent_segment(folder) { return false }
+    let base = std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees")
+    if inside_project(base, folder) && !safe_checkout_root(base) { return false }
+    let query = hostdb.record([("projectId", .string(pid)), ("worktreePath", .string(folder))])
+    let .Ok(rows) = ctx.db.with_mutex { mut db => db.exec_op_code("read_worktree_repositories", query) } else { return false }
+    if !rows.is_array() || rows.len() == 0 { return false }
+    for row in rows.as_array() ?? [] {
+        if !row.is_text("state", "ready") || !row.is_true("createdByUs") ||
+            !row.is_text("worktreePath", folder) { return false }
+    }
+    hostd_core.canonicalize_path(folder) == .Some(cwd.clone())
 }

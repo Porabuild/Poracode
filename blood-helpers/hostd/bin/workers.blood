@@ -327,10 +327,10 @@ priv fn serve_with_supervisor(
         let watches = fork { hostd_http_v3.watch_loop(move ctx.share()) }
         run_supervisor(move ctx.share(), supervisor, cfg)
         shutdown.with_mutex { mut s => { s = true } }
+        hostd_core.SignalNative.wake()
         std.tasks.Task.join_ok(move controller)
         std.tasks.Task.join_ok(move watches)
         std.tasks.Task.join_ok(move oauth)
-        hostd_core.SignalNative.wake()
         job_ch.close()
         match move bg_accept { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
         match move relay_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }

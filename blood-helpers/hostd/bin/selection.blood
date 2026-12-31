@@ -69,7 +69,7 @@ priv fn pick_helper(plan: hello.Selection, slot: str, protocol: u64, supplied: O
     let exe = image?
     let dir = std.path.parent_view_in(std.path.host_flavor(), exe)?
     let name = if std.os.target() is .Windows { "poracode-$slot.exe" } else { "poracode-$slot" }
-    let sibling = std.path.join(dir, name)
+    let sibling = std.path.join_in(std.path.host_flavor(), dir, name)
     if !hello.blood_path(sibling) && verified_helper(sibling, slot, protocol) { return .Some(sibling) }
     .None
 }

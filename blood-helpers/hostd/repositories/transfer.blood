@@ -171,13 +171,13 @@ pub fn ensure_transfer_dir(root: str) -> Result<str, DomainError>
     let .Some(root_real) = hostd_core.canonicalize_path(root) else {
         return .Err(domain_err(500, "io_error", "Transfer root unavailable."))
     }
-    let cache_dir = std.path.join(root_real, "cache")
+    let cache_dir = std.path.join_in(std.path.host_flavor(), root_real, "cache")
     if hostd_core.lstat_info(cache_dir) is .Ok(.None) {
         let _ = try { std.sys.Fs.create_dir(cache_dir)?; true } catch { std.sys.IoError { .. } => false }
     }
     let .Ok(.Some(cm)) = hostd_core.lstat_info(cache_dir) else { return .Err(domain_err(500, "io_error", "Cache directory unavailable.")) }
     if cm.is_symlink() || !cm.is_dir() { return .Err(domain_err(500, "io_error", "Cache directory is unsafe.")) }
-    let xfer_dir = std.path.join(cache_dir, "thread-transfers")
+    let xfer_dir = std.path.join_in(std.path.host_flavor(), cache_dir, "thread-transfers")
     if hostd_core.lstat_info(xfer_dir) is .Ok(.None) {
         let _ = try { std.sys.Fs.create_dir(xfer_dir)?; true } catch { std.sys.IoError { .. } => false }
     }
@@ -204,7 +204,7 @@ pub fn handle_transfer_upload(root: str, transfer_id: str, body: [u8]) -> Result
         return .Err(domain_err(500, "crypto_error", "Failed hashing transfer package."))
     }
     let dir = ensure_transfer_dir(root)?
-    let path = std.path.join(dir, "$transfer_id.pct")
+    let path = std.path.join_in(std.path.host_flavor(), dir, "$transfer_id.pct")
     let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
     if fd == -2 {
         return .Err(domain_err(409, "transfer_exists", "Transfer staging file already exists."))

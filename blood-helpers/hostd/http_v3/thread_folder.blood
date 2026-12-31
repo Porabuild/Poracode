@@ -6,7 +6,7 @@ priv fn repository_error(msg: str) -> hostd_repositories.DomainError {
 
 priv fn launch_owner(ctx: ServerContext, method: str, payload: hostdb.J)
     -> Result<hostdb.J, hostd_repositories.DomainError> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
-    if method != "startThread" || !payload.is_true("createIfMissing") {
+    if method != "startScheduledThread" && (method != "startThread" || !payload.is_true("createIfMissing")) {
         return hostd_repositories.call_owner(ctx.removals, method, payload)
     }
     let body = payload.clone()
@@ -26,10 +26,21 @@ priv fn launch_owner(ctx: ServerContext, method: str, payload: hostdb.J)
         if !body.text_at("worktreePath").is_empty() {
             return .Err(hostd_repositories.domain_err(400, "invalid_request", "repositories cannot be combined with worktreePath."))
         }
+        let .Ok(saved) = domain_db(ctx, "read_thread", hostdb.record([("id", .string(tid))])) else { return .Err(repository_error("Cannot check thread.")) }
+        if !saved.is_null() { return .Err(hostd_repositories.domain_err(409, "thread_already_exists", "Thread already exists.")) }
         let folder = make_folder(ctx, body, pid, tid)?
         body.set("worktreePath", folder.copy_at("path"))
         body.set("worktreeBranch", folder.copy_at("branch"))
         body.drop("repositories")
+        let answer = hostd_repositories.call_owner(ctx.removals, method, body)
+        if answer.is_err() {
+            let session_id = body.owned_at("shellId") ?? tid
+            if hostd_repositories.confirm_retirement(ctx.removals, session_id) {
+                discard_new_thread(ctx, tid, pid, folder.text_at("path"))
+                rollback_folder(ctx, folder.text_at("path"), folder.copy_at("rows"), folder.copy_at("rows").len())
+            }
+        }
+        return answer
     } else if body.str_at("worktreePath").is_some() {
         let _ = hostd_repositories.call_owner(ctx.removals, "prepareWorktree", body)?
     }
@@ -45,25 +56,30 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
     let location = project.copy_at("location")
     let root = location.text_at("path")
     let .Some(uid) = oscrypto.uuid() else { return .Err(repository_error("Cannot allocate repository folder.")) }
-    let folder = std.path.join(std.path.join(ctx.root, "worktrees"), uid)
+    let folder = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"), uid)
     let branch = body.owned_at("worktreeBranch") ?? "work-$uid"
     let rows = hostdb.J.array()
     let seen: Set<str> = Set.new()
     let q = hostdb.record([("projectId", .string(pid))])
     let .Ok(choices) = domain_db(ctx, "read_project_repositories", q) else { return .Err(repository_error("Repository lookup failed.")) }
-    for request in selected {
+    let names: Set<str> = Set.new()
+    let ordered = selected.to_vec()
+    ordered.sort_by { a, b => std.text.cmp(a.text_at("repositoryId"), b.text_at("repositoryId")) }
+    for request in ordered {
         let .Some(id) = request.owned_at("repositoryId") else { return .Err(repository_error("repositoryId is required.")) }
         if !seen.insert(id.clone()) { return .Err(repository_error("A repository is selected twice.")) }
         if request.present("baseBranch").is_some() && request.text_at("baseBranch").is_empty() {
             return .Err(repository_error("baseBranch must name a branch."))
         }
-        let source = if id.is_empty() { root.clone() } else { std.path.join(root, id) }
+        let source = if id.is_empty() { root.clone() } else { std.path.join_in(std.path.host_flavor(), root, id) }
         let name = id.clone()
+        let added = false
         let base = request.owned_at("baseBranch") ?? "HEAD"
         for stored in choices.array_at("repositories") ?? [] {
             if !stored.is_text("repositoryId", id) { continue }
             if stored.is_true("hidden") { return .Err(repository_error("Repository is hidden.")) }
             if stored.is_text("source", "added") {
+                added = true
                 source = stored.text_at("path")
                 name = (std.path.file_name_view_in(std.path.host_flavor(), source) ?? "").to_owned()
             }
@@ -79,7 +95,14 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
                 }
             }
         }
-        let path = if id.is_empty() { folder.clone() } else { std.path.join(folder, name) }
+        let original = name.clone()
+        let suffix: u64 = 1
+        while !names.insert(std.text.ascii_lower_str(name)) {
+            if !added { return .Err(repository_error("Duplicate checkout path.")) }
+            suffix += 1
+            name = "$original-$suffix"
+        }
+        let path = if id.is_empty() { folder.clone() } else { std.path.join_in(std.path.host_flavor(), folder, name) }
         let row = hostdb.record([("projectId", .string(pid)), ("repositoryId", .Str(id)), ("sourcePath", .Str(source)),
             ("name", .Str(name)), ("locationKind", location.copy_at("kind")), ("checkoutPath", .Str(path)),
             ("worktreePath", .string(folder)), ("baseRef", .Str(base)), ("branch", .string(branch)), ("createdByUs", .Bool(true)),
@@ -90,16 +113,85 @@ priv fn make_folder(ctx: ServerContext, body: hostdb.J, pid: str, tid: str)
     }
     let save = hostdb.record([("repositories", rows.clone())])
     if domain_db(ctx, "save_worktree_repositories", save).is_err() { return .Err(repository_error("Cannot record repository folder.")) }
+    let made: u64 = 0
+    let ready = false
+    defer {
+        if !ready { rollback_folder(ctx, folder, rows, made) }
+    }
     for row in rows.as_array() ?? [] {
         let _ = hostd_repositories.call_owner(ctx.removals, "addRepositoryCheckout", row)?
+        made += 1
     }
     for i in 0..rows.len() {
         let row = rows.lift_item(i)
         row.set_text("state", "ready")
         rows.put_item(i, mut row)
     }
-    if domain_db(ctx, "save_worktree_repositories", hostdb.record([("repositories", rows)])).is_err() {
+    if domain_db(ctx, "save_worktree_repositories", hostdb.record([("repositories", rows.clone())])).is_err() {
         return .Err(repository_error("Cannot confirm repository folder."))
     }
-    .Ok(hostdb.record([("path", .Str(folder)), ("branch", .Str(branch))]))
+    ready = true
+    .Ok(hostdb.record([("path", .string(folder)), ("branch", .Str(branch)), ("rows", rows.clone())]))
+}
+
+pub fn apply_unattended(mut payload: hostdb.J, statuses: hostdb.J) -> Result<(), str> {
+    let kind = payload.text_at("agentKind")
+    let status = hostd_durable.agent_status(statuses.copy_at("windows"), kind) ?? hostdb.J.Null
+    let config = payload.copy_at("config")
+    let changes = hostd_durable.unrestricted_permissions(status, config.owned_at("runtimeVariant"))?
+    for field in changes.keys() { config.set(field, changes.copy_at(field)) }
+    payload.set("config", config)
+    .Ok(())
+}
+
+priv fn launch_pr_fix(ctx: ServerContext, watch: hostdb.J, path: str, prompt: str, tid: str)
+    -> Result<(), str> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let payload = hostd_durable.pr_fix_payload(watch, path, prompt, tid)
+    let .Ok(statuses) = hostd_repositories.call_owner(ctx.removals, "getAgentStatuses", hostdb.J.object())
+        else { return .Err(hostd_durable.AUTO_FIX_UNAVAILABLE) }
+    apply_unattended(mut payload, statuses)?
+    match launch_owner(ctx, "startThread", payload) {
+        .Ok(_) => .Ok(()), .Err(e) => .Err(e.message),
+    }
+}
+
+// Git calls wait on the owner, so folder construction belongs on a worker.
+priv fn run_scheduled_folder(ctx: ServerContext, body: hostdb.J)
+    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    let id = body.text_at("scheduleRunId")
+    if !schedule_active(ctx, id) { return }
+    if launch_owner(ctx, "startScheduledThread", body) is .Err(err) {
+        settle_automation(ctx, id, .Launch, 1, err.message, hostd_core.now_unix_ms(), err.code == "command_outcome_uncertain")
+    }
+}
+
+pub fn discard_new_thread(ctx: ServerContext, tid: str, project: str, folder: str) needs { hostdb.Engine } {
+    ctx.db.with_mutex { mut db => {
+        let query = hostdb.record([("id", .string(tid))])
+        let .Ok(row) = db.exec_op_code("read_thread", query) else { return }
+        if !row.is_text("projectId", project) || row.text_at("worktreePath") != folder || row.present("sessionRef").is_some() { return }
+        let arg = hostdb.record([("threadId", .string(tid))])
+        if db.exec_op_code("delete_thread", arg).is_ok() {
+            ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid.clone()], true) }
+        }
+    } }
+}
+
+priv fn rollback_folder(ctx: ServerContext, path: str, rows: hostdb.J, made: u64)
+    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    let count = made
+    let clean = true
+    while count > 0 {
+        count -= 1
+        let .Some(row) = rows.at(count) else { continue }
+        if hostd_repositories.call_owner(ctx.removals, "removeRepositoryCheckout", row).is_err() {
+            clean = false
+            continue
+        }
+        if hostd_repositories.call_owner(ctx.removals, "deleteRepositoryBranch", row).is_err() { clean = false }
+    }
+    // Preserve ownership records for any checkout Git could not retire.
+    if clean {
+        let _ = domain_db(ctx, "delete_worktree_repositories", hostdb.record([("worktreePath", .string(path))]))
+    }
 }

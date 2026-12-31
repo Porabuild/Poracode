@@ -62,12 +62,17 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             }
             let completed = kind == "turn_completed" || kind == "turn_error" || kind == "turn.completed"
             if s.sidecar && completed && !first_completion(mut s, event) { continue }
+            if !s.schedule_run.is_empty() && (kind == "text_delta" || (kind == "content.delta" && event.is_text("stream", "assistant_text"))) {
+                let delta = event.owned_at("text") ?? event.text_at("delta")
+                s.summary = hostd_http_v3.automation_summary(s.summary, delta)
+            }
             if !persist_event(ctx, mut s, event) { return false }
             if completed {
                 let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
                 if !s.schedule_run.is_empty() {
-                    hostd_http_v3.settle_automation(ctx, s.schedule_run, true, if failed_turn { 1 } else { 0 }, "", now)
+                    hostd_http_v3.settle_automation(ctx, s.schedule_run, .Running, if failed_turn { 1 } else { 0 }, s.summary, now, false)
                     s.schedule_run = ""
+                    s.summary = ""
                 }
                 if !publish_status(ctx, s.thread, if failed_turn { "error" } else { "idle" }) { return false }
                 hostd_http_v3.watch_turn_ended(ctx, s.thread)
@@ -77,8 +82,15 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
     }
     let .Some(msg) = hostdb.read_json(line) else { return false }
     let result = git_result(ctx, s, msg, now)
-    if s.waiting_launch is .Some(job) && result is .Ok(listing) {
-        if resume_checkout(ctx, job, listing, s.cwd) is .Err(err) { reply(ctx, s.ticket, .Err(err.clone())) }
+    if std.mem.replace(mut s.waiting_launch, .None) is .Some(job) {
+        let checked = match result {
+            .Ok(listing) => resume_checkout(ctx, job, listing, s.cwd),
+            .Err(e) => Result<(), hostd_repositories.DomainError>.Err(e),
+        }
+        if checked is .Err(err) {
+            hostd_http_v3.settle_automation(ctx, job.schedule_run, .Launch, 1, err.message, now, false)
+            reply(ctx, s.ticket, .Err(err.clone()))
+        }
         s.ticket = 0
         return false
     }
@@ -99,13 +111,16 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     needs { hostdb.Engine, std.sys.Clock } {
     if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
     if session.one_shot { return }
+    if session.waiting_launch is .Some(waiting) {
+        hostd_http_v3.settle_automation(ctx, waiting.schedule_run, .Launch, 1, "Checkout verification ended unexpectedly.", hostd_core.now_unix_ms(), false)
+    }
     if session.git_class is .Some(class) {
         owner.git.release(class, git_environment())
         return
     }
     if !session.schedule_run.is_empty() {
         let data = std.text.from_utf8_lossy(session.tail)
-        hostd_http_v3.settle_automation(ctx, session.schedule_run, session.started, session.exit_code, data, hostd_core.now_unix_ms())
+        hostd_http_v3.settle_automation(ctx, session.schedule_run, if session.started { .Running } else { .Launch }, session.exit_code, data, hostd_core.now_unix_ms(), false)
     }
     if session.agent || session.retirement != 0 {
         let clear = hostd_repositories.retire_thread_runtime_ordered(mut svc, ctx.db, ctx.bus, session.thread, hostd_core.now_unix_ms())

@@ -287,6 +287,14 @@ pub fn run_project_command_tracked(
                 }
             }
             effect_started = true
+            if cleanup {
+                plan.drop("threads")
+                plan.set_text("phase", "apply")
+                plan.set_text("now", hostd_core.now_iso(now_ms))
+                if !(db.exec_op_code("experiment_intent", plan) is .Ok(v) && v.is_text("status", "ok")) {
+                    return .Err(domain_err(500, "command_outcome_uncertain", "Experiment cleanup could not be confirmed."))
+                }
+            }
             if !ids.is_empty() {
                 removals.with_mutex { mut r => r.hide_threads(ids) }
                 publish_threads_changed(mut bus, ids, false)
@@ -300,14 +308,6 @@ pub fn run_project_command_tracked(
             if del_res is .Err((_, msg)) {
                 if !ids.is_empty() { publish_threads_changed(mut bus, ids, false) }
                 return .Err(domain_err(500, "database_error", msg))
-            }
-            if cleanup {
-                plan.drop("threads")
-                plan.set_text("phase", "apply")
-                plan.set_text("now", hostd_core.now_iso(now_ms))
-                if !(db.exec_op_code("experiment_intent", plan) is .Ok(v) && v.is_text("status", "ok")) {
-                    return .Err(domain_err(500, "command_outcome_uncertain", "Experiment cleanup could not be confirmed."))
-                }
             }
             if !ids.is_empty() { publish_threads_changed(mut bus, ids, true) }
             .Ok(ProjectCommandResult { effect_started: true })

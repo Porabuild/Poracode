@@ -12,10 +12,8 @@ priv fn expired() -> hostd_repositories.DomainError {
     hostd_repositories.domain_err(410, "thread_transfer_expired", "Transfer expired.")
 }
 
-priv fn valid_hash(hash: str) -> bool {
-    if hash.len() != 64 { return false }
-    for i in 0..64 { if !std.text.is_ascii_hexdigit(hash.byte(i)) { return false } }
-    true
+priv fn transfer_mismatch() -> hostd_repositories.DomainError {
+    hostd_repositories.domain_err(409, "thread_transfer_mismatch", "The commit does not match the previous transfer.")
 }
 
 pub fn handle_transfer_cmd(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
@@ -63,6 +61,7 @@ priv fn transfer(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hos
     if !hostd_repositories.is_valid_transfer_id(id) { return .Err(transfer_invalid("Invalid transferId.")) }
     let export = kind == "export" || kind == "release" || kind == "read"
     let key = if export { "out:$id" } else { "in:$id" }
+    let tid = if kind == "commit" { body.text_at("threadId") } else { "" }
     let expired_paths: Vec<str> = []
     let admitted = ctx.removals.with_mutex { mut state => {
         for name in state.staged.keys() {
@@ -71,26 +70,51 @@ priv fn transfer(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hos
                 if state.staged.remove(name) is .Some(old) { expired_paths.push(old.text_at("path")) }
             }
         }
-        if state.staged.len() + state.transfers.len() >= 16 && !state.staged.contains(key) { return false }
-        state.transfers.insert(key.clone())
+        for name in state.committed.keys() {
+            if state.committed.get_view(name) is .Some(v) && (v.unsigned_at("expires") ?? 0) <= now {
+                let _ = state.committed.remove(name)
+            }
+        }
+        if !tid.is_empty() && state.active_commit_threads.contains(tid) { return false }
+        if state.staged.len() + state.transfers.len() >= 16 && !state.staged.contains(key) && !state.committed.contains(id) { return false }
+        if !state.transfers.insert(key.clone()) { return false }
+        if !tid.is_empty() { let _ = state.active_commit_threads.insert(tid.clone()) }
+        true
     } }
     for path in expired_paths { let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
     if !admitted { return .Err(hostd_repositories.domain_err(409, "thread_transfer_busy", "Transfer is busy.")) }
-    defer ctx.removals.with_mutex { mut state => { let _ = state.transfers.remove(key) } }
+    defer ctx.removals.with_mutex { mut state => {
+        let _ = state.transfers.remove(key)
+        if !tid.is_empty() { let _ = state.active_commit_threads.remove(tid) }
+    } }
+    let receipt = ctx.removals.with_mutex { mut state => {
+        if state.committed.get_view(id) is .Some(item) { return item.to_owned() }
+        hostdb.J.Null
+    } }
     let entry = ctx.removals.with_mutex { mut state => {
         if state.staged.get_view(key) is .Some(item) { return item.to_owned() }
         hostdb.J.Null
     } }
     if kind == "abort" || kind == "release" {
         remove_stage(ctx, key)
-        return .Ok(hostdb.record([("ok", .Bool(true))]))
+        return .Ok(hostdb.record([("kind", .string(kind)), ("ok", .Bool(true))]))
     }
     if kind == "commit" {
-        let result = commit_transfer(ctx, body, entry, now)?
+        let result = commit_transfer(ctx, body, entry, receipt, now)?
+        if receipt.is_null() {
+            let saved = hostdb.record([("threadId", .string(tid)), ("projectId", body.copy_at("projectId")),
+                ("sha256", .Str(std.text.ascii_lower_str(body.text_at("sha256")))), ("byteLength", body.copy_at("byteLength")),
+                ("expires", .unsigned(hostd_core.now_unix_ms() + 600000)), ("result", result.clone())])
+            ctx.removals.with_mutex { mut state => state.committed.insert(id.clone(), saved) }
+        }
         remove_stage(ctx, key)
         return .Ok(result)
     }
-    let result = if kind == "upload" { accept_chunk(ctx, req, mut entry)? }
+    let result = if kind == "upload" {
+            let accepted = accept_chunk(ctx, req, mut entry, receipt)?
+            if !receipt.is_null() { return .Ok(accepted) }
+            accepted
+        }
         else if kind == "read" { read_chunk(body, entry)? }
         else if !entry.is_null() {
             if !entry.same_at(body, "threadId") { return .Err(hostd_repositories.domain_err(409, "thread_transfer_mismatch", "Transfer id already in use.")) }
@@ -118,7 +142,7 @@ priv fn read_chunk(body: hostdb.J, entry: hostdb.J) -> Result<hostdb.J, hostd_re
     .Ok(hostdb.record([("kind", .Str("read")), ("offset", .unsigned(offset)), ("data", .Str(std.enc.base64_str(data, .Standard)))]))
 }
 
-priv fn accept_chunk(ctx: ServerContext, req: hostd_transport.HttpRequest, mut entry: hostdb.J)
+priv fn accept_chunk(ctx: ServerContext, req: hostd_transport.HttpRequest, mut entry: hostdb.J, receipt: hostdb.J)
     -> Result<hostdb.J, hostd_repositories.DomainError> needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
     if req.body.is_empty() { return .Err(transfer_invalid("Upload chunk size is invalid.")) }
     if req.body.len() > hostd_repositories.TRANSFER_CHUNK_MAX_BYTES {
@@ -129,7 +153,7 @@ priv fn accept_chunk(ctx: ServerContext, req: hostd_transport.HttpRequest, mut e
     if offset < 0 { return .Err(transfer_invalid("Invalid upload offset.")) }
     if total < 1 || total.to_u64() > hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES { return .Err(transfer_invalid("Invalid upload total.")) }
     let sha = std.text.ascii_lower_str(req.query_param("sha256") ?? "")
-    if !valid_hash(sha) { return .Err(transfer_invalid("Invalid upload sha256.")) }
+    if !hostd_core.is_valid_sha256_hex(sha) { return .Err(transfer_invalid("Invalid upload sha256.")) }
     if req.query_param("chunkSha256") is .Some(hash) {
         let .Some(digest) = oscrypto.sha256(req.body) else { return .Err(transfer_error()) }
         if std.enc.hex_str(digest) != std.text.ascii_lower_str(hash) {
@@ -137,12 +161,16 @@ priv fn accept_chunk(ctx: ServerContext, req: hostd_transport.HttpRequest, mut e
         }
     }
     let end = offset.to_u64() + req.body.len()
+    if !receipt.is_null() {
+        if receipt.int_at("byteLength") != .Some(total) || !receipt.is_text("sha256", sha) { return .Err(transfer_mismatch()) }
+        return .Ok(hostdb.record([("received", .Int(total))]))
+    }
     let fresh = entry.is_null()
     if fresh {
         if offset != 0 { return .Err(expired()) }
         let .Some(unique) = oscrypto.uuid() else { return .Err(transfer_error()) }
         let dir = hostd_repositories.ensure_transfer_dir(ctx.root)?
-        entry = hostdb.record([("path", .Str(std.path.join(dir, "$unique.pct"))), ("sha256", .Str(sha.clone())), ("total", .Int(total))])
+        entry = hostdb.record([("path", .Str(std.path.join_in(std.path.host_flavor(), dir, "$unique.pct"))), ("sha256", .Str(sha.clone())), ("total", .Int(total))])
     }
     if !entry.is_text("sha256", sha) || entry.int_at("total") != .Some(total) {
         return .Err(hostd_repositories.domain_err(409, "thread_transfer_mismatch", "Upload metadata changed."))
@@ -155,7 +183,11 @@ priv fn accept_chunk(ctx: ServerContext, req: hostd_transport.HttpRequest, mut e
     let flags = if fresh { hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL } else { hostd_core.OPEN_WRITE | hostd_core.OPEN_READ }
     let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), flags)
     if fd < 0 { return .Err(transfer_error()) }
-    defer { let _ = hostd_core.FsNative.close(fd) }
+    let wrote = false
+    defer {
+        let _ = hostd_core.FsNative.close(fd)
+        if fresh && !wrote { let _ = try std.sys.Fs.remove(path) }
+    }
     if end <= received {
         if hostd_core.read_exact_at(fd, offset.to_u64(), req.body.len()) != .Some(req.body.clone()) {
             return .Err(hostd_repositories.domain_err(409, "thread_transfer_mismatch", "Chunk does not match staged bytes."))
@@ -165,6 +197,7 @@ priv fn accept_chunk(ctx: ServerContext, req: hostd_transport.HttpRequest, mut e
             let _ = hostd_core.FsNative.ftruncate(fd, received)
             return .Err(transfer_error())
         }
+        wrote = true
         entry.set("received", .unsigned(end))
     }
     .Ok(hostdb.record([("received", entry.copy_at("received"))]))

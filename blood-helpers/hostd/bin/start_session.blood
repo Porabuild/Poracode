@@ -84,6 +84,12 @@ priv fn start_session(
     } else if agent {
         let .Some(binary) = agent_command(owner.search, kind) else { return .Err(failed("Agent is not installed.")) }
         binary
+    } else if !job.schedule_run.is_empty() {
+        if std.os.target() is .Windows {
+            let powershell = resolve_command(owner.search, "pwsh.exe") ?? (resolve_command(owner.search, "powershell.exe") ?? "")
+            if powershell.is_empty() { return .Err(failed("PowerShell is required for scheduled commands.")) }
+            powershell
+        } else { resolve_command(owner.search, "bash") ?? "/bin/sh" }
     } else { owner.options.shell.clone() }
     let .Some(instance) = oscrypto.uuid() else { return .Err(failed("Failed to allocate terminal identity.")) }
     let session = Session { schedule_run: job.schedule_run.clone(), thread: tid.clone(), project: launch.owned_at("projectId") ?? "", cwd: cwd.clone(),
@@ -91,6 +97,12 @@ priv fn start_session(
     let cmd = std.sys.command(program)
     cmd.cwd = cwd.clone()
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+    // A failed admission must not leave the draft marked as a saved session.
+    let saved = false
+    let admitted = false
+    defer {
+        if saved && !admitted { hostd_http_v3.discard_new_thread(ctx, tid, launch.text_at("projectId"), launch.text_at("worktreePath")) }
+    }
     if structured {
         let config = launch.copy_at("config")
         session.before = config.clone()
@@ -106,7 +118,7 @@ priv fn start_session(
             cmd.args = args
             cmd.env = .Some(provider_child.environment(supervisor_host_providers.structured_env(kind), owner.search.inherited_env, .None))
         }
-        if create { save_launch(ctx, tid, launch)? }
+        if create { save_launch(ctx, tid, launch)?; saved = true }
         let (_, init) = match svc.open_session(supervisor_host_providers.LiveSessionRequest {
             thread_id: tid.clone(), worktree_path: cwd.clone(), agent_kind: kind.clone(), command: program.clone(),
             sidecar: node, remote_session_id: resume.clone(),
@@ -127,8 +139,9 @@ priv fn start_session(
         if !agent && !job.schedule_run.is_empty() {
             // Pass the reviewed script as one argument. Interactive PTY input
             // would echo the private command and leave the shell running.
-            args = if std.os.target() is .Windows { ["/D", "/S", "/C", session.prompt.clone()] }
-                else { ["-c", session.prompt.clone()] }
+            let script = session.prompt.clone()
+            args = if std.os.target() is .Windows { ["-NonInteractive", "-Command", script] }
+                else { ["-e", "-c", "exec </dev/null\n$script"] }
             session.prompt = ""
         }
         let spec = match svc.runtime.execd.admit_launch(tid, program, cwd, args, env, cols, rows) {
@@ -136,7 +149,7 @@ priv fn start_session(
             .Err(msg) => return .Err(invalid(msg)),
         }
         let .Some(request) = hostdb.read_json(spec.to_exec_json().encode()) else { return .Err(invalid("Invalid launch.")) }
-        if create { save_launch(ctx, tid, launch)? }
+        if create { save_launch(ctx, tid, launch)?; saved = true }
         if agent {
             let query = hostdb.record([("threadId", .Str(tid.clone()))])
             let .Ok(baseline) = ctx.db.with_mutex { mut db => db.exec_op_code("read_terminal_baseline", move query) }
@@ -146,6 +159,7 @@ priv fn start_session(
         }
         session.root = ex.root.clone()
         if executor_admit(mut ex, journal, mut session, move request) is .Err(_) { return .Err(failed("PTY launch not admitted.")) }
+        admitted = true
         owner.sessions.insert(key, move session)
         return .Ok(.None)
     }
@@ -153,6 +167,7 @@ priv fn start_session(
         if svc.active_generation(tid) is .Some(gen) { let _ = svc.stop(tid, gen) }
         return .Err(err)
     }
+    admitted = true
     .Ok(.None)
 }
 

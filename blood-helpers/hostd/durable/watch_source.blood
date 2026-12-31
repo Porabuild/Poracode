@@ -18,7 +18,7 @@ priv fn source_read(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.Re
         !data.copy_at("viewer").is_text("login", account.text_at("login")) ||
         !pr.same_as("headRefName", payload, "branch") || pr.text_at("headRefOid").is_empty() { return .Err(REVIEW_CHANGED) }
     let caps = hostdb.record([("autoFix", .Bool(pr.bool_at("isCrossRepository") == .Some(false))),
-        ("expectedHeadMerge", .Bool(true)), ("autoMerge", .Bool(true))])
+        ("expectedHeadMerge", .Bool(true)), ("autoMerge", .Bool(false))])
     pr.set("source", hostdb.record([("forge", account.copy_at("forge")), ("host", account.copy_at("host")),
         ("account", account), ("repository", .Str(repo)), ("capabilities", caps)]))
     pr.set("headSha", pr.copy_at("headRefOid"))
@@ -53,7 +53,7 @@ priv fn watch_signals(mut pr: hostdb.J) {
             } else if conclusion.is_empty() && state != "COMPLETED" && state != "SUCCESS" && state != "NEUTRAL" && state != "SKIPPED" { return }
         }
     }
-    tuples.sort_by { a, b => std.text.cmp(a.serde(), b.serde()) }
+    tuples.sort_by { a, b => std.text.cmp(tuple_key(a), tuple_key(b)) }
     let comments = hostdb.J.array()
     let threads: Vec<hostdb.J> = []
     let ids: Vec<str> = []
@@ -68,10 +68,10 @@ priv fn watch_signals(mut pr: hostdb.J) {
                 keys.push(comment.text_at("id"))
                 comments.push(comment.copy_at("body"))
             }
-            keys.sort_by { a, b => std.text.cmp(a, b) }
+            keys.sort_by { a, b => std.text.cmp(js_order(a), js_order(b)) }
             threads.push(.Arr([thread.copy_at("id"), .Bool(thread.is_true("isOutdated")), .strings(keys)]))
         }
-        threads.sort_by { a, b => std.text.cmp(a.serde(), b.serde()) }
+        threads.sort_by { a, b => std.text.cmp(tuple_key(a), tuple_key(b)) }
         if pr.is_text("reviewDecision", "CHANGES_REQUESTED") {
             let reviews = pr.copy_at("reviews")
             for review in reviews.array_at("nodes") ?? [] {
@@ -80,13 +80,16 @@ priv fn watch_signals(mut pr: hostdb.J) {
                     comments.push(review.copy_at("body"))
                 }
             }
-            ids.sort_by { a, b => std.text.cmp(a, b) }
+            ids.sort_by { a, b => std.text.cmp(js_order(a), js_order(b)) }
         }
         if !ids.is_empty() || !threads.is_empty() { issue = .Str("REVIEW") }
     }
     if pr.is_text("mergeable", "CONFLICTING") || pr.is_text("mergeStateStatus", "DIRTY") {
         issue = .Str("DIRTY")
         failures.push(.Str("Merge conflict"))
+    } else if pr.is_text("mergeStateStatus", "BEHIND") && !pr.is_true("isMergeQueueEnabled") {
+        issue = .Str("BEHIND")
+        failures.push(.Str("The branch is behind the base. Update it only if required by the live branch rules."))
     }
     if failures.len() > 0 || !issue.is_null() {
         let key = hostdb.J.Arr([.Str(oid), issue, .Arr(tuples), .Arr(threads), .strings(ids)]).serde()
@@ -94,4 +97,33 @@ priv fn watch_signals(mut pr: hostdb.J) {
     }
     pr.set("failingChecks", failures)
     pr.set("unresolvedComments", comments)
+}
+
+// Fixed-width code units preserve JavaScript string ordering even across
+// the supplementary-plane / high-BMP boundary.
+priv fn js_order(value: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    for ch in value.chars() {
+        let cp = ch.to_u64()
+        if cp < 65536 { buf.push_hex(cp, 4, .Lower) }
+        else {
+            let pair = cp - 65536
+            buf.push_hex(55296 + (pair >> 10), 4, .Lower)
+            buf.push_hex(56320 + (pair & 1023), 4, .Lower)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move buf)
+}
+
+priv fn tuple_key(row: hostdb.J) -> str {
+    let fields: Vec<str> = []
+    for value in row.as_array() ?? [] {
+        if value.as_array() is .Some(items) {
+            let ids: Vec<str> = []
+            for item in items { ids.push((item.as_str() ?? "").to_owned()) }
+            fields.push(join_strs(ids.view_of(), ","))
+        } else if value.is_bool() { fields.push(value.serde()) }
+        else { fields.push((value.as_str() ?? "").to_owned()) }
+    }
+    js_order(join_strs(fields.view_of(), ","))
 }

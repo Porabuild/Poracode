@@ -42,7 +42,7 @@ def schedule(c, project, cancel):
 
 
 
-def experiment(c, pid):
+def experiment(c, pid, *, uncertain=False, keep=False):
     path = "/api/experiments/example/command"
     candidates, threads = [], []
     for i in range(2):
@@ -53,7 +53,13 @@ def experiment(c, pid):
     record = dict(id="example", projectId=pid, title="Example", prompt="private", baseBranch="main",
                   baseCommit="a" * 40, candidates=candidates, status="running", createdAt=stamp, updatedAt=stamp)
     created = c.call(path, dict(kind="create", record=record, threads=threads))
-    removed = c.call(path, dict(kind="remove", revision=created["revision"], candidateDisposition="delete"))
+    if keep:
+        return True
+    delete = dict(kind="remove", revision=created["revision"], candidateDisposition="delete")
+    if uncertain:
+        assert c.call(path, delete, 409)["error"]["code"] == "candidate_retirement_unconfirmed"
+        return False
+    removed = c.call(path, delete)
     assert removed["ok"] and not c.call("/api/experiments")["experiments"]
     return removed["ok"]
 
@@ -92,7 +98,7 @@ for line in sys.stdin:
     return rows
 
 
-def exercise(binary):
+def exercise(binary, *, strict=False):
     relay = binary.resolve().with_name("poracode-mcp-relay")
     env = {"PORACODE_MCP_RELAY_BIN": str(relay)}
     with host(binary, extra_env=env) as (c, project, root):
@@ -100,6 +106,8 @@ def exercise(binary):
         for cancel in [False, True]:
             out["cancel" if cancel else "run"] = schedule(c, project, cancel)
         pid = project["id"]
+        from bridge_regressions import manual_retry
+        out["manual-rerun"] = manual_retry(c, project, task())
         out["retirement"] = experiment(c, pid)
         out.update(mcp(c, pid, root))
         out["oauth"] = oauth(c, pid, root)
@@ -116,11 +124,14 @@ def exercise(binary):
         plan = c.call("/api/thread-transfers/command", dict(kind="plan", projectId=pid, repoIdentities=[]))
         assert plan["selectedProjectId"] == pid and plan["projects"][0]["git"] and plan["haves"], plan
         out["plan"] = plan["kind"], len(plan["haves"])
-    out.update(restart_case(binary, task()))
-    out["git-transfer"] = restart_case(binary, task(), git=True)["transfer"]
-    out["attached-browser"] = desktop_browser(binary)
-    out["reviewed-source"] = reviewed_forge(binary)
-    out.update(agent_bridges(binary))
+    out.update(restart_case(binary, task(), strict=strict))
+    out["git-transfer"] = restart_case(binary, task(), git=True, strict=strict)["transfer"]
+    out["attached-browser"] = desktop_browser(binary, strict=strict)
+    out["reviewed-source"] = reviewed_forge(binary, strict=strict)
+    out.update(agent_bridges(binary, strict=strict))
+    if strict:
+        from bridge_regressions import additional_checks
+        additional_checks(binary, task())
     return out
 
 
@@ -130,7 +141,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     reference = exercise(args.rust)
-    actual = exercise(args.blood)
+    actual = exercise(args.blood, strict=True)
     assert actual.keys() == reference.keys()
     for name in actual:
         assert actual[name] == reference[name], (name, actual[name], reference[name])

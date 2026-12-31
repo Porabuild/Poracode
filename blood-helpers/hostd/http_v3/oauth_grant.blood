@@ -4,6 +4,8 @@ priv struct Grant {
     id: str
     server: str
     issuer: str
+    expected_issuer: Option<str>
+    iss_required: bool
     resource: str
     redirect: str
     token_endpoint: str
@@ -14,13 +16,16 @@ priv struct Grant {
     expires: u64
     waiting: u64 = 0
     outcome: hostdb.J = .Null
+    accepted_code: Option<Vec<u8>> = .None
 }
 
-priv fn origin(url: str) -> Result<str, str> {
+priv fn grant_endpoint(url: str) -> Result<(str, hostd_transport.ClientConnectOpts), str> {
     let bad = "MCP server URL is invalid."
-    if !hostd_repositories.valid_mcp_url(url) || url.contains("\\") || url.len() > 4096 { return .Err(bad) }
+    for i in 0..url.len() { if url.byte(i) <= 32 || url.byte(i) == 127 { return .Err(bad) } }
+    if url.contains("#") || url.contains("\\") || url.len() > 4096 { return .Err(bad) }
     let parts = std.url.parse(url) catch { std.Malformed { .. } => return .Err(bad) }
-    if parts.scheme != "https" && parts.host != "127.0.0.1" && parts.host != "localhost" {
+    if parts.host.is_empty() || parts.host.contains("@") || parts.port == .Some(0) { return .Err(bad) }
+    if parts.scheme != "https" && !(parts.scheme == "http" && (parts.host == "127.0.0.1" || parts.host == "localhost")) {
         return .Err("The authorization server must use HTTPS.")
     }
     let port = if parts.port is .Some(p) { ":$p" } else { "" }
@@ -28,24 +33,28 @@ priv fn origin(url: str) -> Result<str, str> {
     let scheme = parts.scheme
     let base = "$scheme://$name$port"
     if url != base && !url.starts_with("$base/") { return .Err(bad) }
+    let secure = parts.scheme == "https"
+    let opts = hostd_transport.ClientConnectOpts { host: parts.host.clone(), port: parts.port ?? if secure { 443 } else { 80 },
+        tls: secure, verify_ca: true, timeout_ms: 3000 }
+    .Ok((base, opts))
+}
+
+priv fn origin(url: str) -> Result<str, str> {
+    let (base, _) = grant_endpoint(url)?
     .Ok(base)
 }
 
 // Redact all network failures at this boundary, including the callback code.
 priv fn grant_http(url: str, data: str, form: bool) -> Result<hostdb.J, str> needs { hostd_transport.NetNative } {
-    let base = origin(url)?
+    let (base, opts) = grant_endpoint(url)?
     let failed = "Could not contact the authorization server."
-    let parts = std.url.parse(url) catch { std.Malformed { .. } => return .Err(failed) }
-    let secure = parts.scheme == "https"
-    let opts = hostd_transport.ClientConnectOpts { host: parts.host.clone(), port: parts.port ?? if secure { 443 } else { 80 },
-        tls: secure, verify_ca: true, timeout_ms: 3000 }
     let .Ok(conn) = hostd_transport.connect_client(opts) else { return .Err(failed) }
     defer conn.close()
     let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 3000)
     let target = if url.len() > base.len() { url[base.len()..url.len()].clone() } else { "/" }
     let method = if data.is_empty() { "GET" } else { "POST" }
     let content = if form { "application/x-www-form-urlencoded" } else { "application/json" }
-    let host = base[parts.scheme.len()+3..base.len()].clone()
+    let host = if opts.tls { base[8..base.len()].clone() } else { base[7..base.len()].clone() }
     let size = data.len()
     let raw = "$method $target HTTP/1.1\r\nHost: $host\r\nAccept: application/json\r\nContent-Type: $content\r\nContent-Length: $size\r\nConnection: close\r\n\r\n$data"
     if !conn.write_all(std.bytes.of_str(raw)) { return .Err(failed) }
@@ -86,6 +95,12 @@ priv fn begin_grant(server: str, now: u64) -> Result<(Grant, hostdb.J), str>
     if !info.is_null() && !info.has("registration_endpoint") {
         return .Err("The authorization server does not support dynamic client registration.")
     }
+    if info.has("response_types_supported") && !includes_string(info.copy_at("response_types_supported"), "code") {
+        return .Err("The authorization server does not support authorization codes.")
+    }
+    if info.has("code_challenge_methods_supported") && !includes_string(info.copy_at("code_challenge_methods_supported"), "S256") {
+        return .Err("The authorization server does not support S256.")
+    }
     let register = info.owned_at("registration_endpoint") ?? "$issuer/register"
     let endpoint = info.owned_at("authorization_endpoint") ?? "$issuer/authorize"
     let token = info.owned_at("token_endpoint") ?? "$issuer/token"
@@ -116,5 +131,6 @@ priv fn begin_grant(server: str, now: u64) -> Result<(Grant, hostdb.J), str>
     url.push("response_type=code&client_id=$client_id&redirect_uri=$uri&state=$state&code_challenge=$challenge&code_challenge_method=S256")
     if !resource.is_empty() { url.push("&resource="); url.push(escape_param(resource)) }
     let reply = hostdb.record([("status", .Str("redirect")), ("flowId", .string(id)), ("authorizationUrl", .Str(url)), ("port", .Int(port.to_i64()))])
-    .Ok((Grant { id, server: server.clone(), issuer, resource, redirect, token_endpoint: token, client, verifier, state, socket, expires: now + 300000 }, reply))
+    .Ok((Grant { id, server: server.clone(), issuer, expected_issuer: info.owned_at("issuer"),
+        iss_required: info.is_true("authorization_response_iss_parameter_supported"), resource, redirect, token_endpoint: token, client, verifier, state, socket, expires: now + 300000 }, reply))
 }

@@ -117,7 +117,7 @@ priv fn usage_route(ctx: ServerContext, req: hostd_transport.HttpRequest) -> hos
         (profile_env(ctx, "PORACODE_IS_DEV") == .Some("1") || profile_env(ctx, "VITE_DEV_SERVER_URL").is_some()) {
         return hostd_transport.json_response(200, r#"{"snapshots":[],"fromCache":false}"#, req.keep_alive)
     }
-    let path = std.path.join(std.path.join(ctx.root, "cache"), "usage-cache.json")
+    let path = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "cache"), "usage-cache.json")
     let cache = if hostd_core.read_private_text(path, 8388608) is .Some(raw) { hostdb.read_json(raw) ?? .Null } else { hostdb.J.Null }
     let .Ok((raw, _)) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } } else {
         return domain_error(req, 500, "database_error", "")
@@ -136,7 +136,7 @@ priv fn usage_route(ctx: ServerContext, req: hostd_transport.HttpRequest) -> hos
                 let row = rows.lift_item(i)
                 if row.is_text("providerId", id) {
                     row.set("tokens", totals.copy_at("tokens"))
-                    if usage.is_true("showEstimatedCost") { row.set("cost", totals.copy_at("cost")) }
+                    row.set("cost", totals.copy_at("cost"))
                 }
                 rows.put_item(i, mut row)
             }
@@ -152,10 +152,10 @@ pub fn scan_request(ctx: ServerContext, now: u64) -> Option<hostdb.J>
     let roots = hostd_http_v3.providers.scan_roots(home, profile_env(ctx, hostd_http_v3.providers.scan_override()))
     if roots.len() == 0 { return .None }
     let digest = oscrypto.sha256(std.bytes.of_str(roots.serde()))?
-    let dir = std.path.join(std.path.join(ctx.root, "cache"), "usage-scans")
+    let dir = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "cache"), "usage-scans")
     if (try std.sys.Fs.make_dir_all(dir)).is_err() { return .None }
     let key = std.enc.hex_str(digest)
-    .Some(hostdb.record([("roots", roots), ("cachePath", .Str(std.path.join(dir, "$key.json"))),
+    .Some(hostdb.record([("roots", roots), ("cachePath", .Str(std.path.join_in(std.path.host_flavor(), dir, "$key.json"))),
         ("nowMs", .unsigned(now)), ("sinceMs", .unsigned(now.saturating_sub(2592000000))),
         ("fieldSpec", hostd_http_v3.providers.scanner_spec())]))
 }

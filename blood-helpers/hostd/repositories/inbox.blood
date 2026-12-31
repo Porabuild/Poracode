@@ -13,6 +13,7 @@ pub struct SupervisorRequest {
 }
 
 pub struct SupervisorInbox {
+    pub folders: Vec<hostdb.J> = []
     pub watches: Vec<(str, i64)> = []
     pub attached: bool = false
     pub oauth: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
@@ -33,19 +34,25 @@ pub fn SupervisorInbox.respond(mut box: SupervisorInbox, id: u64, move answer: R
 pub fn SupervisorInbox.take_request(mut box: SupervisorInbox) -> Option<SupervisorRequest> {
     while box.pending.pop_front() is .Some(job) {
         box.bytes = box.bytes.saturating_sub(job.size)
-        if box.waiting.contains(job.id) { return .Some(move job) }
+        if box.waiting.contains(job.id) || (job.id == 0 && !job.schedule_run.is_empty()) { return .Some(move job) }
     }
     .None
 }
 
-pub fn call_owner(
-    shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
-    procedure: str, payload: hostdb.J
-) -> Result<hostdb.J, DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
-    let deadline = hostd_core.now_unix_ms() + if procedure == "waitMcpServerOauth" { 305000 } else { 15000 }
+pub fn request_deadline(procedure: str, now: u64) -> u64 {
+    now + match procedure {
+        "waitMcpServerOauth" => 305000u64,
+        "browser-command" | "browser-state" => 65000u64,
+        "importTransfer" => 120000u64,
+        _ => 15000u64,
+    }
+}
+
+pub fn enqueue_owner(shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
+    procedure: str, payload: hostdb.J, deadline: u64) -> Result<u64, DomainError> {
     let size = payload.serde().len()
     let browser = procedure == "browser-command" || procedure == "browser-state"
-    let ticket: Result<u64, DomainError> = shared.with_mutex { mut state => {
+    shared.with_mutex { mut state => {
         if browser && !state.supervisor.attached {
             return .Err(domain_err(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured."))
         }
@@ -67,6 +74,19 @@ pub fn call_owner(
         else { state.supervisor.pending.push_back(move job) }
         .Ok(id)
     } }
+}
+
+pub fn disconnected_browser() -> DomainError {
+    domain_err(502, "browser_command_failed", "Backend host is disposing.")
+}
+
+pub fn call_owner(
+    shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
+    procedure: str, payload: hostdb.J
+) -> Result<hostdb.J, DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let deadline = request_deadline(procedure, hostd_core.now_unix_ms())
+    let browser = procedure == "browser-command" || procedure == "browser-state"
+    let ticket = enqueue_owner(shared, procedure, payload, deadline)
     let id = ticket?
     defer shared.with_mutex { mut state => {
         let _ = state.supervisor.waiting.remove(id)
@@ -75,6 +95,7 @@ pub fn call_owner(
     loop {
         let reply: Option<Result<hostdb.J, DomainError>> = shared.with_mutex { mut state => {
             if state.supervisor.replies.get_view(id) is .Some(v) { return .Some(v.to_owned()) }
+            if browser && !state.supervisor.attached { return .Some(.Err(disconnected_browser())) }
             if !state.supervisor.online { return .Some(.Err(domain_err(503, "supervisor_unavailable", "Supervisor stopped."))) }
             .None
         } }

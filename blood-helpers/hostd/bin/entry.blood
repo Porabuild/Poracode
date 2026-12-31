@@ -18,7 +18,12 @@ pub fn main() -> u8 {
             } })
         }
         if args.len() == 3 && args[0] == "--import-staged-transcript" {
-            return hostdb.imports.import_status(args[1], false, .None, .Some(args[2].clone()), .Some(std.path.with_extension_in(std.path.host_flavor(), args[1], "pct.json") ?? ""))
+            let path = args[1].clone()
+            let result = try hostdb.imports.import_package(path, args[2], "$path.json", hostdb.imports.LIMITS)
+            return match result {
+                .Ok(summary) => println_safe(summary.json().serde()),
+                .Err(fault) => println_safe(hostdb.record([("fault", .Str(fault.code))]).serde()),
+            }
         }
         if args.get_cloned(0) == .Some("--shell-listeners-v1") {
             return match hostd_desktop_ipc.serve_shell_listeners(args) {

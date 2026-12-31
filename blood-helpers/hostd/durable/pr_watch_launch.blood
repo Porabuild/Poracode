@@ -100,15 +100,14 @@ pub fn on_pr_merged(
     .Ok(())
 }
 
-pub fn launch_pr_fix(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
-    watch: hostdb.J, path: str, prompt: str, thread_id: str) -> Result<(), str>
-    needs { std.sys.Clock, hostd_core.SignalNative } {
+pub fn pr_fix_payload(watch: hostdb.J, path: str, prompt: str, thread_id: str) -> hostdb.J {
     let payload = hostdb.record([("threadId", .string(thread_id)), ("projectId", watch.copy_at("projectId")),
         ("agentKind", watch.copy_at("agentKind")), ("config", watch.copy_at("config")), ("prompt", .string(prompt)),
         ("createIfMissing", .Bool(true)), ("worktreePath", .string(path)), ("worktreeBranch", watch.copy_at("headBranch")),
         ("unattended", .Bool(true)), ("presentationMode", .Str("gui")), ("prNumber", watch.copy_at("prNumber"))])
-    match hostd_repositories.call_owner(shared, "startThread", payload) {
-        .Ok(_) => .Ok(()),
-        .Err(err) => .Err(err.message),
+    if watch.present("repositories").is_some() {
+        payload.drop("worktreePath")
+        payload.set("repositories", watch.copy_at("repositories"))
     }
+    payload
 }

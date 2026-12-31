@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from diff_common import http_req
+from bridge_regressions import transfer_checks, loopback, eventually
 
 
 class Issuer(BaseHTTPRequestHandler):
@@ -25,7 +26,7 @@ class Issuer(BaseHTTPRequestHandler):
         if self.path.startswith("/.well-known/oauth-protected-resource"):
             self.send_json(dict(resource=base + "/mcp", authorization_servers=[base]))
         elif self.path.startswith("/.well-known/oauth-authorization-server"):
-            self.send_json(dict(issuer=base, registration_endpoint=base + "/register",
+            self.send_json(dict(issuer=base + "/", authorization_response_iss_parameter_supported=True, registration_endpoint=base + "/register",
                                 authorization_endpoint=base + "/authorize", token_endpoint=base + "/token",
                                 code_challenge_methods_supported=["S256"], response_types_supported=["code"]))
         else:
@@ -59,6 +60,7 @@ def oauth(c, pid, root):
                     body["serverId"] = server["id"]
                 return c.call("/api/settings/mcp-servers/operation", body)
 
+            loopback(op, issuer, root)
             start = op("begin")["result"]
             assert start["status"] == "redirect", start
             query = parse_qs(urlsplit(start["authorizationUrl"]).query)
@@ -66,7 +68,7 @@ def oauth(c, pid, root):
             callback = query["redirect_uri"][0] + "?code=example&state="
             wrong = op("complete", flowId=start["flowId"], callbackUrl=callback + "not-the-state")
             assert wrong["result"]["status"] == "error", wrong
-            done = op("complete", flowId=start["flowId"], callbackUrl=callback + query["state"][0])
+            done = op("complete", flowId=start["flowId"], callbackUrl=callback + query["state"][0] + "&iss=" + issuer.base + "/#fragment")
             assert done["result"]["status"] == "authorized", done
             assert "only-in-fixture" not in (root / "mcp-oauth.json").read_text()
             assert op("status")["authenticatedServerIds"] == ["oauth1"]
@@ -78,7 +80,7 @@ def oauth(c, pid, root):
             serving.join()
 
 
-def round_trip(c, tid, pid, git):
+def round_trip(c, tid, pid, git, root, strict):
     import base64
     import hashlib
     import uuid
@@ -96,6 +98,7 @@ def round_trip(c, tid, pid, git):
     raw = base64.b64decode(command("read", offset=0, length=length)["data"], validate=True)
     sha = hashlib.sha256(raw).hexdigest()
     assert sha == package["sha256"]
+    transfer_checks(c, root, raw, pid, git, strict=strict)
     split = length // 2
     for offset, chunk in [(0, raw[:split]), (split, raw[split:])]:
         path = f"{url}/{transfer}/package?offset={offset}&total={length}&sha256={sha}"
@@ -109,7 +112,15 @@ def round_trip(c, tid, pid, git):
         if git:
             from pathlib import Path
             assert (Path(reply["worktreePath"]) / "tick-ran").read_text() == "scheduled"
-    command("release")
+        assert reply["branchRenamed"] == git
+    status, _, receipt = http_req(c.host, c.port, "POST", path,
+                                  headers={**c.headers, "content-type": "application/octet-stream"}, body=chunk)
+    assert status == 200 and json.loads(receipt)["received"] == length
+    for changes in (dict(threadId=str(uuid.uuid4())), dict(sha256="0" * 64)):
+        mismatch = c.call(url + "/command", dict(kind="commit", transferId=transfer, **{**request, **changes}), 409)
+        assert mismatch["error"]["code"] == "thread_transfer_mismatch"
+    assert command("release") == {"kind": "release", "ok": True}
+    assert command("abort") == {"kind": "abort", "ok": True}
     return package["summary"]["itemCount"] > 0
 
 
@@ -120,7 +131,7 @@ def wait_for(predicate):
         time.sleep(.05)
 
 
-def restart_case(binary, task, *, git=False):
+def restart_case(binary, task, *, git=False, strict=False):
     import subprocess
     import platform
     import sqlite3
@@ -132,12 +143,16 @@ def restart_case(binary, task, *, git=False):
     from diff_integration_phase6_live import Client
 
     fixture = json.loads((Path(__file__).resolve().parents[1] / "http_v3/providers/usage_scan_fixture.json").read_text())
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir="/tmp" if strict else None) as tmp:
         base = Path(tmp)
         root = base / "profile"
         repo = base / "folder"
         repo.mkdir()
         root.mkdir()
+        if strict:
+            link = base / "profile-link"
+            link.symlink_to(base, target_is_directory=True)
+            root = link / "profile"
         binary = binary.resolve()
         env = dict(HOME=tmp, USERPROFILE=tmp, PATH="/usr/bin:/bin", SHELL="/bin/sh",
                    PORACODE_GIT_HELPER_BIN=str(binary.with_name("poracode-git-helper")))
@@ -156,6 +171,9 @@ def restart_case(binary, task, *, git=False):
             stop_hostd(proc)
         stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         settings = {"usage": dict(showEstimatedCost=True, autoRefresh=True, disabledProviders=fixture["disabledProviders"])}
+        attachment = root / "attachments/moving/sample.txt"
+        attachment.parent.mkdir(parents=True, exist_ok=True)
+        attachment.write_text("attachment-content")
         with closing(sqlite3.connect(root / "state.sqlite")) as db, db:
             db.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES ('shared-settings',?)", (json.dumps(settings),))
             db.execute("UPDATE scheduled_tasks SET next_run_at=?,enabled=1 WHERE id=?", (stamp, schedule["id"]))
@@ -165,12 +183,18 @@ def restart_case(binary, task, *, git=False):
                        (pid, stamp, stamp))
             db.execute("""INSERT INTO thread_runtime_items (thread_id,item_id,position,type,state,payload,streams)
                        VALUES ('moving','item',1,'assistant_message','completed','{}','{"assistant_text":"fixture"}')""")
+            payload = dict(content=[dict(kind="file", path=str(attachment), name="sample.txt", source="attachment")])
+            db.execute("UPDATE thread_runtime_items SET payload=? WHERE thread_id='moving'", (json.dumps(payload),))
+        cache = root / "cache/usage-cache.json"
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text(json.dumps(dict(version=24, snapshots=[dict(providerId=fixture["providerId"],
+            windows=[], status="ok", fetchedAt=1000)])))
         logs = base / fixture["home"] / "projects"
         logs.mkdir(parents=True)
         record = dict(timestamp=stamp, type="assistant", requestId="r", message=dict(
             id="m", model=fixture["model"], usage={"input_tokens": 40000, "output_tokens": 200}))
         (logs / "fixture.jsonl").write_text(json.dumps(record) + "\n")
-        target = "darwin-universal" if platform.system() == "Darwin" else "linux-x64"
+        target = "darwin-universal" if platform.system() == "Darwin" else ("linux-arm64" if platform.machine().lower() in ("arm64", "aarch64") else "linux-x64")
         scanner = binary.with_name("poracode-usage-scanner")
         helper = base / "wsl-helpers" / "usage-scanner" / target / scanner.name
         helper.parent.mkdir(parents=True)
@@ -185,13 +209,19 @@ def restart_case(binary, task, *, git=False):
             wait_for(lambda: (repo / "tick-ran").is_file())
             wait_for(lambda: (base / "scanned").is_file())
             assert (repo / "tick-ran").read_text() == "scheduled"
-            assert round_trip(c, "moving", pid, git)
-            return {"tick": True, "scanner": True, "transfer": True}
+            def totals():
+                rows = c.call("/api/provider-usage")["snapshots"]
+                return next((row for row in rows if row.get("tokens", {}).get("total") == 40200), None)
+            usage = eventually(totals)
+            assert usage["tokens"]["input"] == 40000 and usage["tokens"]["output"] == 200
+            assert usage["cost"]["amount"] == .12, usage
+            assert round_trip(c, "moving", pid, git, root, strict)
+            return {"usage-total": usage["tokens"]["total"], "tick": True, "scanner": True, "transfer": True}
         finally:
             stop_hostd(proc)
 
 
-def desktop_browser(binary):
+def desktop_browser(binary, *, strict=False):
     import socket
     import uuid
     from concurrent.futures import ThreadPoolExecutor
@@ -242,6 +272,10 @@ def desktop_browser(binary):
                     assert frame["request"]["payload"] == (body or {})
                     send("resolve-native-request", dict(requestId=frame["id"], ok=True, data=state))
                     assert reply.result() == {"state": state}
+                if strict:
+                    from bridge_regressions import ipc_overlap
+                    ipc_overlap(c, sock, root, pool)
+                    return True
             send("dispose", {})
             return True
 
@@ -276,7 +310,7 @@ for raw in sys.stdin:
     return fixture, kind, stub
 
 
-def reviewed_forge(binary):
+def reviewed_forge(binary, *, strict=False):
     import subprocess
     import sys
     from diff_integration_phase6_live import host
@@ -287,7 +321,7 @@ from pathlib import Path
 base = Path(__file__).parent
 args = sys.argv[1:]
 pr = dict(number=7, headRefName="main", headRefOid=(base/"head").read_text(),
-          state="OPEN", title="Fixture", isCrossRepository=False, isDraft=False, baseRefName="other",
+          state=(base/"pr-state").read_text(), title="Fixture", isCrossRepository=False, isDraft=False, baseRefName="other",
           url="https://github.com/acme/app/pull/7", updatedAt="2026-03-01T10:00:00Z",
           commits={"nodes":[{"commit":{"oid":(base/"head").read_text(),"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[{"name":"unit","status":"COMPLETED","conclusion":"FAILURE"}]}}}}]},
           reviewThreads={"nodes":[]}, mergeable="MERGEABLE", mergeStateStatus="BLOCKED",
@@ -318,6 +352,8 @@ else:
     _, kind, stub = fixture_agent()
     with host(binary, agent=(kind, stub), extra_env={"DIRENV_DISABLE": "1", "SHELL": "/bin/false"}) as (c, project, root):
         repo = root.parent / "repo"
+        state_file = root.parent / "pr-state"
+        state_file.write_text("OPEN")
         helper = root.parent / "gh"
         helper.write_text(gh)
         helper.chmod(0o700)
@@ -345,10 +381,17 @@ else:
         wait_for(settled)
         current = c.call("/api/pr-watches?prNumber=7&projectId=" + project["id"])["watch"]
         assert json.loads(current["lastCheckKey"]) == [head, None, [["unit", "COMPLETED", "FAILURE", ""]], [], []]
+        if strict:
+            for state in ("CLOSED", "MERGED"):
+                state_file.write_text(state)
+                if state == "MERGED":
+                    c.call("/api/pr-watches/scoped", body)
+                c.call("/api/pr-watches/check", key)
+                wait_for(lambda: not c.call("/api/pr-watches?prNumber=7&projectId=" + project["id"])["watch"])
         return watch["reviewScope"]
 
 
-def agent_bridges(binary):
+def agent_bridges(binary, *, strict=False):
     import subprocess
     import uuid
     from diff_phase_v3_routes import TASK
@@ -370,19 +413,27 @@ def agent_bridges(binary):
         row = latest()
         assert row["status"] == "succeeded", row
         assert (repo / "agent-ran").is_file()
+        if strict:
+            assert row["summary"] == "done", row
         path = home / fixture["folder"] / "local" / "example.jsonl"
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(dict(type="user", message={"content": "example"})) + "\n")
+        path.write_text(json.dumps(dict(type="user", message={"content": "imported transcript proof"})) + "\n")
         imported = dict(kind="import-session", agentKind=fixture["import"], title="Saved", projectId=pid,
                         model="example", path=str(path), providerSessionId="example")
-        c.call(f"/api/threads/{uuid.uuid4()}/command", imported)
+        imported_id = str(uuid.uuid4())
+        c.call(f"/api/threads/{imported_id}/command", imported)
+        assert "imported transcript proof" in json.dumps(c.call(f"/api/threads/{imported_id}/history"))
         checkout = home / "checkout"
         c.call("/api/git/call", {"procedure": "gitAddWorktree", "payload": {
             "projectLocation": project["location"], "branch": "checkout", "path": str(checkout), "createBranch": True}})
         start = dict(**base, kind="start", title="Fixture", presentationMode="gui", prompt="start",
                      worktreePath=str(checkout), worktreeBranch="checkout", isNewWorktree=True)
-        c.call(f"/api/threads/{uuid.uuid4()}/command", start)
+        linked_id = str(uuid.uuid4())
+        c.call(f"/api/threads/{linked_id}/command", start)
         wait_for(lambda: (checkout / "agent-ran").is_file())
+        if strict:
+            from bridge_regressions import closed_heartbeat
+            closed_heartbeat(c, root, linked_id, base, checkout)
         folder = home / "collection"
         folder.mkdir()
         for name in ["one", "two"]:
@@ -399,4 +450,8 @@ def agent_bridges(binary):
         c.call(f"/api/threads/{uuid.uuid4()}/command", start)
         wait_for(lambda: any((file.parent / "one/.git").is_file() and (file.parent / "two/.git").is_file()
                              for file in home.rglob("agent-ran")))
+        if strict:
+            from bridge_regressions import scheduled_repositories
+            from diff_live_bridges import task
+            scheduled_repositories(c, root, group, task())
         return {"scheduled-agent": row["status"], "import-session": True, "worktree": True, "multi": True}

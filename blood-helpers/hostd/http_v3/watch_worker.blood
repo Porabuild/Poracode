@@ -11,6 +11,16 @@ priv fn watch_current(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, pa
         let .Ok(after) = db.exec_op_code("read_project", move query) else { return false }
         if !after.same_at(project, "location") { return false }
         if patch.is_null() { return true }
+        if patch.is_true("delete") {
+            let args = hostdb.record([("projectId", .string(pid)), ("prNumber", .Int(n))])
+            if db.exec_op_code("delete_pr_watch", args.clone()).is_err() { return false }
+            if patch.is_true("merged") {
+                let merged = args.clone()
+                publish_v1_event(ctx, "pr-watch-merged", mut merged)
+            }
+            publish_v1_event(ctx, "pr-watch-deleted", mut args)
+            return true
+        }
         let args = hostdb.record([("projectId", .string(pid)), ("prNumber", .Int(n)), ("patch", patch.clone())])
         if db.exec_op_code("patch_pr_watch_runtime", move args).is_err() { return false }
         if (try hostdb.reads.committed_watch(db.conn_handle(), pid, n)) is .Ok(saved) {
@@ -39,7 +49,7 @@ priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
         if !watch_current(ctx, watch, project, clear) { return }
         watch.set("activeThreadId", .Null)
     }
-    let pr = match hostd_durable.reviewed_source(ctx.removals, project, watch) {
+    let pr = match hostd_durable.reviewed_source(ctx.removals, project, watch, false) {
         .Ok(v) => v,
         .Err(msg) => {
             if !watch.is_text("lastError", msg) {
@@ -53,7 +63,21 @@ priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
     let action = hostd_durable.evaluate_pr_watch(enabled, pr, "")
     if !watch_current(ctx, watch, project, .Null) { return }
     ctx.bus.with_mutex { mut bus => hostd_durable.publish_pr_status(mut bus, pid, n, pr.text_at("state"), "") }
-    let .LaunchFix { prompt } = action else { return }
+    let prompt = match action {
+        .LaunchFix { prompt } => prompt,
+        .Merged { .. } | .DeleteWatch { .. } => {
+            let patch = hostdb.record([("delete", .Bool(true)), ("merged", .Bool(pr.is_text("state", "MERGED")))])
+            let _ = watch_current(ctx, watch, project, patch)
+            return
+        },
+        .NoChange => {
+            if watch.present("lastError").is_some() || watch.present("blockedReason").is_some() {
+                let _ = watch_current(ctx, watch, project, hostdb.record([("lastError", .Null), ("blockedReason", .Null)]))
+            }
+            return
+        },
+        _ => return,
+    }
     if !pr.is_text("state", "OPEN") || pr.is_true("isDraft") { return }
     let head = pr.text_at("headSha")
     let .Some(key) = pr.owned_at("issueKey") else { return }
@@ -68,13 +92,20 @@ priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
     }
     if !watch_current(ctx, watch, project, .Null) { return }
     let .Some(tid) = oscrypto.uuid() else { return }
-    if hostd_durable.launch_pr_fix(ctx.removals, watch, path, prompt, tid).is_err() {
-        let _ = watch_current(ctx, watch, project, hostdb.record([("blockedReason", .Str("agent-unavailable"))]))
+    if launch_pr_fix(ctx, watch, path, prompt, tid).is_err() {
+        if hostd_repositories.confirm_retirement(ctx.removals, tid) {
+            discard_new_thread(ctx, tid, pid, path)
+            let _ = watch_current(ctx, watch, project, hostdb.record([("blockedReason", .Str("agent-unavailable"))]))
+        } else {
+            let patch = hostdb.record([("activeThreadId", .string(tid)), ("lastCheckKey", .string(key)),
+                ("lastError", .Str("Repair retirement could not be confirmed."))])
+            let _ = watch_current(ctx, watch, project, patch)
+        }
         return
     }
     let patch = hostdb.record([("activeThreadId", .string(tid)), ("lastCheckKey", .Str(key)), ("lastError", .Null), ("blockedReason", .Null)])
     if !watch_current(ctx, watch, project, patch) {
-        let _ = hostd_repositories.confirm_retirement(ctx.removals, tid)
+        if hostd_repositories.confirm_retirement(ctx.removals, tid) { discard_new_thread(ctx, tid, pid, path) }
     } else {
         // The turn may have finished before the launch reply arrived.
         request_watch(ctx, pid, n)
@@ -87,6 +118,8 @@ pub fn watch_loop(move ctx: ServerContext) needs { hostd_device_workspace.Device
     defer ServerContext.release(move ctx)
     let next: u64 = 0
     while !(ctx.shutdown.with_mutex { mut s => s }) {
+        let folders = ctx.removals.with_mutex { mut state => std.mem.take(mut state.supervisor.folders) }
+        for request in folders { run_scheduled_folder(ctx, request) }
         let keys = ctx.removals.with_mutex { mut state => std.mem.take(mut state.supervisor.watches) }
         let now = hostd_core.now_unix_ms()
         if now >= next {

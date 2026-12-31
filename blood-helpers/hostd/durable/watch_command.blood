@@ -10,7 +10,7 @@ priv fn same_review_scope(left: hostdb.J, right: hostdb.J) -> bool {
     a.same_at(b, "forge") && a.same_at(b, "host") && a.same_at(b, "login")
 }
 
-pub fn reviewed_source(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>, project: hostdb.J, input: hostdb.J) -> Result<hostdb.J, str>
+pub fn reviewed_source(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>, project: hostdb.J, input: hostdb.J, saving: bool) -> Result<hostdb.J, str>
     needs { std.sys.Clock, hostd_core.SignalNative } {
     let scope = input.copy_at("reviewScope")
     let account = scope.copy_at("account")
@@ -30,7 +30,7 @@ pub fn reviewed_source(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories
     if input.is_true("watchEnabled") && caps.bool_at("autoFix") == .Some(false) {
         return .Err("Automation requires a branch in this repository.")
     }
-    if input.is_true("autoMerge") && (pr.text_at("headSha").is_empty() || !caps.is_true("expectedHeadMerge") || !caps.is_true("autoMerge")) {
+    if input.is_true("autoMerge") && saving && (pr.text_at("headSha").is_empty() || !caps.is_true("expectedHeadMerge") || !caps.is_true("autoMerge")) {
         return .Err("This source host does not support safe automatic merge.")
     }
     .Ok(pr)

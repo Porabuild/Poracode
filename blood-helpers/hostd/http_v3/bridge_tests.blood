@@ -1,0 +1,93 @@
+namespace hostd_http_v3
+
+test "transfer manifests count each attachment once before extraction" {
+    let a = hostdb.record([("part", .Str("attachment-0"))])
+    let header = hostdb.record([("attachments", .Arr([a.clone()]))])
+    let package = hostdb.imports.Package { header, parts: [hostdb.imports.Part {
+        name: "attachment-0", at: 0, len: MAX_ATTACHMENT_BYTES, sha256: "",
+    }] }
+    assert validate_attachments(package).is_ok()
+    package.parts[0].len += 1
+    assert validate_attachments(package).is_err()
+    package.parts[0].len = 1
+    package.header.set("attachments", .Arr([a.clone(), a.clone()]))
+    assert validate_attachments(package).is_err()
+    package.header.set("attachments", .Arr(Vec.filled<hostdb.J>(201, a)))
+    assert validate_attachments(package).is_err()
+}
+
+test "transfer admission fences a target thread across different transfer ids" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("transfer-claims-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join_in(std.path.host_flavor(), tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let req = mk_test_req("POST", "/", "/", "", Map.new(), [])
+        let body = hostdb.record([("threadId", .Str("target")), ("transferId", .Str("new-attempt"))])
+        ctx.removals.with_mutex { mut state => { let _ = state.active_commit_threads.insert("target") } }
+        let blocked = transfer(ctx, req, body, "commit", "new-attempt", 0)
+        assert blocked is .Err(e) && e.status == 409 && e.code == "thread_transfer_busy"
+        ctx.removals.with_mutex { mut state => { let _ = state.active_commit_threads.remove("target") } }
+        assert transfer(ctx, req, body, "commit", "new-attempt", 1) is .Err(e) && e.status == 400
+        assert (ctx.removals.with_mutex { mut state => state.active_commit_threads.is_empty() && state.transfers.is_empty() })
+    }
+}
+
+test "MCP rejects unsafe bearer tokens, invalid lifetimes and empty refresh values" {
+    let good = hostdb.record([("token_type", .Str("bearer")), ("access_token", .Str("allowed")), ("expires_in", .Int(2))])
+    assert valid_tokens(good)
+    let stamp = hostdb.record([("tokensSavedAt", .Int(10))])
+    assert token_current(good, stamp, 2009)
+    assert !token_current(good, stamp, 2010)
+    for (field, value) in [("access_token", ""), ("access_token", "header\r\nbad"), ("refresh_token", " "),
+        ("expires_in", "zero"), ("token_type", "other")] {
+        let changed = good.clone()
+        changed.set_text(field, value)
+        assert !valid_tokens(changed)
+    }
+    assert origin("http://127.0.0.1:8080/mcp").is_ok()
+    assert origin("http://localhost:9000/mcp").is_ok()
+    assert origin("http://example.test/mcp").is_err()
+    assert origin("https://user@example.test/mcp").is_err()
+}
+
+test "legacy OAuth migration seals all records and distinguishes access from refresh" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("mcp-store-v0-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join_in(std.path.host_flavor(), tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let url = "http://localhost:8123/mcp"
+        let old = r#"{"servers":{"http://localhost:8123/mcp":{"accessToken":"fixture-value","refreshToken":"fixture-refresh","clientId":"app","tokenEndpoint":"http://localhost:8123/token","savedAtMs":1,"expiresAtMs":3000}}}"#
+        hostd_core.replace_private_text(store_path(ctx), old)?
+        let .Ok(doc) = read_store(ctx) else { assert false; return }
+        assert write_store(ctx, doc).is_ok()
+        let raw = hostd_core.read_private_text(store_path(ctx), 8192) ?? ""
+        assert !raw.contains("fixture-value") && !raw.contains("fixture-refresh")
+        let .Ok(saved) = read_store(ctx) else { assert false; return }
+        assert saved.int_at("version") == .Some(1)
+        let .Ok(status) = read_sign_ins(ctx, 3001, true) else { assert false; return }
+        assert includes_string(status.copy_at("authenticatedUrls"), url)
+        let .Ok(usable) = read_sign_ins(ctx, 3001, false) else { assert false; return }
+        assert !includes_string(usable.copy_at("authenticatedUrls"), url)
+        let transport = hostdb.record([("url", .string(url)), ("type", .Str("http"))])
+        assert open_probe(ctx, mut transport, 1000).is_ok()
+        assert transport.copy_at("headers").is_text("Authorization", "Bearer fixture-value")
+    }
+}
+
+test "unattended launches apply the detected GUI policies without replacing the selected model" {
+    let caps = hostdb.record([("approvalPolicies", .strings(["ask", "never"])), ("sandboxModes", .strings(["yolo"]))])
+    let row = hostdb.record([("kind", .Str("test-agent")), ("capabilities", caps)])
+    let statuses = hostdb.record([("windows", .Arr([row]))])
+    let payload = hostdb.record([("agentKind", .Str("test-agent")), ("config", hostdb.record([("model", .Str("m"))]))])
+    assert apply_unattended(mut payload, statuses).is_ok()
+    let config = payload.copy_at("config")
+    assert config.is_text("model", "m") && config.is_text("approvalPolicy", "never") && config.is_text("sandboxMode", "yolo")
+}

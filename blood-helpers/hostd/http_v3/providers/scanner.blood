@@ -5,12 +5,12 @@ pub fn scan_override() -> str { "CLAUDE_CONFIG_DIR" }
 
 pub fn scan_roots(home: str, custom: Option<str>) -> hostdb.J needs { hostd_core.FsNative } {
     let dirs: Vec<str> = if custom is .Some(path) { [path.clone()] } else {
-        [std.path.join(home, ".claude"), std.path.join(std.path.join(home, ".config"), "claude")]
+        [std.path.join_in(std.path.host_flavor(), home, ".claude"), std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".config"), "claude")]
     }
     let roots = hostdb.J.array()
     for dir in dirs {
-        let path = std.path.join(dir, "projects")
-        if std.path.is_abs(path) && hostd_core.stat_info(path) is .Ok(.Some(info)) && info.is_dir() {
+        let path = std.path.join_in(std.path.host_flavor(), dir, "projects")
+        if std.path.is_abs_in(std.path.host_flavor(), path) && hostd_core.stat_info(path) is .Ok(.Some(info)) && info.is_dir() {
             roots.push(.Str(path))
         }
     }
@@ -23,14 +23,17 @@ pub fn scanner_spec() -> hostdb.J {
 
 priv fn rates(name: str) -> Vec<f64> {
     let id = std.text.ascii_lower_str(name)
-    if id.contains("claude-sonnet") { return [3.0, 15.0, 0.3, 3.75] }
-    if id.contains("claude-haiku") { return [0.8, 4.0, 0.08, 1.0] }
-    if id.contains("claude-opus") { return [15.0, 75.0, 1.5, 18.75] }
-    if id.contains("gpt-4.1") { return [2.0, 8.0, 0.5, 0.0] }
-    if id.contains("sonnet") { return [3.0, 15.0, 0.3, 3.75] }
-    if id.contains("haiku") { return [0.8, 4.0, 0.08, 1.0] }
-    if id.contains("gpt-5") { return [1.25, 10.0, 0.125, 0.0] }
-    if id.contains("opus") { return [15.0, 75.0, 1.5, 18.75] }
+    let family = for key in ["claude-sonnet", "claude-haiku", "claude-opus", "gpt-4.1", "sonnet", "haiku", "gpt-5", "opus"] {
+        if id.contains(key) { break key.clone() }
+    } else { "" }
+    match family {
+        "claude-sonnet" | "sonnet" => return [3.0, 15.0, 0.3, 3.75],
+        "claude-haiku" | "haiku" => return [0.8, 4.0, 0.08, 1.0],
+        "claude-opus" | "opus" => return [15.0, 75.0, 1.5, 18.75],
+        "gpt-4.1" => return [2.0, 8.0, 0.5, 0.0],
+        "gpt-5" => return [1.25, 10.0, 0.125, 0.0],
+        _ => (),
+    }
     [0.0, 0.0, 0.0, 0.0]
 }
 

@@ -5,9 +5,9 @@ priv const CHANGED: str = "This session changed on disk. Refresh the list and tr
 
 priv fn store_for(kind: str, home: str) -> Result<str, str> {
     match kind {
-        "codex" => .Ok(std.path.join(std.path.join(home, ".codex"), "sessions")),
-        "claude" => .Ok(std.path.join(std.path.join(home, ".claude"), "projects")),
-        "gemini" => .Ok(std.path.join(std.path.join(home, ".gemini"), "tmp")),
+        "codex" => .Ok(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".codex"), "sessions")),
+        "claude" => .Ok(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".claude"), "projects")),
+        "gemini" => .Ok(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".gemini"), "tmp")),
         _ => .Err("This agent does not support importing sessions."),
     }
 }
@@ -54,11 +54,11 @@ pub fn transcript(home: str, request: hostdb.J) -> Result<Vec<(bool, str)>, str>
     let path = request.text_at("path")
     let session = request.text_at("providerSessionId")
     let store = store_for(kind, home)?
-    if home.is_empty() || !std.path.is_abs(path) || path.contains("\0") || path.contains("/../") || path.contains("\\..\\")
-        || !hostd_core.is_contained_path(store, path) || !accepted(kind, std.path.file_name(path) ?? "") { return .Err(UNKNOWN) }
+    if home.is_empty() || !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") || hostd_core.has_parent_segment(path)
+        || !accepted(kind, std.path.file_name_in(std.path.host_flavor(), path) ?? "") { return .Err(UNKNOWN) }
     let .Some(root) = hostd_core.canonicalize_path(store) else { return .Err(UNKNOWN) }
     let .Some(real) = hostd_core.canonicalize_path(path) else { return .Err(UNKNOWN) }
-    let name = std.path.file_name(real) ?? ""
+    let name = std.path.file_name_in(std.path.host_flavor(), real) ?? ""
     if !hostd_core.is_contained_path(root, real) || !accepted(kind, name) { return .Err(UNKNOWN) }
     let .Some(raw) = hostd_core.read_private_text(real, 67108864) else { return .Err(UNKNOWN) }
     let out: Vec<(bool, str)> = []

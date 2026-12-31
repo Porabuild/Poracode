@@ -23,6 +23,7 @@ priv fn manual_schedule(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedD
         let p = hostdb.record([("id", .string(id)), ("patch", patch)])
         if db.exec_op_code("patch_schedule_runtime", move p) is .Err((_, message)) { return .Err(.Failed { message }) }
         task.set("iterationCount", .Int(0))
+        task.set_text("updatedAt", format_iso_ms(now_ms))
     }
     let outcome = execute_schedule_attempt(supervisor, mut db, mut bus, mut state, task, "manual", 0, now_ms, false)
     if outcome == "skipped" || outcome == "refused" { return .Err(.Failed { message: "The schedule could not be started." }) }
@@ -42,7 +43,12 @@ pub fn schedule_command(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedD
         "create" => create_schedule(mut db, mut bus, caller, body.copy_at("task"), now_ms)?,
         "update" => {
             let edited = update_schedule(mut db, mut bus, caller, id, body.copy_at("task"), now_ms)?
-            let _ = state.cancel_retry(id)
+            let pending = for item in state.retries {
+                if item.schedule_id == id { break item.run_id.clone() }
+            } else { "" }
+            if !pending.is_empty() {
+                let _ = cancel_schedule_run(supervisor, mut db, mut bus, mut state, pending, now_ms)
+            }
             for i in 0..state.in_flight.len() {
                 if state.in_flight[i].schedule_id == id { state.in_flight[i].edited = true }
             }

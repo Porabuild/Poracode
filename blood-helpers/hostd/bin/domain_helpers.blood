@@ -10,7 +10,7 @@ priv fn helper_request(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut p
     cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
     let state = Session { ticket: if background { 0 } else { job.id }, method: job.procedure.clone(),
         deadline: if background { job.deadline + 45000 } else { job.deadline }, one_shot: true }
-    if !queue_frame(mut state, input.serde()) { return .Err(invalid("Helper request too large.")) }
+    if !input.is_null() && !queue_frame(mut state, input.serde()) { return .Err(invalid("Helper request too large.")) }
     let id = job.id
     let key = if background { "usage-scan" } else { "helper:$id" }
     spawn_pipe(mut owner, mut pipes, key, cmd, move state)
@@ -32,6 +32,16 @@ priv fn usage_refresh(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pi
 priv fn helper_finished(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut s: Session, line: str) {
     let .Some(data) = hostdb.read_json(line) else { return }
     if !data.is_object() { return }
+    if s.method == "importTransfer" && data.has("fault") {
+        let err = match data.text_at("fault") {
+            "invalid-package" => hostd_repositories.domain_err(400, "thread_transfer_invalid_package", "Invalid transfer package."),
+            "thread-exists" => hostd_repositories.domain_err(409, "thread_already_exists", "Thread already exists."),
+            _ => hostd_repositories.domain_err(422, "thread_transfer_failed", "The transfer target could not be imported."),
+        }
+        reply(ctx, s.ticket, .Err(err))
+        s.ticket = 0
+        return
+    }
     if s.method == "getProviderUsage" {
         owner.usage = hostd_http_v3.scan_totals(data)
         return
@@ -63,7 +73,7 @@ priv fn mcp_operation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pi
         return .Ok(.None)
     }
     if method == "beginMcpServerOauth" || method == "getMcpOauthStatus" {
-        let store = match hostd_http_v3.mcp_store(ctx, "", hostd_core.now_unix_ms()) {
+        let store = match hostd_http_v3.read_sign_ins(ctx, hostd_core.now_unix_ms(), method == "getMcpOauthStatus") {
             .Ok(v) => v, .Err(msg) => return .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", msg)),
         }
         if method == "getMcpOauthStatus" { return .Ok(.Some(store)) }

@@ -5,7 +5,7 @@ priv fn drive_automations(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
     mut svc: supervisor_host_providers.ThreadSessionService, mut ex: Executor,
     recovery: hostd_execd_recovery.ExecdClientConfig, now: u64, tick: bool)
     needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
-        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative } {
     let (launches, stops) = hostd_http_v3.poll_schedules(ctx, now, tick)
     for id in stops {
         for key in owner.sessions.keys() {
@@ -36,7 +36,7 @@ priv fn drive_automations(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
             payload: body.clone(),
         }
         if launch_automation(ctx, mut owner, mut pipes, mut svc, mut ex, recovery, move job) is .Err(err) {
-            hostd_http_v3.settle_automation(ctx, id, false, 1, err.message, now)
+            hostd_http_v3.settle_automation(ctx, id, .Launch, 1, err.message, now, err.code == "command_outcome_uncertain")
         }
     }
 }
@@ -45,8 +45,8 @@ priv fn launch_automation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
     mut svc: supervisor_host_providers.ThreadSessionService, mut ex: Executor,
     recovery: hostd_execd_recovery.ExecdClientConfig, move job: hostd_repositories.SupervisorRequest)
     -> Result<(), hostd_repositories.DomainError>
-    needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process,
-        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+    needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
+        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native, hostd_core.SignalNative } {
     let shell = job.procedure == "startShell"
     if !job.payload.has("projectId") {
         let home = real_directory(owner.options.home.clone() ?? "")?
@@ -54,6 +54,17 @@ priv fn launch_automation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mu
         let .Ok(reply) = ctx.db.with_mutex { mut db => db.exec_op_code("ensure_home_project", loc) }
             else { return .Err(failed("Home project unavailable.")) }
         job.payload.set("projectId", reply.copy_at("project").copy_at("id"))
+    }
+    if !shell {
+        let statuses = inventory(ctx, mut owner, mut pipes)
+        if hostd_http_v3.apply_unattended(mut job.payload, statuses) is .Err(message) { return .Err(invalid(message)) }
+    }
+    if job.payload.array_at("repositories") is .Some(repos) && !repos.is_empty() {
+        return ctx.removals.with_mutex { mut state => {
+            if state.supervisor.folders.len() >= 64 { return .Err(failed("Schedule queue full.")) }
+            state.supervisor.folders.push(job.payload.clone())
+            .Ok(())
+        } }
     }
     if !shell && !job.payload.is_true("createIfMissing") {
         let tid = job.payload.text_at("threadId")

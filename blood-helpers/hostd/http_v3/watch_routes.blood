@@ -68,7 +68,7 @@ priv fn watch_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: st
     }
     let query = hostdb.record([("id", .string(project))])
     let .Ok(before) = domain_db(ctx, "read_project", query.clone()) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
-    if hostd_durable.reviewed_source(ctx.removals, before, body) is .Err(msg) { return domain_error(req, 400, "invalid_pr_watch", msg) }
+    if hostd_durable.reviewed_source(ctx.removals, before, body, true) is .Err(msg) { return domain_error(req, 400, "invalid_pr_watch", msg) }
     ctx.db.with_mutex { mut db => {
         let .Ok(after) = db.exec_op_code("read_project", move query) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
         if !after.same_at(before, "location") { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }

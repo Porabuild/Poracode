@@ -9,9 +9,17 @@ priv fn run_serve(opts: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         hostd_device_workspace.DeviceNative, hostd_desktop_ipc.CrashPortsNative,
         ImagePath, Endpoint, hostdb.custody.Files, provider_child.Native, paths.Native, hello.Platform
     } {
-    let .Some(root) = opts.root else {
+    let .Some(supplied) = opts.root else {
         hostd_core.log_stderr("--serve requires --root <dir>")
         return 1
+    }
+    // Resolve parent aliases consistently for the data fence and the executor.
+    // The final component is deliberately left for the lease's no-link check.
+    let flavor = std.path.host_flavor()
+    let root = supplied.clone()
+    if (try std.path.parent_in(flavor, supplied)) is .Ok(parent) && hostd_core.canonicalize_path(parent) is .Some(real) &&
+        std.path.file_name_view_in(flavor, supplied) is .Some(leaf) && !leaf.is_empty() && leaf != "." && leaf != ".." {
+        root = std.path.join_in(flavor, real, leaf.to_owned())
     }
     if opts.desktop_ipc {
         let _ = hostd_desktop_ipc.detach_inherited_crash_ports()
@@ -372,7 +380,7 @@ priv fn run_serve_body(
         local_tls_fp, relay_hop, relay_cfg, relay_link: relay_link_opt,
     }
     let fence = lease.acquire_data_fence()
-    let cfg = hostd_execd_recovery.ExecdClientConfig.new(std.path.join(root, "execd-state"))
+    let cfg = hostd_execd_recovery.ExecdClientConfig.new(std.path.join_in(std.path.host_flavor(), root, "execd-state"))
     if supervisor.execd.is_some() && fence is .Some(f) {
         let path = opts.database.clone() ?? std.path.join(root, "state.sqlite")
         let custody_result = hostd_execd_recovery.configure(mut cfg, ctx.db, path, root,

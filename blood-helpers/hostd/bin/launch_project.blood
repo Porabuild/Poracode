@@ -70,16 +70,7 @@ priv fn verify_checkout(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut 
     let root = real_directory(location.str_at("path") ?? "")?
     if inside_project(root, cwd) { return .Ok(true) }
     let project = launch.owned_at("projectId") ?? ""
-    let folder = hostdb.record([("projectId", .string(project)), ("worktreePath", launch.copy_at("worktreePath"))])
-    if (ctx.db.with_mutex { mut db => db.exec_op_code("read_worktree_repositories", folder) }) is .Ok(rows)
-        && rows.len() > 0 && rows.is_array() {
-        let owned = for row in rows.as_array() ?? [] {
-            if !row.is_text("state", "ready") || !row.is_true("createdByUs") { break false }
-        } else { true }
-        if owned && real_directory(launch.text_at("worktreePath"))? == cwd && inside_project(real_directory(std.path.join(ctx.root, "worktrees"))?, cwd) {
-            return .Ok(true)
-        }
-    }
+    if recorded_folder(ctx, project, launch.text_at("worktreePath"), cwd) { return .Ok(true) }
     if job.checkout is .Some((pid, base, path)) {
         if project != pid || root != base || cwd != path { return .Err(invalid_tree()) }
         return .Ok(true)

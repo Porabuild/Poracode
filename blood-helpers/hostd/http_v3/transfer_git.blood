@@ -1,9 +1,9 @@
 namespace hostd_http_v3
 
 priv fn git_request(ctx: ServerContext, pid: str, uid: str) -> hostdb.J {
-    let dir = std.path.join(std.path.join(ctx.root, "cache"), "thread-transfers")
-    hostdb.record([("projectId", .string(pid)), ("job", .string(uid)), ("bundle", .Str(std.path.join(dir, "$uid.bundle"))),
-        ("path", .Str(std.path.join(std.path.join(ctx.root, "worktrees"), uid)))])
+    let dir = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "cache"), "thread-transfers")
+    hostdb.record([("projectId", .string(pid)), ("job", .string(uid)), ("bundle", .Str(std.path.join_in(std.path.host_flavor(), dir, "$uid.bundle"))),
+        ("path", .Str(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"), uid)))])
 }
 
 priv fn move_git(ctx: ServerContext, method: str, p: hostdb.J, oid: str) -> Result<str, hostd_repositories.DomainError>
@@ -119,11 +119,21 @@ priv fn import_git(ctx: ServerContext, pid: str, package: hostdb.imports.Package
     } else { false }
     p.set_text("branch", branch)
     let _ = move_git(ctx, "xferCheckout", p, head)?
+    let restored = false
+    defer { if !restored { rollback_git(ctx, p) } }
     if git.owned_at("worktreeCommit") is .Some(working) { let _ = move_git(ctx, "xferRestore", p, working)? }
     if git.has("worktreeCommit") || git.has("indexCommit") {
         let _ = move_git(ctx, "xferRestoreIndex", p, git.str_at("indexCommit") ?? head)?
     }
     let out = hostdb.record([("worktreePath", p.copy_at("path")), ("branchRenamed", .Bool(renamed))])
+    restored = true
+    out.set("rollback", p.clone())
     if !branch.is_empty() { out.set_text("branch", branch) }
     .Ok(out)
+}
+
+priv fn rollback_git(ctx: ServerContext, request: hostdb.J) needs { std.sys.Clock, hostd_core.SignalNative } {
+    let _ = move_git(ctx, "xferRemoveWorktree", request, "")
+    let _ = move_git(ctx, "xferPrune", request, "")
+    if !request.text_at("branch").is_empty() { let _ = move_git(ctx, "xferDeleteBranch", request, "") }
 }

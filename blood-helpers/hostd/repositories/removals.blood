@@ -36,6 +36,8 @@ priv fn has_count(counts: Vec<(str, u64)>, key: str) -> bool {
 
 pub struct RemovalsState {
     pub transfers: Set<str> = Set.new()
+    pub active_commit_threads: Set<str> = Set.new()
+    pub committed: Map<str, hostdb.J> = Map.new()
     pub staged: Map<str, hostdb.J> = Map.new()
     // Shares the project/thread admission lock, never the child handles.
     pub supervisor: SupervisorInbox = SupervisorInbox {}
