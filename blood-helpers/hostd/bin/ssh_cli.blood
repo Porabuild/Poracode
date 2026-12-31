@@ -194,7 +194,7 @@ pub fn maybe_start_host_control(
         database_path: launch.db_path.clone(),
         owner_generation: launch.owner_gen.clone(),
         profile_namespace: opts.profile_namespace.clone(),
-        mode: opts.host_mode.clone(),
+        mode: if opts.host_mode == "desktop" { "desktop" } else { "headless" },
         endpoint: launch.endpoint.clone(),
         staging: opts.staging,
         build: hostd_managed_ssh.HostBuildIdentity {

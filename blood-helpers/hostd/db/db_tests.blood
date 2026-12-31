@@ -169,6 +169,16 @@ test "host-root manifest validates dataRoot, profileNamespace, activation, and o
     let manifest_path = std.path.join(root, HOST_ROOT_MANIFEST_FILE)
     let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
+    // A previous owner may have kept a noncanonical parent spelling.
+    let alias = "${tmp.path()}/./profile"
+    let previous = hostdb.record([("layoutVersion", .Int(1)), ("profileNamespace", .Str(alias.clone())),
+        ("dataRoot", .Str("$alias.host-v1")), ("createdAt", .Str("2026-07-27T17:59:45.050Z")),
+        ("source", hostdb.record([("kind", .Str("empty")), ("activation", .Str("ready"))]))])
+    hostd_core.replace_private_text(manifest_path, previous.serde())?
+    assert validate_host_root_manifest(root, "default", "$alias.host-v1")?
+    assert (try validate_host_root_manifest(root, "unrelated", "$alias.host-v1")).is_err()
+    assert (try validate_host_root_manifest(root, "default", other)).is_err()
+
     // 1. Misplaced dataRoot must be refused with "host root manifest refused".
     hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":1,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(other)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"empty\",\"activation\":\"ready\"}}")?
     match try OwnerLease.acquire(root, ns, 1735689600000, 5001) {
@@ -192,5 +202,44 @@ test "host-root manifest validates dataRoot, profileNamespace, activation, and o
     hostd_core.replace_private_text(manifest_path, "{\"layoutVersion\":2,\"profileNamespace\":${hostd_core.json_escape(ns)},\"dataRoot\":${hostd_core.json_escape(root)},\"createdAt\":\"2026-07-27T17:59:45.050Z\",\"source\":{\"kind\":\"offline-backup\",\"activation\":\"ready\",\"activationVersion\":1,\"activatedAt\":\"2026-07-27T18:00:00.000Z\",\"receiptSha256\":\"$sha\"}}")?
     let lease = OwnerLease.acquire(root, ns, 1735689600000, 5003)?
     lease.release()
+    }
+}
+
+test "delegated owner validates an aliased parent and its exact sibling fence" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-delegated-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.join(tmp.path(), "desktop.host-v1")
+        let alias = "${tmp.path()}/./desktop"
+        let launch = "$alias.host-v1"
+        let owner = DesktopNamespace.acquire(root)?
+        defer DesktopNamespace.release(move owner)
+        std.sys.Fs.make_dir_all(root)?
+        ensure_host_root_manifest(launch, alias, 1735689600000)?
+        let opts = hostd_core.ServeOptions { profile_namespace: alias.clone(),
+            owner_generation: .Some(owner.generation.clone()), data_fence: .Some("$alias.host-data.sqlite") }
+        let lease = OwnerLease.delegated(root, opts, launch)?
+        lease.release()
+        opts.data_fence = .Some("${tmp.path()}/wrong.host-data.sqlite")
+        assert (try OwnerLease.delegated(root, opts, launch)).is_err()
+    }
+}
+
+test "fresh owner stores a canonical namespace and rejects an unrelated launch root" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-fresh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.join(tmp.path(), "fresh.host-v1")
+        let alias = "${tmp.path()}/./fresh"
+        let lease = OwnerLease.acquire(root, alias, 1735689600000, 1000, "$alias.host-v1")?
+        lease.release()
+        let reopened = OwnerLease.acquire(root, "default", 1735689600001, 1001)?
+        reopened.release()
+        let other = std.path.join(tmp.path(), "other.host-v1")
+        std.sys.Fs.make_dir_all(other)?
+        ensure_host_root_manifest(other, "default", 1735689600000)?
+        let .Some(foreign) = hostd_core.read_private_text(std.path.join(other, HOST_ROOT_MANIFEST_FILE), 4096) else { assert false; return }
+        hostd_core.replace_private_text(std.path.join(root, HOST_ROOT_MANIFEST_FILE), foreign)?
+        assert (try validate_host_root_manifest(root, "default", other)).is_err()
     }
 }

@@ -25,6 +25,9 @@ priv struct Executor {
     output: Vec<u8> = []
     sent: u64 = 0
     survivors: Vec<hostdb.J> = []
+    // The durable witness advances on started, not on dispatch. A second
+    // admission before that acknowledgement would look like a lost store.
+    awaiting_start: str = ""
     operations: Map<str, str> = Map.new()
     renewal: u64 = 0
 }

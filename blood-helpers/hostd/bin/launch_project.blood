@@ -93,14 +93,7 @@ priv fn resume_checkout(ctx: hostd_http_v3.ServerContext, job: hostd_repositorie
         for item in items {
             if item.is_true("isMain") { continue }
             if hostd_core.canonicalize_path(item.str_at("path") ?? "") != .Some(path.clone()) { continue }
-            return ctx.removals.with_mutex { mut state => {
-                if state.supervisor.pending.len() >= 64 || job.size + state.supervisor.bytes > 8388608 {
-                    return .Err(failed("Supervisor queue full."))
-                }
-                state.supervisor.bytes += job.size
-                state.supervisor.pending.push_back(job.clone())
-                .Ok(())
-            } }
+            return ctx.removals.with_mutex { mut state => state.supervisor.requeue(job) }
         }
     }
     .Err(invalid_tree())

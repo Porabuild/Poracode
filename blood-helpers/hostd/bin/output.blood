@@ -1,8 +1,9 @@
 namespace hostd_bin
 
-priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str) -> bool needs { hostdb.Engine } {
+priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str, move reference: Option<hostdb.J>) -> bool needs { hostdb.Engine } {
     let event = hostdb.record([("type", .Str("thread-state")), ("threadId", .Str(tid.clone())),
         ("status", .Str(status.clone())), ("attention", .Str(if status == "error" { "error" } else { "none" }))])
+    if move reference is .Some(value) { event.set("sessionRef", move value) }
     let applied = ctx.db.with_mutex { mut db => db.exec_op_code("persist_thread_state", event.clone()) }
     if !(applied is .Ok(.Bool(true))) { return false }
     ctx.bus.with_mutex { mut bus => { let _ = bus.publish("thread-state", event.serde()) } }
@@ -10,13 +11,13 @@ priv fn publish_status(ctx: hostd_http_v3.ServerContext, tid: str, status: str) 
 }
 
 priv fn started(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host_providers.ThreadSessionService,
-    mut s: Session) -> bool needs { hostdb.Engine, oscrypto.Native, std.sys.Clock } {
+    mut s: Session, move reference: Option<hostdb.J>) -> bool needs { hostdb.Engine, oscrypto.Native, std.sys.Clock } {
     if s.started || s.closing { return false }
     if !s.prompt.is_empty() {
         let data = if s.structured { s.prompt.clone() } else { "${s.prompt}\r" }
         if send_input(mut s, mut svc, data) is .Err(_) { return false }
     }
-    if s.agent && !publish_status(ctx, s.thread, if s.prompt.is_empty() { "idle" } else { "working" }) { return false }
+    if s.agent && !publish_status(ctx, s.thread, if s.prompt.is_empty() { "idle" } else { "working" }, move reference) { return false }
     s.prompt = ""
     s.started = true
     s.deadline = 0
@@ -41,6 +42,11 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             let _ = svc.runtime.event_buffer.drain_thread(s.thread)
             items
         }
+        if s.steer_ticket != 0 && svc.take_steer(s.thread, "poracode-steer-${s.steer_ticket}") is .Some(accepted) {
+            if accepted { reply(ctx, s.steer_ticket, .Ok(.Null)) }
+            else { reply(ctx, s.steer_ticket, .Err(hostd_repositories.domain_err(409, "steer_rejected", "Steering was rejected."))) }
+            s.steer_ticket = 0
+        }
         if svc.take_wire_response(s.thread) is .Some(frame) && !queue_frame(mut s, frame) { return false }
         for raw in events {
             let .Some(event) = hostdb.read_json(raw) else { return false }
@@ -57,9 +63,15 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                 continue
             }
             if kind == "session_ready" {
-                if !started(ctx, mut svc, mut s) { return false }
+                let reference: Option<hostdb.J> = if !s.resumed && svc.resumable_id(s.thread) is .Some(id) && !id.is_empty() {
+                    .Some(hostdb.record([("providerSessionId", .Str(id.clone())), ("discoveredAt", .Str(hostd_core.now_iso(now)))]))
+                } else { .None }
+                if !started(ctx, mut svc, mut s, move reference) { return false }
                 continue
             }
+            // A provider can replay saved messages while opening a session.
+            // Only a live turn owns durable items and client deltas.
+            if !s.started { continue }
             let completed = kind == "turn_completed" || kind == "turn_error" || kind == "turn.completed"
             if s.sidecar && completed && !first_completion(mut s, event) { continue }
             if !s.schedule_run.is_empty() && (kind == "text_delta" || (kind == "content.delta" && event.is_text("stream", "assistant_text"))) {
@@ -74,7 +86,7 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
                     s.schedule_run = ""
                     s.summary = ""
                 }
-                if !publish_status(ctx, s.thread, if failed_turn { "error" } else { "idle" }) { return false }
+                if !publish_status(ctx, s.thread, if failed_turn { "error" } else { "idle" }, .None) { return false }
                 hostd_http_v3.watch_turn_ended(ctx, s.thread)
             }
         }
@@ -82,6 +94,15 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
     }
     let .Some(msg) = hostdb.read_json(line) else { return false }
     let result = git_result(ctx, s, msg, now)
+    if std.mem.replace(mut s.git_snapshot, .None) is .Some(snapshot) {
+        match snapshot_part(ctx, s, move snapshot, move result) {
+            .Ok(.Some(report)) => reply(ctx, s.ticket, .Ok(move report)),
+            .Ok(.None) => (),
+            .Err(err) => reply(ctx, s.ticket, .Err(move err)),
+        }
+        s.ticket = 0
+        return false
+    }
     if std.mem.replace(mut s.waiting_launch, .None) is .Some(job) {
         let checked = match result {
             .Ok(listing) => resume_checkout(ctx, job, listing, s.cwd),
@@ -106,9 +127,14 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
     false
 }
 
+priv fn uncertain_steer(ctx: hostd_http_v3.ServerContext, ticket: u64) {
+    reply(ctx, ticket, .Err(hostd_repositories.domain_err(503, "command_outcome_uncertain", "Steering could not be confirmed.")))
+}
+
 priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     mut svc: supervisor_host_providers.ThreadSessionService, session: Session)
     needs { hostdb.Engine, std.sys.Clock } {
+    if session.steer_ticket != 0 { uncertain_steer(ctx, session.steer_ticket) }
     if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
     if session.one_shot { return }
     if session.waiting_launch is .Some(waiting) {

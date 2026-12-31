@@ -17,7 +17,7 @@ priv fn compact_detail(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, wid
         let glass=utility_glass(t)
         if p.tab==.Changes {
             if can_review(s) {
-                utility_circle(mut v,"review",s.catalog.text("Review changes"),.MessageSquare,t,glass,false,
+                utility_circle(mut v,"review",s.catalog.text("Review changes"),.Check,t,glass,false,
                     .PullRequests(.ToggleReview),p.read_only() || p.busy(),16.0)
             } else {v.spacer("trailing",.Fixed(44.0),.Hug)}
         } else if p.pr is .Some(pr) && pr.state=="open" {

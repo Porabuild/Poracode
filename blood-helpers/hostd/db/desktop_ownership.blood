@@ -51,11 +51,13 @@ pub fn DesktopNamespace.release(move lease: DesktopNamespace) needs { hostdb.Sql
 
 // The delegated process owns only the two writer fences. They remain locked
 // even if the namespace helper exits before the backend drains.
-pub fn OwnerLease.delegated(root: str, opts: hostd_core.ServeOptions) -> OwnerLease
+pub fn OwnerLease.delegated(root: str, options: hostd_core.ServeOptions, launch_root: str = "") -> OwnerLease
     needs { std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostdb.Sqlite, oscrypto.Native }
     fails { OwnershipError } {
     assert_root_usable(root)?
-    require_host_root_manifest(root, opts.profile_namespace)?
+    let opts = options.clone()
+    if same_profile_root(root, launch_root) { normalize_launch_options(mut opts, root, launch_root) }
+    require_host_root_manifest(root, opts.profile_namespace, launch_root)?
     let standalone = !root.ends_with(HOST_V1_SUFFIX) && opts.profile_namespace == "default"
         && opts.data_fence.is_none() && opts.owner_generation.is_none()
     let .Some(gen) = (if standalone { oscrypto.uuid() } else { opts.owner_generation.clone() }) else {

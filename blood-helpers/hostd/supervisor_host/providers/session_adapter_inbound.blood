@@ -13,7 +13,10 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 err => return .Err(err.describe())
             }
             match move action {
-                .Initialized(_) => events.push(event_json("initialized", "")),
+                .Initialized(init) => {
+                    adapter.can_load_session = init.agent_capabilities.load_session
+                    events.push(event_json("initialized", ""))
+                },
                 .Opened(s) => {
                     adapter.remote_session_id = .Some(s.session_id.clone())
                     events.push(event_json("session_ready", s.session_id))
@@ -43,7 +46,7 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                 if handler.active is .Some(id) { adapter.active_turn_id = .Some(id.clone()) }
                 for delta in handler.text { events.push(event_json("text_delta", delta)) }
                 if move step.write is .Some(bytes) {
-                    adapter.outbound = .Some(std.bytes.Bytes.into_str_lossy(move bytes))
+                    adapter.append_outbound(std.bytes.Bytes.into_str_lossy(move bytes))
                 }
                 if step.done is .Some(done) {
                     match done {
@@ -52,9 +55,24 @@ pub fn LiveProviderAdapter.feed_inbound_line(
                             adapter.remote_session_id = .Some(t.thread_id.clone())
                             events.push(event_json("session_ready", t.thread_id))
                         },
-                        .Turn { thread_id, .. } => events.push(event_json("turn_completed", thread_id)),
+                        .Turn { turn, .. } => {
+                            adapter.active_turn_id = .None
+                            adapter.pending_interrupt = false
+                            let state = match turn.status {
+                                "interrupted" | "cancelled" | "failed" => turn.status.clone(),
+                                _ => "completed",
+                            }
+                            let kind = if state == "failed" { "turn_error" } else { "turn_completed" }
+                            events.push(hostdb.record([("type", .Str(kind)), ("state", .Str(state))]).serde())
+                        },
                         _ => events.push(event_json("rpc_completed", "")),
                     }
+                }
+                if adapter.pending_interrupt && adapter.active_turn_id is .Some(turn)
+                    && adapter.remote_session_id is .Some(thread) {
+                    let frame = interrupt_frame(thread, turn)
+                    adapter.pending_interrupt = false
+                    adapter.append_outbound(move frame)
                 }
             }
         },
@@ -153,4 +171,11 @@ pub fn LiveProviderAdapter.feed_inbound_line(
         },
     }
     .Ok(events)
+}
+
+priv fn LiveProviderAdapter.append_outbound(mut adapter: LiveProviderAdapter, move frame: str) {
+    if std.mem.replace(mut adapter.outbound, .None) is .Some(previous) {
+        previous.push(frame)
+        adapter.outbound = .Some(move previous)
+    } else { adapter.outbound = .Some(move frame) }
 }

@@ -88,6 +88,7 @@ pub fn LiveProviderAdapter.begin_prompt(
                 mut handler
             ) catch { err => return .Err(err.describe()) }
             let .Some(bytes) = move step.write else { return .Err("Codex turn_start produced no frame") }
+            adapter.pending_interrupt = false
             .Ok(std.bytes.Bytes.into_str_lossy(move bytes))
         },
         .ClaudeStreamJson => {
@@ -145,14 +146,11 @@ pub fn LiveProviderAdapter.begin_interrupt(mut adapter: LiveProviderAdapter) -> 
         },
         .CodexJsonRpc => {
             let .Some(tid) = adapter.remote_session_id else { return .Err("Codex thread is not opened") }
-            let .Some(turn_id) = adapter.active_turn_id else { return .Ok(.None) }
-            let step = adapter.codex_client.turn_interrupt(tid.clone(), turn_id.clone(), 0) catch {
-                err => return .Err(err.describe())
+            let .Some(turn_id) = adapter.active_turn_id else {
+                adapter.pending_interrupt = adapter.codex_client.busy()
+                return .Ok(.None)
             }
-            match move step.write {
-                .Some(b) => .Ok(.Some(std.bytes.Bytes.into_str_lossy(move b))),
-                .None => .Ok(.None),
-            }
+            .Ok(.Some(interrupt_frame(tid, turn_id)))
         },
         .ClaudeStreamJson => {
             let cmd = adapter.claude_client.interrupt()
@@ -187,4 +185,10 @@ pub fn LiveProviderAdapter.close_adapter(mut adapter: LiveProviderAdapter) {
         },
         _ => (),
     }
+}
+
+// The numeric call still owns the prompt until turn/completed.
+priv fn interrupt_frame(thread: str, turn: str) -> str {
+    let params = streams.object([("threadId", .Str(thread.clone())), ("turnId", .Str(turn.clone()))])
+    encode_json_line(streams.request(.Str("poracode-interrupt-$turn"), "turn/interrupt", move params))
 }

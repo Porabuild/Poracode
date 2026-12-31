@@ -201,9 +201,12 @@ pub fn dispatch_service_rpc(
                 ctx.db.with_mutex { mut db => sa.read(mut db) }
             } }?
             let (contents, seq) = raw
-            .Ok("{\"authorityId\":${hostd_core.json_escape(ctx.owner_generation)},\"settings\":$contents,\"sequence\":$seq,\"documentVersion\":$seq,\"revisions\":{},\"counters\":{},\"contents\":${hostd_core.json_escape(contents)}}")
+            let .Some(doc) = hostdb.read_json(contents) else { return .Err("Invalid settings document.") }
+            let revisions = preference_revisions(doc)?.serde()
+            .Ok("{\"authorityId\":${hostd_core.json_escape(ctx.owner_generation)},\"settings\":$contents,\"sequence\":$seq,\"documentVersion\":$seq,\"revisions\":$revisions,\"counters\":{},\"contents\":${hostd_core.json_escape(contents)}}")
         },
         "settingsTransactionMutate" => {
+            if payload.has("edits") || payload.has("version") { return mutate_preferences(ctx, payload) }
             let patch = payload.copy_at("patch")
             if !patch.is_object() { return .Err("settingsTransactionMutate requires Phase 3 full transaction hook.") }
             let res = ctx.settings.with_mutex { mut sa => {

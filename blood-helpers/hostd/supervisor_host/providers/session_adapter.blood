@@ -113,6 +113,8 @@ pub struct LiveProviderAdapter {
     pub outbound: Option<str> = .None
     pub lane: AdapterLaneKind
     pub remote_session_id: Option<str> = .None
+    pub can_load_session: bool = false
+    pub pending_interrupt: bool = false
     pub active_turn_id: Option<str> = .None
     pub opencode_addr: str = ""
     pub acp_client: acp.Client = acp.Client.new()

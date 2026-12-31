@@ -43,7 +43,7 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: poraui.theme.Theme, small:
                 if !small && can_review(s) {
                     let label = s.catalog.text("Review changes")
                     app_button(s,mut v, "review", label, t, poraui.Button {
-                        size: .Sm, variant: .Primary, color: .Success, disabled: p.read_only() || p.busy()
+                        size: .Sm, variant: .Primary, color: .Success, icon: .Some(.Check), disabled: p.read_only() || p.busy()
                     }, .PullRequests(.ToggleReview))
                 }
             }

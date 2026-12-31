@@ -37,6 +37,7 @@ priv fn dispatch_v3_supervisor_routes(
         let (raw, op) = thread_operation(path)?
         method = match op {
             "send" => "sendThreadInput",
+            "steer/set" => "setPendingSteer",
             "interrupt" => "interruptThread",
             "close" => "closeThread",
             "terminal/write" => "writeTerminal",
@@ -97,8 +98,8 @@ priv fn dispatch_v3_supervisor_routes(
     if hostd_repositories.require_runtime_route(payload, launch, mode) is .Err(err) {
         return .Some(domain_err_response(err, req.keep_alive))
     }
-    if launch || method == "sendThreadInput" {
-        if hostd_repositories.require_config_model(payload, is_command) is .Err(err) {
+    if launch || method == "sendThreadInput" || method == "setPendingSteer" {
+        if hostd_repositories.require_config_model(payload, is_command || method == "setPendingSteer") is .Err(err) {
             return .Some(domain_err_response(err, req.keep_alive))
         }
     }

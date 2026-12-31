@@ -1,6 +1,6 @@
 namespace hostd_bin
 
-priv fn run_serve(opts: hostd_core.ServeOptions, backend: Option<bool>) -> u8
+priv fn run_serve(options: hostd_core.ServeOptions, backend: Option<bool>) -> u8
     needs {
         std.sys.Host, std.sys.ProcSys, std.tasks.Tasks,
         hostdb.Engine, hostdb.Zlib, oscrypto.Native, oscrypto.Digests,
@@ -9,7 +9,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         hostd_device_workspace.DeviceNative, hostd_desktop_ipc.CrashPortsNative,
         ImagePath, Endpoint, hostdb.custody.Files, provider_child.Native, paths.Native, hello.Platform
     } {
-    let .Some(supplied) = opts.root else {
+    let .Some(supplied) = options.root else {
         hostd_core.log_stderr("--serve requires --root <dir>")
         return 1
     }
@@ -21,6 +21,8 @@ priv fn run_serve(opts: hostd_core.ServeOptions, backend: Option<bool>) -> u8
         std.path.file_name_view_in(flavor, supplied) is .Some(leaf) && !leaf.is_empty() && leaf != "." && leaf != ".." {
         root = std.path.join_in(flavor, real, leaf.to_owned())
     }
+    let opts = options.clone()
+    hostd_db.normalize_launch_options(mut opts, root, supplied)
     if opts.desktop_ipc {
         let _ = hostd_desktop_ipc.detach_inherited_crash_ports()
     }
@@ -28,9 +30,9 @@ priv fn run_serve(opts: hostd_core.ServeOptions, backend: Option<bool>) -> u8
     let now_ms = hostd_core.now_unix_ms()
     let lease = try {
         if opts.desktop_ipc && opts.delegated_owner {
-            hostd_db.OwnerLease.delegated(root, opts)?
+            hostd_db.OwnerLease.delegated(root, opts, supplied)?
         } else {
-            hostd_db.OwnerLease.acquire(root, opts.profile_namespace, now_ms, hostd_core.SignalNative.pid())?
+            hostd_db.OwnerLease.acquire(root, opts.profile_namespace, now_ms, hostd_core.SignalNative.pid(), supplied)?
         }
     } catch {
         e => {

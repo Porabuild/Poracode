@@ -120,3 +120,33 @@ priv fn write_sibling_owner_record(root: str, generation: str, started_at: str, 
     }
     .Some(record_path)
 }
+
+// Compare only launcher-supplied paths. Both leaves must be real directories,
+// and a missing path is never evidence of an alias.
+priv fn same_profile_root(root: str, launch_root: str) -> bool needs { std.sys.Fs, hostd_core.FsNative } {
+    if launch_root.is_empty() || launch_root == root { return false }
+    let .Ok(meta) = try std.sys.Fs.lstat(launch_root) else { return false }
+    if meta.kind != .Dir { return false }
+    let .Some(real) = hostd_core.canonicalize_path(root) else { return false }
+    hostd_core.canonicalize_path(launch_root) == .Some(real)
+}
+
+priv fn matches_launch_manifest(doc: hostdb.J, root: str, ns: str, launch_root: str) -> bool
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    if !same_profile_root(root, launch_root) { return false }
+    // A previous owner may have written both paths with the original spelling.
+    let original = if ns == strip_host_v1(root) { strip_host_v1(launch_root) } else { ns.clone() }
+    manifest_paths_match(doc, launch_root, original)
+}
+
+// Called after the launcher resolves the parent, before a fresh root exists.
+// Do not rewrite an independently specified namespace or unrelated fence.
+pub fn normalize_launch_options(mut opts: hostd_core.ServeOptions, root: str, supplied: str) {
+    if supplied == root || !supplied.ends_with(HOST_V1_SUFFIX) { return }
+    let original = strip_host_v1(supplied)
+    let canonical = strip_host_v1(root)
+    if opts.profile_namespace == original { opts.profile_namespace = canonical.clone() }
+    if opts.profile_namespace == canonical && opts.data_fence == .Some("$original$DATA_DB_FILE") {
+        opts.data_fence = .Some("$canonical$DATA_DB_FILE")
+    }
+}

@@ -1,0 +1,37 @@
+namespace supervisor_host_providers
+
+// Keep the in-flight prompt's reader and numeric request ID. A control
+// response must never finish that prompt or consume its completion.
+pub fn ThreadSessionService.steer_frame(mut svc: ThreadSessionService, thread: str, id: str, prompt: str)
+    -> Result<str, str> {
+    let .Some(idx) = find_entry_index(svc, thread) else { return .Err("Session closed.") }
+    if svc.entries[idx].adapter.lane != .CodexJsonRpc { return .Err("Live steering unavailable for this runtime.") }
+    let .Some(remote) = svc.entries[idx].adapter.remote_session_id else { return .Err("Session is not open.") }
+    let .Some(turn) = svc.entries[idx].adapter.active_turn_id else { return .Err("No active turn.") }
+    let text = streams.object([("type", .Str("text")), ("text", .Str(prompt.clone()))])
+    let params = streams.object([("threadId", .Str(remote.clone())), ("expectedTurnId", .Str(turn.clone())),
+        ("input", .List(std.buf.one(move text)))])
+    if !svc.entries[idx].adapter.codex_client.waiters.register(id) { return .Err("Steering queue is full.") }
+    .Ok(encode_json_line(streams.request(.Str(id.clone()), "turn/steer", move params)))
+}
+
+pub fn ThreadSessionService.take_steer(mut svc: ThreadSessionService, thread: str, id: str) -> Option<bool> {
+    let idx = find_entry_index(svc, thread)?
+    let result = svc.entries[idx].adapter.codex_client.waiters.take(id)?
+    .Some(result is .Ok(_))
+}
+
+pub fn ThreadSessionService.cancel_steer(mut svc: ThreadSessionService, thread: str, id: str) {
+    if find_entry_index(svc, thread) is .Some(idx) {
+        let _ = svc.entries[idx].adapter.codex_client.waiters.cancel(id)
+    }
+}
+
+// Persist only provider-issued IDs from runtimes that can reopen them.
+// A sidecar's local routing ID is not a provider session reference.
+pub fn ThreadSessionService.resumable_id(svc: ThreadSessionService, thread: str) -> Option<str> {
+    let idx = find_entry_index(svc, thread)?
+    let adapter = svc.entries[idx].adapter
+    if adapter.lane != .CodexJsonRpc && !adapter.can_load_session { return .None }
+    adapter.remote_session_id.clone()
+}

@@ -397,6 +397,7 @@ test "pullreq desktop comment composer and review dialog submit mutations" {
     assert h.speak("surface/pullreq/desktop/detail/detail-pane/content/summary-grid/main/conversation/comment/#1/body").contains("New comment")
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/tabs/changes/action")
     h.redraw()
+    assert h.find("surface/pullreq/desktop/detail/detail-pane/content/changes/files-head/review/mark").is_some()
     assert h.click("surface/pullreq/desktop/detail/detail-pane/content/changes/files-head/review/action")
     h.redraw()
     ui_pr_settle(mut h)

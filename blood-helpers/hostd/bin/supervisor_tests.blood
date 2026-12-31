@@ -110,3 +110,17 @@ test "retirement checks exact identities and prefixed scopes and fails closed" {
     assert !retirement_scopes_clear(.Null, "t1")
     assert !retirement_scopes_clear(.Arr([.Null]), "t1")
 }
+
+test "executor start timeout releases only the awaited launch and keeps late retirement fenced" {
+    let ex = Executor { root: "", id: "", migration: "", endpoint: "", authority: .Null, incarnation: 1, awaiting_start: "a" }
+    let pending = Session { instance: "a", ticket: 1, deadline: 100, input: [1,2,3] }
+    let other = Session { instance: "b", ticket: 2, deadline: 99 }
+    assert !expire_launch(mut ex, mut other, 100)
+    assert !expire_launch(mut ex, mut pending, 99) && ex.awaiting_start == "a"
+    assert expire_launch(mut ex, mut pending, 100)
+    assert ex.awaiting_start.is_empty() && pending.launch_expired && pending.closing && pending.input.is_empty()
+    assert pending.instance == "a" && !expire_launch(mut ex, mut pending, 101)
+    ex.awaiting_start = "b"
+    other.started = true
+    assert !expire_launch(mut ex, mut other, 101)
+}

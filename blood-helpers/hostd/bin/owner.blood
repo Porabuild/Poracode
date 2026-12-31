@@ -31,6 +31,7 @@ priv struct Session {
     method: str = ""
     before: hostdb.J = .Null
     waiting_launch: Option<hostd_repositories.SupervisorRequest> = .None
+    git_snapshot: Option<hostdb.J> = .None
     git_class: Option<supervisor_host_workspace.GitProcessClass> = .None
     sidecar: bool = false
     opening: str = ""
@@ -48,7 +49,11 @@ priv struct Session {
     input: Vec<u8> = []
     acknowledge: bool = false
     sent: u64 = 0
+    resumed: bool = false
+    steer_ticket: u64 = 0
+    steer_deadline: u64 = 0
     prompt: str = ""
+    launch_expired: bool = false
     started: bool = false
     exit_code: i64 = 1
     turn: u64 = 0
@@ -206,13 +211,21 @@ priv fn dispatch_job(
             start_session(ctx, mut owner, mut pipes, mut svc, launch, mut ex, recovery)
         },
         "startShell" | "startThread" | "ensureThreadRunning" => start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery),
-        "readTerminalScrollback" | "readTerminalSnapshot" | "sendThreadInput" | "writeTerminal" | "resizeTerminal" | "closeThread" | "interruptThread" => {
+        "readTerminalScrollback" | "readTerminalSnapshot" | "sendThreadInput" | "setPendingSteer" | "writeTerminal" | "resizeTerminal" | "closeThread" | "interruptThread" => {
             control_session(ctx, mut owner, mut svc, job)
         },
         "getAgentStatuses" | "detectAgents" | "detectWindowsAgents" => {
             let statuses = inventory(ctx, mut owner, mut pipes)
             if job.procedure == "detectWindowsAgents" { return .Ok(.Some(statuses.copy_at("windows"))) }
             .Ok(.Some(statuses))
+        },
+        "gitProjectSnapshot" => {
+            let first = hostd_repositories.SupervisorRequest {
+                id: job.id, deadline: job.deadline, size: job.size, procedure: "getGitStatus",
+                payload: hostdb.record([("projectLocation", job.payload.copy_at("projectLocation"))]),
+                git_snapshot: .Some(hostdb.J.object()),
+            }
+            start_git(ctx, mut owner, mut pipes, first, .None)
         },
         _ => start_git(ctx, mut owner, mut pipes, job, .None),
     }
@@ -246,6 +259,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                     hostd_core.log_stderr("Could not reconcile recovered terminals.")
                     Endpoint.close(ex.fd)
                     ex.established = false
+                    ex.awaiting_start = ""
                 }
             },
             .Err(msg) => hostd_core.log_stderr("Managed executor unavailable: $msg"),
@@ -257,7 +271,8 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
         let clock = hostd_core.now_unix_ms()
         drive_automations(ctx, mut owner, mut pipes, mut svc, mut ex, recovery, clock, clock >= next_tick)
         if clock >= next_tick { next_tick = clock + 1000 }
-        for _ in 0..8 {
+        let pending = ctx.removals.with_mutex { mut state => state.supervisor.pending.len() }
+        for _ in 0..std.num.min(pending, 8u64) {
             let .Some(job) = ctx.removals.with_mutex { mut state => state.supervisor.take_request() } else { break }
             if !job.schedule_run.is_empty() && !hostd_http_v3.schedule_active(ctx, job.schedule_run) { continue }
             match dispatch_job(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery) {
@@ -278,6 +293,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                     hostd_core.log_stderr("Executor connection lost: $msg")
                     Endpoint.close(ex.fd)
                     ex.established = false
+                    ex.awaiting_start = ""
                     for key in ex.operations.keys() {
                         if ex.operations.get_view(key) is .Some(k) && owner.sessions.remove(k) is .Some(s) {
                             svc.runtime.execd.mark_retirement_unconfirmed(s.thread)
@@ -301,6 +317,11 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                 continue
             }
             let now = hostd_core.now_unix_ms()
+            if session.steer_ticket != 0 && now >= session.steer_deadline {
+                svc.cancel_steer(session.thread, "poracode-steer-${session.steer_ticket}")
+                uncertain_steer(ctx, session.steer_ticket)
+                session.steer_ticket = 0
+            }
             let keep = session.deadline == 0 || now < session.deadline
             if keep {
                 let sending = !session.input.is_empty()
@@ -310,7 +331,7 @@ priv fn run_supervisor(move ctx: hostd_http_v3.ServerContext, options: Superviso
                     if svc.ack_outbound_write(session.thread, gen) is .Err(_) { keep = false }
                 }
                 if session.structured && !session.started && session.immediate {
-                    keep = started(ctx, mut svc, mut session)
+                    keep = started(ctx, mut svc, mut session, .None)
                 }
                 match result {
                     .Err(_) => { keep = false },

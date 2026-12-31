@@ -9,7 +9,7 @@ priv fn memory_refusal(req: hostd_transport.HttpRequest, code: str) -> hostd_tra
     }
 }
 
-priv fn memory_settings(ctx: ServerContext) -> Option<hostdb.J>
+pub fn memory_settings(ctx: ServerContext) -> Option<hostdb.J>
     needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
     let .Ok((raw, _)) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } } else { return .None }
     let settings = hostdb.read_json(raw)?.copy_at("memory")

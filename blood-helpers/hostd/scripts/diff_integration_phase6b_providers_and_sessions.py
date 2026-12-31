@@ -40,11 +40,17 @@ def main() -> int:
 
     for case in (agent_case, acp_case):
         for binary in (args.rust, args.blood):
-            case(binary)
+            if case == acp_case:
+                acp_case(binary, resume=binary == args.blood)
+            else:
+                case(binary)
             print(f"{case.__name__} passed for {binary}")
     for binary in (args.rust, args.blood):
         sidecar_case(binary, expect_exit_event=binary == args.blood)
         print(f"versioned runtime and lazy sidecar passed for {binary}")
+    from live_turn import live_turn
+    live_turn(args.blood)
+    print("Live steer, interrupt and resume passed")
     print(f"{len(TESTS)} full Rust integration scenarios still pending")
     return 0
 
