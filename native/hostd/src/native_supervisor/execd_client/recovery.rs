@@ -136,6 +136,10 @@ pub(super) struct FencedInventory {
     binding: Value,
     receipt: Value,
     pub(super) orphans: std::collections::HashMap<String, Value>,
+    /// Already-retired orphan identities and proofs retained so duplicate
+    /// `orphan-retired` frames (e.g. concurrent `retire-orphan` / lease expiry)
+    /// validate and succeed idempotently instead of failing the connection.
+    pub(super) retired_orphans: std::collections::HashMap<String, (Value, Value)>,
     /// Ended executions whose last output the executor still holds.
     pub(super) finals: std::collections::HashMap<String, Value>,
     /// The newest launch sequence the executor knows for each scope.
@@ -151,6 +155,7 @@ impl FencedInventory {
             binding: json!({}),
             receipt: json!({}),
             orphans,
+            retired_orphans: Default::default(),
             finals: Default::default(),
             latest: Default::default(),
             on_release: None,
@@ -394,6 +399,7 @@ impl Transfer {
                     binding: b.clone(),
                     receipt: receipt.clone(),
                     orphans: std::mem::take(&mut self.orphans),
+                    retired_orphans: Default::default(),
                     finals: std::mem::take(&mut self.finals),
                     latest: std::mem::take(&mut self.latest),
                     on_release: None,
@@ -512,25 +518,32 @@ pub(super) fn orphan_retired(
         .as_mut()
         .filter(|s| s.active)
         .ok_or("No active recovery snapshot.")?;
-    let item = state
-        .orphans
-        .get(&generation)
-        .ok_or("Unknown orphan retirement.")?;
-    if frame["v"] != 6
-        || frame["rootId"] != conn.root_id
-        || ["operationId", "operationSeq", "leaseId"]
-            .iter()
-            .any(|key| frame[*key] != item[*key])
-        || !exact(
-            &frame["proof"],
-            &[
-                "executorConfirmed",
-                "kernelEmpty",
-                "resourcesJoined",
-                "launchEffectsFenced",
-            ],
-        )
-    {
+    let valid_envelope = |item: &Value| {
+        frame["v"] == 6
+            && frame["rootId"] == conn.root_id
+            && ["operationId", "operationSeq", "leaseId"]
+                .iter()
+                .all(|key| frame[*key] == item[*key])
+            && exact(
+                &frame["proof"],
+                &[
+                    "executorConfirmed",
+                    "kernelEmpty",
+                    "resourcesJoined",
+                    "launchEffectsFenced",
+                ],
+            )
+    };
+    let Some(item) = state.orphans.get(&generation) else {
+        if let Some((retired_item, recorded_proof)) = state.retired_orphans.get(&generation) {
+            if !valid_envelope(retired_item) || frame["proof"] != *recorded_proof {
+                return Err("Orphan retirement differs from the active inventory.".into());
+            }
+            return Ok((generation, true));
+        }
+        return Err("Unknown orphan retirement.".into());
+    };
+    if !valid_envelope(item) {
         return Err("Orphan retirement differs from the active inventory.".into());
     }
     let mut proof = frame["proof"].clone();
@@ -568,7 +581,11 @@ pub(super) fn orphan_retired(
                 eprintln!("Failed to project retired execution status");
             });
         }
-        state.orphans.remove(&generation);
+        if let Some(retired_item) = state.orphans.remove(&generation) {
+            state
+                .retired_orphans
+                .insert(generation.clone(), (retired_item, frame["proof"].clone()));
+        }
         if state.orphans.is_empty() {
             state.on_release = None;
         }
@@ -600,13 +617,18 @@ pub(super) fn reconcile_unresolved(
     }
     let generation = uuid(frame, "executionGenerationId")?;
     let guard = lock_unpoisoned(&conn.recovery_receipt);
-    if let Some(state) = guard.as_ref().filter(|s| s.active)
-        && let Some(item) = state.orphans.get(&generation)
-        && ["operationId", "operationSeq", "leaseId"]
-            .iter()
-            .any(|key| frame[*key] != item[*key])
-    {
-        return Err("Executor reconcile-unresolved differs from the active inventory.".into());
+    if let Some(state) = guard.as_ref().filter(|s| s.active) {
+        let expected = state
+            .orphans
+            .get(&generation)
+            .or_else(|| state.retired_orphans.get(&generation).map(|(item, _)| item));
+        if let Some(item) = expected
+            && ["operationId", "operationSeq", "leaseId"]
+                .iter()
+                .any(|key| frame[*key] != item[*key])
+        {
+            return Err("Executor reconcile-unresolved differs from the active inventory.".into());
+        }
     }
     Ok(generation)
 }

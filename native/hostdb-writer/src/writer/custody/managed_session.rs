@@ -294,6 +294,7 @@ fn record_orphan_retirement(tx: &Transaction<'_>, params: &Value) -> OpResult<Va
                           WHERE old_i.executor_instance_id=c.executor_instance_id
                             AND old_i.root_id=c.root_id
                             AND old_i.executor_store_id=cur_i.executor_store_id)
+               AND c.root_epoch IS NOT NULL
                AND c.state IN ('reconciling','unresolved','dispatching','retiring')
                AND c.scope_key=?4
                AND (c.os_pid IS NULL OR c.os_pid=?5)
@@ -374,16 +375,16 @@ fn record_orphan_retirement(tx: &Transaction<'_>, params: &Value) -> OpResult<Va
             ],
         )
         .map_err(sql_failed)?;
-        tx.execute(
-            "UPDATE execution_operations
-             SET state=CASE WHEN state='prepared' THEN 'rejected' WHEN lease_id=?1 THEN 'completed' ELSE 'failed' END,
-                 updated_at=?2
-             WHERE execution_generation_id=?3 AND kind='re-adopt'
-               AND state IN ('prepared','dispatching','acknowledged','ambiguous')",
-            rusqlite::params![new_lease, now, generation],
-        )
-        .map_err(sql_failed)?;
     }
+    tx.execute(
+        "UPDATE execution_operations
+         SET state=CASE WHEN state='prepared' THEN 'rejected' WHEN lease_id=?1 THEN 'completed' ELSE 'failed' END,
+             updated_at=?2
+         WHERE execution_generation_id=?3 AND kind='re-adopt'
+           AND state IN ('prepared','dispatching','acknowledged','ambiguous')",
+        rusqlite::params![new_lease, now, generation],
+    )
+    .map_err(sql_failed)?;
     let retirement_id = super::retirement::retirement_id(operation);
     if claim_executor != current_executor || claim_state == "unresolved" {
         tx.execute(
@@ -434,6 +435,13 @@ fn record_orphan_retirement(tx: &Transaction<'_>, params: &Value) -> OpResult<Va
         let mut dispatch = params.clone();
         dispatch["action"] = json!("dispatchRetirement");
         super::retirement::apply(tx, &dispatch)?;
+    } else if claim_state == "dispatching" {
+        tx.execute(
+            "UPDATE execution_claims SET state='reconciling',updated_at=?1
+             WHERE execution_generation_id=?2",
+            rusqlite::params![now, generation],
+        )
+        .map_err(sql_failed)?;
     }
     let mut complete = params.clone();
     complete["action"] = json!("completeExecutorRetirement");

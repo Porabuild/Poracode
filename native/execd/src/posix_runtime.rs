@@ -2989,19 +2989,13 @@ impl Daemon {
             self.begin_shutdown();
         }
         // Finish controllers whose process and output stream are done and
-        // whose process group is empty. Defer while a v6 recovery snapshot is
-        // in flight before `open` so an orphan finishing mid-transfer neither
-        // invalidates the snapshot revision nor drops its `orphan-retired` frame.
-        let done: Vec<String> = if self.recovery.is_some() && self.active.is_none() && !self.ending
-        {
-            Vec::new()
-        } else {
-            self.controllers
-                .iter()
-                .filter(|(_, c)| c.exited.is_some() && c.reader_eof)
-                .map(|(k, _)| k.clone())
-                .collect()
-        };
+        // whose process group is empty.
+        let done: Vec<String> = self
+            .controllers
+            .iter()
+            .filter(|(_, c)| c.exited.is_some() && c.reader_eof)
+            .map(|(k, _)| k.clone())
+            .collect();
         for key in done {
             let empty = self
                 .controllers

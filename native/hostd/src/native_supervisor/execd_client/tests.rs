@@ -2014,3 +2014,59 @@ fn orphan_reconcile_respects_capability_and_wakes_on_reconcile_unresolved() {
         "reconcile-unresolved must wake waiter immediately"
     );
 }
+
+#[test]
+fn duplicate_orphan_retired_is_idempotent_and_rejects_mismatched_proof() {
+    let (conn, _rx) = managed_test_connection();
+    let gen_id = "00000000-0000-4000-8000-000000000020";
+    let lease_id = "00000000-0000-4000-8000-000000000021";
+    let item = json!({
+        "executionGenerationId": gen_id,
+        "operationId": gen_id,
+        "operationSeq": 9,
+        "scopeKey": "pi:thread-dup",
+        "leaseId": lease_id,
+        "state": "orphaned"
+    });
+    let proof = json!({
+        "executorConfirmed": true,
+        "kernelEmpty": true,
+        "resourcesJoined": true,
+        "launchEffectsFenced": true
+    });
+    let mut inventory = recovery::FencedInventory::test_active(HashMap::new());
+    inventory
+        .retired_orphans
+        .insert(gen_id.to_owned(), (item, proof.clone()));
+    *lock_unpoisoned(&conn.recovery_receipt) = Some(inventory);
+
+    let frame = json!({
+        "v": 6,
+        "type": "orphan-retired",
+        "rootId": conn.root_id,
+        "operationId": gen_id,
+        "operationSeq": 9,
+        "executionGenerationId": gen_id,
+        "leaseId": lease_id,
+        "proof": proof
+    });
+    assert_eq!(
+        recovery::orphan_retired(&conn, &frame),
+        Ok((gen_id.to_owned(), true))
+    );
+
+    // Mismatched proof must still be rejected.
+    let mut bad_proof = frame.clone();
+    bad_proof["proof"]["kernelEmpty"] = json!(false);
+    assert!(recovery::orphan_retired(&conn, &bad_proof).is_err());
+
+    // Mismatched lease must still be rejected.
+    let mut bad_lease = frame.clone();
+    bad_lease["leaseId"] = json!("00000000-0000-4000-8000-000000000099");
+    assert!(recovery::orphan_retired(&conn, &bad_lease).is_err());
+
+    // Completely unknown generation must still be rejected.
+    let mut unknown = frame;
+    unknown["executionGenerationId"] = json!("00000000-0000-4000-8000-000000000098");
+    assert!(recovery::orphan_retired(&conn, &unknown).is_err());
+}
