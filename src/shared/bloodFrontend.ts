@@ -56,9 +56,16 @@ export const bloodFrontendReadyMessageSchema = z.object({
 });
 export type BloodFrontendReadyMessage = z.infer<typeof bloodFrontendReadyMessageSchema>;
 
-export const bloodFrontendCommandSchema = z.object({
-  type: z.literal("focus"),
-});
+export const bloodFrontendCommandSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("bootstrap"),
+    protocolVersion: z.literal(BLOOD_FRONTEND_PROTOCOL_VERSION),
+    pairingUrl: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("focus"),
+  }),
+]);
 export type BloodFrontendCommand = z.infer<typeof bloodFrontendCommandSchema>;
 
 export function bloodFrontendBinaryName(platform: NodeJS.Platform): string {

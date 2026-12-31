@@ -563,9 +563,17 @@ jobs:
           if [ "${{ matrix.platform }}" = win ]; then
             node scripts/prepare-blood-helpers.mjs --check release/win-unpacked/resources/blood-helpers
             node scripts/prepare-blood-helpers.mjs --check-host release/win-unpacked/resources
+            if [[ -f release/win-unpacked/resources/blood-frontend/manifest.json ]]; then
+              node scripts/prepare-blood-frontend.mjs --check release/win-unpacked/resources/blood-frontend --target win32-x64
+            fi
           else
             node scripts/prepare-blood-helpers.mjs --check release/linux*-unpacked/resources/blood-helpers
             node scripts/prepare-blood-helpers.mjs --check-host release/linux*-unpacked/resources
+            for frontend_dir in release/linux*-unpacked/resources/blood-frontend; do
+              if [[ -f "$frontend_dir/manifest.json" ]]; then
+                node scripts/prepare-blood-frontend.mjs --check "$frontend_dir" --target "linux-${{ matrix.arch }}"
+              fi
+            done
           fi
 
       - name: Launch packaged Windows desktop

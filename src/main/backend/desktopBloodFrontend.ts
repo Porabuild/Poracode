@@ -5,6 +5,7 @@ import {
   BLOOD_FRONTEND_HELLO_TIMEOUT_MS,
   BLOOD_FRONTEND_PROTOCOL_VERSION,
   BLOOD_FRONTEND_STABILITY_WINDOW_MS,
+  bloodFrontendCommandSchema,
   bloodFrontendReadyMessageSchema,
 } from "@/shared/bloodFrontend";
 import type {
@@ -54,6 +55,11 @@ export interface LaunchBloodFrontendOptions {
   };
   readonly rootDir: string;
   readonly channel: string;
+  /**
+   * Single-use loopback pairing URL delivered privately over `stdin` as a
+   * `bootstrap` JSON line (never passed via CLI argv or environment).
+   */
+  readonly pairingUrl?: string;
   /** False for start-minimized / login launches so Blood Frontend starts hidden in tray. */
   readonly showOnReady?: boolean;
   readonly assignWindowsJobPid?: (pid: number) => Promise<void>;
@@ -273,6 +279,16 @@ export class DesktopBloodFrontend {
     };
   }
 
+  /**
+   * Latches a pre-launch fallback (for example when managed loopback bootstrap
+   * is unavailable) so status reporting and restart prompts never treat Blood
+   * Frontend as still launchable in this session.
+   */
+  recordFallback(reason: FrontendFallbackReason, detail: string): void {
+    this.launchAttempted = true;
+    this.latchFallback(reason, detail, false);
+  }
+
   /** Send a JSON focus command to an active Blood Frontend child. Returns true if sent. */
   focus(): boolean {
     if (!this.isActive) return false;
@@ -298,6 +314,21 @@ export class DesktopBloodFrontend {
     // Single Host Owner Invariant: verify the parent desktop still holds the
     // exclusive host owner lease before spawning a delegated UI child.
     options.ownerLease.assertActive();
+
+    const bootstrapCommand =
+      options.pairingUrl !== undefined
+        ? bloodFrontendCommandSchema.safeParse({
+            type: "bootstrap",
+            protocolVersion: BLOOD_FRONTEND_PROTOCOL_VERSION,
+            pairingUrl: options.pairingUrl,
+          })
+        : null;
+    if (bootstrapCommand && !bootstrapCommand.success) {
+      const detail = "Blood Frontend bootstrap pairing URL is invalid.";
+      this.launchAttempted = true;
+      this.latchFallback("handshake", detail, false, options.onFallback);
+      return { launched: false, reason: "handshake", detail };
+    }
 
     this.launchAttempted = true;
     this.state = "launching";
@@ -526,6 +557,27 @@ export class DesktopBloodFrontend {
           options.onFallback,
         );
       });
+
+      if (bootstrapCommand) {
+        const stdin = child.stdin;
+        if (!stdin || stdin.destroyed || !stdin.writable) {
+          failDuringLaunch(
+            "handshake",
+            "Blood Frontend stdin pipe is unavailable for bootstrap.",
+            true,
+          );
+          return;
+        }
+        try {
+          stdin.write(`${JSON.stringify(bootstrapCommand.data)}\n`, () => undefined);
+        } catch {
+          failDuringLaunch(
+            "handshake",
+            "Failed to write bootstrap command to Blood Frontend stdin.",
+            true,
+          );
+        }
+      }
     });
   }
 

@@ -13,6 +13,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -28,6 +29,18 @@ import { verifyMacCodeSignature } from "./sign-mac-execd.mjs";
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const defaultOutDir = join(repoRoot, "resources", "blood-frontend");
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
+const RUNTIME_ASSET_FILES = [
+  "artwork.json",
+  "provider-commands.json",
+  "file-marks.pack",
+  "usage-catalog.json",
+  "contract.json",
+  "changelog.json",
+  "notification.mp3",
+  "LUCIDE-LICENSE.txt",
+  "MATERIAL-ICON-THEME-LICENSE.txt",
+];
+const RUNTIME_ASSET_DIRS = ["locales", "fonts", "notices", "speech"];
 
 export function parseArgs(argv) {
   const options = {
@@ -119,9 +132,13 @@ export function validateFrontendHello(hello, expectedPlatform, expectedArch) {
     expectedPlatform,
     `Blood frontend platform mismatch: expected ${expectedPlatform}, got ${hello.platform}`,
   );
-  assert.equal(
-    hello.arch,
-    expectedArch,
+  const archCompatible =
+    hello.arch === expectedArch ||
+    (expectedPlatform === "darwin" &&
+      ((expectedArch === "universal" && (hello.arch === "arm64" || hello.arch === "x64")) ||
+        hello.arch === "universal"));
+  assert(
+    archCompatible,
     `Blood frontend arch mismatch: expected ${expectedArch}, got ${hello.arch}`,
   );
   return {
@@ -161,21 +178,110 @@ export function probeFrontendHello(binaryPath, target, { run = execFileSync } = 
   return validateFrontendHello(parsed, platform, arch);
 }
 
+function altBinaryFilename(target) {
+  return target.startsWith("win32-") ? "Poracode.exe" : "Poracode";
+}
+
+function isExcludedAssetBinary(name) {
+  const lower = name.toLowerCase();
+  return (
+    lower === "poracode" ||
+    lower === "poracode.exe" ||
+    lower.startsWith("poracode-hostd") ||
+    lower.startsWith("poracode-execd") ||
+    lower.startsWith("poracode-blood-frontend") ||
+    lower.startsWith("sidecar")
+  );
+}
+
 function resolveBinaryFromSource(sourcePath, target) {
   const stat = statSync(sourcePath, { throwIfNoEntry: false });
   if (!stat) {
     throw new Error(`Blood frontend source not found: ${sourcePath}`);
   }
   const filename = bloodFrontend.binaryFilename(target);
+  const altFilename = altBinaryFilename(target);
   if (stat.isFile()) return sourcePath;
   if (stat.isDirectory()) {
-    const nested = join(sourcePath, target, filename);
-    if (existsSync(nested)) return nested;
-    const flat = join(sourcePath, filename);
-    if (existsSync(flat)) return flat;
+    for (const candidate of [
+      join(sourcePath, target, filename),
+      join(sourcePath, filename),
+      join(sourcePath, target, altFilename),
+      join(sourcePath, altFilename),
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
     throw new Error(`Blood frontend binary for ${target} not found in directory: ${sourcePath}`);
   }
   throw new Error(`Blood frontend source must be a regular file or directory: ${sourcePath}`);
+}
+
+function resolveAssetsSourceDir(sourcePath, binarySource) {
+  const candidates = [dirname(binarySource)];
+  const sourceStat = lstatSync(sourcePath, { throwIfNoEntry: false });
+  if (sourceStat && !sourceStat.isSymbolicLink() && sourceStat.isDirectory()) {
+    if (!candidates.includes(sourcePath)) candidates.push(sourcePath);
+    candidates.push(join(sourcePath, "assets"));
+  }
+  const nestedAssetsPath = join(sourcePath, "assets");
+  for (const dir of candidates) {
+    const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+    if (!dirStat) continue;
+    if (dir === nestedAssetsPath && dirStat.isSymbolicLink()) {
+      throw new Error(`Blood frontend assets directory cannot be a symlink: ${dir}`);
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+    const contractPath = join(dir, "contract.json");
+    const contractStat = lstatSync(contractPath, { throwIfNoEntry: false });
+    if (!contractStat) continue;
+    assert(
+      !contractStat.isSymbolicLink() && contractStat.isFile(),
+      `Blood frontend asset must be a regular file: ${contractPath}`,
+    );
+    return dir;
+  }
+  return null;
+}
+
+function copyAssetDirectoryRecursive(srcDir, destDir) {
+  const srcStat = lstatSync(srcDir);
+  assert(
+    !srcStat.isSymbolicLink() && srcStat.isDirectory(),
+    `Blood frontend asset directory must be a regular directory: ${srcDir}`,
+  );
+  mkdirSync(destDir, { recursive: true });
+  for (const entry of readdirSync(srcDir)) {
+    const srcPath = join(srcDir, entry);
+    const entryStat = lstatSync(srcPath);
+    assert(!entryStat.isSymbolicLink(), `Blood frontend asset cannot be a symlink: ${srcPath}`);
+    if (entryStat.isDirectory()) {
+      copyAssetDirectoryRecursive(srcPath, join(destDir, entry));
+      continue;
+    }
+    assert(entryStat.isFile(), `Blood frontend asset must be a regular file: ${srcPath}`);
+    if (isExcludedAssetBinary(entry)) continue;
+    copyFileSync(srcPath, join(destDir, entry));
+  }
+}
+
+export function stageRuntimeAssets(assetsSourceDir, assetsDestDir) {
+  mkdirSync(assetsDestDir, { recursive: true });
+  for (const filename of RUNTIME_ASSET_FILES) {
+    const srcPath = join(assetsSourceDir, filename);
+    const stat = lstatSync(srcPath, { throwIfNoEntry: false });
+    if (!stat) continue;
+    assert(
+      !stat.isSymbolicLink() && stat.isFile(),
+      `Blood frontend asset must be a regular file: ${srcPath}`,
+    );
+    copyFileSync(srcPath, join(assetsDestDir, filename));
+  }
+  for (const dirnameEntry of RUNTIME_ASSET_DIRS) {
+    const srcPath = join(assetsSourceDir, dirnameEntry);
+    const stat = lstatSync(srcPath, { throwIfNoEntry: false });
+    if (!stat) continue;
+    copyAssetDirectoryRecursive(srcPath, join(assetsDestDir, dirnameEntry));
+  }
 }
 
 export function publishBloodFrontend(outDir, stage) {
@@ -250,6 +356,11 @@ export function stageBloodFrontend({
     const stagedBin = join(targetDir, filename);
     copyFileSync(binarySource, stagedBin);
     if (platform !== "win32") chmodSync(stagedBin, 0o755);
+
+    const assetsSourceDir = resolveAssetsSourceDir(sourcePath, binarySource);
+    if (assetsSourceDir) {
+      stageRuntimeAssets(assetsSourceDir, join(nextDir, "assets"));
+    }
 
     if (platform === "darwin" && macSignatureTeam) {
       verifySignature(stagedBin, macSignatureTeam);

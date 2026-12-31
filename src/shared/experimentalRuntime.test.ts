@@ -6,6 +6,7 @@ import {
 } from "./experimentalRuntime";
 import {
   bloodFrontendCandidateTargets,
+  bloodFrontendCommandSchema,
   bloodFrontendHelloSchema,
   bloodFrontendManifestSchema,
   bloodFrontendReadyMessageSchema,
@@ -184,5 +185,29 @@ describe("bloodFrontend shared schemas & target resolution", () => {
     expect(
       bloodFrontendReadyMessageSchema.safeParse({ type: "ready", protocolVersion: 2 }).success,
     ).toBe(false);
+
+    expect(bloodFrontendCommandSchema.safeParse({ type: "focus" }).success).toBe(true);
+    expect(
+      bloodFrontendCommandSchema.safeParse({
+        type: "bootstrap",
+        protocolVersion: 1,
+        pairingUrl: "http://127.0.0.1:41234/#token=secret",
+      }).success,
+    ).toBe(true);
+    expect(
+      bloodFrontendCommandSchema.safeParse({
+        type: "bootstrap",
+        protocolVersion: 2,
+        pairingUrl: "http://127.0.0.1:41234/#token=secret",
+      }).success,
+    ).toBe(false);
+    expect(
+      bloodFrontendCommandSchema.safeParse({
+        type: "bootstrap",
+        protocolVersion: 1,
+        pairingUrl: "",
+      }).success,
+    ).toBe(false);
+    expect(bloodFrontendCommandSchema.safeParse({ type: "unknown" }).success).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ const { lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } = require(
 const { join } = require("node:path");
 
 const FRONTEND_NAME = "poracode-blood-frontend";
+const ASSETS_DIRNAME = "assets";
 const MANIFEST_FORMAT_VERSION = 1;
 const PROTOCOL_VERSION = 1;
 const MAX_BINARY_BYTES = 256 * 1024 * 1024;
@@ -190,7 +191,7 @@ function pruneForeignBloodFrontend(root, platform, archName) {
 
   const removed = [];
   for (const entry of readdirSync(root)) {
-    if (entry === "manifest.json" || keep.has(entry)) continue;
+    if (entry === "manifest.json" || entry === ASSETS_DIRNAME || keep.has(entry)) continue;
     if (!VALID_TARGET_SET.has(entry)) continue;
     const foreignPath = join(root, entry);
     const entryStat = lstatSync(foreignPath);
@@ -315,11 +316,38 @@ function verifyBloodFrontend(root, platform, arches, { refresh = false } = {}) {
     binaries.push(binPath);
   }
 
-  const actual = readdirSync(root, { recursive: true }).filter((name) => {
+  const assetsDir = join(root, ASSETS_DIRNAME);
+  const assetsDirStat = lstatSync(assetsDir, { throwIfNoEntry: false });
+  if (assetsDirStat) {
+    assert(
+      !assetsDirStat.isSymbolicLink() && assetsDirStat.isDirectory(),
+      `Invalid Blood frontend assets directory: ${assetsDir}`,
+    );
+  }
+
+  for (const topEntry of readdirSync(root)) {
+    if (
+      topEntry === "manifest.json" ||
+      topEntry === ASSETS_DIRNAME ||
+      uniqueTargets.has(topEntry)
+    ) {
+      continue;
+    }
+    const topStat = lstatSync(join(root, topEntry));
+    assert(!topStat.isSymbolicLink(), `Linked Blood frontend resource: ${topEntry}`);
+    assert.fail(`Unexpected Blood frontend resources: ${topEntry}`);
+  }
+
+  const actual = [];
+  for (const name of readdirSync(root, { recursive: true })) {
     const entry = lstatSync(join(root, name));
     assert(!entry.isSymbolicLink(), `Linked Blood frontend resource: ${name}`);
-    return !entry.isDirectory();
-  });
+    if (entry.isDirectory()) continue;
+    assert(entry.isFile(), `Invalid Blood frontend resource: ${name}`);
+    const normalizedName = name.replaceAll("\\", "/");
+    if (normalizedName.startsWith(`${ASSETS_DIRNAME}/`)) continue;
+    actual.push(name);
+  }
   assert.deepEqual(actual.sort(), expected.sort(), "Unexpected Blood frontend resources");
 
   if (refresh) {

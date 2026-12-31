@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { createReadStream, lstatSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   BLOOD_FRONTEND_MAX_BYTES,
@@ -158,6 +158,67 @@ function parseSafeRelativeSegments(rawRelativePath: string): string[] | null {
     if (!segment || segment === "." || segment === "..") return null;
   }
   return segments;
+}
+
+function verifyStagedAssets(root: string, verifyNested: boolean): BinaryLocationFailure | null {
+  const assetsRoot = join(root, "assets");
+  let assetsStat: ReturnType<typeof lstatSync>;
+  try {
+    assetsStat = lstatSync(assetsRoot);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return null;
+    return {
+      ok: false,
+      reason: "invalid",
+      detail: "Blood Frontend staged assets directory could not be inspected.",
+    };
+  }
+  if (assetsStat.isSymbolicLink() || !assetsStat.isDirectory()) {
+    return {
+      ok: false,
+      reason: "invalid",
+      detail: "Blood Frontend staged assets root must be a regular directory.",
+    };
+  }
+  if (!verifyNested) return null;
+
+  let entries: string[];
+  try {
+    entries = readdirSync(assetsRoot, { recursive: true, encoding: "utf8" });
+  } catch {
+    return {
+      ok: false,
+      reason: "invalid",
+      detail: "Blood Frontend staged assets directory could not be read.",
+    };
+  }
+  for (const entry of entries) {
+    let entryStat: ReturnType<typeof lstatSync>;
+    try {
+      entryStat = lstatSync(join(assetsRoot, entry));
+    } catch {
+      return {
+        ok: false,
+        reason: "invalid",
+        detail: "Blood Frontend staged asset could not be inspected.",
+      };
+    }
+    if (entryStat.isSymbolicLink()) {
+      return {
+        ok: false,
+        reason: "invalid",
+        detail: "Blood Frontend staged assets cannot contain symlinks.",
+      };
+    }
+    if (!entryStat.isDirectory() && !entryStat.isFile()) {
+      return {
+        ok: false,
+        reason: "invalid",
+        detail: "Blood Frontend staged assets must contain only regular files and directories.",
+      };
+    }
+  }
+  return null;
 }
 
 export async function verifyStagedBinary(
@@ -358,6 +419,11 @@ export async function verifyStagedBinary(
         detail: `Blood Frontend binary SHA-256 mismatch for ${selectedTarget}.`,
       };
     }
+  }
+
+  const assetsError = verifyStagedAssets(root, options.verifyChecksum);
+  if (assetsError) {
+    return assetsError;
   }
 
   return { ok: true, binaryPath, manifestVersion: manifest.frontendVersion };
