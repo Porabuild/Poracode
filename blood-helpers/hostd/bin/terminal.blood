@@ -60,6 +60,9 @@ priv fn control_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     if !s.agent && (job.procedure == "sendThreadInput" || job.procedure == "interruptThread") {
         return .Err(invalid("Agent session required."))
     }
+    if !s.schedule_run.is_empty() && !s.agent && job.id != 0 {
+        return .Err(hostd_repositories.domain_err(404, "session_not_found", "No live terminal."))
+    }
     if job.payload.str_at("terminalInstanceId") is .Some(instance) && instance != s.instance {
         return .Err(hostd_repositories.domain_err(409, "generation_mismatch", "The terminal has changed."))
     }
@@ -127,6 +130,7 @@ priv fn publish_output(ctx: hostd_http_v3.ServerContext, mut s: Session, bytes: 
         while cut < s.tail.len() && (s.tail[cut] & 192) == 128 { cut += 1 }
         s.tail = s.tail[cut..s.tail.len()].to_vec()
     }
+    if !s.schedule_run.is_empty() { return true }
     let ev = hostdb.record([("type", .Str("thread-output")), ("threadId", .Str(s.thread.clone())), ("data", .Str(data)),
         ("fromCursor", .Int(from.to_i64())), ("outputLength", .Int(s.cursor.to_i64())),
         ("terminalInstanceId", .Str(s.instance.clone())), ("terminalColumns", .Int(s.cols.to_i64()))])

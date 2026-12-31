@@ -18,6 +18,9 @@ priv struct SupervisorOptions {
     home: Option<str>
     shell: str
     guard: supervisor_host_core.LaunchGuard
+    image: Option<str> = .None
+    scanner: Option<str> = .None
+    relay: Option<str> = .None
     git: Option<str> = .None
     execd: Option<str> = .None
     node: Option<str> = .None
@@ -54,6 +57,7 @@ priv fn verified_helper(path: str, slot: str, protocol: u64) -> bool
     if output.status != .Code(0) { return false }
     let .Some(doc) = hostdb.read_json(std.bytes.Bytes.into_str_lossy(move output.stdout)) else { return false }
     let expected = "poracode-$slot"
+    if slot == "mcp-relay" { return doc.is_text("helper", expected) && doc.is_true("probe") && doc.unsigned_at("relayConfigVersion") == .Some(protocol) }
     doc.str_at("helper") == .Some(expected) && doc.unsigned_at("protocolVersion") == .Some(protocol)
 }
 
@@ -85,6 +89,10 @@ priv fn supervisor_options(plan: hello.Selection, opts: hostd_core.ServeOptions,
         search: supervisor_host_core.BinarySearchSnapshot.capture(),
         shell: if std.os.target() is .Windows { std.sys.Env.var("COMSPEC") ?? "cmd.exe" } else { std.sys.Env.var("SHELL") ?? "/bin/sh" },
         guard: supervisor_host_core.LaunchGuard.from_env(),
+        image: image.clone(),
+        scanner: if std.sys.Env.var("PORACODE_DISABLE_USAGE_SCANNER") == .Some("1") { .None }
+            else { pick_helper(plan, "usage-scanner", 2, launch.input("PORACODE_USAGE_SCANNER_BIN"), image) },
+        relay: pick_helper(plan, "mcp-relay", 1, launch.input("PORACODE_MCP_RELAY_BIN"), image),
         git: pick_helper(plan, "git-helper", 6, launch.input("PORACODE_GIT_HELPER_BIN"), image),
         execd: pick_helper(plan, "execd", 5, executor, image),
         node, entry,

@@ -1,0 +1,22 @@
+{
+  "providerId": "claude",
+  "home": ".claude",
+  "model": "claude-sonnet",
+  "disabledProviders": [
+    "codex",
+    "copilot",
+    "grok",
+    "gemini",
+    "commandcode",
+    "muse",
+    "factory",
+    "zai",
+    "devin",
+    "kimi",
+    "qwen",
+    "qoder",
+    "antigravity",
+    "opencode",
+    "fx"
+  ]
+}

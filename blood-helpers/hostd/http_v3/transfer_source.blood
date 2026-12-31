@@ -1,0 +1,97 @@
+namespace hostd_http_v3
+
+priv fn transfer_source(ctx: ServerContext, body: hostdb.J) -> Result<(hostdb.J, hostdb.J), hostd_repositories.DomainError>
+    needs { hostdb.Engine } {
+    let .Some(tid) = body.owned_at("threadId") else { return .Err(transfer_invalid("threadId is required.")) }
+    let .Ok(source) = domain_db(ctx, "read_transfer_source", hostdb.record([("id", .Str(tid))])) else { return .Err(transfer_error()) }
+    let thread = source.copy_at("thread")
+    if !thread.is_object() { return .Err(hostd_repositories.domain_err(404, "thread_not_found", "Thread not found.")) }
+    let .Ok(project) = domain_db(ctx, "read_project", hostdb.record([("id", thread.copy_at("projectId"))])) else { return .Err(transfer_error()) }
+    .Ok((thread, project))
+}
+
+priv fn source_blocker(thread: hostdb.J, project: hostdb.J) -> str {
+    if !thread.is_text("presentationMode", "gui") { return "not_chat" }
+    match thread.str_at("status") ?? "inactive" {
+        "inactive" | "idle" | "finished" | "error" => (),
+        _ => return "busy",
+    }
+    if !project.is_text("id", "home") && project.copy_at("location").is_text("kind", "wsl") { return "unsupported_location" }
+    ""
+}
+
+priv fn repo_identity(ctx: ServerContext, project: hostdb.J) -> hostdb.J needs { std.sys.Clock, hostd_core.SignalNative } {
+    let ids = hostdb.J.array()
+    let q = hostdb.record([("projectId", project.copy_at("id"))])
+    if hostd_repositories.call_owner(ctx.removals, "watchOrigin", q) is .Ok(v) {
+        let remote = v.text_at("remote")
+        let name = if remote.starts_with("git@") { remote[4..remote.len()].clone().replace(":", "/") }
+            else if remote.starts_with("https://") { remote[8..remote.len()].clone() } else { "" }
+        if name.ends_with(".git") { name = name[0..name.len()-4].clone() }
+        if !name.is_empty() && !name.contains("@") && !name.contains("?") && !name.contains("#") {
+            ids.push(.Str(std.text.ascii_lower_str(name)))
+        }
+    }
+    ids
+}
+
+priv fn describe_transfer(ctx: ServerContext, body: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    let (thread, project) = transfer_source(ctx, body)?
+    let source = hostdb.record([("threadId", body.copy_at("threadId")), ("title", thread.copy_at("title")),
+        ("agentKind", thread.copy_at("agentKind")), ("presentationMode", thread.copy_at("presentationMode")), ("git", .Null)])
+    let blocker = source_blocker(thread, project)
+    if !blocker.is_empty() { source.set_text("blocker", blocker) }
+    if !project.is_text("id", "home") && !project.copy_at("location").is_text("kind", "wsl") {
+        let query = hostdb.record([("projectId", project.copy_at("id"))])
+        if hostd_repositories.call_owner(ctx.removals, "getGitStatus", query) is .Ok(status) && status.is_true("isRepo") {
+            let count = status.copy_at("staged").len() + status.copy_at("unstaged").len()
+            let git = hostdb.record([("changedFiles", .unsigned(count)), ("repoIdentities", repo_identity(ctx, project))])
+            git.set_some("branch", status.owned_at("branch"))
+            if hostd_repositories.call_owner(ctx.removals, "transferHead", query) is .Ok(head) { git.set("head", head) }
+            source.set("git", git)
+        }
+    }
+    .Ok(hostdb.record([("kind", .Str("describe")), ("source", source)]))
+}
+
+priv fn plan_transfer(ctx: ServerContext, body: hostdb.J) -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    let .Ok(rows) = domain_db(ctx, "read_projects", hostdb.J.object()) else { return .Err(transfer_error()) }
+    let projects = hostdb.J.array()
+    let haves = hostdb.J.array()
+    let reply = hostdb.record([("kind", .Str("plan"))])
+    let wanted = body.copy_at("repoIdentities")
+    let count: u64 = 0
+    for p in rows.as_array() ?? [] {
+        if projects.len() >= 500 { break }
+        let pid = p.text_at("id")
+        if body.has("projectId") && !body.is_text("projectId", pid) { continue }
+        let git = false
+        let matched = false
+        let query = hostdb.record([("projectId", .string(pid))])
+        if count < 200 && pid != "home" && !p.copy_at("location").is_text("kind", "wsl") {
+            count += 1
+            if hostd_repositories.call_owner(ctx.removals, "gitListBranches", query) is .Ok(branches) {
+                git = true
+                let ids = repo_identity(ctx, p)
+                for id in ids.as_array() ?? [] {
+                    if includes_string(wanted, id.as_str() ?? "") { matched = true }
+                }
+                if !reply.has("selectedProjectId") && (matched || body.has("projectId")) {
+                    if hostd_repositories.call_owner(ctx.removals, "transferHead", query) is .Ok(head) { haves.push(head) }
+                    for row in branches.array_at("branches") ?? [] {
+                        let sha = row.text_at("commit")
+                        if !includes_string(haves, sha) { haves.push(.Str(sha)) }
+                        if haves.len() >= 256 { break }
+                    }
+                }
+            }
+        }
+        if !reply.has("selectedProjectId") && (matched || body.has("projectId")) { reply.set_text("selectedProjectId", pid) }
+        projects.push(hostdb.record([("projectId", .Str(pid)), ("name", p.copy_at("name")), ("git", .Bool(git)), ("matched", .Bool(matched))]))
+    }
+    reply.set("projects", projects)
+    reply.set("haves", haves)
+    .Ok(reply)
+}

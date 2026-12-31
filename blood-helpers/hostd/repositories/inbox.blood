@@ -8,10 +8,15 @@ pub struct SupervisorRequest {
     pub payload: hostdb.J
     pub size: u64
     pub deadline: u64
+    pub schedule_run: str = ""
     pub checkout: Option<(str, str, str)> = .None
 }
 
 pub struct SupervisorInbox {
+    pub watches: Vec<(str, i64)> = []
+    pub attached: bool = false
+    pub oauth: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
+    pub browser: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub online: bool = false
     pub pending: std.VecDeque<SupervisorRequest> = std.VecDeque.new<SupervisorRequest>()
     pub replies: Map<u64, Result<hostdb.J, DomainError>> = Map.new()
@@ -37,13 +42,17 @@ pub fn call_owner(
     shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
     procedure: str, payload: hostdb.J
 ) -> Result<hostdb.J, DomainError> needs { std.sys.Clock, hostd_core.SignalNative } {
-    let deadline = hostd_core.now_unix_ms() + 15000
+    let deadline = hostd_core.now_unix_ms() + if procedure == "waitMcpServerOauth" { 305000 } else { 15000 }
     let size = payload.serde().len()
+    let browser = procedure == "browser-command" || procedure == "browser-state"
     let ticket: Result<u64, DomainError> = shared.with_mutex { mut state => {
+        if browser && !state.supervisor.attached {
+            return .Err(domain_err(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured."))
+        }
         if !state.supervisor.online {
             return .Err(domain_err(503, "supervisor_unavailable", "Supervisor unavailable."))
         }
-        if state.supervisor.waiting.len() >= 64 || state.supervisor.pending.len() >= 64
+        if state.supervisor.waiting.len() >= 64 || state.supervisor.pending.len() + state.supervisor.browser.len() >= 64
             || state.supervisor.bytes + size > 8388608 {
             return .Err(domain_err(503, "supervisor_busy", "Supervisor queue full."))
         }
@@ -51,9 +60,11 @@ pub fn call_owner(
         let id = state.supervisor.next
         let _ = state.supervisor.waiting.insert(id)
         state.supervisor.bytes += size
-        state.supervisor.pending.push_back(SupervisorRequest {
+        let job = SupervisorRequest {
             id, procedure: procedure.clone(), payload: payload.clone(), deadline, size,
-        })
+        }
+        if browser { state.supervisor.browser.push_back(move job) }
+        else { state.supervisor.pending.push_back(move job) }
         .Ok(id)
     } }
     let id = ticket?

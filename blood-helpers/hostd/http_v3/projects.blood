@@ -38,12 +38,21 @@ pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpReque
             ctx.removals.with_mutex { mut r => r.release_remove_project(rp) }
         }
     }
-    let effect_started = false
+    let retirement = if rem_pid is .Some(pid) {
+        match hostd_repositories.retire_project_candidates(ctx.db, ctx.removals, pid) {
+            .Ok(plan) => plan,
+            .Err(e) => {
+                ctx.db.with_mutex { mut db => receipt.uncertain_tracked(mut db, ctx.unsaved_settlements) }
+                return domain_err_response(e, req.keep_alive)
+            },
+        }
+    } else { hostdb.J.Null }
+    let effect_started = retirement.copy_at("threads").len() > 0
     let outcome: Result<hostd_repositories.ProjectCommandResult, hostd_repositories.DomainError> = if kind == "relocate" {
         relocate_project(ctx, body)
     } else {
         ctx.db.with_mutex { mut db => {
-            ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command_tracked(mut db, mut bus, ctx.removals, body, now_ms, mut effect_started) }
+            ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command_tracked(mut db, mut bus, ctx.removals, body, now_ms, retirement, mut effect_started) }
         } }
     }
     let result = match outcome {

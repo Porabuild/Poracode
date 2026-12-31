@@ -1,0 +1,108 @@
+namespace hostd_http_v3
+
+priv fn watch_current(ctx: ServerContext, watch: hostdb.J, project: hostdb.J, patch: hostdb.J) -> bool
+    needs { hostdb.Engine } {
+    let pid = watch.text_at("projectId")
+    let n = watch.int_at("prNumber") ?? 0
+    ctx.db.with_mutex { mut db => {
+        let .Ok(raw) = try hostdb.reads.committed_watch(db.conn_handle(), pid, n) else { return false }
+        if !watch.same(watch_wire(raw)) { return false }
+        let query = hostdb.record([("id", .string(pid))])
+        let .Ok(after) = db.exec_op_code("read_project", move query) else { return false }
+        if !after.same_at(project, "location") { return false }
+        if patch.is_null() { return true }
+        let args = hostdb.record([("projectId", .string(pid)), ("prNumber", .Int(n)), ("patch", patch.clone())])
+        if db.exec_op_code("patch_pr_watch_runtime", move args).is_err() { return false }
+        if (try hostdb.reads.committed_watch(db.conn_handle(), pid, n)) is .Ok(saved) {
+            publish_watch(ctx, watch_wire(saved))
+        }
+        true
+    } }
+}
+
+priv fn check_watch(ctx: ServerContext, pid: str, n: i64)
+    needs { std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
+    let .Ok(raw) = ctx.db.with_mutex { mut db => try hostdb.reads.committed_watch(db.conn_handle(), pid, n) } else { return }
+    let watch = watch_wire(raw)
+    if !watch.is_true("watchEnabled") && !watch.is_true("autoMerge") { return }
+    if watch.is_text("blockedReason", "duplicate-project-watches") || watch.is_true("reviewScopeUnsupported") { return }
+    let .Ok(project) = domain_db(ctx, "read_project", hostdb.record([("id", .string(pid))])) else { return }
+    if watch.owned_at("activeThreadId") is .Some(tid) {
+        let .Ok(thread) = domain_db(ctx, "read_thread", hostdb.record([("id", .string(tid))])) else { return }
+        if !thread.is_null() {
+            match thread.text_at("status") {
+                "finished" | "idle" | "inactive" | "error" => (),
+                _ => return,
+            }
+        }
+        let clear = hostdb.record([("activeThreadId", .Null)])
+        if !watch_current(ctx, watch, project, clear) { return }
+        watch.set("activeThreadId", .Null)
+    }
+    let pr = match hostd_durable.reviewed_source(ctx.removals, project, watch) {
+        .Ok(v) => v,
+        .Err(msg) => {
+            if !watch.is_text("lastError", msg) {
+                let _ = watch_current(ctx, watch, project, hostdb.record([("lastError", .Str(msg))]))
+            }
+            return
+        },
+    }
+    let enabled = watch.clone()
+    enabled.set("autoFix", watch.copy_at("watchEnabled"))
+    let action = hostd_durable.evaluate_pr_watch(enabled, pr, "")
+    if !watch_current(ctx, watch, project, .Null) { return }
+    ctx.bus.with_mutex { mut bus => hostd_durable.publish_pr_status(mut bus, pid, n, pr.text_at("state"), "") }
+    let .LaunchFix { prompt } = action else { return }
+    if !pr.is_text("state", "OPEN") || pr.is_true("isDraft") { return }
+    let head = pr.text_at("headSha")
+    let .Some(key) = pr.owned_at("issueKey") else { return }
+    if watch.is_text("lastCheckKey", key) { return }
+    let query = hostdb.record([("projectId", .string(pid))])
+    let .Ok(list) = hostd_repositories.call_owner(ctx.removals, "gitListWorktrees", query) else { return }
+    let path = for item in list.array_at("worktrees") ?? [] {
+        if item.same_as("branch", watch, "headBranch") && item.is_text("commit", head) { break item.text_at("path") }
+    } else {
+        let _ = watch_current(ctx, watch, project, hostdb.record([("blockedReason", .Str("worktree-unavailable"))]))
+        return
+    }
+    if !watch_current(ctx, watch, project, .Null) { return }
+    let .Some(tid) = oscrypto.uuid() else { return }
+    if hostd_durable.launch_pr_fix(ctx.removals, watch, path, prompt, tid).is_err() {
+        let _ = watch_current(ctx, watch, project, hostdb.record([("blockedReason", .Str("agent-unavailable"))]))
+        return
+    }
+    let patch = hostdb.record([("activeThreadId", .string(tid)), ("lastCheckKey", .Str(key)), ("lastError", .Null), ("blockedReason", .Null)])
+    if !watch_current(ctx, watch, project, patch) {
+        let _ = hostd_repositories.confirm_retirement(ctx.removals, tid)
+    } else {
+        // The turn may have finished before the launch reply arrived.
+        request_watch(ctx, pid, n)
+    }
+}
+
+// One worker serializes all checks. A targeted wake cannot turn a missing
+// watch into a full pass. No database or event lock crosses a source call.
+pub fn watch_loop(move ctx: ServerContext) needs { hostd_device_workspace.DeviceNative, std.sys.Clock, hostd_core.SignalNative, hostdb.Engine, oscrypto.Native } {
+    defer ServerContext.release(move ctx)
+    let next: u64 = 0
+    while !(ctx.shutdown.with_mutex { mut s => s }) {
+        let keys = ctx.removals.with_mutex { mut state => std.mem.take(mut state.supervisor.watches) }
+        let now = hostd_core.now_unix_ms()
+        if now >= next {
+            next = now + hostd_durable.PR_WATCH_TICK_INTERVAL_MS
+            if domain_db(ctx, "read_review_watches", hostdb.J.object()) is .Ok(rows) {
+                for row in rows.as_array() ?? [] {
+                    let watch = watch_wire(row)
+                    let key = (watch.text_at("projectId"), watch.int_at("prNumber") ?? 0)
+                    if !keys.contains(key) { keys.push(key) }
+                }
+            }
+        }
+        for (pid, n) in keys {
+            if (ctx.shutdown.with_mutex { mut s => s }) { return }
+            check_watch(ctx, pid, n)
+        }
+        let _ = hostd_core.SignalNative.wait(200)
+    }
+}

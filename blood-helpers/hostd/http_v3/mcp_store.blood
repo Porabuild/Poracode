@@ -1,0 +1,89 @@
+namespace hostd_http_v3
+
+// Read existing v1 records without exposing the credential document to peers.
+pub fn mcp_store(ctx: ServerContext, clear: str, now: u64) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let path = std.path.join(ctx.root, "mcp-oauth.json")
+    let urls = hostdb.J.array()
+    let result = hostdb.J.object()
+    let .Some(raw) = hostd_core.read_private_text(path, 8388608) else {
+        if !clear.is_empty() && !((try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. })) {
+            return .Err("Could not read MCP sign-ins.")
+        }
+        return .Ok(hostdb.record([("authenticatedUrls", urls)]))
+    }
+    let .Some(doc) = hostdb.read_json(raw) else { return .Err("Could not read MCP sign-ins.") }
+    if doc.has("version") && doc.int_at("version") != .Some(1) { return .Err("Unsupported MCP sign-in version.") }
+    let servers = doc.lift("servers")
+    if !clear.is_empty() {
+        if !clear.starts_with("https://") && !clear.starts_with("http://") { return .Err("Invalid MCP endpoint.") }
+        if servers.has(clear) {
+            servers.drop(clear)
+            doc.set("servers", servers)
+            if (try hostd_core.replace_private_text(path, doc.serde())).is_err() { return .Err("Could not save MCP sign-ins.") }
+        }
+        return .Ok(.Null)
+    }
+    let keyring = ctx.load_keyring()?
+    for url in servers.keys() {
+        if !url.starts_with("https://") && !url.starts_with("http://") { continue }
+        let entry = servers.copy_at(url)
+        if entry.owned_at("tokens") is .Some(sealed) {
+            let .Some(key) = keyring.key else { continue }
+            let .Ok(text) = hostd_agent_profiles.open_secret_with_key(key, sealed) else { continue }
+            let .Some(tokens) = hostdb.read_json(text) else { continue }
+            if tokens.str_at("access_token").is_none() { continue }
+            if !tokens.has("refresh_token") {
+                if tokens.real_at("expires_in") is .Some(ttl) {
+                    if (entry.unsigned_at("tokensSavedAt") ?? 0).to_f64() + ttl * 1000.0 <= now.to_f64() { continue }
+                } else if !tokens.has("issuer") && !tokens.has("tokenEndpoint") && !entry.has("clientInformation") { continue }
+            }
+        } else {
+            if !entry.has("tokenEndpoint") || entry.str_at("accessToken").is_none() || !entry.has("savedAtMs") { continue }
+            if (entry.unsigned_at("expiresAtMs") ?? std.u64.MAX) <= now && entry.str_at("refreshToken").is_none() { continue }
+        }
+        urls.push(.string(url))
+    }
+    result.set("authenticatedUrls", urls)
+    .Ok(result)
+}
+
+// Open only the selected definition, after authorization. The wire response
+// contains probe metadata, never this transport or its credentials.
+pub fn open_probe(ctx: ServerContext, mut transport: hostdb.J, now: u64) -> Result<(), str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative, hostd_core.CryptoNative } {
+    let ring = ctx.load_keyring()?
+    let explicit = false
+    for field in ["env", "headers"] {
+        if transport.object_at(field).is_none() { continue }
+        let values = transport.lift(field)
+        for key in values.keys() {
+            if field == "headers" && std.text.eq_ignore_ascii_case(key, "authorization") { explicit = true }
+            let .Some(text) = values.owned_at(key) else { continue }
+            if !hostd_agent_profiles.is_sealed_secret(text) { continue }
+            let .Some(bytes) = ring.key else { return .Err("The saved transport credentials cannot be read.") }
+            let opened = hostd_agent_profiles.open_secret_with_key(bytes, text)?
+            values.set_text(key, opened)
+        }
+        transport.set(field, values)
+    }
+    let .Some(url) = transport.owned_at("url") else { return .Ok(()) }
+    if explicit || !url.starts_with("https://") { return .Ok(()) }
+    let .Some(raw) = hostd_core.read_private_text(std.path.join(ctx.root, "mcp-oauth.json"), 8388608) else { return .Ok(()) }
+    let .Some(doc) = hostdb.read_json(raw) else { return .Ok(()) }
+    if doc.int_at("version") != .Some(1) { return .Ok(()) }
+    let entry = doc.copy_at("servers").copy_at(url)
+    let .Some(sealed) = entry.owned_at("tokens") else { return .Ok(()) }
+    let .Some(key) = ring.key else { return .Ok(()) }
+    let .Some(tokens) = hostdb.read_json(hostd_agent_profiles.open_secret_with_key(key, sealed)?) else { return .Ok(()) }
+    if tokens.real_at("expires_in") is .Some(ttl) {
+        if (entry.unsigned_at("tokensSavedAt") ?? 0).to_f64() + ttl * 1000.0 <= now.to_f64() { return .Ok(()) }
+    } else if !tokens.has("issuer") && !tokens.has("refresh_token") && !tokens.has("tokenEndpoint") && !entry.has("clientInformation") { return .Ok(()) }
+    let token = tokens.text_at("access_token")
+    if !token.is_empty() && hostd_transport.is_valid_header_value(token) {
+        let headers = if transport.object_at("headers").is_some() { transport.lift("headers") } else { hostdb.J.object() }
+        headers.set_text("Authorization", "Bearer $token")
+        transport.set("headers", headers)
+    }
+    .Ok(())
+}

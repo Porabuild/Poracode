@@ -1,0 +1,58 @@
+namespace hostd_http_v3
+
+// Phase one only reserves durable attempts. The owner performs process I/O
+// after this function returns. Cancellation wins even before the first poll.
+pub fn poll_schedules(ctx: ServerContext, now: u64, tick: bool) -> (Vec<hostdb.J>, Vec<str>)
+    needs { hostdb.Engine, std.sys.Fs, oscrypto.Native } {
+    ctx.schedule_state.with_mutex { mut st => {
+        if tick {
+            ctx.db.with_mutex { mut db => {
+                let due = try db.conn_handle().find_text("SELECT next_run_at FROM scheduled_tasks WHERE enabled=1 AND next_run_at IS NOT NULL ORDER BY next_run_at LIMIT 1", [])
+                let next = if due is .Ok(.Some(stamp)) { hostd_durable.parse_iso_ms_u64(stamp) } else { Option<u64>.None }
+                if hostd_durable.next_schedule_timer_ms(st, next) is .Some(at) && now >= at {
+                    ctx.bus.with_mutex { mut bus => {
+                        let _ = hostd_durable.tick_schedules_once(.Deferred, mut db, mut bus, mut st, now)
+                    } }
+                }
+            } }
+        }
+        (std.mem.take(mut st.launches), std.mem.take(mut st.stops))
+    } }
+}
+
+pub fn recover_automations(ctx: ServerContext, now: u64) -> Result<(), str> needs { hostdb.Engine, std.sys.Fs } {
+    ctx.db.with_mutex { mut db => hostd_durable.recover_schedules(mut db, now) }
+}
+
+pub fn schedule_active(ctx: ServerContext, id: str) -> bool {
+    ctx.schedule_state.with_mutex { mut st => {
+        for run in st.in_flight { if run.run_id == id { return true } }
+        false
+    } }
+}
+
+pub fn settle_automation(ctx: ServerContext, id: str, launched: bool, code: i64, data: str, now: u64)
+    needs { hostdb.Engine } {
+    if id.is_empty() { return }
+    ctx.schedule_state.with_mutex { mut st => {
+        let .Some(run) = st.take_active_by_run(id) else { return }
+        let ok = launched && code == 0
+        let status = if ok { "succeeded" } else { "failed" }
+        let reason = if !launched { "launch-failed" } else if ok { "completed" } else { "command-failed" }
+        let shell = launched && run.shell_id.is_some()
+        let output = if shell { hostd_durable.command_output(data, run.shell_marker, 0) } else { data.clone() }
+        let summary = hostd_durable.utf16_tail(output, 2000)
+        let outcome = hostd_durable.build_run_settlement(run, status, reason, summary, false, now)
+        if shell {
+            let patch = outcome.payload.lift("patch")
+            let result = patch.lift("result")
+            if !output.is_empty() { patch.set_text("summary", output) }
+            if code != 0 { patch.set_text("error", "The command exited with code $code.") }
+            patch.set("result", result)
+            outcome.payload.set("patch", patch)
+        }
+        ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus => {
+            let _ = hostd_durable.save_schedule_settlement(mut db, mut bus, mut st, move outcome, id, run.schedule_id, now)
+        } } }
+    } }
+}

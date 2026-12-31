@@ -1,0 +1,35 @@
+namespace hostd_bin
+
+priv fn repository_source(ctx: hostd_http_v3.ServerContext, project: hostdb.J, row: hostdb.J, creating: bool)
+    -> Result<str, hostd_repositories.DomainError> needs { hostd_core.FsNative, hostdb.Engine } {
+    let root = real_directory(project.copy_at("location").text_at("path"))?
+    let source = real_directory(row.text_at("sourcePath"))?
+    let id = row.text_at("repositoryId")
+    let parent = std.path.join(ctx.root, "worktrees")
+    let folder = row.text_at("worktreePath")
+    let path = row.text_at("checkoutPath")
+    if std.path.parent_view_in(std.path.host_flavor(), folder) != .Some(parent) ||
+        !inside_project(folder, path) || path.contains("/../") || path.contains("\\..\\") { return .Err(invalid_tree()) }
+    if !inside_project(root, source) {
+        let q = hostdb.record([("projectId", project.copy_at("id"))])
+        let .Ok(list) = ctx.db.with_mutex { mut db => db.exec_op_code("read_project_repositories", q) } else { return .Err(invalid_tree()) }
+        let known = for candidate in list.array_at("repositories") ?? [] {
+            if candidate.is_text("source", "added") && candidate.is_text("repositoryId", id)
+                && candidate.is_text("path", source) { break true }
+        } else { false }
+        if !known { return .Err(invalid_tree()) }
+    }
+    if hostd_core.lstat_info(std.path.join(source, ".git")) is .Ok(.Some(info)) && !info.is_symlink() {
+        if creating {
+            let query = hostdb.record([("projectId", project.copy_at("id")), ("worktreePath", .string(folder))])
+            let .Ok(rows) = ctx.db.with_mutex { mut db => db.exec_op_code("read_worktree_repositories", query) } else { return .Err(invalid_tree()) }
+            let recorded = for item in rows.as_array() ?? [] {
+                if item.is_text("state", "creating") && item.same_at(row, "checkoutPath") && item.same_at(row, "operationKey")
+                    && item.same_at(row, "sourcePath") && item.same_at(row, "baseCommit") && item.same_at(row, "branch") { break true }
+            } else { false }
+            if !recorded || !(hostd_core.lstat_info(path) is .Ok(.None)) { return .Err(invalid_tree()) }
+        }
+        return .Ok(source)
+    }
+    .Err(hostd_repositories.domain_err(404, "repository_not_found", "This repository is not in the project."))
+}

@@ -1,0 +1,99 @@
+namespace hostd_bin
+
+// This runs on the single owner. No service lock crosses child admission.
+priv fn drive_automations(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    mut svc: supervisor_host_providers.ThreadSessionService, mut ex: Executor,
+    recovery: hostd_execd_recovery.ExecdClientConfig, now: u64, tick: bool)
+    needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process, std.sys.Fs,
+        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+    let (launches, stops) = hostd_http_v3.poll_schedules(ctx, now, tick)
+    for id in stops {
+        for key in owner.sessions.keys() {
+            let .Some(s) = owner.sessions.get_view(key) else { continue }
+            if s.schedule_run != id { continue }
+            let job = hostd_repositories.SupervisorRequest {
+                id: 0, deadline: now + 15000, size: 0,
+                procedure: if s.agent && s.started { "interruptThread" } else { "closeThread" },
+                payload: hostdb.record([("threadId", .string(s.thread)), ("terminalInstanceId", .string(s.instance))]),
+            }
+            if control_session(ctx, mut owner, mut svc, job).is_err() {
+                job.procedure = "closeThread"
+                let _ = control_session(ctx, mut owner, mut svc, job)
+            }
+            if owner.sessions.remove(key) is .Some(stopped) {
+                if stopped.agent { stopped.schedule_run = "" }
+                owner.sessions.insert(key.clone(), move stopped)
+            }
+            break
+        }
+    }
+    for body in launches {
+        let id = body.text_at("scheduleRunId")
+        if !hostd_http_v3.schedule_active(ctx, id) { continue }
+        let job = hostd_repositories.SupervisorRequest {
+            id: 0, deadline: now + 15000, size: 0, schedule_run: id.clone(),
+            procedure: if body.has("shellId") { "startShell" } else { "startThread" },
+            payload: body.clone(),
+        }
+        if launch_automation(ctx, mut owner, mut pipes, mut svc, mut ex, recovery, move job) is .Err(err) {
+            hostd_http_v3.settle_automation(ctx, id, false, 1, err.message, now)
+        }
+    }
+}
+
+priv fn launch_automation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    mut svc: supervisor_host_providers.ThreadSessionService, mut ex: Executor,
+    recovery: hostd_execd_recovery.ExecdClientConfig, move job: hostd_repositories.SupervisorRequest)
+    -> Result<(), hostd_repositories.DomainError>
+    needs { hostdb.Engine, hostdb.custody.Files, std.sys.Clock, std.sys.Process,
+        provider_child.Native, oscrypto.Native, hostd_core.FsNative, paths.Native } {
+    let shell = job.procedure == "startShell"
+    if !job.payload.has("projectId") {
+        let home = real_directory(owner.options.home.clone() ?? "")?
+        let loc = hostd_repositories.derive_location(home, std.os.target() is .Windows)
+        let .Ok(reply) = ctx.db.with_mutex { mut db => db.exec_op_code("ensure_home_project", loc) }
+            else { return .Err(failed("Home project unavailable.")) }
+        job.payload.set("projectId", reply.copy_at("project").copy_at("id"))
+    }
+    if !shell && !job.payload.is_true("createIfMissing") {
+        let tid = job.payload.text_at("threadId")
+        let query = hostdb.record([("id", .string(tid))])
+        let .Ok(target) = ctx.db.with_mutex { mut db => db.exec_op_code("read_thread", query) }
+            else { return .Err(invalid("The heartbeat conversation no longer exists.")) }
+        if target.is_null() || target.is_true("archived") || !target.is_text("presentationMode", "gui")
+            || !target.same_at(job.payload, "projectId") || !target.same_at(job.payload, "agentKind") {
+            return .Err(invalid("Invalid heartbeat conversation."))
+        }
+        match target.text_at("status") {
+            "launching" | "working" | "needs_approval" | "needs_reply" => return .Err(invalid("The heartbeat conversation is currently busy.")),
+            _ => (),
+        }
+        let key = "session:$tid"
+        if owner.sessions.remove(key) is .Some(active) {
+            defer owner.sessions.insert(key, move active)
+            if !active.agent || !active.started || active.closing || !active.schedule_run.is_empty() {
+                return .Err(invalid("Thread is not available."))
+            }
+            send_input(mut active, mut svc, job.payload.text_at("prompt"))?
+            active.schedule_run = job.schedule_run.clone()
+            return .Ok(())
+        }
+        job.payload.drop("presentationMode")
+    } else {
+        let cwd = owner.options.home.clone() ?? ""
+        if job.payload.owned_at("projectId") is .Some(pid) {
+            let q = hostdb.record([("id", .Str(pid.clone()))])
+            let .Ok(project) = ctx.db.with_mutex { mut db => db.exec_op_code("read_project", move q) }
+                else { return .Err(invalid("Missing automation project.")) }
+            let loc = project.copy_at("location")
+            if loc.is_text("kind", "wsl") { return .Err(invalid("A local project is required.")) }
+            cwd = loc.text_at("path")
+            if (ctx.removals.with_mutex { mut r => r.refused_start(job.payload.text_at("threadId"), pid) }) is .Some(err) {
+                return .Err(err)
+            }
+        }
+        job.payload.set_text("worktreePath", real_directory(cwd)?)
+    }
+    let _ = start_session(ctx, mut owner, mut pipes, mut svc, job, mut ex, recovery)?
+    .Ok(())
+}

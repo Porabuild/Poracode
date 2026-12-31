@@ -1,6 +1,6 @@
 namespace hostd_durable
 
-priv fn manual_schedule(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
+priv fn manual_schedule(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
     id: str, caller: ScheduleCaller, now_ms: u64) -> Result<hostdb.J, ScheduleError>
     needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
     let task = match find_schedule_by_id(mut db, id) {
@@ -24,12 +24,12 @@ priv fn manual_schedule(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.Ev
         if db.exec_op_code("patch_schedule_runtime", move p) is .Err((_, message)) { return .Err(.Failed { message }) }
         task.set("iterationCount", .Int(0))
     }
-    let outcome = execute_schedule_attempt(.Unavailable, mut db, mut bus, mut state, task, "manual", 0, now_ms, false)
+    let outcome = execute_schedule_attempt(supervisor, mut db, mut bus, mut state, task, "manual", 0, now_ms, false)
     if outcome == "skipped" || outcome == "refused" { return .Err(.Failed { message: "The schedule could not be started." }) }
     .Ok(task)
 }
 
-pub fn schedule_command(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
+pub fn schedule_command(supervisor: SupervisorBridge, mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, mut state: ScheduleLoopState,
     body: hostdb.J, terminal: bool, now_ms: u64) -> Result<hostdb.J, ScheduleError>
     needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
     let caller = ScheduleCaller.Device { terminal }
@@ -43,15 +43,22 @@ pub fn schedule_command(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.Ev
         "update" => {
             let edited = update_schedule(mut db, mut bus, caller, id, body.copy_at("task"), now_ms)?
             let _ = state.cancel_retry(id)
+            for i in 0..state.in_flight.len() {
+                if state.in_flight[i].schedule_id == id { state.in_flight[i].edited = true }
+            }
             for i in 0..state.unsaved.len() {
                 if state.unsaved[i].schedule_id == id { state.unsaved[i].schedule_patch = .None }
             }
             edited
         },
-        "run" => manual_schedule(mut db, mut bus, mut state, id, caller, now_ms)?,
+        "run" => manual_schedule(supervisor, mut db, mut bus, mut state, id, caller, now_ms)?,
         "delete" => {
             delete_schedule(mut db, mut bus, id)?
             let _ = state.cancel_retry(id)
+            for run in state.in_flight {
+                if run.schedule_id == id { state.stops.push(run.run_id.clone()) }
+            }
+            state.in_flight = [run.clone() for run in state.in_flight if run.schedule_id != id]
             state.unsaved = [item.clone() for item in state.unsaved if item.schedule_id != id]
             hostdb.J.Null
         },

@@ -241,9 +241,13 @@ priv fn serve_with_supervisor(
     hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
     hostd_transport.NetNative, hostd_managed_ssh.ProcNative, hostd_managed_ssh.TunnelNative, hostd_device_workspace.DeviceNative
 } {
+    if hostd_http_v3.recover_automations(ctx, hostd_core.now_unix_ms()) is .Err(msg) {
+        hostd_core.log_stderr("Schedule recovery failed: $msg")
+        return
+    }
     let job_ch: std.sync.Channel<WorkerJob> = std.sync.Channel.new(MAX_CONN_QUEUE)
     // Fit workers strictly within PoolTasks carrier_limit so low-core Windows runners never starve accept/IPC.
-    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 5)
+    let worker_count = compute_worker_count(std.tasks.Tasks.carrier_limit(), 7)
     let idle_limit = std.num.min(MAX_IDLE_HTTP, if worker_count > 2 { worker_count - 2 } else { 1 })
     let idle_slots = std.sync.Shared.new_mutex(IdleHttpSlots { active: 0, limit: idle_limit })
     scope {
@@ -319,14 +323,19 @@ priv fn serve_with_supervisor(
             }
             shutdown.with_mutex { mut s => { s = true } }
         }
+        let oauth = fork { hostd_http_v3.oauth_loop(move ctx.share()) }
+        let watches = fork { hostd_http_v3.watch_loop(move ctx.share()) }
         run_supervisor(move ctx.share(), supervisor, cfg)
         shutdown.with_mutex { mut s => { s = true } }
         std.tasks.Task.join_ok(move controller)
+        std.tasks.Task.join_ok(move watches)
+        std.tasks.Task.join_ok(move oauth)
         hostd_core.SignalNative.wake()
         job_ch.close()
         match move bg_accept { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
         match move relay_task { .Some(t) => std.tasks.Task.join_ok(move t), .None => () }
         join_workers(move workers)
+        hostd_http_v3.discard_transfers(ctx)
     }
     std.sync.Channel.release(move job_ch)
     std.sync.Shared.release_mutex(move idle_slots)

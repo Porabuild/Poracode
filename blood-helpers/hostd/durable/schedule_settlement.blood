@@ -15,7 +15,7 @@ pub fn build_run_settlement(
     now_ms: u64
 ) -> SettlementOutcome {
     let now_iso = format_iso_ms(now_ms)
-    let maybe_retry = if status == "failed" && stop_reason != "supervisor-unavailable" {
+    let maybe_retry = if !run.edited && status == "failed" && stop_reason != "supervisor-unavailable" {
         retry_delay_ms(run.automation.retry_policy, run.attempt_index, stop_reason, unanswered)
     } else {
         Option<u64>.None
@@ -39,6 +39,8 @@ pub fn build_run_settlement(
         summary: summary.clone(), now_iso: now_iso.clone(), unread: true,
     })
     let patch_body = hostdb.J.object()
+    patch_body.set("lastResult", payload.copy_at("patch").copy_at("summary"))
+    patch_body.set("lastError", .Null)
     if status == "failed" {
         let run_patch = payload.lift("patch")
         run_patch.set_text("error", summary)
@@ -47,11 +49,9 @@ pub fn build_run_settlement(
         patch_body.set("lastResult", .Null)
     }
     patch_body.set_text("lastStatus", status)
-    patch_body.set_text("lastRunAt", format_iso_ms(run.started_at_ms))
     patch_body.set_text("lastCompletedAt", now_iso)
-    patch_body.set("iterationCount", .unsigned(run.iteration))
     patch_body.set_text("updatedAt", now_iso)
-    if stops_schedule(run.automation, run.iteration, status, stop_reason) {
+    if !run.edited && stops_schedule(run.automation, run.iteration, status, stop_reason) {
         patch_body.set("enabled", .Bool(false))
         patch_body.set("nextRunAt", .Null)
     }
@@ -123,8 +123,18 @@ pub fn cancel_schedule_run(
     run_id: str,
     now_ms: u64
 ) -> bool needs { hostdb.Engine } {
-    let .Some(run) = st.take_active_by_run(run_id) else { return false }
-    if run.evaluating {
+    let .Some(run) = st.take_active_by_run(run_id) else {
+        let .Ok(stored) = db.exec_op_code("read_schedule_run", hostdb.record([("id", .string(run_id))])) else { return false }
+        let sid = stored.text_at("scheduleId")
+        let retry = st.retries.any { item => item.run_id == run_id }
+        if !retry && !stored.is_text("status", "running") && !stored.is_text("status", "waiting-for-approval") { return false }
+        if retry { let _ = st.cancel_retry(sid) }
+        let payload = build_settlement_payload(SettlementPayloadArgs {
+            run_id: run_id.clone(), status: "cancelled", stop_reason: "cancelled", summary: "", now_iso: format_iso_ms(now_ms), unread: false,
+        })
+        return save_schedule_settlement(mut db, mut bus, mut st, SettlementOutcome { payload }, run_id, sid, now_ms)
+    }
+    if supervisor is .Deferred { st.stops.push(run.run_id.clone()) } else if run.evaluating {
         if run.evaluation_id is .Some(eid) {
             let _ = supervisor.call(.CancelScheduleCompletionEvaluation { id: eid.clone() })
         }
@@ -133,7 +143,7 @@ pub fn cancel_schedule_run(
     } else {
         let _ = supervisor.call(.InterruptThread { thread_id: run.thread_id.clone() })
     }
-    let outcome = build_run_settlement(run, "interrupted", "cancelled", "Cancelled.", false, now_ms)
+    let outcome = build_run_settlement(run, "cancelled", "cancelled", "", false, now_ms)
     let _ = save_schedule_settlement(mut db, mut bus, mut st, move outcome, run.run_id, run.schedule_id, now_ms)
     true
 }

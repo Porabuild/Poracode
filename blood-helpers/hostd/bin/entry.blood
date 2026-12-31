@@ -17,6 +17,9 @@ pub fn main() -> u8 {
                 return 101
             } })
         }
+        if args.len() == 3 && args[0] == "--import-staged-transcript" {
+            return hostdb.imports.import_status(args[1], false, .None, .Some(args[2].clone()), .Some(std.path.with_extension_in(std.path.host_flavor(), args[1], "pct.json") ?? ""))
+        }
         if args.get_cloned(0) == .Some("--shell-listeners-v1") {
             return match hostd_desktop_ipc.serve_shell_listeners(args) {
                 .Ok(()) => 0,

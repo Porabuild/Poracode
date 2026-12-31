@@ -20,6 +20,7 @@ pub struct ActiveScheduleRun {
     pub attempt_index: u64 = 0
     pub automation: AutomationConfig
     pub progress: TurnProgress
+    pub edited: bool = false
     pub evaluating: bool = false
     pub evaluation_id: Option<str> = .None
     pub started_at_ms: u64 = 0
@@ -34,6 +35,8 @@ pub struct UnsavedSettlement {
 }
 
 pub struct ScheduleLoopState {
+    pub launches: Vec<hostdb.J> = []
+    pub stops: Vec<str> = []
     pub in_flight: Vec<ActiveScheduleRun> = []
     pub retries: Vec<PendingRetry> = []
     pub unsaved: Vec<UnsavedSettlement> = []

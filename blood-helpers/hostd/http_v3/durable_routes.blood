@@ -11,9 +11,10 @@ priv fn inbox_query(req: hostd_transport.HttpRequest) -> hostdb.J {
 
 priv fn schedule_reply(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hostdb.J, terminal: bool, now_ms: u64)
     -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    let online = ctx.removals.with_mutex { mut state => state.supervisor.online }
     let result = ctx.schedule_state.with_mutex { mut state => {
         ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus =>
-            hostd_durable.schedule_command(mut db, mut bus, mut state, body, terminal, now_ms)
+            hostd_durable.schedule_command(if online { .Deferred } else { .Unavailable }, mut db, mut bus, mut state, body, terminal, now_ms)
         } }
     } }
     let keep = req.keep_alive
@@ -37,7 +38,7 @@ priv fn run_command(ctx: ServerContext, req: hostd_transport.HttpRequest, body: 
         let run_id = body.text_at("id")
         let cancelled = ctx.schedule_state.with_mutex { mut state => {
             ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus =>
-                hostd_durable.cancel_schedule_run(.Unavailable, mut db, mut bus, mut state, run_id, now_ms)
+                hostd_durable.cancel_schedule_run(.Deferred, mut db, mut bus, mut state, run_id, now_ms)
             } }
         } }
         return domain_ok(req, hostdb.record([("cancelled", .Bool(cancelled))]))

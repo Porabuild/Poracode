@@ -206,15 +206,47 @@ test "manual schedule admission checks stored config and a detached host never q
         let sid = saved.text_at("id")
         let command = hostdb.record([("kind", .Str("run")), ("id", .string(sid))])
         for i in 1..3u64 {
-            let .Ok(out) = schedule_command(mut db, mut bus, mut state, command, false, now + i) else { assert false; return }
+            let .Ok(out) = schedule_command(.Unavailable, mut db, mut bus, mut state, command, false, now + i) else { assert false; return }
             assert out.copy_at("schedule").is_text("lastStatus", "failed")
             assert state.retries.is_empty() && state.unsaved.is_empty()
         }
         let future = r#"{"model":"m1","selectionBinding":{"version":999}}"#
         let _ = db.conn_handle().run("UPDATE scheduled_tasks SET config=? WHERE id=?", [.Text(future), .Text(sid)])?
-        assert schedule_command(mut db, mut bus, mut state, command, false, now + 3).is_err()
+        assert schedule_command(.Unavailable, mut db, mut bus, mut state, command, false, now + 3).is_err()
         let .Ok(runs) = db.exec_op_code("read_schedule_runs", hostdb.record([("scheduleId", .Str(sid))])) else { assert false; return }
         assert runs.len() == 2
         assert bus.entries.back() is .Some(ev) && !ev.payload_json.contains("Private")
+    }
+}
+
+test "live schedule queues after admission, cancels once and keeps private data out of replay" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-schedule-queue-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        defer db.clean_shutdown()
+        let bus = hostd_transport.EventBusData.new()
+        let st = ScheduleLoopState.new()
+        let now: u64 = 1767225600000
+        let input = mk_schedule_json("Job", "private-control-text", "generic", "")
+        let .Ok(task) = create_schedule(mut db, mut bus, .Host, input, now) else { assert false; return }
+        let sid = task.text_at("id")
+        let manual = hostdb.record([("kind", .Str("run")), ("id", .string(sid))])
+        for _ in 0..2 {
+            assert schedule_command(.Deferred, mut db, mut bus, mut st, manual, true, now).is_ok()
+        }
+        assert st.launches.len() == 1 && st.in_flight.len() == 1
+        let rid = st.launches[0].text_at("scheduleRunId")
+        let query = hostdb.record([("id", .string(rid))])
+        let first = db.exec_op("read_schedule_run", query.clone())?
+        assert first.is_text("status", "running")
+        assert cancel_schedule_run(.Deferred, mut db, mut bus, mut st, rid, now + 1)
+        assert !cancel_schedule_run(.Deferred, mut db, mut bus, mut st, rid, now + 2)
+        assert st.stops.len() == 1 && st.stops[0] == rid
+        let saved = db.exec_op("read_schedule_run", query)?
+        assert saved.is_text("status", "cancelled") && !saved.copy_at("result").is_true("unread")
+        for i in 0..bus.entries.len() {
+            if bus.entries.get(i) is .Some(ev) { assert !ev.payload_json.contains("private-control-text") }
+        }
     }
 }

@@ -1,0 +1,120 @@
+namespace hostd_http_v3
+
+priv struct Grant {
+    id: str
+    server: str
+    issuer: str
+    resource: str
+    redirect: str
+    token_endpoint: str
+    client: hostdb.J
+    verifier: str
+    state: str
+    socket: i64
+    expires: u64
+    waiting: u64 = 0
+    outcome: hostdb.J = .Null
+}
+
+priv fn origin(url: str) -> Result<str, str> {
+    let bad = "MCP server URL is invalid."
+    if !hostd_repositories.valid_mcp_url(url) || url.contains("\\") || url.len() > 4096 { return .Err(bad) }
+    let parts = std.url.parse(url) catch { std.Malformed { .. } => return .Err(bad) }
+    if parts.scheme != "https" && parts.host != "127.0.0.1" && parts.host != "localhost" {
+        return .Err("The authorization server must use HTTPS.")
+    }
+    let port = if parts.port is .Some(p) { ":$p" } else { "" }
+    let name = parts.host
+    let scheme = parts.scheme
+    let base = "$scheme://$name$port"
+    if url != base && !url.starts_with("$base/") { return .Err(bad) }
+    .Ok(base)
+}
+
+// Redact all network failures at this boundary, including the callback code.
+priv fn grant_http(url: str, data: str, form: bool) -> Result<hostdb.J, str> needs { hostd_transport.NetNative } {
+    let base = origin(url)?
+    let failed = "Could not contact the authorization server."
+    let parts = std.url.parse(url) catch { std.Malformed { .. } => return .Err(failed) }
+    let secure = parts.scheme == "https"
+    let opts = hostd_transport.ClientConnectOpts { host: parts.host.clone(), port: parts.port ?? if secure { 443 } else { 80 },
+        tls: secure, verify_ca: true, timeout_ms: 3000 }
+    let .Ok(conn) = hostd_transport.connect_client(opts) else { return .Err(failed) }
+    defer conn.close()
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 3000)
+    let target = if url.len() > base.len() { url[base.len()..url.len()].clone() } else { "/" }
+    let method = if data.is_empty() { "GET" } else { "POST" }
+    let content = if form { "application/x-www-form-urlencoded" } else { "application/json" }
+    let host = base[parts.scheme.len()+3..base.len()].clone()
+    let size = data.len()
+    let raw = "$method $target HTTP/1.1\r\nHost: $host\r\nAccept: application/json\r\nContent-Type: $content\r\nContent-Length: $size\r\nConnection: close\r\n\r\n$data"
+    if !conn.write_all(std.bytes.of_str(raw)) { return .Err(failed) }
+    let .Ok(response) = hostd_transport.read_http_response(conn, hostd_transport.HttpResponseReadOpts { max_body_bytes: 262144 }) else { return .Err(failed) }
+    if response.status == 404 && data.is_empty() { return .Ok(.Null) }
+    if response.status < 200 || response.status >= 300 { return .Err(failed) }
+    let .Some(doc) = hostdb.read_json(std.text.from_utf8_lossy(response.body)) else { return .Err(failed) }
+    if !doc.is_object() { return .Err(failed) }
+    .Ok(doc)
+}
+
+priv fn escape_param(s: str) -> str { hostd_transport.percent_encode_component(s) }
+
+priv fn begin_grant(server: str, now: u64) -> Result<(Grant, hostdb.J), str>
+    needs { hostd_transport.NetNative, oscrypto.Native } {
+    let base = origin(server)?
+    let resource = ""
+    let issuer = base.clone()
+    let metadata = grant_http("$base/.well-known/oauth-protected-resource", "", false)?
+    if !metadata.is_null() {
+        resource = metadata.text_at("resource")
+        let prefix = if resource.ends_with("/") { resource.clone() } else { "$resource/" }
+        if resource.is_empty() || origin(resource)? != base ||
+            (server != resource && !server.starts_with(prefix) && "$server/" != resource) {
+            return .Err("The server's protected resource metadata names a different server.")
+        }
+        let servers = metadata.copy_at("authorization_servers")
+        if servers.at(0) is .Some(first) && first.as_str() is .Some(url) { issuer = url.to_owned() }
+    }
+    if issuer.ends_with("/") { issuer = issuer[0..issuer.len()-1].clone() }
+    let site = origin(issuer)?
+    let suffix = issuer[site.len()..issuer.len()].clone()
+    let info = grant_http("$site/.well-known/oauth-authorization-server$suffix", "", false)?
+    if info.is_null() { info = grant_http("$site/.well-known/openid-configuration$suffix", "", false)? }
+    if !info.is_null() && !info.is_text("issuer", issuer) && !info.is_text("issuer", "$issuer/") {
+        return .Err("The authorization server metadata names a different issuer.")
+    }
+    if !info.is_null() && !info.has("registration_endpoint") {
+        return .Err("The authorization server does not support dynamic client registration.")
+    }
+    let register = info.owned_at("registration_endpoint") ?? "$issuer/register"
+    let endpoint = info.owned_at("authorization_endpoint") ?? "$issuer/authorize"
+    let token = info.owned_at("token_endpoint") ?? "$issuer/token"
+    for url in [endpoint.clone(), register.clone(), token.clone()] {
+        if origin(url)? != site { return .Err("Authorization endpoint origin mismatch.") }
+    }
+    let failure = "Could not initialize sign-in."
+    let .Some(id) = oscrypto.uuid() else { return .Err(failure) }
+    let .Some(state) = oscrypto.uuid() else { return .Err(failure) }
+    let .Some(bytes) = oscrypto.random(32) else { return .Err(failure) }
+    let verifier = std.enc.base64_str(bytes, .UrlNoPad)
+    let .Some(hash) = oscrypto.sha256(std.bytes.of_str(verifier)) else { return .Err(failure) }
+    let challenge = std.enc.base64_str(hash, .UrlNoPad)
+    let socket = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    if socket < 0 { return .Err("Could not open loopback OAuth listener.") }
+    let port = hostd_transport.NetNative.tcp_port(socket)
+    let redirect = "http://127.0.0.1:$port/callback"
+    let request = hostdb.record([("client_name", .Str("Poracode")), ("redirect_uris", .strings([redirect.clone()])),
+        ("grant_types", .strings(["authorization_code", "refresh_token"])), ("response_types", .strings(["code"])),
+        ("token_endpoint_auth_method", .Str("none"))])
+    let registered = grant_http(register, request.serde(), false)
+    let .Ok(client) = registered else { hostd_transport.NetNative.tcp_close(socket); return .Err("Client registration failed.") }
+    let client_id = escape_param(client.text_at("client_id"))
+    if client_id.is_empty() { hostd_transport.NetNative.tcp_close(socket); return .Err("Client registration failed.") }
+    let uri = escape_param(redirect)
+    let sep = if endpoint.contains("?") { "&" } else { "?" }
+    let url = "$endpoint$sep"
+    url.push("response_type=code&client_id=$client_id&redirect_uri=$uri&state=$state&code_challenge=$challenge&code_challenge_method=S256")
+    if !resource.is_empty() { url.push("&resource="); url.push(escape_param(resource)) }
+    let reply = hostdb.record([("status", .Str("redirect")), ("flowId", .string(id)), ("authorizationUrl", .Str(url)), ("port", .Int(port.to_i64()))])
+    .Ok((Grant { id, server: server.clone(), issuer, resource, redirect, token_endpoint: token, client, verifier, state, socket, expires: now + 300000 }, reply))
+}

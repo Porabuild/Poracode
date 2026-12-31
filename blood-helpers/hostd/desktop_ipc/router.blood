@@ -1,6 +1,7 @@
 namespace hostd_desktop_ipc
 
 pub struct DesktopHostRouter {
+    pub browser: Map<str, u64> = Map.new()
     pub initialized: bool = false
     pub disposed: bool = false
     pub base_dir: str = ""
@@ -29,6 +30,7 @@ pub fn DesktopHostRouter.handle_dispose(mut r: DesktopHostRouter, ctx: hostd_htt
     needs { hostd_managed_ssh.TunnelNative } {
     if r.disposed { return }
     r.disposed = true
+    ctx.removals.with_mutex { mut state => { state.supervisor.attached = false } }
     r.native_requests.set_attached(false)
     ctx.managed_ssh.with_mutex { mut ssh => ssh.begin_shutdown() }
     let _ = r.native_requests.cancel_all("Backend host is disposing.")
@@ -96,6 +98,7 @@ pub fn DesktopHostRouter.handle_v19_message(
             r.base_dir = base_dir
             r.db_path = db_path
             r.native_requests.set_attached(true)
+            ctx.removals.with_mutex { mut state => { state.supervisor.attached = true } }
             r.initialized = true
             RouteResult { frames: [format_reply_ok(id, reply_data)] }
         },
@@ -107,6 +110,9 @@ pub fn DesktopHostRouter.handle_v19_message(
         },
         .CallSupervisor { proc_type, payload, .. } => {
             if !r.initialized { return RouteResult { frames: [format_reply_err(id, "Backend host is not initialized.")] } }
+            if proc_type.starts_with("xfer") || proc_type == "importTransfer" || proc_type == "addRepositoryCheckout" || proc_type == "resolveRepositoryBase" {
+                return RouteResult { frames: [format_reply_err(id, "Internal operation.")] }
+            }
             let reply = match hostd_repositories.call_owner(ctx.removals, proc_type, payload) {
                 .Ok(value) => format_reply_ok(id, value.serde()),
                 .Err(err) => format_reply_err(id, err.message),
@@ -174,6 +180,12 @@ pub fn serve_desktop_v19_connection(
         if (ctx.shutdown.with_mutex { mut s => s }) {
             router.handle_dispose(ctx)
             return
+        }
+        if router.initialized {
+            if !service_browser(ctx, conn, mut router) { router.handle_dispose(ctx); return }
+            if should_poll_ipc_conn(conn.is_pipe, std.os.target() is .Windows) {
+                if hostd_transport.NetNative.tcp_poll2(conn.fd, -1, 25) == 0 { continue }
+            }
         }
         let .Some(msg) = read_json_frame_polled(conn, .Some(ctx.shutdown.share()), FRAMED_IPC_MAX_FRAME_BYTES, .None) else {
             router.handle_dispose(ctx)

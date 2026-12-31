@@ -1,0 +1,5 @@
+{
+  "agent": "qwen",
+  "import": "claude",
+  "folder": ".claude/projects"
+}

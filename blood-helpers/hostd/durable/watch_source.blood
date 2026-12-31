@@ -1,0 +1,97 @@
+namespace hostd_durable
+
+priv fn source_read(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>,
+    payload: hostdb.J) -> Result<hostdb.J, str> needs { std.sys.Clock, hostd_core.SignalNative } {
+    let account = payload.copy_at("forgeAccount")
+    let repo = payload.text_at("forgeRepository")
+    let .Ok(origin) = hostd_repositories.call_owner(shared, "watchOrigin", payload) else { return .Err(REVIEW_CHANGED) }
+    let remote = origin.text_at("remote")
+    let matches = for base in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] {
+        if remote == "$base$repo" || remote == "$base$repo.git" { break true }
+    } else { false }
+    if !matches { return .Err(REVIEW_CHANGED) }
+    let .Ok(response) = hostd_repositories.call_owner(shared, "forgeGetPrForBranch", payload) else { return .Err(REVIEW_CHANGED) }
+    let data = response.copy_at("data")
+    let repository = data.copy_at("repository")
+    let pr = repository.copy_at("pullRequest")
+    if response.has("errors") || !repository.is_text("nameWithOwner", repo) ||
+        !data.copy_at("viewer").is_text("login", account.text_at("login")) ||
+        !pr.same_as("headRefName", payload, "branch") || pr.text_at("headRefOid").is_empty() { return .Err(REVIEW_CHANGED) }
+    let caps = hostdb.record([("autoFix", .Bool(pr.bool_at("isCrossRepository") == .Some(false))),
+        ("expectedHeadMerge", .Bool(true)), ("autoMerge", .Bool(true))])
+    pr.set("source", hostdb.record([("forge", account.copy_at("forge")), ("host", account.copy_at("host")),
+        ("account", account), ("repository", .Str(repo)), ("capabilities", caps)]))
+    pr.set("headSha", pr.copy_at("headRefOid"))
+    watch_signals(mut pr)
+    .Ok(pr)
+}
+
+// Keep the stored key compatible with managed_pr_watch so switching hosts
+// cannot launch a second repair for the same failed checks.
+priv fn watch_signals(mut pr: hostdb.J) {
+    let failures = hostdb.J.array()
+    let tuples: Vec<hostdb.J> = []
+    let commits = pr.copy_at("commits")
+    let oid = ""
+    for item in commits.array_at("nodes") ?? [] {
+        let commit = item.copy_at("commit")
+        oid = commit.text_at("oid")
+        let rollup = commit.copy_at("statusCheckRollup")
+        let contexts = rollup.copy_at("contexts")
+        if contexts.copy_at("pageInfo").is_true("hasNextPage") || rollup.is_text("state", "PENDING") { return }
+        for check in contexts.array_at("nodes") ?? [] {
+            let name = check.owned_at("name") ?? check.text_at("context")
+            let state = check.owned_at("status") ?? check.text_at("state")
+            let conclusion = check.text_at("conclusion")
+            let failed = match conclusion {
+                "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => true,
+                _ => state == "FAILURE" || state == "ERROR",
+            }
+            if failed {
+                failures.push(.string(name))
+                tuples.push(.strings([name, state, conclusion, check.text_at("completedAt")]))
+            } else if conclusion.is_empty() && state != "COMPLETED" && state != "SUCCESS" && state != "NEUTRAL" && state != "SKIPPED" { return }
+        }
+    }
+    tuples.sort_by { a, b => std.text.cmp(a.serde(), b.serde()) }
+    let comments = hostdb.J.array()
+    let threads: Vec<hostdb.J> = []
+    let ids: Vec<str> = []
+    let issue = hostdb.J.Null
+    if pr.is_text("mergeStateStatus", "BLOCKED") {
+        let discussions = pr.copy_at("reviewThreads")
+        for thread in discussions.array_at("nodes") ?? [] {
+            if thread.is_true("isResolved") { continue }
+            let messages = thread.copy_at("comments")
+            let keys: Vec<str> = []
+            for comment in messages.array_at("nodes") ?? [] {
+                keys.push(comment.text_at("id"))
+                comments.push(comment.copy_at("body"))
+            }
+            keys.sort_by { a, b => std.text.cmp(a, b) }
+            threads.push(.Arr([thread.copy_at("id"), .Bool(thread.is_true("isOutdated")), .strings(keys)]))
+        }
+        threads.sort_by { a, b => std.text.cmp(a.serde(), b.serde()) }
+        if pr.is_text("reviewDecision", "CHANGES_REQUESTED") {
+            let reviews = pr.copy_at("reviews")
+            for review in reviews.array_at("nodes") ?? [] {
+                if review.is_text("state", "CHANGES_REQUESTED") {
+                    ids.push(review.text_at("id"))
+                    comments.push(review.copy_at("body"))
+                }
+            }
+            ids.sort_by { a, b => std.text.cmp(a, b) }
+        }
+        if !ids.is_empty() || !threads.is_empty() { issue = .Str("REVIEW") }
+    }
+    if pr.is_text("mergeable", "CONFLICTING") || pr.is_text("mergeStateStatus", "DIRTY") {
+        issue = .Str("DIRTY")
+        failures.push(.Str("Merge conflict"))
+    }
+    if failures.len() > 0 || !issue.is_null() {
+        let key = hostdb.J.Arr([.Str(oid), issue, .Arr(tuples), .Arr(threads), .strings(ids)]).serde()
+        pr.set_text("issueKey", key)
+    }
+    pr.set("failingChecks", failures)
+    pr.set("unresolvedComments", comments)
+}

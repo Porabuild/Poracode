@@ -65,7 +65,12 @@ priv fn handle_output(ctx: hostd_http_v3.ServerContext, mut svc: supervisor_host
             if !persist_event(ctx, mut s, event) { return false }
             if completed {
                 let failed_turn = kind == "turn_error" || event.is_text("state", "failed") || event.is_text("state", "error")
+                if !s.schedule_run.is_empty() {
+                    hostd_http_v3.settle_automation(ctx, s.schedule_run, true, if failed_turn { 1 } else { 0 }, "", now)
+                    s.schedule_run = ""
+                }
                 if !publish_status(ctx, s.thread, if failed_turn { "error" } else { "idle" }) { return false }
+                hostd_http_v3.watch_turn_ended(ctx, s.thread)
             }
         }
         return true
@@ -93,12 +98,18 @@ priv fn finish_session(ctx: hostd_http_v3.ServerContext, mut owner: Owner,
     mut svc: supervisor_host_providers.ThreadSessionService, session: Session)
     needs { hostdb.Engine, std.sys.Clock } {
     if session.ticket != 0 { reply(ctx, session.ticket, .Err(failed("Process closed before confirming the request."))) }
+    if session.one_shot { return }
     if session.git_class is .Some(class) {
         owner.git.release(class, git_environment())
         return
     }
-    if session.agent {
-        let _ = hostd_repositories.retire_thread_runtime_ordered(mut svc, ctx.db, ctx.bus, session.thread, hostd_core.now_unix_ms())
+    if !session.schedule_run.is_empty() {
+        let data = std.text.from_utf8_lossy(session.tail)
+        hostd_http_v3.settle_automation(ctx, session.schedule_run, session.started, session.exit_code, data, hostd_core.now_unix_ms())
+    }
+    if session.agent || session.retirement != 0 {
+        let clear = hostd_repositories.retire_thread_runtime_ordered(mut svc, ctx.db, ctx.bus, session.thread, hostd_core.now_unix_ms())
+        reply(ctx, session.retirement, .Ok(.Bool(clear is .Ok(true))))
     }
     if !session.started { return }
     ctx.bus.with_mutex { mut bus => {

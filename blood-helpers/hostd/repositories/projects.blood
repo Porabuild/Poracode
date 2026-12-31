@@ -159,6 +159,7 @@ pub fn run_project_command_tracked(
     removals: std.sync.Shared<std.sync.Mutex<RemovalsState>>,
     command: hostdb.J,
     now_ms: u64,
+    retirement: hostdb.J,
     mut effect_started: bool
 ) -> Result<ProjectCommandResult, DomainError> needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock } {
     let is_windows = std.os.target() is .Windows
@@ -268,7 +269,11 @@ pub fn run_project_command_tracked(
                 .Err((_, msg)) => return .Err(domain_err(500, "database_error", msg))
             }
             if prev.is_null() { return .Err(domain_err(404, "project_not_found", "Project not found.")) }
-            check_project_experiments_removable(mut db, id)?
+            let plan = experiment_removal_plan(mut db, id)?
+            let cleanup = plan.copy_at("command").copy_at("recordIds").len() > 0
+            if cleanup && !plan.same(retirement) {
+                return .Err(domain_err(409, "experiment_revision_conflict", "The experiment state changed; re-read and rebase the intended change."))
+            }
             let t_req = hostdb.J.object()
             t_req.set_text("projectId", id)
             let threads = match db.exec_op_code("read_project_thread_ids", move t_req) {
@@ -296,6 +301,14 @@ pub fn run_project_command_tracked(
                 if !ids.is_empty() { publish_threads_changed(mut bus, ids, false) }
                 return .Err(domain_err(500, "database_error", msg))
             }
+            if cleanup {
+                plan.drop("threads")
+                plan.set_text("phase", "apply")
+                plan.set_text("now", hostd_core.now_iso(now_ms))
+                if !(db.exec_op_code("experiment_intent", plan) is .Ok(v) && v.is_text("status", "ok")) {
+                    return .Err(domain_err(500, "command_outcome_uncertain", "Experiment cleanup could not be confirmed."))
+                }
+            }
             if !ids.is_empty() { publish_threads_changed(mut bus, ids, true) }
             .Ok(ProjectCommandResult { effect_started: true })
         },
@@ -313,7 +326,7 @@ pub fn run_project_command(
     let eff = false
     let rem = std.sync.Shared.new_mutex(RemovalsState.new())
     defer std.sync.Shared.release_mutex(move rem)
-    let res = run_project_command_tracked(mut db, mut bus, rem, command, now_ms, mut eff)?
+    let res = run_project_command_tracked(mut db, mut bus, rem, command, now_ms, .Null, mut eff)?
     .Ok(ProjectCommandResult { project: res.project, created: res.created, effect_started: eff })
 }
 
