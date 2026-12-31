@@ -1970,27 +1970,30 @@
       "routeId": "automations-snapshot",
       "method": "GET",
       "path": "/api/automations",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:browser-command",
       "routeId": "browser-command",
       "method": "POST",
       "path": "/api/browser/command",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:browser-state",
       "routeId": "browser-state",
       "method": "GET",
       "path": "/api/browser/state",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:catalog-membership",
@@ -2373,18 +2376,20 @@
       "routeId": "experiment-command",
       "method": "POST",
       "path": "/api/experiments/{experimentId}/command",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:experiment-state",
       "routeId": "experiment-state",
       "method": "GET",
       "path": "/api/experiments",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:file-media",
@@ -2459,27 +2464,30 @@
       "routeId": "host-update",
       "method": "GET",
       "path": "/api/host-update",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:host-update-check",
       "routeId": "host-update-check",
       "method": "POST",
       "path": "/api/host-update/check",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:host-update-install",
       "routeId": "host-update-install",
       "method": "POST",
       "path": "/api/host-update/install",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:local-image",
@@ -2536,18 +2544,20 @@
       "routeId": "memory-catalog",
       "method": "POST",
       "path": "/api/memory/catalog",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:memory-sync",
       "routeId": "memory-sync",
       "method": "POST",
       "path": "/api/memory/sync",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:metrics",
@@ -2603,18 +2613,20 @@
       "routeId": "pr-watch-agent-sync",
       "method": "POST",
       "path": "/api/pr-watches/agent",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:pr-watch-check",
       "routeId": "pr-watch-check",
       "method": "POST",
       "path": "/api/pr-watches/check",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:pr-watch-delete",
@@ -2639,9 +2651,10 @@
       "routeId": "pr-watch-scoped-upsert",
       "method": "POST",
       "path": "/api/pr-watches/scoped",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:pr-watch-upsert",
@@ -2666,36 +2679,40 @@
       "routeId": "profile-core-stats",
       "method": "POST",
       "path": "/api/profile/core-stats",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:profile-devices",
       "routeId": "profile-devices",
       "method": "GET",
       "path": "/api/profile/devices",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:profile-identity",
       "routeId": "profile-identity",
       "method": "POST",
       "path": "/api/profile/identity",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:profile-token-stats",
       "routeId": "profile-token-stats",
       "method": "POST",
       "path": "/api/profile/token-stats",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:project-command",
@@ -2747,9 +2764,10 @@
       "routeId": "provider-usage",
       "method": "GET",
       "path": "/api/provider-usage",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:push-config",
@@ -2802,36 +2820,40 @@
       "routeId": "schedule-run-command",
       "method": "POST",
       "path": "/api/schedules/runs/command",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:schedule-run-inbox",
       "routeId": "schedule-run-inbox",
       "method": "GET",
       "path": "/api/schedules/inbox",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:schedule-runs-read",
       "routeId": "schedule-runs-read",
       "method": "GET",
       "path": "/api/schedules/runs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:schedules-command",
       "routeId": "schedules-command",
       "method": "POST",
       "path": "/api/schedules/command",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "blood-helpers/hostd/scripts/diff_phase_v3_routes.py::exercise_routes",
+      "mutationVerified": true,
+      "evidence": "9db16845093 returned not_found before dispatch. Compared paired HTTP responses with Rust, including standalone and detached-host error paths. Live broker and supervisor actions excluded."
     },
     {
       "id": "http_v3_route:schedules-read",

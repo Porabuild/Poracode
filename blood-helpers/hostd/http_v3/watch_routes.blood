@@ -1,0 +1,89 @@
+namespace hostd_http_v3
+
+priv fn watch_wire(raw: hostdb.J) -> hostdb.J {
+    let row = normalize_pr_watch_row(raw)
+    if row.is_null() { return .Null }
+    for key in ["worktreePath", "agentKind", "config", "reviewScope"] {
+        if row.present(key).is_none() { row.drop(key) }
+    }
+    if raw.present("review_scope").is_some() && row.copy_at("reviewScope").int_at("version") != .Some(1) {
+        row.drop("reviewScope")
+        row.set("reviewScopeUnsupported", .Bool(true))
+    }
+    row
+}
+
+priv fn publish_watch(ctx: ServerContext, row: hostdb.J) {
+    let event = hostdb.record([("watch", row.clone())])
+    publish_v1_event(ctx, "pr-watch-upserted", mut event)
+}
+
+priv fn sync_watch_agents(ctx: ServerContext, conn: hostdb.Db, project: str, kind: str, config: hostdb.J)
+    needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let numbers: Vec<i64> = []
+    {
+        let rows = conn.query("SELECT pr_number FROM pr_watches WHERE project_id=? ORDER BY pr_number", [.Text(project)])?
+        defer rows.end()
+        while rows.next()? { numbers.push(rows.int(0)?) }
+    }
+    for n in numbers {
+        let current = watch_wire(hostdb.reads.committed_watch(conn, project, n)?)
+        let next = hostd_durable.watch_runtime(current, kind, config)
+        let old = current.copy_at("config")
+        if current.is_text("agentKind", kind) && next.same(old) { continue }
+        if old.get("selectionBinding") is .Some(binding) && !hostdb.is_known_binding(binding) {
+            let _ = conn.run("UPDATE pr_watches SET last_error=? WHERE project_id=? AND pr_number=?",
+                [.Text(hostdb.UNSUPPORTED_SELECTION), .Text(project), .Int(n)])?
+        } else {
+            let encoded = next.serde()
+            let _ = conn.run("UPDATE pr_watches SET agent_kind=?,config=?,last_error=NULL,blocked_reason=CASE blocked_reason WHEN 'duplicate-project-watches' THEN blocked_reason END WHERE project_id=? AND pr_number=?",
+                [.Text(kind), .Text(encoded), .Text(project), .Int(n)])?
+        }
+        publish_watch(ctx, watch_wire(hostdb.reads.committed_watch(conn, project, n)?))
+    }
+}
+
+priv fn watch_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine } {
+    let project = body.text_at("projectId")
+    let n = body.int_at("prNumber") ?? 0
+    let ok = hostd_transport.json_response(200, r#"{"ok":true}"#, req.keep_alive)
+    if id == "pr-watch-check" {
+        if project.trim().is_empty() || n <= 0 { return domain_error(req, 400, "invalid_request", "Expected a project and PR number.") }
+        let found = ctx.db.with_mutex { mut db => try hostdb.reads.committed_watch(db.conn_handle(), project, n) }
+        let .Ok(row) = found else { return domain_error(req, 400, "pr_watch_check_failed", "The host could not check this PR watch.") }
+        if !row.is_null() {
+            let event = hostdb.record([("projectId", .Str(project)), ("prNumber", .Int(n))])
+            publish_v1_event(ctx, "pr-watch-check-requested", mut event)
+        }
+        return ok
+    }
+    if id == "pr-watch-agent-sync" {
+        let kind = body.text_at("agentKind").trim()
+        if project.trim().is_empty() { return domain_error(req, 400, "invalid_pr_watch", "pr watch agent sync requires projectId") }
+        if kind.is_empty() { return domain_error(req, 400, "invalid_pr_watch", "pr watch agent sync requires agentKind") }
+        if body.object_at("config").is_none() { return domain_error(req, 400, "invalid_pr_watch", "pr watch agent sync requires config object") }
+        let result = ctx.db.with_mutex { mut db => try sync_watch_agents(ctx, db.conn_handle(), project.trim(), kind, body.copy_at("config")) }
+        if result.is_err() { return domain_error(req, 400, "invalid_pr_watch", "The host database operation failed.") }
+        return ok
+    }
+    let query = hostdb.record([("id", .string(project))])
+    let .Ok(before) = domain_db(ctx, "read_project", query.clone()) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
+    if hostd_durable.reviewed_source(.Unavailable, before, body) is .Err(msg) { return domain_error(req, 400, "invalid_pr_watch", msg) }
+    ctx.db.with_mutex { mut db => {
+        let .Ok(after) = db.exec_op_code("read_project", move query) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
+        if !after.same_at(before, "location") { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
+        let .Ok(raw) = try hostdb.reads.committed_watch(db.conn_handle(), project, n) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
+        let watch = match hostd_durable.reviewed_watch(watch_wire(raw), body) {
+            .Ok(v) => v,
+            .Err(msg) => return domain_error(req, 400, "invalid_pr_watch", msg),
+        }
+        if db.exec_op_code("upsert_pr_watch", hostdb.record([("watch", watch)])) is .Err((_, msg)) {
+            return domain_error(req, 400, "invalid_pr_watch", msg)
+        }
+        let .Ok(saved) = try hostdb.reads.committed_watch(db.conn_handle(), project, n) else { return domain_error(req, 400, "invalid_pr_watch", hostd_durable.REVIEW_CHANGED) }
+        let stored = watch_wire(saved)
+        publish_watch(ctx, stored)
+        domain_ok(req, hostdb.record([("watch", stored)]))
+    } }
+}

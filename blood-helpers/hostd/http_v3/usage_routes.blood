@@ -1,0 +1,127 @@
+namespace hostd_http_v3
+
+// The HTTP read is getProviderUsage({}). Query values never select a helper,
+// profile, credentials, or force a synchronous refresh.
+priv const USAGE_CACHE_VERSION: i64 = 24
+
+priv fn usage_text(value: str) -> bool {
+    let lower = std.text.ascii_lower_str(value)
+    if value.len() > 1024 || value.contains("\n") || value.contains("\r") { return false }
+    for marker in ["bearer ", "token=", "api_key", "api-key", "secret", "password", "authorization", "://", "sk-"] {
+        if lower.contains(marker) { return false }
+    }
+    true
+}
+
+priv fn usage_fields(source: hostdb.J, keys: [str]) -> hostdb.J {
+    let out = hostdb.J.object()
+    for key in keys {
+        let .Some(v) = source.get(key) else { continue }
+        if v.is_number() || v.is_bool() || (v.as_str() is .Some(s) && usage_text(s)) { out.set(key, v.to_owned()) }
+    }
+    out
+}
+
+priv fn valid_period(value: hostdb.J) -> bool {
+    match value.text_at("period") { "today" | "7d" | "30d" | "cycle" => true, _ => false }
+}
+
+priv fn public_snapshot(row: hostdb.J, estimates: bool) -> Option<hostdb.J> {
+    let status = row.str_at("status")?
+    match status {
+        "ok" | "auth-missing" | "app-not-running" | "rate-limited" | "quota-hit" | "unsupported" | "error" => (),
+        _ => return .None,
+    }
+    let fetched = row.unsigned_at("fetchedAt")?
+    if fetched > 9007199254740991 { return .None }
+    let out = usage_fields(row, ["providerId", "status", "fetchedAt", "rateLimitedUntil", "plan", "authenticatedAs"])
+    let windows = hostdb.J.array()
+    for w in row.array_at("windows")? {
+        let window = usage_fields(w, ["id", "label", "usedPercent", "used", "limit", "unit", "currency", "resetsAt"])
+        let percent = window.real_at("usedPercent")?
+        if percent < 0.0 || percent > 100.0 || window.str_at("id").is_none() || window.str_at("label").is_none() { return .None }
+        if w.array_at("breakdown") is .Some(parts) {
+            let breakdown = hostdb.J.array()
+            for item in parts {
+                let part = usage_fields(item, ["label", "used", "limit", "tokens", "currency"])
+                if part.str_at("label").is_some() { breakdown.push(part) }
+            }
+            window.set("breakdown", breakdown)
+        }
+        windows.push(window)
+    }
+    out.set("windows", windows)
+    if row.object_at("localActivity") is .Some(local) {
+        if local.unsigned_at("tokens").is_some() { out.set("localActivity", usage_fields(local, ["tokens"])) }
+        else if (local.real_at("creditsUsed") ?? -1.0) >= 0.0 { out.set("localActivity", usage_fields(local, ["creditsUsed"])) }
+    }
+    if row.object_at("cost") is .Some(cost) && (estimates || !cost.is_true("estimated")) {
+        let safe = usage_fields(cost, ["amount", "currency", "estimated", "period"])
+        if safe.str_at("currency").is_some() && (safe.real_at("amount") ?? -1.0) >= 0.0 &&
+            safe.bool_at("estimated").is_some() && valid_period(safe) { out.set("cost", safe) }
+    }
+    if row.object_at("tokens") is .Some(tokens) {
+        let totals = hostdb.J.object()
+        for key in ["input", "output", "cacheRead", "cacheWrite", "total"] {
+            if (tokens.real_at(key) ?? -1.0) >= 0.0 { totals.set(key, tokens.copy_at(key)) }
+        }
+        if valid_period(tokens) { totals.set("period", tokens.copy_at("period")) }
+        out.set("tokens", totals)
+    }
+    if row.object_at("credits") is .Some(credits) {
+        let safe = usage_fields(credits, ["balance", "capturedAt", "currency", "label", "unlimited"])
+        if credits.array_at("additional") is .Some(items) {
+            let more = hostdb.J.array()
+            for item in items {
+                if item.real_at("balance").is_some() { more.push(usage_fields(item, ["balance", "currency", "label", "unlimited"])) }
+            }
+            safe.set("additional", more)
+        }
+        if safe.real_at("balance").is_some() { out.set("credits", safe) }
+    }
+    .Some(out)
+}
+
+priv fn usage_payload(cache: hostdb.J, settings: hostdb.J, env: [str]) -> hostdb.J {
+    let snapshots = hostdb.J.array()
+    let layouts = hostdb.J.object()
+    let groups = settings.copy_at("selectedRingGroups")
+    if cache.int_at("version") == .Some(USAGE_CACHE_VERSION) {
+        for id in hostd_http_v3.providers.usage_ids() {
+            if hostd_http_v3.providers.scoped_cache(cache, id, env) { continue }
+            let disabled = for key in settings.array_at("disabledProviders") ?? [] {
+                if key.as_str() == .Some(id) { break true }
+            } else { false }
+            if disabled { continue }
+            let rows = cache.array_at("snapshots") ?? []
+            let i = rows.len()
+            while i > 0 {
+                i -= 1
+                if !rows[i].is_text("providerId", id) { continue }
+                if public_snapshot(rows[i], settings.is_true("showEstimatedCost")) is .Some(snap) {
+                    layouts.set(id, hostd_http_v3.providers.ring_layout(id, snap.array_at("windows") ?? [], groups.text_at(id)))
+                    snapshots.push(snap)
+                }
+                break
+            }
+        }
+    }
+    let out = hostdb.record([("snapshots", snapshots), ("fromCache", .Bool(true))])
+    if layouts.len() > 0 { out.set("ringLayouts", layouts) }
+    out
+}
+
+priv fn usage_route(ctx: ServerContext, req: hostd_transport.HttpRequest) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    if profile_env(ctx, "PORACODE_DISABLE_USAGE_COLLECTION") == .Some("1") &&
+        (profile_env(ctx, "PORACODE_IS_DEV") == .Some("1") || profile_env(ctx, "VITE_DEV_SERVER_URL").is_some()) {
+        return hostd_transport.json_response(200, r#"{"snapshots":[],"fromCache":false}"#, req.keep_alive)
+    }
+    let path = std.path.join(std.path.join(ctx.root, "cache"), "usage-cache.json")
+    let cache = if hostd_core.read_private_text(path, 8388608) is .Some(raw) { hostdb.read_json(raw) ?? .Null } else { hostdb.J.Null }
+    let .Ok((raw, _)) = ctx.settings.with_mutex { mut sa => ctx.db.with_mutex { mut db => sa.read(mut db) } } else {
+        return domain_error(req, 500, "database_error", "")
+    }
+    let settings = hostdb.read_json(raw) ?? hostdb.J.Null
+    domain_ok(req, usage_payload(cache, settings.copy_at("usage"), ctx.computer_use_env.inherited_env.view_of()))
+}

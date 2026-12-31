@@ -191,3 +191,30 @@ test "recover_schedules persists interrupted status, recomputed nextRunAt, and i
         db.clean_shutdown()
     }
 }
+
+test "manual schedule admission checks stored config and a detached host never queues an orphan retry" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-manual-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+        defer db.clean_shutdown()
+        let bus = hostd_transport.EventBusData.new()
+        let state = ScheduleLoopState.new()
+        let now: u64 = 1767225600000
+        let task = mk_schedule_json("Manual", "Private", "generic", r#","automation":{"version":1,"retryPolicy":{"kind":"fixed","maxAttempts":3,"delaySeconds":10}}"#)
+        let .Ok(saved) = create_schedule(mut db, mut bus, .Host, task, now) else { assert false; return }
+        let sid = saved.text_at("id")
+        let command = hostdb.record([("kind", .Str("run")), ("id", .string(sid))])
+        for i in 1..3u64 {
+            let .Ok(out) = schedule_command(mut db, mut bus, mut state, command, false, now + i) else { assert false; return }
+            assert out.copy_at("schedule").is_text("lastStatus", "failed")
+            assert state.retries.is_empty() && state.unsaved.is_empty()
+        }
+        let future = r#"{"model":"m1","selectionBinding":{"version":999}}"#
+        let _ = db.conn_handle().run("UPDATE scheduled_tasks SET config=? WHERE id=?", [.Text(future), .Text(sid)])?
+        assert schedule_command(mut db, mut bus, mut state, command, false, now + 3).is_err()
+        let .Ok(runs) = db.exec_op_code("read_schedule_runs", hostdb.record([("scheduleId", .Str(sid))])) else { assert false; return }
+        assert runs.len() == 2
+        assert bus.entries.back() is .Some(ev) && !ev.payload_json.contains("Private")
+    }
+}

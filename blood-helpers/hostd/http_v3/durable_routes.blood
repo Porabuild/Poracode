@@ -1,0 +1,78 @@
+namespace hostd_http_v3
+
+priv fn inbox_query(req: hostd_transport.HttpRequest) -> hostdb.J {
+    let q = hostdb.J.object()
+    q.set_text("filter", req.query_param("filter") ?? "unread")
+    if req_query_i64(req, "limit") is .Some(limit) { q.set("limit", .Int(limit)) }
+    if req.query_param("cursor") is .Some(cursor) { q.set_text("cursor", cursor) }
+    q.set_some("search", req.query_param("search"))
+    q
+}
+
+priv fn schedule_reply(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hostdb.J, terminal: bool, now_ms: u64)
+    -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    let result = ctx.schedule_state.with_mutex { mut state => {
+        ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus =>
+            hostd_durable.schedule_command(mut db, mut bus, mut state, body, terminal, now_ms)
+        } }
+    } }
+    let keep = req.keep_alive
+    match result {
+        .Ok(v) => domain_ok(req, v),
+        .Err(err) => match err {
+            .Invalid { message } => hostd_transport.error_response(400, "invalid_schedule", message, keep),
+            .NotFound { message } => hostd_transport.error_response(404, "schedule_not_found", message, keep),
+            .ShellForbidden { message } => hostd_transport.error_response(403, "insufficient_scope", message, keep),
+            .Failed { message } => domain_error(req, 500, "schedule_failed", message),
+        }
+    }
+}
+
+priv fn run_command(ctx: ServerContext, req: hostd_transport.HttpRequest, body: hostdb.J, now_ms: u64)
+    -> hostd_transport.HttpResponse needs { hostdb.Engine } {
+    let .Some(kind) = body.str_at("kind") else {
+        return hostd_transport.error_response(400, "invalid_request", "Run command kind is required.", req.keep_alive)
+    }
+    if kind == "cancel" {
+        let run_id = body.text_at("id")
+        let cancelled = ctx.schedule_state.with_mutex { mut state => {
+            ctx.db.with_mutex { mut db => ctx.bus.with_mutex { mut bus =>
+                hostd_durable.cancel_schedule_run(.Unavailable, mut db, mut bus, mut state, run_id, now_ms)
+            } }
+        } }
+        return domain_ok(req, hostdb.record([("cancelled", .Bool(cancelled))]))
+    }
+    let payload = if body.has("payload") { body.copy_at("payload") } else { body.clone() }
+    let result = ctx.db.with_mutex { mut db => {
+        let result = db.exec_op_code("update_schedule_run_state", move payload)
+        if result is .Ok(run) {
+            ctx.bus.with_mutex { mut bus => hostd_durable.publish_schedule_signal(mut bus, "schedule-run-updated", run.copy_at("scheduleId")) }
+        }
+        result
+    } }
+    match result {
+        .Ok(run) => domain_ok(req, hostdb.record([("run", run)])),
+        .Err((code, msg)) => domain_error(req, 400, code, msg),
+    }
+}
+
+priv fn durable_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J, terminal: bool, now_ms: u64)
+    -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    let result = match id {
+        "schedules-command" => return schedule_reply(ctx, req, body, terminal, now_ms),
+        "schedule-run-command" => return run_command(ctx, req, body, now_ms),
+        "schedule-runs-read" => {
+            let sid = req.query_param("id") ?? ""
+            if sid.is_empty() {
+                return hostd_transport.error_response(400, "invalid_schedule", "Schedule id is required.", req.keep_alive)
+            }
+            domain_db(ctx, "read_schedule_runs", hostdb.record([("scheduleId", .Str(sid))]))
+        },
+        "automations-snapshot" => domain_db(ctx, "read_automations_snapshot", inbox_query(req)),
+        _ => domain_db(ctx, "read_schedule_inbox", inbox_query(req)),
+    }
+    match result {
+        .Ok(v) => if id == "automations-snapshot" { domain_ok(req, v) } else { domain_ok(req, hostdb.record([("runs", v)])) },
+        .Err((code, msg)) => domain_error(req, 400, code, msg),
+    }
+}

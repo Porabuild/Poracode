@@ -1,0 +1,11 @@
+{
+  "version": 24,
+  "snapshots": [
+    {
+      "providerId": "codex",
+      "status": "ok",
+      "fetchedAt": 1790000000000,
+      "windows": [{ "id": "weekly", "label": "Week", "usedPercent": 33 }]
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+namespace hostd_http_v3
+
+test "v3 domain requests authenticate before generation and generated body checks" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-domains-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let tok = ctx.auth.with_mutex { mut a => {
+            let .Some(p) = a.mint_pairing(["session:read"], .Some("read"), 1000, .None) else { return Result.Err(hostd_transport.auth_err(500, "mint", "mint")) }
+            try a.exchange_pairing(p, 1001)
+        } }?
+        let headers: Map<str, str> = Map.new()
+        headers.insert("authorization", "Bearer ${tok.access_token}")
+        for path in ["/api/automations", "/api/schedules/runs", "/api/schedules/inbox"] {
+            let no_auth = route_request(ctx, mk_test_req("GET", path.clone(), path.clone(), "", Map.new(), []), true, 1002)
+            assert no_auth.status == 401
+            let stale = route_request(ctx, mk_test_req("GET", path.clone(), path.clone(), "", headers.clone(), []), true, 1002)
+            assert stale.status == 409
+        }
+        for path in ["/api/schedules/command", "/api/schedules/runs/command", "/api/memory/catalog", "/api/memory/sync",
+                     "/api/pr-watches/agent", "/api/pr-watches/check", "/api/pr-watches/scoped", "/api/profile/identity",
+                     "/api/host-update/check", "/api/host-update/install", "/api/browser/command", "/api/experiments/x/command"] {
+            assert route_request(ctx, mk_test_req("POST", path.clone(), path.clone(), "", headers.clone(), std.bytes.of_str("{")), true, 1002).status == 403
+        }
+        assert route_request(ctx, mk_test_req("GET", "/api/host-update", "/api/host-update", "", headers.clone(), []), true, 1002).status == 403
+        for path in ["/api/provider-usage", "/api/profile/devices", "/api/browser/state", "/api/experiments"] {
+            assert route_request(ctx, mk_test_req("GET", path.clone(), path.clone(), "", headers.clone(), []), true, 1002).status == 200
+        }
+        for path in ["/api/profile/core-stats", "/api/profile/token-stats"] {
+            assert route_request(ctx, mk_test_req("POST", path.clone(), path.clone(), "", headers.clone(), std.bytes.of_str("{}")), true, 1002).status == 400
+            let body = std.bytes.of_str(r#"{"utcOffsetMinutes":0,"window":"7d"}"#)
+            assert route_request(ctx, mk_test_req("POST", path.clone(), path.clone(), "", headers.clone(), body), true, 1002).status == 200
+        }
+    }
+}
+
+test "v3 catalog keeps repository identity local and rejects unknown edit fields" {
+    assert memory_origin_key("https://example.test/TEAM/Repo.git") == .Some("https://example.test/team/repo")
+    assert memory_origin_key("https://test:password@example.test:443/team/repo.git") == .Some("https://example.test/team/repo")
+    assert memory_origin_key("https://dev.azure.com/org/proj/_git/repo") == .Some("https://dev.azure.com/org/proj/repo")
+    assert memory_origin_key("https://example.test/a/%0Ab").is_none()
+    assert memory_origin_key("https://example.test/team/%C3%89.git") == .Some("https://example.test/team/é")
+    assert memory_origin_key("git@example.test:team/repo.git").is_none()
+    assert memory_origin_key("https://example.test/team/%2Fproject").is_none()
+    let path = "/api/memory/catalog"
+    let req = mk_test_req("POST", path.clone(), path, "", Map.new(), std.bytes.of_str(r#"{"action":"delete","id":"one","repoKey":"other"}"#))
+    assert checked_domain_body("memory-catalog", req).is_err()
+    assert profile_slug("ABC-f 09!") == "abcf09"
+    assert profile_slug("🔥") == "you"
+}
+
+test "v3 usage cache filters stale versions, private fields and disabled providers" {
+    let ids = hostd_http_v3.providers.usage_ids()
+    let row = hostdb.record([("providerId", .string(ids[0])), ("status", .Str("ok")), ("windows", .array()),
+        ("fetchedAt", .Int(100)), ("accessToken", .Str("private")), ("error", .Str("Bearer private"))])
+    let cache = hostdb.record([("version", .Int(23)), ("snapshots", .Arr([row]))])
+    assert usage_payload(cache, .Null, []).copy_at("snapshots").len() == 0
+    cache.set("version", .Int(24))
+    let result = usage_payload(cache, .Null, [])
+    assert result.copy_at("snapshots").len() == 1
+    assert !result.serde().contains("private")
+    let settings = hostdb.record([("disabledProviders", .Arr([.string(ids[0])]))])
+    assert usage_payload(cache, settings, []).copy_at("snapshots").len() == 0
+}
+
+test "v3 experiment commands reject nonlocal peers before claiming a receipt" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_core.CryptoNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostd_device_workspace.DeviceNative } {
+        let tmp = std.r#test.TempDir.with_prefix("hostd-experiments-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ctx = mk_test_ctx(tmp.path(), std.path.join(tmp.path(), "state.sqlite"))?
+        defer {
+            ctx.db.with_mutex { mut db => db.clean_shutdown() }
+            ServerContext.release(move ctx)
+        }
+        let path = "/api/experiments/test/command"
+        let req = mk_test_req("POST", path.clone(), path, "", Map.new(), [])
+        let reply = experiment_route(ctx, req, "experiment-command", hostdb.J.object(), "s", 1001, false)
+        assert reply.status == 403 && std.text.from_utf8_lossy(reply.body).contains("experiments_desktop_local")
+        assert domain_route("POST", "/api/experiments/test/other/command").is_none()
+    }
+}

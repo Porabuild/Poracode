@@ -34,7 +34,7 @@ pub fn schedule_is_shell(doc: hostdb.J) -> bool {
 }
 
 pub fn kept_interval_run(existing: hostdb.J, next_input: ScheduleInput, now_ms: i64) -> Option<str> {
-    if !next_input.enabled { return .None }
+    if !existing.is_true("enabled") || !next_input.enabled { return .None }
     let prev_rec = existing.copy_at("recurrence")
     if prev_rec.str_at("kind") != .Some("interval") || next_input.recurrence.str_at("kind") != .Some("interval") {
         return .None
@@ -51,7 +51,10 @@ pub fn kept_interval_run(existing: hostdb.J, next_input: ScheduleInput, now_ms: 
 pub fn resolve_next_run_at(input: ScheduleInput, now_ms: i64, previous_next: Option<str>) -> Result<Option<str>, str>
     needs { std.sys.Fs } {
     if !input.enabled { return .Ok(.None) }
-    if previous_next is .Some(keep) { return .Ok(.Some(keep.clone())) }
+    if previous_next is .Some(keep) {
+        if input.automation.ends_at_ms is .Some(end_ms) && (parse_rfc3339_ms(keep) ?? 0) > end_ms { return .Ok(.None) }
+        return .Ok(.Some(keep.clone()))
+    }
     let rec = Recurrence.parse(input.recurrence)?
     let next_opt = rec.next_after(now_ms)?
     let .Some(at_ms) = next_opt else { return .Ok(.None) }
@@ -73,7 +76,7 @@ pub fn create_schedule(
         .Err(message) => return .Err(.Invalid { message }),
     }
     if !may_run_shell(caller, input.automation_json, input.agent_kind) {
-        return .Err(.ShellForbidden { message: "Shell schedules require terminal permission." })
+        return .Err(.ShellForbidden { message: "This device does not have terminal access to this host." })
     }
     let next_run = match resolve_next_run_at(input, now_ms.to_i64(), .None) {
         .Ok(v) => v,
@@ -88,7 +91,7 @@ pub fn create_schedule(
     rec.set_text("name", input.name)
     rec.set_text("prompt", input.prompt)
     rec.set_text("agentKind", input.agent_kind)
-    rec.set("enabled", .Bool(input.enabled))
+    rec.set("enabled", .Bool(next_run.is_some()))
     rec.set("config", input.config.clone())
     rec.set("recurrence", input.recurrence.clone())
     if input.project_id is .Some(pid) { rec.set_text("projectId", pid) }
@@ -98,35 +101,40 @@ pub fn create_schedule(
         if (try hostdb.parse_json(aj)).ok() is .Some(parsed) { rec.set("automation", parsed) }
     }
     if next_run is .Some(nr) { rec.set_text("nextRunAt", nr) } else { rec.set("nextRunAt", .Null) }
+    rec.set_text("lastStatus", "never")
     rec.set_text("createdAt", now_iso)
     rec.set_text("updatedAt", now_iso)
-    let params = hostdb.J.object()
-    params.set("task", rec.clone())
-    if db.exec_op_code("upsert_schedule", move params) is .Err((_, message)) {
+    store_schedule(mut db, mut bus, id, move rec)
+}
+
+priv fn store_schedule(mut db: hostd_db.EmbeddedDb, mut bus: hostd_transport.EventBusData, id: str, move rec: hostdb.J)
+    -> Result<hostdb.J, ScheduleError> needs { hostdb.Engine } {
+    if db.exec_op_code("upsert_schedule", hostdb.record([("task", rec)])) is .Err((_, message)) {
+        if message == hostdb.UNSUPPORTED_SELECTION { return .Err(.Invalid { message }) }
         return .Err(.Failed { message })
     }
-    let ev = hostdb.J.object()
-    ev.set_text("type", "schedule-upserted")
-    ev.set("schedule", rec.clone())
-    let _ = bus.publish("schedule-upserted", ev.serde())
-    .Ok(rec)
+    let stored = match find_schedule_by_id(mut db, id) {
+        .Ok(.Some(v)) => v,
+        .Ok(.None) => return .Err(.Failed { message: "Stored schedule is missing." }),
+        .Err(message) => return .Err(.Failed { message: message.clone() }),
+    }
+    if stored.get("projectId") is .Some(.Null) { stored.drop("projectId") }
+    publish_schedule_signal(mut bus, "schedule-upserted", .string(id))
+    .Ok(stored)
 }
 
 pub fn find_schedule_by_id(
     mut db: hostd_db.EmbeddedDb,
     schedule_id: str
 ) -> Result<Option<hostdb.J>, str> needs { hostdb.Engine } {
-    let list_res = match db.exec_op_code("read_schedules", hostdb.J.object()) {
-        .Ok(v) => v,
-        .Err((_, message)) => return .Err(message),
+    let row = hostdb.reads.stored_schedule(db.conn_handle(), schedule_id) catch {
+        hostdb.Fault { message, .. } => return .Err(message.clone())
     }
-    let items = list_res.array_at("schedules") ?? (list_res.as_array() ?? [])
-    for item in items {
-        if item.str_at("id") == .Some(schedule_id) {
-            return .Ok(.Some(item.clone()))
-        }
+    let .Some(stored) = row else { return .Ok(.None) }
+    let value = hostdb.reads.schedule_value(stored) catch {
+        hostdb.Fault { message, .. } => return .Err(message.clone())
     }
-    .Ok(.None)
+    .Ok(.Some(value))
 }
 
 pub fn update_schedule(
@@ -139,18 +147,15 @@ pub fn update_schedule(
 ) -> Result<hostdb.J, ScheduleError> needs { std.sys.Fs, hostdb.Engine } {
     let existing = match find_schedule_by_id(mut db, schedule_id) {
         .Ok(.Some(v)) => v,
-        .Ok(.None) => return .Err(.NotFound { message: "Schedule not found." }),
-        .Err(message) => return .Err(.Failed { message }),
-    }
-    if schedule_is_shell(existing) && caller is .Device { terminal: false } {
-        return .Err(.ShellForbidden { message: "Shell schedules require terminal permission." })
+        .Ok(.None) => return .Err(.NotFound { message: "Scheduled task not found." }),
+        .Err(message) => return .Err(.Failed { message: message.clone() }),
     }
     let input = match parse_schedule_input(raw, .Some(existing.clone())) {
         .Ok(i) => i,
         .Err(message) => return .Err(.Invalid { message }),
     }
     if !may_run_shell(caller, input.automation_json, input.agent_kind) {
-        return .Err(.ShellForbidden { message: "Shell schedules require terminal permission." })
+        return .Err(.ShellForbidden { message: "This device does not have terminal access to this host." })
     }
     let kept = kept_interval_run(existing, input, now_ms.to_i64())
     let next_run = match resolve_next_run_at(input, now_ms.to_i64(), kept) {
@@ -158,14 +163,20 @@ pub fn update_schedule(
         .Err(message) => return .Err(.Invalid { message }),
     }
     let rec = existing.clone()
+    if existing.is_text("agentKind", input.agent_kind) && !input.config.has("runtimeVariant") {
+        input.config.set_some("runtimeVariant", existing.copy_at("config").owned_at("runtimeVariant"))
+    }
     rec.set_text("name", input.name)
     rec.set_text("prompt", input.prompt)
     rec.set_text("agentKind", input.agent_kind)
-    rec.set("enabled", .Bool(input.enabled))
+    rec.set("enabled", .Bool(next_run.is_some()))
     rec.set("config", input.config.clone())
     rec.set("recurrence", input.recurrence.clone())
-    if input.project_id is .Some(pid) { rec.set_text("projectId", pid) }
-    if input.repositories is .Some(repos) { rec.set("repositories", repos) } else { rec.set("repositories", .Null) }
+    if raw.has("projectId") {
+        if !raw.same_at(existing, "projectId") { rec.drop("repositories") }
+        rec.set("projectId", raw.copy_at("projectId"))
+    }
+    if raw.has("repositories") { rec.set("repositories", raw.copy_at("repositories")) }
     if input.target_thread_id is .Some(tid) { rec.set_text("targetThreadId", tid) } else { rec.set("targetThreadId", .Null) }
     if input.automation_json is .Some(aj) {
         if (try hostdb.parse_json(aj)).ok() is .Some(parsed) { rec.set("automation", parsed) }
@@ -173,17 +184,11 @@ pub fn update_schedule(
         rec.set("automation", .Null)
     }
     if next_run is .Some(nr) { rec.set_text("nextRunAt", nr) } else { rec.set("nextRunAt", .Null) }
-    rec.set_text("updatedAt", format_iso_ms(now_ms))
-    let params = hostdb.J.object()
-    params.set("task", rec.clone())
-    if db.exec_op_code("upsert_schedule", move params) is .Err((_, message)) {
-        return .Err(.Failed { message })
+    if (!existing.is_true("enabled") && rec.is_true("enabled")) || !existing.same_at(rec, "automation") {
+        rec.set("iterationCount", .Int(0))
     }
-    let ev = hostdb.J.object()
-    ev.set_text("type", "schedule-upserted")
-    ev.set("schedule", rec.clone())
-    let _ = bus.publish("schedule-upserted", ev.serde())
-    .Ok(rec)
+    rec.set_text("updatedAt", format_iso_ms(now_ms))
+    store_schedule(mut db, mut bus, schedule_id, move rec)
 }
 
 pub fn delete_schedule(
@@ -191,15 +196,24 @@ pub fn delete_schedule(
     mut bus: hostd_transport.EventBusData,
     schedule_id: str
 ) -> Result<(), ScheduleError> needs { hostdb.Engine } {
+    match find_schedule_by_id(mut db, schedule_id) {
+        .Ok(.None) => return .Ok(()),
+        .Err(message) => return .Err(.Failed { message: message.clone() }),
+        .Ok(.Some(_)) => (),
+    }
     let p = hostdb.J.object()
     p.set_text("id", schedule_id)
     match db.exec_op_code("delete_schedule", move p) {
         .Ok(_) => (),
         .Err((_, message)) => return .Err(.Failed { message }),
     }
-    let ev = hostdb.J.object()
-    ev.set_text("type", "schedule-deleted")
-    ev.set_text("id", schedule_id)
-    let _ = bus.publish("schedule-deleted", ev.serde())
+    publish_schedule_signal(mut bus, "schedule-deleted", .string(schedule_id))
     .Ok(())
+}
+
+// Both replay rings currently forward the event unchanged. Only publish the
+// paired-client projection here, keeping commands and prompts off the wire.
+pub fn publish_schedule_signal(mut bus: hostd_transport.EventBusData, event: str, move id: hostdb.J) {
+    let signal = hostdb.record([("type", .string(event)), ("scheduleId", id)])
+    let _ = bus.publish(event, signal.serde())
 }

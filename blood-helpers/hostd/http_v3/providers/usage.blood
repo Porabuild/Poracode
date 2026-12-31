@@ -1,0 +1,90 @@
+namespace hostd_http_v3.providers
+
+pub fn usage_ids() -> Vec<str> {
+    ["claude", "codex", "copilot", "grok", "gemini", "commandcode", "muse", "factory", "zai",
+     "devin", "kimi", "qwen", "qoder", "antigravity", "opencode", "fx"]
+}
+
+// These collectors depend on a live account binding. Never substitute an
+// unscoped disk entry when the host cannot establish the active generation.
+pub fn scoped_cache(cache: hostdb.J, id: str, env: [str]) -> bool {
+    if id == "gemini" || id == "muse" || id == "grok" { return true }
+    if id == "claude" {
+        for pair in env {
+            if pair.len() <= 18 || pair.byte(17) != 61 { continue }
+            if pair.starts_with("CLAUDE_CONFIG_DIR=") { return true }
+            if std.os.target() is .Windows && std.text.ascii_upper_str(pair[0..17].clone()) == "CLAUDE_CONFIG_DIR" { return true }
+        }
+    }
+    if cache.get("claudeProfileScopes") is .Some(scopes) { return !scopes.is_object() || scopes.has(id) }
+    false
+}
+
+priv fn pick(windows: [hostdb.J], candidates: Vec<str>) -> Option<str> {
+    for name in candidates {
+        for window in windows { if window.is_text("id", name) { return .Some(name.clone()) } }
+    }
+    .None
+}
+
+pub fn ring_layout(id: str, windows: [hostdb.J], selected: str) -> hostdb.J {
+    let outer: Vec<str> = ["session-5h"]
+    let inner: Vec<str> = ["weekly", "monthly"]
+    match id {
+        "claude" => inner = ["weekly", "monthly", "weekly-opus", "weekly-sonnet", "weekly-fable"],
+        "codex" => inner = ["weekly", "monthly", "weekly-opus", "weekly-sonnet"],
+        "grok" => { outer = ["weekly", "cursor-auto"]; inner = ["cursor-api"] },
+        "devin" => { outer = ["daily"]; inner = ["weekly"] },
+        "fx" => inner.push("daily"),
+        "muse" | "zai" | "kimi" => inner = ["weekly"],
+        "antigravity" => {
+            outer = []
+            inner = []
+            for group in [selected.clone(), "gemini", "claude"] {
+                if group.is_empty() { continue }
+                let session = "antigravity:$group:session-5h"
+                let weekly = "antigravity:$group:weekly"
+                if pick(windows, [session.clone(), weekly.clone()]).is_some() {
+                    outer.push(session)
+                    inner.push(weekly)
+                    break
+                }
+            }
+        },
+        "copilot" | "gemini" | "qoder" => { outer = []; inner = [] },
+        _ => (),
+    }
+    let layout = hostdb.J.object()
+    if pick(windows, outer) is .Some(o) {
+        layout.set_text("outerWindowId", o)
+        layout.set_some("innerWindowId", pick(windows, inner))
+    } else if pick(windows, inner) is .Some(i) {
+        layout.set_text("outerWindowId", i)
+    } else {
+        let worst = 0.0
+        for w in windows {
+            let percent = w.real_at("usedPercent") ?? 0.0
+            if percent >= worst { worst = percent; layout.set_some("outerWindowId", w.owned_at("id")) }
+        }
+    }
+    layout
+}
+
+pub fn mcp_label(server: str) -> str {
+    let name = if server.starts_with("claude_ai_") { server[10..server.len()].clone() } else { server.clone() }
+    if name.starts_with("plugin_") {
+        let rest = name[7..name.len()].clone()
+        if (try rest.find("_")).ok() is .Some(pos) && pos > 0 { return rest[pos+1..rest.len()].clone() }
+    }
+    name
+}
+
+test "account changes withhold unscoped snapshots" {
+    let cache = hostdb.J.object()
+    assert scoped_cache(cache, "claude", ["CLAUDE_CONFIG_DIR=/fixture"])
+    assert scoped_cache(cache, "gemini", [])
+    if std.os.target() is .Windows { assert scoped_cache(cache, "claude", ["Claude_Config_Dir=/fixture"]) }
+    assert !scoped_cache(cache, "codex", [])
+    cache.set("claudeProfileScopes", hostdb.record([("codex", .Str("old"))]))
+    assert scoped_cache(cache, "codex", [])
+}

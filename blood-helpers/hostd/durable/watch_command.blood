@@ -1,0 +1,74 @@
+namespace hostd_durable
+
+pub const REVIEW_CHANGED: str = "The watched pull request changed. Review the watch before continuing."
+pub const REVIEW_MISSING: str = "This saved review watch has no source scope. Review the pull request and enable automation again."
+
+priv fn same_review_scope(left: hostdb.J, right: hostdb.J) -> bool {
+    for key in ["version", "forge", "host", "repository"] { if !left.same_at(right, key) { return false } }
+    let a = left.copy_at("account")
+    let b = right.copy_at("account")
+    a.same_at(b, "forge") && a.same_at(b, "host") && a.same_at(b, "login")
+}
+
+pub fn reviewed_source(supervisor: SupervisorBridge, project: hostdb.J, input: hostdb.J) -> Result<(), str> {
+    let scope = input.copy_at("reviewScope")
+    let account = scope.copy_at("account")
+    if scope.int_at("version") != .Some(1) || !account.is_object() || scope.text_at("repository").is_empty()
+        || !scope.same_at(account, "forge") || !scope.same_at(account, "host") { return .Err(REVIEW_MISSING) }
+    if project.is_null() { return .Err(REVIEW_CHANGED) }
+    let payload = hostdb.record([("projectLocation", project.copy_at("location")), ("forgeAccount", account.clone()),
+        ("forgeRepository", scope.copy_at("repository")), ("branch", input.copy_at("headBranch")), ("prNumber", input.copy_at("prNumber"))])
+    let pr = match supervisor.call(.ForgeGetPrForBranch { payload }) {
+        .Ok { data } => data,
+        _ => return .Err(REVIEW_CHANGED),
+    }
+    let source = pr.copy_at("source")
+    let reviewed = source.clone()
+    reviewed.set("version", .Int(1))
+    if !pr.same_as("number", input, "prNumber") || !same_review_scope(scope, reviewed) {
+        return .Err(REVIEW_CHANGED)
+    }
+    let caps = source.copy_at("capabilities")
+    if input.is_true("watchEnabled") && caps.bool_at("autoFix") == .Some(false) {
+        return .Err("Automation requires a branch in this repository.")
+    }
+    if input.is_true("autoMerge") && (pr.text_at("headSha").is_empty() || !caps.is_true("expectedHeadMerge") || !caps.is_true("autoMerge")) {
+        return .Err("This source host does not support safe automatic merge.")
+    }
+    .Ok(())
+}
+
+pub fn watch_runtime(current: hostdb.J, kind: str, config: hostdb.J) -> hostdb.J {
+    let next = config.clone()
+    if current.is_text("agentKind", kind) && next.present("runtimeVariant").is_none() {
+        next.set_some("runtimeVariant", current.copy_at("config").owned_at("runtimeVariant"))
+    }
+    next
+}
+
+pub fn reviewed_watch(current: hostdb.J, input: hostdb.J) -> Result<hostdb.J, str> {
+    let next = hostdb.J.object()
+    for key in ["projectId", "prNumber", "headBranch", "watchEnabled", "autoMerge", "reviewScope"] {
+        next.set(key, input.copy_at(key))
+    }
+    for key in ["worktreePath", "agentKind"] {
+        if input.str_at(key) is .Some(s) && !s.is_empty() { next.set_text(key, s) }
+    }
+    let config = input.copy_at("config")
+    let has_model = !config.text_at("model").is_empty()
+    if !config.is_null() && !has_model { return .Err("pr watch config requires a model") }
+    if input.is_true("watchEnabled") && (!next.has("agentKind") || !has_model) {
+        return .Err("Watching a PR requires an agent and model.")
+    }
+    if has_model { next.set("config", watch_runtime(current, next.text_at("agentKind"), config)) }
+    if current.is_true("reviewScopeUnsupported") {
+        return .Err("This review watch uses an unsupported source-scope version. Update the app before changing it.")
+    }
+    let reset = !current.same_at(input, "headBranch") || !same_review_scope(current.copy_at("reviewScope"), input.copy_at("reviewScope"))
+        || (input.is_true("watchEnabled") && !current.is_true("watchEnabled"))
+    for key in ["lastCommentCursor", "lastReviewCommentCursor", "lastReviewCursor", "lastCheckKey"] {
+        next.set(key, if reset { .Null } else { current.copy_at(key) })
+    }
+    next.set("activeThreadId", current.copy_at("activeThreadId"))
+    .Ok(next)
+}

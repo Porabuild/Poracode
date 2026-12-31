@@ -17,6 +17,7 @@ pub fn execute_schedule_attempt(
     let input = match parse_schedule_input(schedule, .None) {
         .Ok(inp) => inp,
         .Err(_) => {
+            if trigger == "manual" { return "refused" }
             disable_schedule(mut db, sid, now_ms)
             return "failed"
         },
@@ -24,6 +25,7 @@ pub fn execute_schedule_attempt(
     let rec = match Recurrence.parse(input.recurrence) {
         .Ok(r) => r,
         .Err(_) => {
+            if trigger == "manual" { return "refused" }
             disable_schedule(mut db, sid, now_ms)
             return "failed"
         },
@@ -32,7 +34,7 @@ pub fn execute_schedule_attempt(
         .Some(ls) => parse_rfc3339_ms(ls),
         .None => .None,
     }
-    if rec.has_fired(last_run_ms) {
+    if trigger == "scheduled" && rec.has_fired(last_run_ms) {
         disable_schedule(mut db, sid, now_ms)
         return "skipped"
     }
@@ -40,7 +42,7 @@ pub fn execute_schedule_attempt(
         .Some(ns) => parse_rfc3339_ms(ns) ?? now_ms.to_i64(),
         .None => now_ms.to_i64(),
     }
-    if input.automation.ends_at_ms is .Some(end_ms) && now_ms.to_i64() > end_ms {
+    if trigger == "scheduled" && input.automation.ends_at_ms is .Some(end_ms) && now_ms.to_i64() > end_ms {
         disable_schedule(mut db, sid, now_ms)
         return "skipped"
     }
@@ -60,8 +62,8 @@ pub fn execute_schedule_attempt(
             return "skipped"
         }
     }
-    let .Some(run_id) = oscrypto.uuid() else { return "failed" }
-    let .Some(alloc_tid) = oscrypto.uuid() else { return "failed" }
+    let .Some(run_id) = oscrypto.uuid() else { return "refused" }
+    let .Some(alloc_tid) = oscrypto.uuid() else { return "refused" }
     let thread_id = if input.automation.execution_mode is .Heartbeat {
         input.target_thread_id.clone() ?? alloc_tid
     } else {
@@ -74,13 +76,18 @@ pub fn execute_schedule_attempt(
     run_rec.set_text("threadId", thread_id)
     run_rec.set_text("trigger", trigger)
     run_rec.set_text("status", "running")
-    run_rec.set_text("scheduledFor", format_iso_ms(if due_ms > 0 { due_ms.to_u64() } else { now_ms }))
+    let iteration = (schedule.unsigned_at("iterationCount") ?? 0) + 1
+    run_rec.set("iteration", .unsigned(iteration))
+    run_rec.set("attempt", .unsigned(attempt_index + 1))
+    run_rec.set("automationSnapshot", schedule.copy_at("automation"))
+    run_rec.set_text("scheduledFor", format_iso_ms(if is_scheduled && due_ms > 0 { due_ms.to_u64() } else { now_ms }))
     run_rec.set_text("startedAt", now_iso)
     let insert_p = hostdb.J.object()
     insert_p.set("run", run_rec)
     if db.exec_op_code("insert_schedule_run", move insert_p) is .Err(_) {
-        return "failed"
+        return "refused"
     }
+    publish_schedule_signal(mut bus, "schedule-run-updated", .string(sid))
 
     let deadline_ms: Option<u64> = match input.automation.max_runtime_ms {
         .Some(dur) => .Some(now_ms + dur),
@@ -91,6 +98,7 @@ pub fn execute_schedule_attempt(
         schedule_id: sid.clone(),
         thread_id: thread_id.clone(),
         deadline_ms,
+        iteration,
         attempt_index,
         automation: input.automation.clone(),
         progress: TurnProgress.new(),
@@ -188,16 +196,7 @@ priv fn record_skipped_run(
     let p = hostdb.J.object()
     p.set("run", rec.clone())
     if db.exec_op_code("insert_schedule_run", move p) is .Ok(_) {
-        let q = hostdb.J.object()
-        q.set_text("id", run_id)
-        let run_doc = match db.exec_op_code("read_schedule_run", move q) {
-            .Ok(found) => if !found.is_null() { found } else { rec },
-            .Err(_) => rec,
-        }
-        let ev = hostdb.J.object()
-        ev.set_text("type", "schedule-run-updated")
-        ev.set("run", run_doc)
-        let _ = bus.publish("schedule-run-updated", ev.serde())
+        publish_schedule_signal(mut bus, "schedule-run-updated", .string(schedule_id))
     }
 }
 

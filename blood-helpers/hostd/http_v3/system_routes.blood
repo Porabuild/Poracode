@@ -1,0 +1,129 @@
+namespace hostd_http_v3
+
+// Desktop IPC publishes this on the host-only bus. Remote clients must never
+// receive the rest of the internal replay log.
+priv fn desktop_update_status(ctx: ServerContext) -> hostdb.J {
+    let raw = ctx.bus.with_mutex { mut bus => {
+        let i = bus.entries.len()
+        while i > 0 {
+            i -= 1
+            if bus.entries.get(i) is .Some(ev) && ev.event_type == "host-update-status-changed" {
+                return ev.payload_json.clone()
+            }
+        }
+        "null"
+    } }
+    hostdb.read_json(raw) ?? .Null
+}
+
+priv fn system_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str) -> hostd_transport.HttpResponse {
+    if id == "browser-state" {
+        return hostd_transport.json_response(200, r#"{"state":{"tabs":[],"activeTabId":null}}"#, req.keep_alive)
+    }
+    if id == "browser-command" {
+        return hostd_transport.error_response(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured.", req.keep_alive)
+    }
+    if ctx.host_mode == "desktop" && id == "host-update" {
+        let status = desktop_update_status(ctx)
+        let version = if ctx.app_version.trim().is_empty() { hostd_core.HELPER_VERSION } else { ctx.app_version.clone() }
+        return domain_ok(req, hostdb.record([("currentVersion", .Str(version)), ("status", status)]))
+    }
+    hostd_transport.error_response(503, "host_update_unavailable", "This host cannot update itself remotely.", req.keep_alive)
+}
+
+priv fn experiment_refusal(req: hostd_transport.HttpRequest, status: str) -> hostd_transport.HttpResponse {
+    let keep = req.keep_alive
+    match status {
+        "state_unavailable" => hostd_transport.error_response(503, "experiment_state_unavailable", "The experiment state could not be verified.", keep),
+        "already_exists" => hostd_transport.error_response(409, "experiment_exists", "An experiment with this id already exists.", keep),
+        "not_found" => hostd_transport.error_response(404, "experiment_not_found", "Experiment not found.", keep),
+        "project_missing" => hostd_transport.error_response(404, "project_not_found", "Project not found.", keep),
+        "project_removing" => hostd_transport.error_response(409, "project_removing", "This project is being removed.", keep),
+        "project_mismatch" => hostd_transport.error_response(409, "experiment_project_mismatch", "The experiment record's project cannot change.", keep),
+        "experiment_state_too_large" => hostd_transport.error_response(413, "experiments_too_large", "The experiment state would exceed the accepted byte budget.", keep),
+        "revision_conflict" => hostd_transport.error_response(409, "experiment_revision_conflict", "The experiment state changed; re-read and rebase the intended change.", keep),
+        _ => hostd_transport.error_response(409, status, "Experiment command refused: $status", keep),
+    }
+}
+
+priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, move input: hostdb.J,
+    sid: str, now_ms: u64, is_loopback: bool) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    let keep = req.keep_alive
+    if id == "experiment-state" {
+        return match domain_db(ctx, "experiment_snapshot", hostdb.J.object()) {
+            .Ok(v) => domain_ok(req, hostdb.record([("revision", v.copy_at("revision")), ("experiments", v.copy_at("records"))])),
+            .Err((code, _)) => hostd_transport.error_response(500, code, "The host database operation failed.", keep),
+        }
+    }
+    if !is_loopback || is_relay_hop(ctx, req, is_loopback) {
+        return hostd_transport.error_response(403, "experiments_desktop_local", "Experiment mutations are only accepted from a local client.", keep)
+    }
+    let cmd = match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }
+    if cmd.is_none() {
+        return hostd_transport.error_response(400, "command_id_required", "Command \"experiment\" requires the x-poracode-command-id header in this mode.", keep)
+    }
+    let .Some(eid) = hostd_transport.percent_decode_segment(req.path[17..req.path.len()-8].clone()) else { return bad_path_param(req) }
+    if input.is_null() && parse_json_body(req).is_err() {
+        return domain_error(req, 400, "invalid_request", "Request payload must be valid JSON.")
+    }
+    let body = move input
+    if body.is_object() {
+        body.set_text("experimentId", eid)
+        if body.is_text("kind", "replace") && !body.has("rows") { body.set("rows", .array()) }
+    }
+    ctx.db.with_mutex { mut db => {
+        let claim = ctx.unsaved_settlements.with_mutex { mut us =>
+            hostd_db.claim_command_with_unsaved(mut db, mut us, cmd, req.path, .Some(sid.clone()), body.clone())
+        }
+        let receipt = match claim { .Ok(v) => v, .Err(rej) => return reject_response(rej, keep) }
+        let baseline = match db.exec_op_code("experiment_snapshot", hostdb.J.object()) {
+            .Ok(v) => v.copy_at("revision"),
+            .Err(_) => {
+                receipt.fail_tracked(mut db, ctx.unsaved_settlements)
+                return experiment_refusal(req, "state_unavailable")
+            },
+        }
+        let params = hostdb.record([("phase", .Str("preflight")), ("baseline", baseline), ("now", .Str(hostd_core.now_iso(now_ms))), ("command", body)])
+        let plan = match db.exec_op_code("experiment_intent", params.clone()) {
+            .Ok(v) => v,
+            .Err((_, msg)) => {
+                receipt.fail_tracked(mut db, ctx.unsaved_settlements)
+                return hostd_transport.error_response(400, "invalid_request", msg, keep)
+            },
+        }
+        if !plan.is_text("status", "plan") {
+            receipt.fail_tracked(mut db, ctx.unsaved_settlements)
+            return experiment_refusal(req, plan.str_at("status") ?? "experiment_conflict")
+        }
+        // Never apply a destructive plan without confirmation from the runtime owner.
+        if plan.array_at("retiringThreadIds") is .Some(ids) && !ids.is_empty() {
+            receipt.uncertain_tracked(mut db, ctx.unsaved_settlements)
+            return hostd_transport.error_response(409, "candidate_retirement_unconfirmed", "A candidate runtime could not be confirmed retired; nothing was deleted.", keep)
+        }
+        params.set_text("phase", "apply")
+        params.set("proof", plan.copy_at("proof"))
+        let result = match db.exec_op_code("experiment_intent", move params) {
+            .Ok(v) => v,
+            .Err((_, msg)) => {
+                receipt.fail_tracked(mut db, ctx.unsaved_settlements)
+                return hostd_transport.error_response(400, "invalid_request", msg, keep)
+            },
+        }
+        if !result.is_text("status", "applied") {
+            receipt.fail_tracked(mut db, ctx.unsaved_settlements)
+            return experiment_refusal(req, result.str_at("status") ?? "experiment_conflict")
+        }
+        ctx.bus.with_mutex { mut bus => {
+            if result.array_at("touchedThreadIds") is .Some(tids) && !tids.is_empty() {
+                let event = hostdb.record([("type", .Str("remote-threads-changed")), ("threadIds", result.copy_at("touchedThreadIds"))])
+                let _ = bus.publish("remote-threads-changed", event.serde())
+            }
+            if !result.is_text("stage", "unchanged") {
+                let _ = bus.publish("catalog-changed", r#"{"type":"catalog-changed"}"#)
+            }
+        } }
+        let out = hostdb.record([("ok", .Bool(true)), ("revision", result.copy_at("revision"))])
+        receipt.complete_tracked(mut db, ctx.unsaved_settlements, out.serde())
+        domain_ok(req, out)
+    } }
+}
