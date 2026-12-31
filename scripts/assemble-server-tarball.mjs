@@ -248,16 +248,6 @@ export function stageExecdResources(resourceRoot, stageResources, targets) {
   return inventory.files.map((file) => `resources/execd/${file.path}`);
 }
 
-function listFilesRecursive(root) {
-  const files = [];
-  for (const name of readdirSync(root)) {
-    const path = join(root, name);
-    if (lstatSync(path).isDirectory()) files.push(...listFilesRecursive(path));
-    else files.push(path);
-  }
-  return files.sort();
-}
-
 /**
  * The tarball contract forbids link entries: every installer (launcher,
  * prefix, upgrade, Docker) refuses them before extraction, so a staged link
@@ -266,13 +256,22 @@ function listFilesRecursive(root) {
  * before they are packed.
  */
 export function assertNoLinkEntries(root) {
-  for (const file of listFilesRecursive(root)) {
-    if (lstatSync(file).isSymbolicLink()) {
-      throw new Error(
-        `Refusing to pack a symbolic link into the server tarball: ${relative(root, file)}`,
-      );
+  const files = [];
+  function visit(directory) {
+    for (const name of readdirSync(directory)) {
+      const path = join(directory, name);
+      const entry = lstatSync(path);
+      if (entry.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to pack a symbolic link into the server tarball: ${relative(root, path)}`,
+        );
+      }
+      if (entry.isDirectory()) visit(path);
+      else files.push(path);
     }
   }
+  visit(root);
+  return files.sort();
 }
 
 /** Copy only the native-overlay layout the installers consume. */
@@ -287,8 +286,7 @@ export function copyNativeOverlay(overlaySource, destination) {
 /** Content identity of the bundled web client, recorded in the metadata. */
 export function webClientIdentity(rendererDir) {
   if (!lstatSync(rendererDir).isDirectory()) throw new Error("Invalid web client directory");
-  assertNoLinkEntries(rendererDir);
-  const files = listFilesRecursive(rendererDir);
+  const files = assertNoLinkEntries(rendererDir);
   // Blood's build.py puts both modules next to the hashed app entry. An
   // unrelated build left in assets/ cannot satisfy this generation.
   const index = readFileSync(join(rendererDir, "index.html"), "utf8");

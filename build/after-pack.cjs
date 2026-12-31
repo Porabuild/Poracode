@@ -94,10 +94,13 @@ function pruneForeignDarwinExecd(resourcesDir, electronPlatformName, archName) {
   if (manifestStat && !manifestStat.isFile())
     throw new Error(`Invalid execd manifest: ${manifestPath}`);
   const expected = `darwin-${archName}`;
+  const foreign = archName === "arm64" ? "darwin-x64" : "darwin-arm64";
   const removed = [];
   for (const entry of readdirSync(root)) {
-    if (entry === "manifest.json" || entry === expected) continue;
+    // Leave links and unexpected entries for package verification.
+    if (entry !== foreign) continue;
     const foreignPath = join(root, entry);
+    if (!lstatSync(foreignPath).isDirectory()) continue;
     rmSync(foreignPath, { recursive: true, force: true });
     removed.push(foreignPath);
   }
@@ -109,7 +112,7 @@ function pruneForeignDarwinExecd(resourcesDir, electronPlatformName, archName) {
       manifest.targets &&
       manifest.targets[expected]
     ) {
-      manifest.targets = { [expected]: manifest.targets[expected] };
+      delete manifest.targets[foreign];
       writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     }
   }

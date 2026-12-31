@@ -190,7 +190,7 @@ if (!hasSingleInstanceLock) {
   app.on("second-instance", (_event, commandLine) => focusAfterStartup(commandLine));
   app.on("open-url", (event, url) => {
     // Managed v1 supports focus only. Never forward a URL or its credentials.
-    if (!url.startsWith("poracode://") || URL.parse(url)?.protocol !== "poracode:") return;
+    if (!/^poracode:\/\//iu.test(url) || URL.parse(url)?.protocol !== "poracode:") return;
     event.preventDefault();
     focusAfterStartup();
   });

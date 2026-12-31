@@ -64,7 +64,7 @@ export function frontendEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
   const env = { ...source };
   for (const key of Object.keys(env)) {
     if (
-      /^PORACODE_(?:SECRET_STORAGE_KEY|.*_TOKEN|.*_SECRET|HOST_OWNER_LEASE|OWNER_GENERATION|BLOOD_FRONTEND_(?:MANAGED|PROTOCOL_VERSION|START_HIDDEN))$/iu.test(
+      /^PORACODE_(?:SECRET_STORAGE_KEY|ATTACH_URL|DEVICE_WORKSPACE_AGENT_KEY|.*_(?:TOKEN|SECRET|NONCE)|HOST_OWNER_LEASE|OWNER_GENERATION|BLOOD_FRONTEND_(?:MANAGED|PROTOCOL_VERSION|START_HIDDEN))$/iu.test(
         key,
       )
     )

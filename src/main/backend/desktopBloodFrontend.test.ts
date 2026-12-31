@@ -491,6 +491,66 @@ describe("resolveDesktopBloodFrontend discovery & validation", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "scrubs inherited attach and host secrets from --hello and --managed-desktop",
+    async () => {
+      const dir = createTempDir("bf-delegated-env-");
+      const binary = join(dir, "frontend.cjs");
+      const log = join(dir, "child-env.jsonl");
+      const keys = [
+        "PORACODE_ATTACH_URL",
+        "PORACODE_HOOK_NONCE",
+        "PORACODE_DEVICE_WORKSPACE_AGENT_KEY",
+        "poracode_other_nonce",
+      ];
+      for (const key of keys)
+        vi.stubEnv(
+          key,
+          key === "PORACODE_ATTACH_URL" ? "http://127.0.0.1/#token=test" : "parent-only",
+        );
+      vi.stubEnv("PORACODE_BLOOD_FRONTEND_BIN", binary);
+      vi.stubEnv("PORACODE_FRONTEND", "blood");
+      writeFileSync(
+        binary,
+        `#!/usr/bin/env node
+const mode = process.argv[2];
+const inherited = ${JSON.stringify(keys)}.filter(key => key in process.env);
+require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({mode, inherited}) + "\\n");
+if (mode === "--hello") {
+  console.log(${JSON.stringify((await validHelloReply()()).stdout)});
+} else if (mode === "--managed-desktop") {
+  console.log(JSON.stringify({ type: "ready", protocolVersion: 1 }));
+  process.stdin.resume();
+}
+`,
+        { mode: 0o755 },
+      );
+      const frontend = await resolveDesktopBloodFrontend({
+        resourcesDir: dir,
+        savedBloodFrontend: false,
+      });
+      try {
+        const result = await frontend.launch({
+          ownerLease: createFakeLease(),
+          rootDir: dir,
+          channel: "stable",
+        });
+        expect(result.launched).toBe(true);
+        expect(
+          readFileSync(log, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line)),
+        ).toEqual([
+          { mode: "--hello", inherited: [] },
+          { mode: "--managed-desktop", inherited: [] },
+        ]);
+      } finally {
+        await frontend.dispose();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "runs real --hello child execution and enforces timeout cleanly",
     async () => {
       const dir = createTempDir("bf-real-hello-");

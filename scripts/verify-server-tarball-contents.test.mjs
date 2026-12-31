@@ -1,18 +1,35 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { webClientIdentity } from "./assemble-server-tarball.mjs";
+import { assertNoLinkEntries, webClientIdentity } from "./assemble-server-tarball.mjs";
 import {
   requiredServerTarballMembers,
   verifyServerTarballContents,
 } from "./verify-server-tarball-contents.mjs";
 
 const execFileAsync = promisify(execFile);
+
+void test("link validation returns a globally sorted inventory and rejects nested links", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "web-inventory-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "assets"));
+  const files = [
+    join(root, "index.html"),
+    join(root, "assets", "app.js"),
+    join(root, "assets.json"),
+  ];
+  for (const file of files) await writeFile(file, "fixture");
+  assert.deepEqual(assertNoLinkEntries(root), files.toSorted());
+  if (process.platform !== "win32") {
+    await symlink(files[0], join(root, "assets", "linked"));
+    assert.throws(() => assertNoLinkEntries(root), /symbolic link.*assets\/linked/u);
+  }
+});
 
 void test("a Blood web client needs both Wasm modules under the index build hash", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "web-blood-"));

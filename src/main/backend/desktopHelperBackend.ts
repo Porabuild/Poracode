@@ -105,6 +105,9 @@ export class DesktopHelperBackend {
       activeBackend: this.blood ? "blood" : "rust",
       available: this.plan?.available ?? (this.present ??= this.blood || installed(this.resources)),
       environmentOverride: this.environmentOverride,
+      ...(this.plan?.experimentalBuild !== undefined
+        ? { experimentalBuild: this.plan.experimentalBuild }
+        : {}),
       frontendAvailable: false,
       helpers: this.blood ? (this.plan?.helpers ?? []) : [],
       ...(this.failure ? { fallbackReason: this.failure } : {}),

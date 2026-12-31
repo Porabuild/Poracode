@@ -40,6 +40,19 @@ describe("desktop helper backend", () => {
     expect(forced.pinsHelperPaths()).toBe(true);
   });
 
+  it.each([true, false])("preserves experimentalBuild=%s on fallback", (experimentalBuild) => {
+    const backend = new DesktopHelperBackend("/resources", "blood", undefined, "missing", {
+      requestedBackend: "blood",
+      activeBackend: "rust",
+      available: false,
+      environmentOverride: false,
+      frontendAvailable: false,
+      experimentalBuild,
+      helpers: [],
+    });
+    expect(backend.status().experimentalBuild).toBe(experimentalBuild);
+  });
+
   it("reports installed helpers on a Rust launch without running them and freezes the choice for respawns", async () => {
     mkdirSync("tmp", { recursive: true });
     const root = resolve(mkdtempSync(join("tmp", "helper-inventory-")));
