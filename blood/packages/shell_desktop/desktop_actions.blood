@@ -1,0 +1,58 @@
+/// Local actions originate only in explicit process arguments. No host RPC,
+/// project setting, or transcript can choose an executable.
+namespace shell_desktop
+
+priv fn safe_native_path(path:str, windows:bool) -> bool {
+    if path.len()<2 || path.len()>32767 {return false}
+    for i in 0..path.len() {
+        let c=path.byte(i)
+        if c<32 || c==127 || c==34 {return false}
+    }
+    if windows {
+        let letter=std.text.ascii_lower(path.byte(0))
+        if letter<97 || letter>122 || path.len()<4 || path.byte(1)!=58 || path.byte(2)!=92 ||
+            path[2..path.len()].contains(":") || path.contains("/") {return false}
+        for item in path[3..path.len()].clone().split("\\") {
+            if item.is_empty() || item.ends_with(".") || item.ends_with(" ") {return false}
+        }
+    } else if !path.starts_with("/") || path.contains("//") || path.contains("\\") {return false}
+    std.path.normalize_in(if windows {.Windows} else {.Posix},path)==path
+}
+
+priv fn open_external(url:str) -> bool needs {Installation} {
+    if url.starts_with("https://") {return protocol.external_link(url) && Installation.open_https(url)!=0}
+    url.starts_with("mailto:") && Installation.open_mail(url)!=0
+}
+
+priv fn desktop_action(args:[str]) -> Option<u8> needs {Installation,std.sys.Env,std.sys.Fs}
+    fails {Startup,std.sys.IoError} {
+    if args.is_empty() {return .None}
+    let action=args[0]
+    if action!="--open-external" && action!="--reveal" && action!="--open-editor" && action!="--open-terminal" {
+        return .None
+    }
+    if args.len()!=2 || std.sys.Env.var("PORACODE_HOST_OWNER_LEASE").is_some() {fail .Admission}
+    let path=args[1]
+    if action=="--open-external" {
+        if !open_external(path) {fail .Action}
+        return .Some(0)
+    }
+    let windows=std.os.target() is .Windows
+    if !safe_native_path(path,windows) {fail .Action}
+    let kind=std.sys.Fs.lstat(path)?.kind
+    let terminal=action=="--open-terminal"
+    let reveal=action=="--reveal"
+    if kind!=.Dir && (terminal || kind!=.File) {fail .Action}
+    let program=if reveal {""} else if terminal {
+        std.sys.Env.var("PORACODE_TERMINAL") ?? std.sys.Env.var("TERMINAL") ?? ""
+    } else {
+        std.sys.Env.var("PORACODE_EDITOR") ?? std.sys.Env.var("VISUAL") ?? std.sys.Env.var("EDITOR") ?? ""
+    }
+    // Blood's stat inspects the link itself. Check the resolved executable,
+    // but launch the configured name so multi-call shims keep their argv[0].
+    if !reveal && (!safe_native_path(program,windows) ||
+        (windows && !std.text.ascii_lower_str(program).ends_with(".exe")) ||
+        std.sys.Fs.stat(std.path.resolve(program)?)?.kind!=.File) {fail .Action}
+    if Installation.launch(program,path,if terminal {1u32} else {0u32})==0 {fail .Action}
+    .Some(0)
+}

@@ -145,24 +145,25 @@ uint32_t pc_pick_files(uint8_t *out, size_t cap) {
 // Save dialogs own overwrite confirmation. The chooser never changes the
 // process's current working directory, and returns exactly one path.
 uint32_t pc_json_path(uint8_t *out, size_t cap, uint32_t kind) {
-    if (kind > 2) return UINT32_MAX;
-    const int save = kind != 0;
+    if (kind > 4) return UINT32_MAX;
+    const int save = kind != 0 && kind != 4;
 #if !defined(_WIN32)
-    const char *default_name = kind == 2 ? "poracode-mcp-servers.json" : "poracode-theme.json";
+    const char *default_name = kind == 3 ? "poracode-thread.pctxfr" : kind == 2 ? "poracode-mcp-servers.json" : "poracode-theme.json";
 #endif
     if (!cap || cap > INT32_MAX) return UINT32_MAX;
     size_t written = 0;
 #if defined(_WIN32)
     wchar_t *path = calloc(32768, sizeof(wchar_t));
     if (!path) return UINT32_MAX;
-    if (kind == 2) memcpy(path, L"poracode-mcp-servers.json", sizeof(L"poracode-mcp-servers.json"));
+    if (kind == 3) memcpy(path, L"poracode-thread.pctxfr", sizeof(L"poracode-thread.pctxfr"));
+    else if (kind == 2) memcpy(path, L"poracode-mcp-servers.json", sizeof(L"poracode-mcp-servers.json"));
     else if (save) memcpy(path, L"poracode-theme.json", sizeof(L"poracode-theme.json"));
     OPENFILENAMEW dialog = {0};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetActiveWindow();
     dialog.lpstrFile = path;
-    dialog.lpstrFilter = L"JSON\0*.json\0\0";
-    dialog.lpstrDefExt = L"json";
+    dialog.lpstrFilter = kind >= 3 ? L"Poracode\0*.pctxfr\0\0" : L"JSON\0*.json\0\0";
+    dialog.lpstrDefExt = kind >= 3 ? L"pctxfr" : L"json";
     dialog.nMaxFile = 32768;
     dialog.Flags = OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR |
                    OFN_HIDEREADONLY | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);

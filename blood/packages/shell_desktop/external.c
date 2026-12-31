@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 // Hand a validated link from a user gesture to the OS URL handler. Never
 // build a shell command, open a local file or interpret an arbitrary scheme.
 #include <stdint.h>
@@ -36,40 +39,84 @@ static int ascii_prefix(const uint8_t *input, size_t count, const char *prefix) 
     return 1;
 }
 
-// OAuth permits cleartext only at the three literal loopback hosts.
-// Check the boundary again before crossing into the platform URL handler.
-static int authorization_allowed(const uint8_t *input, size_t count) {
-    if (!input || count <= 8 || count > AUTH_LINK_MAX) return 0;
-    int tls = ascii_prefix(input, count, "https://");
-    if (!tls && !ascii_prefix(input, count, "http://")) return 0;
-    const size_t start = tls ? 8 : 7;
-    size_t end = start;
-    for (; end < count && input[end] != '/' && input[end] != '?'; ++end) {
-        if (input[end] == '@' || input[end] == '#' || input[end] == '%') return 0;
-    }
-    if (start == end) return 0;
-    if (tls) return 1;
-    const char *allowed[] = { "localhost", "127.0.0.1", "[::1]" };
-    for (size_t i = 0; i < sizeof(allowed) / sizeof(*allowed); ++i) {
-        if (!ascii_prefix(input + start, end - start, allowed[i])) continue;
-        size_t at = start + strlen(allowed[i]);
-        if (at == end) return 1;
-        if (input[at++] != ':' || at == end || end - at > 5) return 0;
-        unsigned port = 0;
-        for (; at < end; ++at) {
-            if (input[at] < '0' || input[at] > '9') return 0;
-            port = 10 * port + (input[at] - '0');
-        }
-        return port <= 65535;
-    }
-    return 0;
+static int ascii_alnum(uint8_t c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
 }
 
-static uint32_t open_link(const uint8_t *input, size_t count) {
+static int safe_link_bytes(const uint8_t *input, size_t count) {
+    if (!input || !count || count > AUTH_LINK_MAX) return 0;
     for (size_t i = 0; i < count; ++i) {
         uint8_t c = input[i];
         if (c <= 32 || c == 127 || c == '\\' || c == '"' || c == '<' || c == '>') return 0;
+        if (c == '%' && (ascii_prefix(input+i,count-i,"%00") ||
+                         ascii_prefix(input+i,count-i,"%0d") ||
+                         ascii_prefix(input+i,count-i,"%0a"))) return 0;
     }
+    return 1;
+}
+
+// OAuth and authenticated forwards permit HTTP only at literal loopback.
+// General external navigation must also pass the stricter scheme gate below.
+static int authorization_allowed(const uint8_t *input, size_t count) {
+    if (!safe_link_bytes(input, count)) return 0;
+    int tls = ascii_prefix(input, count, "https://");
+    if (!tls && !ascii_prefix(input, count, "http://")) return 0;
+    size_t start = tls ? 8 : 7, end = start;
+    while (end < count && input[end] != '/' && input[end] != '?' && input[end] != '#') ++end;
+    if (start == end) return 0;
+    size_t at = start;
+    if (input[at] == '[') {
+        ++at;
+        while (at < end && input[at] != ']') {
+            uint8_t c = input[at++];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                  (c >= 'A' && c <= 'F') || c == ':' || c == '.')) return 0;
+        }
+        if (at == end || at - start < 3) return 0;
+        ++at;
+    } else {
+        while (at < end && input[at] != ':') {
+            uint8_t c = input[at++];
+            if (!ascii_alnum(c) && c != '.' && c != '-') return 0;
+        }
+        if (at == start || !ascii_alnum(input[start]) || !ascii_alnum(input[at-1])) return 0;
+    }
+    if (!tls && !((at-start == 9 && (ascii_prefix(input+start,9,"localhost") ||
+                                      ascii_prefix(input+start,9,"127.0.0.1"))) ||
+                  (at-start == 5 && ascii_prefix(input+start,5,"[::1]")))) return 0;
+    if (at == end) return 1;
+    if (input[at++] != ':' || at == end || end-at > 5) return 0;
+    unsigned port = 0;
+    for (; at < end; ++at) {
+        if (input[at] < '0' || input[at] > '9') return 0;
+        port = 10*port + input[at]-'0';
+    }
+    return port > 0 && port <= 65535;
+}
+
+static int mail_allowed(const uint8_t *input, size_t count) {
+    if (count > 2048 || !safe_link_bytes(input,count) || !ascii_prefix(input,count,"mailto:")) return 0;
+    size_t at = 0, i = 7;
+    for (; i < count && input[i] != '?'; ++i) {
+        uint8_t c = input[i];
+        if (c == '@' && !at && i > 7) at = i;
+        else if (!ascii_alnum(c) && c != '.' && c != '-' && (at || (c != '_' && c != '+'))) return 0;
+    }
+    if (!at || i <= at+1 || !ascii_alnum(input[at+1]) || !ascii_alnum(input[i-1])) return 0;
+    // Allow display text, never arbitrary mailer headers or attachments.
+    while (i < count) {
+        ++i;
+        if (!ascii_prefix(input+i,count-i,"subject=") && !ascii_prefix(input+i,count-i,"body=")) return 0;
+        while (i < count && input[i] != '&') {
+            if (input[i] == '#' || input[i] == ';') return 0;
+            ++i;
+        }
+    }
+    return 1;
+}
+
+static uint32_t open_link(const uint8_t *input, size_t count) {
+    if (!safe_link_bytes(input,count)) return 0;
     char link[AUTH_LINK_MAX + 1];
     memcpy(link, input, count);
     link[count] = 0;
@@ -125,8 +172,12 @@ uint32_t pc_open_listener(const uint8_t *input, size_t count) {
 }
 
 uint32_t pc_open_https(const uint8_t *input, size_t count) {
-    if (!input || count <= 8 || count > 2048 || memcmp(input, "https://", 8)) return 0;
+    if (count > 2048 || !authorization_allowed(input,count) || !ascii_prefix(input,count,"https://")) return 0;
     return open_link(input, count);
+}
+
+uint32_t pc_open_mail(const uint8_t *input, size_t count) {
+    return mail_allowed(input,count) ? open_link(input,count) : 0;
 }
 
 uint32_t pc_open_authorization(const uint8_t *input, size_t count) {
@@ -277,4 +328,61 @@ void pc_stdin_gate_free(uint64_t handle) {
     if (gate->stop[1] >= 0) close(gate->stop[1]);
 #endif
     free(gate);
+}
+
+// Bound even a partial bootstrap while another process retains the writer.
+// After admission transport_native.Watch waits directly on the parent PID.
+uint32_t pc_bootstrap_wait(uint32_t parent, uint32_t timeout) {
+    if (!parent || !timeout || timeout > 5000) return 0;
+#if defined(_WIN32)
+    HANDLE owner = OpenProcess(SYNCHRONIZE, FALSE, parent);
+    if (!owner) return 0;
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    ULONGLONG deadline = GetTickCount64() + timeout;
+    uint32_t ready = 0;
+    while (WaitForSingleObject(owner, 0) == WAIT_TIMEOUT && GetTickCount64() < deadline) {
+        if (GetFileType(input) == FILE_TYPE_DISK) {
+            ready = 1;
+            break;
+        }
+        DWORD available = 0;
+        if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) {
+            DWORD error = GetLastError();
+            ready = error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF;
+            break;
+        }
+        if (available > 0) {
+            ready = 1;
+            break;
+        }
+        if (WaitForSingleObject(owner, 20) != WAIT_TIMEOUT) break;
+    }
+    CloseHandle(owner);
+    return ready;
+#else
+    struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+    while ((uint32_t)getppid() == parent && timeout) {
+        int slice = timeout < 250 ? (int)timeout : 250;
+        int result = poll(&input, 1, slice);
+        // A final record may end at EOF without a newline. Let read_in
+        // distinguish that case from an empty pipe or an I/O failure.
+        if (result > 0) return (uint32_t)getppid() == parent &&
+                               (input.revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+        if (result < 0 && errno != EINTR) break;
+        timeout -= slice;
+    }
+    return 0;
+#endif
+}
+
+uint32_t pc_drop_attach_url(void) {
+#ifdef _WIN32
+    return SetEnvironmentVariableW(L"PORACODE_ATTACH_URL", NULL) != 0;
+#else
+    return unsetenv("PORACODE_ATTACH_URL") == 0;
+#endif
+}
+
+void pc_orphan_exit(void) {
+    _Exit(1);
 }

@@ -297,6 +297,12 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,
     needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin }
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
     let options = poraui.capture.Options.parse(std.os.args(), "workspace") catch { poraui.capture.Error { .. } => fail .Install }
+    workspace_with_options(mut model,lease,backend,base,control,options)?
+}
+
+priv fn workspace_with_options(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>, options:poraui.capture.Options) -> u8
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks, ManagedStdin }
+    fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
     if options.offscreen() {
         let thread = if options.scene == "remote" { std.sys.Env.var("PORACODE_CAPTURE_THREAD_ID") ?? "" } else { "" }
         let panel=if options.scene=="remote" {std.sys.Env.var("PORACODE_CAPTURE_PANE")??""}

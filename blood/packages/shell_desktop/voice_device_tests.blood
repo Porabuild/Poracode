@@ -150,3 +150,13 @@ test "a fresh browser or endpoint with an identical host and epoch cannot inheri
         }
     }
 }
+
+test "client-only speech never inherits a writable owner or home profile" {
+    provide {std.sys.Host,Microphone} {
+        let client=speech_base("","install")
+        assert client.base.is_empty()
+        assert !client.environment.any({entry=>entry.starts_with("HOME=")})
+        let owned=speech_base("profile","install")
+        assert owned.base==local_path("profile","voice")
+    }
+}

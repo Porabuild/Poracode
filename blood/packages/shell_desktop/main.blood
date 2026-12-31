@@ -8,6 +8,14 @@ priv fn launch() -> u8
     if has_hello_flag(args) {
         return run_hello(platform)?
     }
+    let env_url = std.sys.Env.var("PORACODE_ATTACH_URL")
+    if env_url.is_some() && Installation.drop_attach_url()==0 { fail .Admission }
+    if desktop_action(args)? is .Some(status) { return status }
+    let attach = attach_options(args, env_url)?
+    if attach.requested && std.sys.Env.var("PORACODE_HOST_OWNER_LEASE").is_some() { fail .Admission }
+    if !has_managed_desktop_flag(args) && std.sys.Env.var("PORACODE_HOST_OWNER_LEASE")==.Some(MANAGED_LEASE_VALUE) {
+        fail .Admission
+    }
     let managed_config: Option<ManagedDesktopConfig> = if has_managed_desktop_flag(args) {
         .Some(parse_managed_desktop_args(
             args,
@@ -20,11 +28,12 @@ priv fn launch() -> u8
     let options = if managed_config.is_some() {
         poraui.capture.Options.parse([], "workspace") catch { poraui.capture.Error { .. } => fail .Install }
     } else {
-        poraui.capture.Options.parse(args, "workspace") catch { poraui.capture.Error { .. } => fail .Install }
+        poraui.capture.Options.parse(attach.capture, "workspace") catch { poraui.capture.Error { .. } => fail .Install }
     }
+    if attach.requested && options.scene != "workspace" { fail .Admission }
     let assets = asset_dir()?
     let model = ui_app.for_platform(.Desktop, !args.contains("light"), platform)
-    model.remote_session=options.scene=="pair" || options.scene=="remote"
+    model.remote_session=attach.requested || options.scene=="pair" || options.scene=="remote"
     model.media.available=true
     model.voice.enabled=model.audio.showVoiceInputButton
     model.terminal_prefs_configure_fonts("native","granted")
@@ -61,11 +70,17 @@ priv fn launch() -> u8
     model.mount_browser()
     let remote=std.sync.Mutex.new<Option<transport_native.Stream>>(.None)
     defer {release_control(move remote)}
+    if attach.requested {
+        if !attach.transfer.is_empty() { return transfer_dialog(mut model, attach)? }
+        start_attached(mut model.connection, attach_pairing(attach.url)?)?
+        return workspace_with_options(mut model, 0, 0, "", remote, options)?
+    }
     if managed_config is .Some(cfg) {
         // Delegated single-owner mode: Electron owns --own-desktop-v2 and
         // poracode-hostd. Receive the loopback pairing link on private stdin
         // and never spawn hostd or write owner/root manifests.
-        let boot = read_managed_bootstrap_line()?
+        if std.sys.Env.var("PORACODE_OWNER_GENERATION") is .Some(expected) && expected != cfg.owner_generation { fail .Admission }
+        let boot = managed_bootstrap(cfg.parent_pid)?
         let link = parse_managed_bootstrap(boot.line)?
         model.managed = true
         model.remote_session = false
@@ -77,7 +92,7 @@ priv fn launch() -> u8
             remainder: move boot.remainder
             eof: boot.eof
         }
-        return interactive_with_session(mut model, 0, 0, managed_profile_dir(cfg), remote, .Some(move session))?
+        return interactive_with_session(mut model, cfg.parent_pid, 0, managed_profile_dir(cfg), remote, .Some(move session))?
     }
     if options.scene == "pair" {
         if options.offscreen() {
@@ -135,6 +150,8 @@ pub fn main() -> u8 {
                 std.sys.Env.var("PORACODE_BASE_DIR") ?? "", .None, false
             ))
             Startup.Credentials => refused("The profile credential could not be verified.")
+            Startup.Uncertain => refused("Check the destination for the imported thread before retrying.")
+            Startup.Action => refused("The desktop action could not be completed.")
             Startup.Profile => refused("The selected host profile is invalid or requires migration.")
             Startup.Grant => refused("The host did not acknowledge the desktop control grant.")
             Startup.Admission | Startup.Registry => refused("The host did not admit this desktop.")

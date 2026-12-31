@@ -11,6 +11,8 @@ pub const MANAGED_LEASE_VALUE: str = "delegated-client"
 pub const MANAGED_STDIN_LINE_MAX: u64 = 16384u64
 
 pub shareable extern service ManagedStdin {
+    fn orphan_exit() = "pc_orphan_exit"
+    fn bootstrap(parent:u32, timeout:u32) -> u32 = "pc_bootstrap_wait"
     fn open() -> u64 = "pc_stdin_gate_open"
     fn signal(gate: u64) = "pc_stdin_gate_signal"
     fn wait(gate: u64) -> u32 = "pc_stdin_gate_wait"
@@ -150,6 +152,7 @@ pub fn parse_managed_desktop_args(
     if lease_env != MANAGED_LEASE_VALUE { fail .Admission }
     let cfg = ManagedDesktopConfig { start_hidden: start_hidden_env == "1" }
     let saw_protocol = false
+    let flags = Set.new<str>()
     let i = 0u64
     while i < args.len() {
         let arg = args[i]
@@ -159,6 +162,7 @@ pub fn parse_managed_desktop_args(
         } else {
             (arg.clone(), .None)
         }
+        if flag.starts_with("--") && !flags.insert(flag.clone()) { fail .Admission }
         if flag == "--managed-desktop" {
             if inline.is_some() { fail .Admission }
         } else if flag == "--start-hidden" {
@@ -186,7 +190,7 @@ pub fn parse_managed_desktop_args(
         }
         i += 1
     }
-    if !saw_protocol || cfg.protocol_version != BLOOD_FRONTEND_PROTOCOL_VERSION { fail .Admission }
+    if cfg.parent_pid == 0 || !saw_protocol || cfg.protocol_version != BLOOD_FRONTEND_PROTOCOL_VERSION { fail .Admission }
     move cfg
 }
 
@@ -194,6 +198,7 @@ pub fn parse_managed_bootstrap(line: str) -> protocol.Pairing
     fails { Startup, std.json.Bad, protocol.InvalidLink } {
     let trimmed = line.trim()
     if trimmed.is_empty() || line.len() > MANAGED_STDIN_LINE_MAX { fail .Bootstrap }
+    if !command_object(trimmed) { fail .Bootstrap }
     let record = std.json.Cursor.new(trimmed)
     let kind = record.field("type")?.as_str()?
     if kind != "bootstrap" { fail .Bootstrap }
@@ -201,12 +206,31 @@ pub fn parse_managed_bootstrap(line: str) -> protocol.Pairing
     if version != BLOOD_FRONTEND_PROTOCOL_VERSION { fail .Bootstrap }
     let pairing_url = record.field("pairingUrl")?.as_str()?
     if pairing_url.trim().is_empty() { fail .Bootstrap }
-    let link = protocol.parse_pairing(pairing_url)?
-    if !protocol.loopback(link.endpoint) { fail .Bootstrap }
-    move link
+    loopback_pairing(pairing_url)?
 }
 
-pub fn read_managed_bootstrap_line() -> ManagedBootstrapLine
+priv fn command_object(text: str) -> bool {
+    let checked = std.json.Cursor.new(text)
+    let keys = Set.new<str>()
+    let parsed: Option<bool> = try {
+        while checked.next_field()? is .Some(entry) {
+            if !keys.insert(entry.key_str()?) { return false }
+        }
+        checked.at_end()
+    }
+    parsed ?? false
+}
+
+priv fn managed_bootstrap(parent: u32) -> ManagedBootstrapLine
+    needs { std.sys.Stdio, ManagedStdin, std.sys.Clock } fails { Startup, std.sys.IoError, std.Malformed } {
+    let deadline = std.sys.Clock.now()/1000000 + 5000
+    read_managed_bootstrap_line({=>
+        let now = std.sys.Clock.now()/1000000
+        now < deadline && ManagedStdin.bootstrap(parent,(deadline-now).to_u32()) == 1
+    })?
+}
+
+priv fn read_managed_bootstrap_line(ready: () -> bool) -> ManagedBootstrapLine
     needs { std.sys.Stdio } fails { Startup, std.sys.IoError, std.Malformed } {
     let buf = std.bytes.Bytes.new()
     loop {
@@ -223,7 +247,7 @@ pub fn read_managed_bootstrap_line() -> ManagedBootstrapLine
             for i in (pos + 1)..bytes.len() { remainder.push(bytes[i]) }
             return ManagedBootstrapLine { line: move line, remainder: move remainder, eof: false }
         }
-        if bytes.len() > MANAGED_STDIN_LINE_MAX { fail .Bootstrap }
+        if bytes.len() > MANAGED_STDIN_LINE_MAX || !ready() { fail .Bootstrap }
         let read = std.sys.Stdio.read_in(mut buf)?
         if read == 0 {
             let final_bytes = buf.view_of()
@@ -253,7 +277,7 @@ pub fn write_ready_signal(pid: u32) needs { std.sys.Stdio } fails { std.sys.IoEr
 
 pub fn parse_managed_control_command(line: str) -> Option<ManagedControlCommand> {
     let trimmed = line.trim()
-    if trimmed.is_empty() || line.len() > MANAGED_STDIN_LINE_MAX { return .None }
+    if trimmed.is_empty() || line.len() > MANAGED_STDIN_LINE_MAX || !command_object(trimmed) { return .None }
     let kind: Option<str> = try {
         let record = std.json.Cursor.new(trimmed)
         record.field("type")?.as_str()?

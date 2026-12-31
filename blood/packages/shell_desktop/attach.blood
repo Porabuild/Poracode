@@ -1,0 +1,119 @@
+/// Explicit client-only startup. Never resolve a writable desktop profile or
+/// fall back to acquisition when discovery, pairing or synchronization fails.
+namespace shell_desktop
+
+priv struct AttachOptions {
+    requested: bool = false
+    url: str = ""
+    capture: Vec<str> = []
+    transfer: str = ""
+    target: str = ""
+}
+
+priv fn attach_options(args: [str], env: Option<str>) -> AttachOptions fails { Startup } {
+    let opts = AttachOptions {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--attach" || arg.starts_with("--attach=") {
+            if opts.requested { fail .Admission }
+            opts.requested = true
+            if arg != "--attach" {
+                opts.url = arg[9..arg.len()].clone()
+                if opts.url.is_empty() { fail .Admission }
+            } else if i+1 < args.len() && !args[i+1].starts_with("--") {
+                opts.url = take_flag_value(args, mut i, .None)?
+            }
+        } else if arg == "--export-thread" || arg == "--import-thread" {
+            if !opts.transfer.is_empty() { fail .Admission }
+            opts.transfer = arg.clone()
+            opts.target = take_flag_value(args, mut i, .None)?
+            if !protocol.thread_transfer_valid_text(opts.target) || opts.target.starts_with("--") { fail .Admission }
+        } else {
+            opts.capture.push(arg.clone())
+        }
+        i += 1
+    }
+    if opts.url.is_empty() && env is .Some(url) {
+        if url.trim().is_empty() { fail .Bootstrap }
+        opts.requested = true
+        opts.url = url.clone()
+    }
+    if !opts.transfer.is_empty() && (!opts.requested || !opts.capture.is_empty()) { fail .Admission }
+    if opts.requested && (has_managed_desktop_flag(args) || opts.url.trim() != opts.url ||
+        opts.url.len() > MANAGED_STDIN_LINE_MAX) { fail .Admission }
+    move opts
+}
+
+priv fn loopback_origin(origin:str) -> str fails {Startup,protocol.InvalidLink} {
+    let address=protocol.address(origin)?
+    if origin.contains("?") || origin.contains("#") || !protocol.loopback(origin) ||
+        !address.prefix.is_empty() || origin.trim()!=origin {fail .Bootstrap}
+    if address.secure {"https://${address.authority}"} else {"http://${address.authority}"}
+}
+
+priv fn loopback_pairing(url:str) -> protocol.Pairing fails {Startup,protocol.InvalidLink} {
+    let link=protocol.parse_pairing(url)?
+    let end=url.find("#")??url.len()
+    if link.host.is_some() || url.trim()!=url {fail .Bootstrap}
+    // A pairing is an exact transport destination. Paste-box normalization
+    // remaps dev port 3100, which is also a valid standalone listen port.
+    link.endpoint=loopback_origin(url[0..end])?
+    move link
+}
+
+priv fn attach_endpoint(c:AttachControl,description:str,requested:str) -> str
+    fails {Startup,std.json.Bad,protocol.InvalidLink} {
+    let owner=std.json.Cursor.new(description)
+    let endpoint=loopback_origin(owner.field("endpoint")?.as_str()?)?
+    if owner.field("profileNamespace")?.as_str()?!=c.profile || owner.field("dataRoot")?.as_str()?!=c.root ||
+        owner.field("mode")?.as_str()?!="headless" || owner.field("state")?.as_str()?!="ready" ||
+        owner.field("remoteProtocolVersion")?.as_u64()?!=protocol.VERSION ||
+        (!requested.is_empty() && loopback_origin(requested)?!=endpoint) {fail .Admission}
+    move endpoint
+}
+
+priv fn attach_pairing(url:str) -> protocol.Pairing
+    needs {Installation,std.sys.Env,std.sys.Clock,std.sys.Fs,transport_native.Network}
+    fails {Startup,std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,transport_native.Failure} {
+    if url.contains("#") {return loopback_pairing(url)?}
+    if !url.is_empty() && (!protocol.loopback(url) || !protocol.address(url)?.prefix.is_empty()) {fail .Bootstrap}
+    let home=std.sys.Env.var(if std.os.target() is .Windows {"USERPROFILE"} else {"HOME"})??""
+    let raw=std.sys.Env.var("PORACODE_BASE_DIR")??local_path(home,".poracode")
+    let flavor=std.path.host_flavor()
+    let name=std.path.normalize_in(flavor,raw.trim())
+    let base=if name.ends_with(".host-v1") {name[0..name.len()-8].clone()} else {move name}
+    if !safe_native_path(base,std.os.target() is .Windows) || std.sys.Fs.lstat("$base.host-v1")?.kind!=.Dir {
+        fail .Profile
+    }
+    let file="$base.host-owner.json"
+    let record=read_private(file)?
+    // Only the existing parent may be an alias. The namespace itself need
+    // not exist, and resolving the data root could follow a redirected leaf.
+    if std.json.Cursor.new(record).field("profileNamespace")?.as_str()?!=base {
+        let parent=std.path.parent_in(flavor,base) catch {NotFound {..}=>fail .Profile}
+        let leaf=std.path.file_name_in(flavor,base) catch {NotFound {..}=>fail .Profile}
+        base=local_path(std.path.resolve(parent)?,leaf)
+    }
+    let control=attach_control(base,record,private_discovery(base)?)?
+    let endpoint=attach_endpoint(control,call_control(control,false)?,url)?
+    let raw_pair=call_control(control,true)?
+    let link=loopback_pairing(std.json.Cursor.new(raw_pair).field("pairingUrl")?.as_str()?)?
+    if link.endpoint!=endpoint || read_private(file)?!=record {fail .Admission}
+    move link
+}
+
+/// Consume public discovery first, before sending a one-time grant. A desktop
+/// bootstrap is not a standalone host, even if it advertises loopback.
+priv fn start_attached(mut c: state.Connection, move link: protocol.Pairing)
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Startup, transport_native.Failure, std.Malformed, std.json.Bad } {
+    if (try c.start(move link,"desktop")).is_err() { fail .Bootstrap }
+    let .Some(req) = c.take() else { fail .Bootstrap }
+    if req.operation != "environment" || !req.bearer.is_empty() { fail .Bootstrap }
+    let reply = transport_native.http(req)?
+    if reply.status != 200 { fail .Admission }
+    let data = std.bytes.Bytes.into_str(move reply.body)?
+    let mode = std.json.Cursor.new(data).field("hostMode")?.as_str()?
+    if (mode != "cli" && mode != "helper") || !c.accept(req, reply.status, data, reply.fingerprint) { fail .Admission }
+}

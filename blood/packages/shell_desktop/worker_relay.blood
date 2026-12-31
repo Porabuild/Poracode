@@ -179,9 +179,7 @@ priv fn drain_edit_menu(mut model: ui_app.Model, mut sh: ui.Window) -> bool
                     let _ = sh.clipboard_write(text)
                 }
                 .OpenInSystemBrowser { ticket, url, .. } => {
-                    // external.c pc_open_https enforces https:// and <= 2048 bytes.
-                    let ok = url.starts_with("https://") && url.len() > 8 && url.len() <= 2048 &&
-                        Installation.open_https(url) != 0
+                    let ok = open_external(url)
                     let sess = model.edit_menu.view_of_mut()
                     let _ = state.edit_actions_complete_host(mut sess[0], ticket, if ok { "" } else { fail_text })
                 }
