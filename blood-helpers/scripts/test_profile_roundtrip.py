@@ -25,7 +25,7 @@ sys.path.append(str(ROOT / "hostd/scripts"))
 from diff_common import http_req
 
 
-def host_session(images, profile, env, previous, archive_days, project, saved, failures):
+def host_session(images, profile, env, previous, archive_days, project, saved):
     """Stop the owner before handing the database to the standalone writer."""
     args = [images["hostd"], "--serve", "--root", profile, "--host", "127.0.0.1",
             "--port", "0", "--mint-pairing-token", "--exit-on-stdin-eof"]
@@ -69,8 +69,7 @@ def host_session(images, profile, env, previous, archive_days, project, saved, f
             transcript = api("/api/threads/t1/history")["terminalScrollback"]
             expected = base64.b64decode(rows[3]["utf16le"], validate=True)
             observed = transcript.encode("utf-16-le")
-            if expected != observed:
-                failures.append(f"{backend} host history returned {len(observed)} of {len(expected)} UTF-16 bytes")
+            identical(f"{backend} host history", expected, observed)
             turns = api("/api/threads/t1/history/turns")["turns"]
             identical("host turns", rows[2], [{k: t[k] for k in ("startedAt", "endedAt", "anchorItemId")}
                                                 for t in turns])
@@ -214,13 +213,12 @@ def roundtrip(stacks, order, root, env):
     settings = saved = store = None
     keys = {}
     outputs = []
-    failures = []
     with repo() as (_, git_env, project):
         env["GIT_CEILING_DIRECTORIES"] = git_env["GIT_CEILING_DIRECTORIES"]
         for epoch, (backend, archive_days) in enumerate(zip(order, (7, 14, None), strict=True), 1):
             images = stacks[backend]
             launch_env = dict(env, PORACODE_HELPER_BACKEND=backend)
-            settings = host_session(images, profile, launch_env, settings, archive_days, project, saved, failures)
+            settings = host_session(images, profile, launch_env, settings, archive_days, project, saved)
             if saved:
                 identical("profile after restart", saved, snapshot(images, profile, env, project, keys, outputs))
             with service(images["execd"], profile / "roundtrip-custody", env, 6, create=epoch == 1) as owner:
@@ -241,7 +239,6 @@ def roundtrip(stacks, order, root, env):
                     peer.send("output-ack", execution, committedHighWaterByte=len(outputs[-1]))
                 peer.shutdown()
             print(f"Owner {epoch}: verified {len(keys)} stored turn(s) and vault record(s)", flush=True)
-    require(not failures, ", ".join(failures))
     print(" -> ".join(order), "profile passed")
 
 
@@ -299,7 +296,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resources", type=Path, required=True, help="staged Blood helper resource directory")
     args = parser.parse_args()
-    require(__debug__, "assertions are required")
     helpers = [h for h in (*supported(), "hostd") if h != "poracode-cli"]
     rust, blood = [{h: executable(folder, h) for h in helpers} for folder in (RUST, BIN)]
     scratch = ROOT.parent / "tmp"

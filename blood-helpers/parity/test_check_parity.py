@@ -5,6 +5,8 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -36,6 +38,17 @@ class VerificationTests(unittest.TestCase):
 
     def test_recorded_run(self):
         self.verify(True)
+
+    def test_explicit_empty_computer_use_evidence_cannot_use_archived_receipts(self):
+        empty = self.directory / "empty"
+        empty.mkdir()
+        for args in ([], ["--platform", "linux"], ["--platform", "windows"]):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, "-B", HERE / "check_parity.py", "--recorded", "computer-use",
+                     "--evidence", empty, *args], capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(empty.name, result.stderr)
 
     def test_cannot_use_the_same_binary(self):
         self.receipt["blood"] = self.receipt["rust"]

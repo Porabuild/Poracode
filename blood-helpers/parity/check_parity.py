@@ -378,13 +378,17 @@ def main():
     if not args.helpers or "computer-use" in args.helpers:
         # The macOS receipt and its benchmarks live with the mutation ledger.
         # Linux (both architectures) and Windows come from the packaging jobs.
+        nested = evidence / "computer-use"
+        flat = args.evidence is not None and (
+            any(evidence.glob("computer-use-*.json")) or (evidence / "darwin.json").is_file()
+        )
         for system in platforms:
             command = [sys.executable, desktop, "--platform", system]
-            if args.evidence and (any(args.evidence.glob("computer-use-*.json")) or
-                                  (args.evidence / "darwin.json").is_file()):
-                command.extend(["--evidence", args.evidence])
+            if args.evidence is not None:
+                # Never substitute checked-in results for a missing caller-supplied run.
+                use_nested = system != "darwin" and not flat and nested.is_dir()
+                command.extend(["--evidence", nested if use_nested else args.evidence])
             elif system != "darwin":
-                nested = evidence / "computer-use"
                 command.extend(["--evidence", nested if nested.is_dir() else HERE / "evidence/computer-use"])
             if not recorded and SYSTEM == system:
                 command.extend(["--live", executable(RUST, "computer-use"), executable(BIN, "computer-use")])
