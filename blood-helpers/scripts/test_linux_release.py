@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import build as build_script
 import linux_release
+import rust_contracts
 
 
 def write_file(path: Path, content: str = "") -> None:
@@ -289,6 +290,85 @@ class BuildBloodHelpersCliPrefixTests(unittest.TestCase):
                 patch.object(mod, "run"),
             ):
                 mod.verify_cli()
+
+
+class RustContractsLinkSearchTests(unittest.TestCase):
+    def test_link_search_flags_reads_legacy_and_cargo_build_dir_outputs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rust-contracts-test-") as tmp:
+            base = Path(tmp).resolve()
+            rust = base / "x86_64-pc-windows-msvc" / "ci-release"
+            native_dir = base / "registry" / "windows_x86_64_msvc-0.52.6" / "lib"
+            legacy_dir = base / "legacy-lib"
+            plain_dir = base / "plain=dir"
+            for d in (native_dir, legacy_dir, plain_dir):
+                d.mkdir(parents=True)
+            # Cargo 1.101 build-dir layout: build/<pkg>/<hash>/run/stdout
+            write_file(
+                rust / "build/windows_x86_64_msvc/abc123/run/stdout",
+                "\n".join(
+                    [
+                        "cargo:rerun-if-changed=build.rs",
+                        f"cargo:rustc-link-search=native={native_dir}",
+                        f"cargo::rustc-link-search=native={native_dir}",
+                        f"cargo::rustc-link-search={plain_dir}",
+                        f"cargo:rustc-link-search=native={base / 'does-not-exist'}",
+                    ]
+                )
+                + "\n",
+            )
+            # Legacy Cargo layout: build/<pkg>-<hash>/output
+            write_file(
+                rust / "build/other-def456/output",
+                f"cargo:rustc-link-search=native={legacy_dir}\n",
+            )
+            flags = rust_contracts.link_search_flags(rust)
+            self.assertEqual(
+                flags,
+                [
+                    "-L",
+                    f"native={legacy_dir}",
+                    "-L",
+                    f"native={native_dir}",
+                    "-L",
+                    str(plain_dir),
+                ],
+            )
+            # target_flags() forwards link_search_flags() on every platform.
+            with (
+                patch.object(rust_contracts, "RUST", rust),
+                patch.object(rust_contracts, "WINDOWS", True),
+            ):
+                self.assertEqual(
+                    rust_contracts.target_flags(),
+                    [
+                        "--target",
+                        "x86_64-pc-windows-msvc",
+                        "-Ctarget-feature=+crt-static",
+                        "-L",
+                        f"native={legacy_dir}",
+                        "-L",
+                        f"native={native_dir}",
+                        "-L",
+                        str(plain_dir),
+                    ],
+                )
+
+    def test_link_dir_includes_static_archives_in_build_dir_layout(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rust-contracts-linkdir-") as tmp:
+            base = Path(tmp).resolve()
+            rust = base / "x86_64-pc-windows-msvc" / "ci-release"
+            write_file(rust / "build/foo/111/out/libfoo-111.rlib", "rlib")
+            write_file(rust / "build/foo/111/out/windows.0.52.0.lib", "lib")
+            write_file(rust / "build/bar/222/out/libbar.a", "archive")
+            write_file(rust / "build/bar/222/out/ignored.rmeta", "rmeta")
+            scratch = base / "scratch"
+            scratch.mkdir()
+            with patch.object(rust_contracts, "RUST", rust):
+                deps = rust_contracts.link_dir(scratch)
+            self.assertEqual(
+                sorted(p.name for p in deps.iterdir()),
+                ["libbar.a", "libfoo-111.rlib", "windows.0.52.0.lib"],
+            )
 
 
 if __name__ == "__main__":
