@@ -768,9 +768,15 @@ void test("the experimental smoke build includes the ignored Blood frontend and 
   const frontend = await sourceFiles(root, { PORACODE_FRONTEND: "blood" });
   assert.equal(frontend.has("resources/blood-frontend/manifest.json"), true);
   assert.equal(frontend.has("resources/blood-helpers/manifest.json"), false);
-  const experimental = await sourceFiles(root, { PORACODE_INCLUDE_BLOOD_HELPERS: "1" });
-  for (const dir of bundles) {
-    assert.equal(ordinary.has(dir + "/manifest.json"), false);
-    assert.equal(experimental.has(dir + "/manifest.json"), true);
+  for (const env of [
+    { PORACODE_INCLUDE_BLOOD_HELPERS: "1" },
+    { PORACODE_HELPER_BACKEND: "blood" },
+    { PORACODE_CHANNEL: "nightly" },
+  ]) {
+    const experimental = await sourceFiles(root, env);
+    for (const dir of bundles) {
+      assert.equal(ordinary.has(dir + "/manifest.json"), false);
+      assert.equal(experimental.has(dir + "/manifest.json"), true);
+    }
   }
 });

@@ -80,9 +80,7 @@ impl ThreadSessionService {
         {
             term.resume = None;
         }
-        if state.pending_starts.contains_key(thread_id)
-            || state.rejected_resumes.contains_key(thread_id)
-        {
+        if state.is_starting(thread_id) {
             state.stopped_starts.insert(thread_id.to_owned());
             self.inner.agent_started.notify_all();
         }
@@ -168,8 +166,7 @@ impl ThreadSessionService {
         let sequence = {
             let state = lock_unpoisoned(&self.inner.state);
             let active_runtime = state.sessions.contains_key(thread_id)
-                || (state.pending_starts.contains_key(thread_id)
-                    && !state.stopped_starts.contains(thread_id));
+                || (state.is_starting(thread_id) && !state.stopped_starts.contains(thread_id));
             if active_runtime {
                 return;
             }

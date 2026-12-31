@@ -9,8 +9,8 @@
   },
   "summary": {
     "rustSourceFiles": 987,
-    "rustSourceLoc": 505288,
-    "rustUnitTests": 3681,
+    "rustSourceLoc": 505321,
+    "rustUnitTests": 3682,
     "rustIntegrationTests": 89,
     "cliFlags": 116,
     "helloCapabilities": 39,
@@ -20,12 +20,12 @@
     "desktopIpcNativeOps": 18,
     "desktopIpcRpcIdentifiers": 90,
     "invariants": 13,
-    "totalObligations": 4427
+    "totalObligations": 4428
   },
   "subsystems": {
     "native_supervisor": {
       "files": 542,
-      "loc": 261266
+      "loc": 261299
     },
     "app_controls": {
       "files": 91,
@@ -473,7 +473,7 @@
     }
   },
   "testsBySubsystem": {
-    "native_supervisor": 1957,
+    "native_supervisor": 1958,
     "app_controls": 183,
     "durable": 166,
     "http_v3": 103,
@@ -33316,6 +33316,16 @@
       "subsystem": "native_supervisor",
       "source": "native/hostd/src/native_supervisor/sessions/tests/terminal_launch/rejected_resume.rs:63",
       "name": "interrupt_cancels_the_gap_before_replacement_admission",
+      "status": "pending",
+      "mappedTest": null,
+      "mutationVerified": false
+    },
+    {
+      "id": "test:unit:src/native_supervisor/sessions/tests/terminal_launch/rejected_resume.rs:rejected_resume_keeps_the_thread_starting_between_admissions",
+      "kind": "unit",
+      "subsystem": "native_supervisor",
+      "source": "native/hostd/src/native_supervisor/sessions/tests/terminal_launch/rejected_resume.rs:87",
+      "name": "rejected_resume_keeps_the_thread_starting_between_admissions",
       "status": "pending",
       "mappedTest": null,
       "mutationVerified": false

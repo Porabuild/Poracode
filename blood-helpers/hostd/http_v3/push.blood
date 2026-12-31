@@ -78,7 +78,7 @@ pub fn handle_agent_profiles_command(ctx: ServerContext, req: hostd_transport.Ht
     if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     let cmd = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
-    let kr = match hostd_agent_profiles.SecretKeyring.load_with_policy(ctx.root, ctx.storage_key(), ctx.host_mode == "desktop") {
+    let kr = match ctx.load_keyring() {
         .Ok(k) => k,
         .Err(msg) => return hostd_transport.error_response(500, "settings_io_error", msg, req.keep_alive),
     }

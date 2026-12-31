@@ -35,6 +35,19 @@ pub fn ManagedSshService.new() -> ManagedSshService {
     }
 }
 
+pub fn desktop_environment_config(base_dir: str, supervisor: hostdb.J, move config: hostdb.J) -> Result<EnvironmentConfig, str> {
+    if config.get("mainBundleDir").is_none() {
+        let path = supervisor.owned_at("supervisorPath") ?? ""
+        let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+        config.set_text("mainBundleDir", parent)
+    }
+    for key in ["wslHelpersDir", "bundledSkillsDir", "bundledPluginsDir"] {
+        if supervisor.str_at(key) is .Some(dir) { config.set_text(key, dir) }
+    }
+    config.set_text("cacheDir", std.path.join(base_dir, "ssh-runtime-bundles"))
+    validate_environment_config_json(config.serde())
+}
+
 pub fn ManagedSshService.configure_from_assets(mut s: ManagedSshService, assets: hostdb.J) -> Result<(), str> {
     if !assets.is_object() { return .Err("Invalid SSH environment assets.") }
     let cfg = validate_environment_config_json(assets.serde())?

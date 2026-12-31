@@ -240,9 +240,7 @@ pub fn dispatch_service_rpc(
                 ctx.db.with_mutex { mut db => sa.read(mut db) }
             } }?
             let (settings_text, ver) = cur_raw
-            let kr = hostd_agent_profiles.SecretKeyring.load_with_policy(
-                ctx.root, ctx.storage_key(), ctx.host_mode == "desktop"
-            )?
+            let kr = ctx.load_keyring()?
             match hostd_agent_profiles.apply_profile_command_json(settings_text, cmd, true, kr) {
                 .Ok((next_raw, reply_json)) => {
                     let next_doc = hostdb.parse_json(next_raw) catch {

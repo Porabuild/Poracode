@@ -1208,3 +1208,21 @@ void test("Vitest collects each renderer-fast file exactly once and respects nod
     }
   }
 });
+
+void test("Blood clients select only their relevant contract and packaging checks", () => {
+  for (const path of ["blood/packages/ui_app/brand.blood", "blood/scripts/desktop.py"]) {
+    assert.partialDeepStrictEqual(classifyChanges([path]), {
+      nativeContract: false,
+      nativeShared: false,
+      hostServices: false,
+    });
+    assert.equal(pullRequestScope([path], true).bloodHelpers, path === "blood/scripts/desktop.py");
+  }
+  for (const path of ["blood/packages/protocol/remote.blood", "blood/contracts/v3.schema"]) {
+    assert.partialDeepStrictEqual(classifyChanges([path]), {
+      nativeContract: true,
+      nativeShared: true,
+    });
+    assert.equal(pullRequestScope([path], true).bloodHelpers, false);
+  }
+});

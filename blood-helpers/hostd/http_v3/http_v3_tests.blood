@@ -93,6 +93,9 @@ test "environment descriptor reports protocol version 17 and desktopId" {
     assert projected.copy_at("agentSettings").is_object()
     assert projected.copy_at("disabledAgents").is_array()
     assert !projected.has("privacy")
+    let cleared = hostdb.parse_json(settings_view_with_runtime("{\"searchExclude\":{},\"enabledMcpServers\":{}}", .None))?
+    assert cleared.copy_at("searchExclude").serde() == "{}"
+    assert cleared.copy_at("enabledMcpServers").serde() == "{}"
     let nested = hostdb.parse_json(settings_view_with_runtime("{\"usage\":{\"showInSidebar\":false}}", .None))?
     assert nested.copy_at("usage").bool_at("showInSidebar") == .Some(false)
     assert nested.copy_at("usage").bool_at("autoRefresh") == .Some(true)

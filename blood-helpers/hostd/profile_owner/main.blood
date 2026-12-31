@@ -65,14 +65,6 @@ pub fn run_owner_loop(root: str, generation: str) -> Result<(), str>
     }
 }
 
-pub fn derive_profile_namespace(root: str) -> str {
-    if root.ends_with(hostd_db.HOST_V1_SUFFIX) {
-        root[0..root.len() - hostd_db.HOST_V1_SUFFIX.len()].clone()
-    } else {
-        root.clone()
-    }
-}
-
 pub fn run_with_args(args: Vec<str>) -> Result<(), str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostdb.Sqlite } {
     let _ = hostd_core.clear_host_environment()

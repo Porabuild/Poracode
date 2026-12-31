@@ -578,6 +578,10 @@ impl ThreadSessionInner {
 }
 
 impl SessionsState {
+    fn is_starting(&self, thread_id: &str) -> bool {
+        self.pending_starts.contains_key(thread_id) || self.rejected_resumes.contains_key(thread_id)
+    }
+
     fn index_session_ref(&mut self, thread_id: &str, prev_id: Option<&str>, next_id: Option<&str>) {
         if let Some(prev) = prev_id
             && self

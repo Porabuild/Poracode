@@ -52,6 +52,11 @@ pub fn ServerContext.storage_key(ctx: ServerContext) -> Option<str> {
     ctx.settings.with_mutex { mut sa => sa.storage_key(ctx.secret_storage_key) }
 }
 
+pub fn ServerContext.load_keyring(ctx: ServerContext) -> Result<hostd_agent_profiles.SecretKeyring, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    hostd_agent_profiles.SecretKeyring.load_with_policy(ctx.root, ctx.storage_key(), ctx.host_mode == "desktop")
+}
+
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
     ServerContext {
         root: ctx.root.clone(),

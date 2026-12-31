@@ -116,15 +116,19 @@ pub fn filter_settings_view(raw_json: str) -> str {
 }
 
 priv fn fill_setting_defaults(mut stored: hostdb.J, defaults: hostdb.J) {
-    if !stored.is_object() || !defaults.is_object() { return }
     for key in defaults.keys() {
-        let fallback = defaults.copy_at(key)
         if !stored.has(key) {
-            stored.set(key, move fallback)
-        } else if fallback.is_object() {
-            let child = stored.lift(key)
-            fill_setting_defaults(mut child, fallback)
-            stored.set(key, move child)
+            stored.set(key, defaults.copy_at(key))
+        } else if (key == "hostResourceAdmission" || key == "memory" || key == "usage")
+            && stored.copy_at(key).is_object() {
+            // Fixed records have schema fields. User dictionaries replace their
+            // defaults wholesale, including when a user removes every entry.
+            let record = stored.lift(key)
+            let fields = defaults.copy_at(key)
+            for field in fields.keys() {
+                if !record.has(field) { record.set(field, fields.copy_at(field)) }
+            }
+            stored.set(key, move record)
         }
     }
 }
