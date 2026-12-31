@@ -1,0 +1,177 @@
+namespace hostd_http_v3
+
+priv fn auth_error(msg: str) -> hostdb.J {
+    hostdb.record([("status", .Str("error")), ("message", .string(msg))])
+}
+
+priv fn auth_reply(ctx: ServerContext, ticket: u64, move data: hostdb.J) {
+    ctx.removals.with_mutex { mut state => state.supervisor.respond(ticket, .Ok(move data)) }
+}
+
+priv fn exchange_grant(ctx: ServerContext, grant: Grant, code: str, now: u64) -> Result<(), str>
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let params = "grant_type=authorization_code"
+    for (key, value) in [("code", code.clone()), ("redirect_uri", grant.redirect.clone()),
+        ("client_id", grant.client.text_at("client_id")), ("code_verifier", grant.verifier.clone()), ("resource", grant.resource.clone())] {
+        if value.is_empty() { continue }
+        params.push("&$key=")
+        params.push(escape_param(value))
+    }
+    let tokens = grant_http(grant.token_endpoint, params, true)?
+    if !valid_tokens(tokens) { return .Err("The authorization server did not issue a valid bearer token.") }
+    let issuer = grant.expected_issuer.clone() ?? grant.issuer
+    tokens.set_text("issuer", issuer)
+    tokens.set_text("tokenEndpoint", grant.token_endpoint)
+    if !grant.resource.is_empty() { tokens.set_text("resource", grant.resource) }
+    let client = grant.client.clone()
+    client.set_text("issuer", issuer)
+    let doc = read_store(ctx)?
+    let entry = seal_entry(ctx, tokens, client, now)?
+    let servers = doc.lift("servers")
+    servers.set(grant.server, entry)
+    doc.set("servers", servers)
+    write_store(ctx, doc)
+}
+
+priv fn callback_field(query: str, name: str) -> Result<Option<str>, ()> {
+    let req = hostd_transport.HttpRequest { method: "GET", target: "", path: "/callback", query: query.clone(),
+        version: "HTTP/1.1", headers: Map.new(), body: [], keep_alive: false }
+    req.unique_query_param(name)
+}
+
+priv fn finish_grant(ctx: ServerContext, mut grant: Grant, query: str, now: u64) -> bool
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    if grant.expires <= now { return false }
+    let .Ok(.Some(state)) = callback_field(query, "state") else { return false }
+    if !oscrypto.same(std.bytes.of_str(state), std.bytes.of_str(grant.state)) { return false }
+    let .Ok(issuer) = callback_field(query, "iss") else { return false }
+    let wrong = if issuer is .Some(value) { grant.expected_issuer.is_some() && grant.expected_issuer != .Some(value.clone()) }
+        else { grant.iss_required }
+    let .Ok(code) = callback_field(query, "code") else { return false }
+    let declined = hostd_transport.query_param_value(query, "error").is_some()
+    if !grant.outcome.is_null() {
+        let .Some(value) = code else { return false }
+        let .Some(expected) = grant.accepted_code else { return false }
+        if wrong || declined || value.is_empty() || value.len() > 8192 { return false }
+        let .Some(actual) = oscrypto.sha256(std.bytes.of_str(value)) else { return false }
+        return oscrypto.same(actual, expected)
+    }
+    if wrong {
+        grant.outcome = auth_error("The sign-in response did not match the expected authorization server.")
+    } else if declined {
+        grant.outcome = auth_error("Sign-in was declined.")
+    } else {
+        let .Some(code) = code else { return false }
+        if code.is_empty() || code.len() > 8192 { return false }
+        grant.accepted_code = oscrypto.sha256(std.bytes.of_str(code))
+        grant.outcome = match exchange_grant(ctx, grant, code, now) {
+            .Ok(()) => hostdb.record([("status", .Str("authorized"))]),
+            .Err(msg) => auth_error(msg),
+        }
+    }
+    hostd_transport.NetNative.tcp_close(grant.socket)
+    grant.socket = -1
+    true
+}
+
+priv fn handle_grant(ctx: ServerContext, mut grants: Map<str, Grant>, job: hostd_repositories.SupervisorRequest, now: u64)
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let ticket = job.id
+    if job.procedure == "waitMcpServerOauth" {
+        let id = job.payload.text_at("flowId")
+        let .Some(grant) = grants.remove(id) else {
+            ctx.removals.with_mutex { mut state => state.supervisor.respond(ticket,
+                .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", "The sign-in flow is no longer active."))) }
+            return
+        }
+        defer grants.insert(id, move grant)
+        if job.payload.object_at("callback") is .Some(cb) {
+            let url = cb.text_at("url")
+            if (try url.find("#")) is .Ok(at) { url = url[0..at].clone() }
+            let prefix = grant.redirect.clone()
+            prefix.push("?")
+            if !cb.is_text("serverUrl", grant.server) || !url.starts_with(prefix) ||
+                !finish_grant(ctx, mut grant, url[prefix.len()..url.len()].clone(), now) {
+                auth_reply(ctx, ticket, auth_error("The callback does not match this sign-in flow."))
+                return
+            }
+        }
+        if grant.waiting != 0 && grant.outcome.is_null() { auth_reply(ctx, ticket, auth_error("Sign-in already pending.")); return }
+        if grant.waiting != 0 { auth_reply(ctx, grant.waiting, grant.outcome.clone()) }
+        grant.waiting = ticket
+        return
+    }
+    let clear = job.procedure == "clearMcpServerOauth"
+    let server = if clear { job.payload.text_at("url") } else { endpoint(job.payload.copy_at("server")) }
+    for id in grants.keys() {
+        if grants.get_view(id) is .Some(existing) && existing.server == server {
+            if grants.remove(id) is .Some(old) {
+                if old.socket >= 0 { hostd_transport.NetNative.tcp_close(old.socket) }
+                if old.waiting != 0 { auth_reply(ctx, old.waiting, auth_error("Sign-in cancelled.")) }
+            }
+        }
+    }
+    if clear {
+        match clear_sign_in(ctx, server) {
+            .Ok(_) => auth_reply(ctx, ticket, .Null),
+            .Err(msg) => ctx.removals.with_mutex { mut state => state.supervisor.respond(ticket,
+                .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", msg))) },
+        }
+        return
+    }
+    if grants.len() >= 8 { auth_reply(ctx, ticket, auth_error("Too many sign-in requests.")); return }
+    match begin_grant(server, now) {
+        .Ok((grant, response)) => {
+            grants.insert(grant.id.clone(), move grant)
+            auth_reply(ctx, ticket, response)
+        },
+        .Err(msg) => auth_reply(ctx, ticket, auth_error(msg)),
+    }
+}
+
+// One owner serializes grants and store replacement. Waiting HTTP requests
+// leave a ticket, so the listener remains available for pasted callbacks.
+pub fn oauth_loop(move ctx: ServerContext)
+    needs { hostd_transport.NetNative, std.sys.Fs, hostd_device_workspace.DeviceNative, std.sys.Clock,
+        hostd_core.FsNative, hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    defer ServerContext.release(move ctx)
+    let grants: Map<str, Grant> = Map.new()
+    while !(ctx.shutdown.with_mutex { mut s => s }) {
+        let now = hostd_core.now_unix_ms()
+        let next: Option<hostd_repositories.SupervisorRequest> = ctx.removals.with_mutex { mut state => {
+            while state.supervisor.oauth.pop_front() is .Some(job) {
+                state.supervisor.bytes = state.supervisor.bytes.saturating_sub(job.size)
+                if job.deadline > now && state.supervisor.waiting.contains(job.id) { return .Some(move job) }
+            }
+            .None
+        } }
+        if next is .Some(job) { handle_grant(ctx, mut grants, job, now) }
+        for id in grants.keys() {
+            let .Some(grant) = grants.remove(id) else { continue }
+            if now >= grant.expires {
+                if grant.socket >= 0 { hostd_transport.NetNative.tcp_close(grant.socket) }
+                if grant.waiting != 0 { auth_reply(ctx, grant.waiting, auth_error("Sign-in timed out.")) }
+                continue
+            }
+            if grant.socket >= 0 {
+                let fd = hostd_transport.NetNative.tcp_accept(grant.socket, 0)
+                if fd >= 0 {
+                    let conn = hostd_transport.Conn { fd }
+                    defer conn.close()
+                    let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 1000)
+                    let buf = std.bytes.Bytes.new()
+                    if hostd_transport.read_http_request(conn, mut buf) is .Some(req) &&
+                        req.method == "GET" && req.path == "/callback" && finish_grant(ctx, mut grant, req.query, now) {
+                        let _ = conn.write_all(std.bytes.of_str("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+                    }
+                }
+            }
+            if grant.waiting != 0 && !grant.outcome.is_null() { auth_reply(ctx, grant.waiting, grant.outcome) }
+            else { grants.insert(id.clone(), move grant) }
+        }
+        if next.is_none() { let _ = hostd_core.SignalNative.wait(50) }
+    }
+    for id in grants.keys() {
+        if grants.get_view(id) is .Some(g) && g.socket >= 0 { hostd_transport.NetNative.tcp_close(g.socket) }
+    }
+}

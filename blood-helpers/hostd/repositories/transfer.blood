@@ -166,18 +166,18 @@ pub fn decode_transfer_package(move raw: Vec<u8>) -> Result<OpenedTransferPackag
     .Ok(OpenedTransferPackage { header, parts, bytes: raw })
 }
 
-priv fn ensure_transfer_dir(root: str) -> Result<str, DomainError>
+pub fn ensure_transfer_dir(root: str) -> Result<str, DomainError>
     needs { std.sys.Fs, hostd_core.FsNative } {
     let .Some(root_real) = hostd_core.canonicalize_path(root) else {
         return .Err(domain_err(500, "io_error", "Transfer root unavailable."))
     }
-    let cache_dir = std.path.join(root_real, "cache")
+    let cache_dir = std.path.join_in(std.path.host_flavor(), root_real, "cache")
     if hostd_core.lstat_info(cache_dir) is .Ok(.None) {
         let _ = try { std.sys.Fs.create_dir(cache_dir)?; true } catch { std.sys.IoError { .. } => false }
     }
     let .Ok(.Some(cm)) = hostd_core.lstat_info(cache_dir) else { return .Err(domain_err(500, "io_error", "Cache directory unavailable.")) }
     if cm.is_symlink() || !cm.is_dir() { return .Err(domain_err(500, "io_error", "Cache directory is unsafe.")) }
-    let xfer_dir = std.path.join(cache_dir, "thread-transfers")
+    let xfer_dir = std.path.join_in(std.path.host_flavor(), cache_dir, "thread-transfers")
     if hostd_core.lstat_info(xfer_dir) is .Ok(.None) {
         let _ = try { std.sys.Fs.create_dir(xfer_dir)?; true } catch { std.sys.IoError { .. } => false }
     }
@@ -187,58 +187,6 @@ priv fn ensure_transfer_dir(root: str) -> Result<str, DomainError>
         return .Err(domain_err(500, "io_error", "Transfer directory is unsafe."))
     }
     .Ok(xfer_real)
-}
-
-priv fn transfer_staging_path(root: str, transfer_id: str) -> str {
-    std.path.join(std.path.join(std.path.join(root, "cache"), "thread-transfers"), "$transfer_id.pct")
-}
-
-pub fn handle_transfer_command(root: str, body: hostdb.J) -> Result<hostdb.J, DomainError>
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
-    let action = body.str_at("kind") ?? (body.str_at("action") ?? "")
-    if action.is_empty() {
-        return .Err(domain_err(400, "invalid_request", "Transfer command kind is required."))
-    }
-    match action {
-        "describe" => {
-            if (body.str_at("threadId") ?? "").is_empty() {
-                return .Err(domain_err(400, "invalid_request", "Request payload is invalid."))
-            }
-            let out = hostdb.J.object()
-            out.set("formatVersion", .Int(THREAD_TRANSFER_VERSION.to_i64()))
-            out.set("maxChunkBytes", .Int(TRANSFER_CHUNK_MAX_BYTES.to_i64()))
-            out.set("maxPackageBytes", .Int(TRANSFER_PACKAGE_MAX_BYTES.to_i64()))
-            out.set("carriesCrew", .Bool(true))
-            .Ok(out)
-        },
-        "abort" | "release" => {
-            let id = body.str_at("transferId") ?? ""
-            if !is_valid_transfer_id(id) {
-                return .Err(domain_err(400, "invalid_request", "Invalid transferId."))
-            }
-            let _ = try { std.sys.Fs.remove(transfer_staging_path(root, id))?; true } catch { std.sys.IoError { .. } => false }
-            let out = hostdb.J.object()
-            out.set("ok", .Bool(true))
-            .Ok(out)
-        },
-        "export" | "read" | "commit" | "plan" => {
-            let id = body.str_at("transferId") ?? ""
-            if action != "plan" && !is_valid_transfer_id(id) {
-                return .Err(domain_err(400, "invalid_request", "Invalid transferId."))
-            }
-            if action == "commit" {
-                let raw = hostd_core.read_regular_bounded(transfer_staging_path(root, id), TRANSFER_PACKAGE_MAX_BYTES)
-                    ?? return .Err(domain_err(404, "transfer_not_found", "Staged transfer package not found."))
-                let _ = decode_transfer_package(move raw)?
-                let out = hostdb.J.object()
-                out.set("ok", .Bool(true))
-                out.set("verified", .Bool(true))
-                return .Ok(out)
-            }
-            .Err(domain_err(503, "transfer_unavailable", "Full transfer orchestration requires Phase 3 supervisor."))
-        },
-        _ => .Err(domain_err(400, "invalid_request", "Unsupported thread transfer command."))
-    }
 }
 
 pub fn handle_transfer_upload(root: str, transfer_id: str, body: [u8]) -> Result<hostdb.J, DomainError>
@@ -256,7 +204,7 @@ pub fn handle_transfer_upload(root: str, transfer_id: str, body: [u8]) -> Result
         return .Err(domain_err(500, "crypto_error", "Failed hashing transfer package."))
     }
     let dir = ensure_transfer_dir(root)?
-    let path = std.path.join(dir, "$transfer_id.pct")
+    let path = std.path.join_in(std.path.host_flavor(), dir, "$transfer_id.pct")
     let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
     if fd == -2 {
         return .Err(domain_err(409, "transfer_exists", "Transfer staging file already exists."))

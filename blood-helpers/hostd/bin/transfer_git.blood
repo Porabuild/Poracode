@@ -1,0 +1,53 @@
+namespace hostd_bin
+
+// These procedures are private to the transfer service. No endpoint takes Git
+// arguments, an index path or the temporary ref namespace from a peer.
+priv fn transfer_args(method: str, p: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
+    let uid = p.text_at("job")
+    if !hostd_repositories.is_valid_transfer_id(uid) { return .Err(invalid("Invalid transfer.")) }
+    let root = "refs/poracode/transfers/$uid"
+    let slot = p.text_at("slot")
+    let oid = p.text_at("oid")
+    if !oid.is_empty() && ((oid.len() != 40 && oid.len() != 64) || !std.enc.is_lower_hex(oid)) {
+        return .Err(invalid("Invalid object id."))
+    }
+    if !slot.is_empty() && slot != "head" && slot != "index" && slot != "worktree" { return .Err(invalid_tree()) }
+    match method {
+        "xferBranch" => .Ok(["branch", "--show-current"]),
+        "xferTree" => .Ok(["rev-parse", "--verify", "HEAD^{tree}"]),
+        "xferIndex" => .Ok(["write-tree"]),
+        "xferRead" => .Ok(["read-tree", oid]),
+        "xferStage" => .Ok(["add", "-A", "--", "."]),
+        "xferWrite" => .Ok(["write-tree"]),
+        "xferCommit" => .Ok(["commit-tree", oid, "-p", "HEAD", "-m", "Poracode transfer snapshot"]),
+        "xferPin" => .Ok(["update-ref", "$root/$slot", oid]),
+        "xferUnpin" => .Ok(["update-ref", "-d", "$root/$slot", oid]),
+        "xferBundle" => {
+            let args: Vec<str> = ["bundle", "create", p.text_at("bundle"), "$root/head"]
+            if p.has("worktreeCommit") { args.push("$root/worktree") }
+            if p.has("indexCommit") { args.push("$root/index") }
+            if p.is_true("hasHead") { args.push("--not"); args.push(oid) }
+            .Ok(args)
+        },
+        "xferVerify" => .Ok(["bundle", "verify", "--quiet", p.text_at("bundle")]),
+        "xferUnpack" => .Ok(["bundle", "unbundle", p.text_at("bundle")]),
+        "xferCheck" => .Ok(["rev-parse", "--verify", "$oid^{commit}"]),
+        "xferCheckout" => {
+            let branch = p.text_at("branch")
+            let path = p.text_at("path")
+            if branch.is_empty() { return .Ok(["worktree", "add", "--detach", "--", path, oid]) }
+            if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid_tree()) }
+            .Ok(["worktree", "add", "--no-track", "-b", branch, "--", path, oid])
+        },
+        "xferRemoveWorktree" => .Ok(["worktree", "remove", "--force", "--force", "--", p.text_at("path")]),
+        "xferPrune" => .Ok(["worktree", "prune"]),
+        "xferDeleteBranch" => {
+            let branch = p.text_at("branch")
+            if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid_tree()) }
+            .Ok(["branch", "-D", "--", branch])
+        },
+        "xferRestore" => .Ok(["read-tree", "--reset", "-u", oid]),
+        "xferRestoreIndex" => .Ok(["read-tree", oid]),
+        _ => .Err(invalid("Unknown transfer procedure.")),
+    }
+}

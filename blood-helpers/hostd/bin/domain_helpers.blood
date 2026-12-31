@@ -1,0 +1,95 @@
+namespace hostd_bin
+
+// One JSON document delimited by EOF, unlike the long-lived session pipes.
+priv fn helper_request(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest, exe: str, args: Vec<str>, input: hostdb.J, background: bool)
+    -> Result<(), hostd_repositories.DomainError> needs { std.sys.Process, provider_child.Native } {
+    let cmd = std.sys.command(exe)
+    cmd.cwd = ctx.root.clone()
+    cmd.args = args.clone()
+    cmd.env = .Some(provider_child.environment(Map.new(), owner.search.inherited_env, .None))
+    let state = Session { ticket: if background { 0 } else { job.id }, method: job.procedure.clone(),
+        deadline: if background { job.deadline + 45000 } else { job.deadline }, one_shot: true }
+    if !input.is_null() && !queue_frame(mut state, input.serde()) { return .Err(invalid("Helper request too large.")) }
+    let id = job.id
+    let key = if background { "usage-scan" } else { "helper:$id" }
+    spawn_pipe(mut owner, mut pipes, key, cmd, move state)
+}
+
+priv fn usage_refresh(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Clock, std.sys.Process, std.sys.Fs, provider_child.Native, hostd_core.FsNative, oscrypto.Native } {
+    let now = hostd_core.now_unix_ms()
+    if now >= owner.usage_after && !owner.sessions.contains("usage-scan") {
+        owner.usage_after = now + 60000
+        if owner.options.scanner is .Some(path) && hostd_http_v3.scan_request(ctx, now) is .Some(input) {
+            helper_request(ctx, mut owner, mut pipes, job, path, ["--scan"], input, true)?
+        }
+    }
+    .Ok(.Some(owner.usage.clone()))
+}
+
+priv fn helper_finished(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut s: Session, line: str) {
+    let .Some(data) = hostdb.read_json(line) else { return }
+    if !data.is_object() { return }
+    if s.method == "importTransfer" && data.has("fault") {
+        let err = match data.text_at("fault") {
+            "invalid-package" => hostd_repositories.domain_err(400, "thread_transfer_invalid_package", "Invalid transfer package."),
+            "thread-exists" => hostd_repositories.domain_err(409, "thread_already_exists", "Thread already exists."),
+            _ => hostd_repositories.domain_err(422, "thread_transfer_failed", "The transfer target could not be imported."),
+        }
+        reply(ctx, s.ticket, .Err(err))
+        s.ticket = 0
+        return
+    }
+    if s.method == "getProviderUsage" {
+        owner.usage = hostd_http_v3.scan_totals(data)
+        return
+    }
+    reply(ctx, s.ticket, .Ok(data))
+    s.ticket = 0
+}
+
+priv fn mcp_operation(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes: Vec<Pipe>,
+    job: hostd_repositories.SupervisorRequest) -> Result<Option<hostdb.J>, hostd_repositories.DomainError>
+    needs { std.sys.Clock, std.sys.Process, std.sys.Fs, provider_child.Native, hostd_core.FsNative,
+        hostd_core.SignalNative, hostd_core.CryptoNative, oscrypto.Native } {
+    let method = job.procedure
+    let server = job.payload.copy_at("server")
+    let loc = job.payload.copy_at("projectLocation")
+    let t = server.lift("transport")
+    if method == "probeMcpServer" {
+        let .Some(path) = owner.options.relay else { return .Err(failed("MCP relay unavailable.")) }
+        if loc.is_text("kind", "wsl") && t.is_text("type", "stdio") { return .Err(invalid("A WSL project needs a Linux command and working directory.")) }
+        if t.is_text("type", "stdio") && !t.has("cwd") { t.set_some("cwd", loc.owned_at("path")) }
+        let env = hostdb.record([("runtime", .Str(if loc.is_text("kind", "wsl") { "wsl" } else { "host" })),
+            ("projectScoped", .Bool(!loc.is_null()))])
+        if hostd_http_v3.open_probe(ctx, mut t, hostd_core.now_unix_ms()) is .Err(msg) {
+            return .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", msg))
+        }
+        server.set("transport", t)
+        let input = hostdb.record([("server", server), ("environment", env)])
+        helper_request(ctx, mut owner, mut pipes, job, path, ["--probe"], input, false)?
+        return .Ok(.None)
+    }
+    if method == "beginMcpServerOauth" || method == "getMcpOauthStatus" {
+        let store = match hostd_http_v3.read_sign_ins(ctx, hostd_core.now_unix_ms(), method == "getMcpOauthStatus") {
+            .Ok(v) => v, .Err(msg) => return .Err(hostd_repositories.domain_err(502, "supervisor_bridge_error", msg)),
+        }
+        if method == "getMcpOauthStatus" { return .Ok(.Some(store)) }
+        if hostd_http_v3.includes_string(store.copy_at("authenticatedUrls"), t.text_at("url")) {
+            return .Ok(.Some(hostdb.record([("status", .Str("authorized"))])))
+        }
+        if !t.is_text("type", "http") && !t.is_text("type", "sse") {
+            return .Ok(.Some(hostdb.record([("status", .Str("error")), ("message", .Str("Only HTTP MCP servers support sign-in."))])))
+        }
+    }
+    ctx.removals.with_mutex { mut state => {
+        if state.supervisor.oauth.len() >= 16 || state.supervisor.bytes + job.size > 8388608 {
+            return .Err(failed("Too many sign-in requests."))
+        }
+        state.supervisor.bytes += job.size
+        state.supervisor.oauth.push_back(job.clone())
+        .Ok(.None)
+    } }
+}

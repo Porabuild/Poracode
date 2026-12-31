@@ -10,7 +10,8 @@ priv fn same_review_scope(left: hostdb.J, right: hostdb.J) -> bool {
     a.same_at(b, "forge") && a.same_at(b, "host") && a.same_at(b, "login")
 }
 
-pub fn reviewed_source(supervisor: SupervisorBridge, project: hostdb.J, input: hostdb.J) -> Result<(), str> {
+pub fn reviewed_source(shared: std.sync.Shared<std.sync.Mutex<hostd_repositories.RemovalsState>>, project: hostdb.J, input: hostdb.J, saving: bool) -> Result<hostdb.J, str>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
     let scope = input.copy_at("reviewScope")
     let account = scope.copy_at("account")
     if scope.int_at("version") != .Some(1) || !account.is_object() || scope.text_at("repository").is_empty()
@@ -18,10 +19,7 @@ pub fn reviewed_source(supervisor: SupervisorBridge, project: hostdb.J, input: h
     if project.is_null() { return .Err(REVIEW_CHANGED) }
     let payload = hostdb.record([("projectLocation", project.copy_at("location")), ("forgeAccount", account.clone()),
         ("forgeRepository", scope.copy_at("repository")), ("branch", input.copy_at("headBranch")), ("prNumber", input.copy_at("prNumber"))])
-    let pr = match supervisor.call(.ForgeGetPrForBranch { payload }) {
-        .Ok { data } => data,
-        _ => return .Err(REVIEW_CHANGED),
-    }
+    let pr = source_read(shared, payload)?
     let source = pr.copy_at("source")
     let reviewed = source.clone()
     reviewed.set("version", .Int(1))
@@ -32,10 +30,10 @@ pub fn reviewed_source(supervisor: SupervisorBridge, project: hostdb.J, input: h
     if input.is_true("watchEnabled") && caps.bool_at("autoFix") == .Some(false) {
         return .Err("Automation requires a branch in this repository.")
     }
-    if input.is_true("autoMerge") && (pr.text_at("headSha").is_empty() || !caps.is_true("expectedHeadMerge") || !caps.is_true("autoMerge")) {
+    if input.is_true("autoMerge") && saving && (pr.text_at("headSha").is_empty() || !caps.is_true("expectedHeadMerge") || !caps.is_true("autoMerge")) {
         return .Err("This source host does not support safe automatic merge.")
     }
-    .Ok(())
+    .Ok(pr)
 }
 
 pub fn watch_runtime(current: hostdb.J, kind: str, config: hostdb.J) -> hostdb.J {

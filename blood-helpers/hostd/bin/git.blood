@@ -7,6 +7,24 @@ priv fn git_environment() -> supervisor_host_workspace.GitProcessEnvironment {
 priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_repositories.DomainError> {
     let path = body.owned_at("filePath") ?? ""
     match method {
+        "removeRepositoryCheckout" => .Ok(["worktree", "remove", "--force", "--force", "--", body.text_at("checkoutPath")]),
+        "deleteRepositoryBranch" => {
+            let branch = body.text_at("branch")
+            if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid_tree()) }
+            .Ok(["branch", "-D", "--", branch])
+        },
+        "resolveRepositoryBase" => {
+            let base = body.text_at("baseRef")
+            if base != "HEAD" && supervisor_host_workspace.validate_git_ref_name(base).is_err() { return .Err(invalid_tree()) }
+            .Ok(["rev-parse", "--verify", "--end-of-options", "$base^{commit}"])
+        },
+        "addRepositoryCheckout" => {
+            let branch = body.text_at("branch")
+            if supervisor_host_workspace.validate_git_ref_name(branch).is_err() { return .Err(invalid_tree()) }
+            .Ok(["worktree", "add", "-b", branch, "--", body.text_at("checkoutPath"), body.text_at("baseCommit")])
+        },
+        "transferHead" => .Ok(["rev-parse", "--verify", "HEAD"]),
+        "watchOrigin" => .Ok(["remote", "get-url", "origin"]),
         "getGitStatus" => .Ok(["status"]),
         "gitListWorktrees" | "prepareWorktree" => .Ok(["worktree", "list", "--porcelain", "-z"]),
         "relocateProject" => .Ok(["worktree", "repair"]),
@@ -18,7 +36,7 @@ priv fn git_args(method: str, body: hostdb.J) -> Result<Vec<str>, hostd_reposito
         "gitAddWorktree" => {
             let checkout = body.owned_at("path") ?? ""
             let branch = body.owned_at("branch") ?? ""
-            if !std.path.is_abs(checkout) || checkout.contains("\0") || supervisor_host_workspace.validate_git_ref_name(branch) is .Err(_) {
+            if !std.path.is_abs_in(std.path.host_flavor(), checkout) || checkout.contains("\0") || supervisor_host_workspace.validate_git_ref_name(branch) is .Err(_) {
                 return .Err(invalid("A worktree path and valid branch are required."))
             }
             if body.has("ownerToken") || body.has("copyIgnoredPatterns") || body.is_true("transferChanges") {
@@ -64,7 +82,7 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     needs { hostdb.Engine, std.sys.Process, provider_child.Native, hostd_core.FsNative, paths.Native } {
     let method = job.procedure
     let body = job.payload
-    let args = git_args(method, body)?
+    let args = if method.starts_with("xfer") { transfer_args(method, body)? } else { git_args(method, body)? }
     if method == "prepareWorktree" && (body.str_at("worktreePath") ?? "").trim().is_empty() {
         return .Err(invalid("worktreePath is required."))
     }
@@ -97,6 +115,30 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     let loc = project.copy_at("location")
     let cwd = if method == "relocateProject" { body.copy_at("newLocation").owned_at("path") ?? "" }
         else { loc.owned_at("path") ?? "" }
+    if method == "prepareWorktree" {
+        let path = body.text_at("worktreePath")
+        if hostd_core.canonicalize_path(path) is .Some(real) && recorded_folder(ctx, pid, path, real) {
+            let setup = Session { project: pid.clone(), before: project.clone(), instance: path, ticket: job.id, deadline: job.deadline }
+            if enqueue_setup(ctx, setup)? { return .Ok(.None) }
+            return .Ok(.Some(hostdb.record([("ok", .Bool(true))])))
+        }
+    }
+    if method == "resolveRepositoryBase" || method == "addRepositoryCheckout" ||
+        method == "removeRepositoryCheckout" || method == "deleteRepositoryBranch" {
+        cwd = repository_source(ctx, project, body, method)?
+    }
+    if method.starts_with("xfer") {
+        if !safe_checkout_root(std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees")) { return .Err(invalid_tree()) }
+        let job_id = body.text_at("job")
+        let dir = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "cache"), "thread-transfers")
+        if body.text_at("bundle") != std.path.join_in(std.path.host_flavor(), dir, "$job_id.bundle") { return .Err(invalid_tree()) }
+        let target = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"), job_id)
+        if body.text_at("path") != target { return .Err(invalid_tree()) }
+        if method == "xferRestore" || method == "xferRestoreIndex" {
+            cwd = real_directory(target)?
+            if !inside_project(real_directory(std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"))?, cwd) { return .Err(invalid_tree()) }
+        }
+    }
     if cwd.is_empty() { return .Err(invalid("A native project location is required.")) }
     let class = supervisor_host_workspace.classify_git_process(args)
     let status = method == "getGitStatus"
@@ -117,6 +159,13 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
         request.set("maxBuffer", .Int(2097152))
         let env = hostdb.J.object()
         for (key, value) in owner.search.inherited_env { env.set_text(key, value) }
+        if method == "xferRead" || method == "xferStage" || method == "xferWrite" {
+            let bundle = body.text_at("bundle")
+            env.set_text("GIT_INDEX_FILE", "$bundle.index")
+        }
+        // Git consults EMAIL only when no configured address is available.
+        // Transfer objects are ephemeral and never update the source branch.
+        if method == "xferCommit" && !env.has("EMAIL") { env.set_text("EMAIL", "transfer@localhost") }
         env.set_text("GIT_TERMINAL_PROMPT", "0")
         env.set_text("GIT_LITERAL_PATHSPECS", "1")
         request.set("env", move env)
@@ -132,7 +181,9 @@ priv fn start_git(ctx: hostd_http_v3.ServerContext, mut owner: Owner, mut pipes:
     if owner.git.try_acquire(class, git_environment()) is .Err(reason) {
         return .Err(hostd_repositories.domain_err(503, "git_admission_wait_timeout", reason))
     }
-    if spawn_pipe(mut owner, mut pipes, "git:${job.id}", cmd, move state) is .Err(err) {
+    owner.git_sequence += 1
+    let sequence = owner.git_sequence
+    if spawn_pipe(mut owner, mut pipes, "git:$sequence", cmd, move state) is .Err(err) {
         owner.git.release(class, git_environment())
         return .Err(err)
     }
@@ -146,6 +197,7 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
         return .Err(hostd_repositories.domain_err(422, "git_request_failed", supervisor_host_workspace.redact_git_error(message)))
     }
     let text = response.owned_at("stdout") ?? ""
+    if session.method.starts_with("xfer") { return .Ok(.Str(text.trim())) }
     match session.method {
         "getGitStatus" => {
             let status = response.copy_at("statuses").copy_at(session.cwd)
@@ -171,6 +223,8 @@ priv fn git_result(ctx: hostd_http_v3.ServerContext, session: Session, response:
             }
             .Ok(status)
         },
+        "resolveRepositoryBase" | "transferHead" => .Ok(.Str(text.trim())),
+        "watchOrigin" => .Ok(hostdb.record([("remote", .Str(text.trim()))])),
         "gitAddWorktree" => .Ok(hostdb.record([("path", .Str(session.instance.clone()))])),
         "gitCommit" => {
             let .Some(hash) = commit_hash(text) else {

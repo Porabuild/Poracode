@@ -1,0 +1,62 @@
+namespace hostd_http_v3.providers
+
+pub fn scan_provider() -> str { "claude" }
+pub fn scan_override() -> str { "CLAUDE_CONFIG_DIR" }
+
+pub fn scan_roots(home: str, custom: Option<str>) -> hostdb.J needs { hostd_core.FsNative } {
+    let dirs: Vec<str> = if custom is .Some(path) { [path.clone()] } else {
+        [std.path.join_in(std.path.host_flavor(), home, ".claude"), std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".config"), "claude")]
+    }
+    let roots = hostdb.J.array()
+    for dir in dirs {
+        let path = std.path.join_in(std.path.host_flavor(), dir, "projects")
+        if std.path.is_abs_in(std.path.host_flavor(), path) && hostd_core.stat_info(path) is .Ok(.Some(info)) && info.is_dir() {
+            roots.push(.Str(path))
+        }
+    }
+    roots
+}
+
+pub fn scanner_spec() -> hostdb.J {
+    hostdb.read_json(r#"{"timestampField":"timestamp","dedupKeyFields":["message.id","requestId"],"modelField":"message.model","usageField":"message.usage","recordType":{"field":"type","value":"assistant"},"tokenFields":{"input":"message.usage.input_tokens","output":"message.usage.output_tokens","cacheRead":"message.usage.cache_read_input_tokens","cacheWrite":"message.usage.cache_creation_input_tokens"}}"#) ?? .Null
+}
+
+priv fn rates(name: str) -> Vec<f64> {
+    let id = std.text.ascii_lower_str(name)
+    let family = for key in ["claude-sonnet", "claude-haiku", "claude-opus", "gpt-4.1", "sonnet", "haiku", "gpt-5", "opus"] {
+        if id.contains(key) { break key.clone() }
+    } else { "" }
+    match family {
+        "claude-sonnet" | "sonnet" => return [3.0, 15.0, 0.3, 3.75],
+        "claude-haiku" | "haiku" => return [0.8, 4.0, 0.08, 1.0],
+        "claude-opus" | "opus" => return [15.0, 75.0, 1.5, 18.75],
+        "gpt-4.1" => return [2.0, 8.0, 0.5, 0.0],
+        "gpt-5" => return [1.25, 10.0, 0.125, 0.0],
+        _ => (),
+    }
+    [0.0, 0.0, 0.0, 0.0]
+}
+
+pub fn totals(response: hostdb.J) -> hostdb.J {
+    let models = response.copy_at("perModel")
+    if !models.is_object() || models.len() == 0 { return .Null }
+    let fields = ["input", "output", "cacheRead", "cacheWrite"]
+    let tokens = hostdb.record([("period", .Str("30d"))])
+    let total: u64 = 0
+    let amount = 0.0
+    for name in models.keys() {
+        let counts = models.copy_at(name)
+        let prices = rates(name)
+        for i in 0..4 {
+            let count = counts.unsigned_at(fields[i]) ?? 0
+            let sum = (tokens.unsigned_at(fields[i]) ?? 0) + count
+            tokens.set(fields[i], .unsigned(sum))
+            total += count
+            amount += count.to_f64() * prices[i] / 1000000.0
+        }
+    }
+    tokens.set("total", .unsigned(total))
+    let cost = hostdb.record([("period", .Str("30d")), ("estimated", .Bool(true)), ("currency", .Str("USD")),
+        ("amount", .Real((amount * 100.0 + 0.5).to_u64().to_f64() / 100.0))])
+    hostdb.record([("cost", cost), ("tokens", tokens)])
+}

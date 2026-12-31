@@ -27,7 +27,7 @@ priv fn supervisor_reply(
         .Ok(value) => value,
         .Err(rej) => return reject_response(rej, req.keep_alive),
     }
-    match hostd_repositories.call_owner(ctx.removals, method, payload) {
+    match launch_owner(ctx, method, payload) {
         .Ok(reply) => {
             let raw = if procedure {
                 if reply.is_null() { "{}" } else { "{\"result\":${reply.serde()}}" }

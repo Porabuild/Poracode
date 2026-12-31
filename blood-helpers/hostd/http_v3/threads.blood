@@ -59,7 +59,7 @@ pub fn handle_thread_command_mode(
     thread_id: str,
     versioned: bool,
     now_ms: u64
-) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     let (sid, scopes) = match require_auth(ctx, req, "session:operate", now_ms) {
         .Ok(v) => v,
         .Err(r) => return r
@@ -100,9 +100,9 @@ pub fn handle_thread_command_mode(
         .Ok(r) => r,
         .Err(rej) => return reject_response(rej, req.keep_alive)
     }
-    let outcome: Result<hostdb.J, hostd_repositories.DomainError> = ctx.db.with_mutex { mut db => {
+    let outcome: Result<hostdb.J, hostd_repositories.DomainError> = if kind == "import-session" { import_session(ctx, body, now_ms) } else { ctx.db.with_mutex { mut db => {
         ctx.bus.with_mutex { mut bus => hostd_repositories.run_thread_command_guarded(mut db, mut bus, ctx.removals, thread_id, body, now_ms) }
-    } }
+    } } }
     match outcome {
         .Ok(reply) => {
             let raw = reply.serde()
@@ -123,27 +123,6 @@ pub fn handle_thread_command_mode(
 }
 
 pub fn handle_thread_command(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     handle_thread_command_mode(ctx, req, thread_id, false, now_ms)
-}
-
-pub fn handle_transfer_cmd(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
-    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
-    if require_protocol_version(req) is .Err(r) { return r }
-    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
-    match hostd_repositories.handle_transfer_command(ctx.root, body) {
-        .Ok(val) => hostd_transport.json_response(200, val.serde(), req.keep_alive),
-        .Err(err) => domain_err_response(err, req.keep_alive)
-    }
-}
-
-pub fn handle_transfer_pkg(ctx: ServerContext, req: hostd_transport.HttpRequest, transfer_id: str, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
-    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
-    if require_protocol_version(req) is .Err(r) { return r }
-    match hostd_repositories.handle_transfer_upload(ctx.root, transfer_id, req.body) {
-        .Ok(val) => hostd_transport.json_response(200, val.serde(), req.keep_alive),
-        .Err(err) => domain_err_response(err, req.keep_alive)
-    }
 }

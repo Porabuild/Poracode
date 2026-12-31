@@ -22,6 +22,12 @@ pub fn execute_schedule_attempt(
             return "failed"
         },
     }
+    if supervisor is .Deferred {
+        if st.in_flight.len() >= 64 { return "refused" }
+        let admission = hostdb.record([("task", schedule.clone())])
+        if trigger == "scheduled" { admission.set("scheduledFor", schedule.copy_at("nextRunAt")) }
+        if !(db.exec_op_code("admit_schedule_execution", move admission) is .Ok(.Str("accepted"))) { return "refused" }
+    }
     let rec = match Recurrence.parse(input.recurrence) {
         .Ok(r) => r,
         .Err(_) => {
@@ -56,7 +62,7 @@ pub fn execute_schedule_attempt(
             return "skipped"
         }
     }
-    if is_scheduled {
+    if is_scheduled && !(supervisor is .Deferred) {
         let reanchor = input.automation.misfire_policy is .RunLatest && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick)
         if !advance_schedule_next(mut db, schedule, rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, reanchor) {
             return "skipped"
@@ -64,7 +70,7 @@ pub fn execute_schedule_attempt(
     }
     let .Some(run_id) = oscrypto.uuid() else { return "refused" }
     let .Some(alloc_tid) = oscrypto.uuid() else { return "refused" }
-    let thread_id = if input.automation.execution_mode is .Heartbeat {
+    let thread_id = if input.automation.action is .Shell { shell_id(run_id) } else if input.automation.execution_mode is .Heartbeat {
         input.target_thread_id.clone() ?? alloc_tid
     } else {
         alloc_tid
@@ -76,7 +82,7 @@ pub fn execute_schedule_attempt(
     run_rec.set_text("threadId", thread_id)
     run_rec.set_text("trigger", trigger)
     run_rec.set_text("status", "running")
-    let iteration = (schedule.unsigned_at("iterationCount") ?? 0) + 1
+    let iteration = (schedule.unsigned_at("iterationCount") ?? 0) + if trigger == "retry" { 0 } else { 1 }
     run_rec.set("iteration", .unsigned(iteration))
     run_rec.set("attempt", .unsigned(attempt_index + 1))
     run_rec.set("automationSnapshot", schedule.copy_at("automation"))
@@ -104,6 +110,33 @@ pub fn execute_schedule_attempt(
         progress: TurnProgress.new(),
         started_at_ms: now_ms,
     }
+    if supervisor is .Deferred {
+        let running = hostdb.record([("lastRunAt", .string(now_iso)), ("lastCompletedAt", .Null), ("lastStatus", .Str("running")),
+            ("lastResult", .Null), ("lastError", .Null), ("iterationCount", .unsigned(iteration)), ("updatedAt", .string(now_iso))])
+        if is_scheduled {
+            let reanchor = input.automation.misfire_policy is .RunLatest && is_missed_run(due_ms, now_ms.to_i64(), is_busy_tick)
+            let next = next_timer_patch(rec, due_ms, now_ms.to_i64(), input.automation.ends_at_ms, reanchor)
+            for key in next.keys() { running.set(key, next.copy_at(key)) }
+        }
+        let expected = hostdb.record([("enabled", schedule.copy_at("enabled")), ("nextRunAt", schedule.copy_at("nextRunAt")),
+            ("updatedAt", schedule.copy_at("updatedAt"))])
+        let update = hostdb.record([("id", .string(sid)), ("patch", running), ("expected", expected)])
+        if !(db.exec_op_code("patch_schedule_runtime", update) is .Ok(.Bool(true))) {
+            let refused = build_run_settlement(active, "cancelled", "cancelled", "", true, now_ms)
+            refused.schedule_patch = .None
+            let _ = save_schedule_settlement(mut db, mut bus, mut st, move refused, run_id, sid, now_ms)
+            return "skipped"
+        }
+        publish_schedule_signal(mut bus, "schedule-upserted", .string(sid))
+        let job = schedule_launch_payload(input, sid, run_id, thread_id)
+        if job.owned_at("shellId") is .Some(sh) {
+            active.shell_marker = shell_marker(sh)
+            active.shell_id = .Some(sh)
+        }
+        st.in_flight.push(active)
+        st.launches.push(job)
+        return "launched"
+    }
     st.in_flight.push(active)
     match launch_schedule_run(supervisor, schedule, run_id, thread_id, input, now_ms) {
         .Ok(shell_opt) => {
@@ -128,16 +161,8 @@ pub fn execute_schedule_attempt(
     }
 }
 
-priv fn advance_schedule_next(
-    mut db: hostd_db.EmbeddedDb,
-    schedule: hostdb.J,
-    rec: Recurrence,
-    due_ms: i64,
-    now_ms: i64,
-    ends_at_ms: Option<i64>,
-    reanchor: bool
-) -> bool needs { hostdb.Engine } {
-    let sid = schedule.owned_at("id") ?? ""
+priv fn next_timer_patch(rec: Recurrence, due_ms: i64, now_ms: i64, ends_at_ms: Option<i64>, reanchor: bool)
+    -> hostdb.J {
     let next_res = if reanchor { rec.next_after(now_ms) } else { rec.advance(due_ms, now_ms) }
     let patch_body = hostdb.J.object()
     match next_res {
@@ -155,6 +180,20 @@ priv fn advance_schedule_next(
         },
     }
     patch_body.set_text("updatedAt", format_iso_ms(now_ms.to_u64()))
+    patch_body
+}
+
+priv fn advance_schedule_next(
+    mut db: hostd_db.EmbeddedDb,
+    schedule: hostdb.J,
+    rec: Recurrence,
+    due_ms: i64,
+    now_ms: i64,
+    ends_at_ms: Option<i64>,
+    reanchor: bool
+) -> bool needs { hostdb.Engine } {
+    let sid = schedule.owned_at("id") ?? ""
+    let patch_body = next_timer_patch(rec, due_ms, now_ms, ends_at_ms, reanchor)
     let patch = hostdb.J.object()
     patch.set_text("id", sid)
     let expected = hostdb.J.object()
@@ -223,7 +262,7 @@ pub fn tick_schedules_once(
     let expired = take_expired_runs(mut st, now_ms)
     for run in expired {
         let summary = "Run exceeded maxRuntimeSeconds."
-        let ok_intr = if run.shell_id is .Some(sid) {
+        let ok_intr = if supervisor is .Deferred { st.stops.push(run.run_id.clone()); false } else if run.shell_id is .Some(sid) {
             supervisor.call(.CloseShell { shell_id: sid.clone() }).is_ok()
         } else {
             supervisor.call(.InterruptThread { thread_id: run.thread_id.clone() }).is_ok()

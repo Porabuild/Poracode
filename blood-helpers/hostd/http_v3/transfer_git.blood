@@ -1,0 +1,139 @@
+namespace hostd_http_v3
+
+priv fn git_request(ctx: ServerContext, pid: str, uid: str) -> hostdb.J {
+    let dir = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "cache"), "thread-transfers")
+    hostdb.record([("projectId", .string(pid)), ("job", .string(uid)), ("bundle", .Str(std.path.join_in(std.path.host_flavor(), dir, "$uid.bundle"))),
+        ("path", .Str(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), ctx.root, "worktrees"), uid)))])
+}
+
+priv fn move_git(ctx: ServerContext, method: str, p: hostdb.J, oid: str) -> Result<str, hostd_repositories.DomainError>
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    let payload = p.clone()
+    payload.set_text("oid", oid)
+    let result = hostd_repositories.call_owner(ctx.removals, method, payload)?
+    .Ok((result.as_str() ?? "").to_owned())
+}
+
+priv fn export_git(ctx: ServerContext, thread: hostdb.J, body: hostdb.J, uid: str,
+    mut parts: Vec<hostd_repositories.TransferPartInput>) -> Result<(hostdb.J, hostdb.J), hostd_repositories.DomainError>
+    needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative, std.sys.Fs } {
+    let pid = thread.text_at("projectId")
+    if pid == "home" { return .Ok((.Null, .Null)) }
+    let p = git_request(ctx, pid, uid)
+    let q = hostdb.record([("projectId", .string(pid))])
+    if thread.str_at("worktreePath") is .Some(path) {
+        let .Ok(project) = domain_db(ctx, "read_project", hostdb.record([("id", .string(pid))])) else { return .Err(transfer_error()) }
+        let loc = project.copy_at("location")
+        loc.set_text("path", path)
+        q.set("projectLocation", loc.clone())
+        p.set("projectLocation", loc)
+    }
+    let status = hostd_repositories.call_owner(ctx.removals, "getGitStatus", q)?
+    if !status.is_true("isRepo") { return .Ok((.Null, .Null)) }
+    let bundle = p.text_at("bundle")
+    let temp = "$bundle.index"
+    defer { let _ = try std.sys.Fs.remove(bundle); let _ = try std.sys.Fs.remove(temp) }
+    let head = move_git(ctx, "transferHead", p, "")?
+    let branch = move_git(ctx, "xferBranch", p, "")?
+    let base = move_git(ctx, "xferTree", p, "")?
+    let index = move_git(ctx, "xferIndex", p, "")?
+    let _ = move_git(ctx, "xferRead", p, index)?
+    let _ = move_git(ctx, "xferStage", p, "")?
+    let tree = move_git(ctx, "xferWrite", p, "")?
+    let count = status.copy_at("staged").len() + status.copy_at("unstaged").len()
+    let summary = hostdb.record([("head", .string(head)), ("changedFiles", .unsigned(count))])
+    if !branch.is_empty() { summary.set_text("branch", branch) }
+    let git = summary.clone()
+    let has_head = includes_string(body.copy_at("haves"), head)
+    let basis = hostdb.J.array()
+    if has_head { basis.push(.string(head)) }
+    git.set("basis", basis)
+    summary.set("basisCount", .Int(if has_head { 1 } else { 0 }))
+    let pins: Vec<(str, str)> = []
+    defer unpin(ctx, p, pins)
+    for (slot, value) in [("head", head.clone()), ("index", index.clone()), ("worktree", tree.clone())] {
+        if slot != "head" && value == base { continue }
+        let oid = if slot == "head" { value.clone() } else { move_git(ctx, "xferCommit", p, value)? }
+        if slot != "head" {
+            let field = if slot == "index" { "indexCommit" } else { "worktreeCommit" }
+            git.set_text(field, oid)
+            p.set_text(field, oid)
+        }
+        p.set_text("slot", slot)
+        let _ = move_git(ctx, "xferPin", p, oid)?
+        pins.push((slot.clone(), oid))
+    }
+    let required = !has_head || pins.len() > 1
+    git.set("bundle", .Bool(required))
+    summary.set("bundleBytes", .Int(0))
+    if required {
+        p.set("hasHead", .Bool(has_head))
+        let _ = move_git(ctx, "xferBundle", p, head)?
+        let .Some(data) = hostd_core.read_regular_bounded(bundle, hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES) else { return .Err(transfer_error()) }
+        summary.set("bundleBytes", .unsigned(data.len()))
+        parts.push(hostd_repositories.TransferPartInput { name: "bundle", data })
+    }
+    .Ok((git, summary))
+}
+
+priv fn unpin(ctx: ServerContext, p: hostdb.J, pins: Vec<(str, str)>) needs { std.sys.Clock, hostd_core.SignalNative } {
+    for (slot, oid) in pins {
+        let q = p.clone()
+        q.set_text("slot", slot)
+        let _ = move_git(ctx, "xferUnpin", q, oid)
+    }
+}
+
+priv fn import_git(ctx: ServerContext, pid: str, package: hostdb.imports.Package, fd: i64)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { std.sys.Clock, std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    let git = package.header.copy_at("git")
+    if !git.is_object() { return .Ok(.Null) }
+    if pid == "home" { return .Err(hostd_repositories.domain_err(409, "thread_transfer_target_not_git", "Home project cannot receive a Git worktree.")) }
+    let .Some(uid) = oscrypto.uuid() else { return .Err(transfer_error()) }
+    let p = git_request(ctx, pid, uid)
+    let head = git.text_at("head")
+    if head.is_empty() { return .Err(transfer_invalid("Missing Git head.")) }
+    if git.is_true("bundle") {
+        let .Ok(part) = try package.part("bundle") else { return .Err(transfer_invalid("Missing Git bundle.")) }
+        let .Some(data) = hostd_core.read_exact_at(fd, part.at, part.len) else { return .Err(transfer_error()) }
+        let .Some(sum) = oscrypto.sha256(data) else { return .Err(transfer_error()) }
+        if std.enc.hex_str(sum) != part.sha256 { return .Err(transfer_invalid("Bundle checksum mismatch.")) }
+        let path = p.text_at("bundle")
+        if (try hostd_core.replace_private_file(path, data)).is_err() { return .Err(transfer_error()) }
+        defer { let _ = try std.sys.Fs.remove(path) }
+        let _ = move_git(ctx, "xferVerify", p, "")?
+        let _ = move_git(ctx, "xferUnpack", p, "")?
+    }
+    for key in ["head", "indexCommit", "worktreeCommit"] {
+        if git.owned_at(key) is .Some(oid) && move_git(ctx, "xferCheck", p, oid)? != oid { return .Err(transfer_invalid("Invalid transfer history.")) }
+    }
+    let branches = hostd_repositories.call_owner(ctx.removals, "gitListBranches", p)?
+    let branch = git.text_at("branch")
+    let renamed = for row in branches.array_at("branches") ?? [] {
+        if !row.is_true("isRemote") && row.is_text("name", branch) {
+            branch.push("-transfer-")
+            branch.push(uid[0..8])
+            break true
+        }
+    } else { false }
+    p.set_text("branch", branch)
+    let _ = move_git(ctx, "xferCheckout", p, head)?
+    let restored = false
+    defer { if !restored { rollback_git(ctx, p) } }
+    if git.owned_at("worktreeCommit") is .Some(working) { let _ = move_git(ctx, "xferRestore", p, working)? }
+    if git.has("worktreeCommit") || git.has("indexCommit") {
+        let _ = move_git(ctx, "xferRestoreIndex", p, git.str_at("indexCommit") ?? head)?
+    }
+    let out = hostdb.record([("worktreePath", p.copy_at("path")), ("branchRenamed", .Bool(renamed))])
+    restored = true
+    out.set("rollback", p.clone())
+    if !branch.is_empty() { out.set_text("branch", branch) }
+    .Ok(out)
+}
+
+priv fn rollback_git(ctx: ServerContext, request: hostdb.J) needs { std.sys.Clock, hostd_core.SignalNative } {
+    let _ = move_git(ctx, "xferRemoveWorktree", request, "")
+    let _ = move_git(ctx, "xferPrune", request, "")
+    if !request.text_at("branch").is_empty() { let _ = move_git(ctx, "xferDeleteBranch", request, "") }
+}

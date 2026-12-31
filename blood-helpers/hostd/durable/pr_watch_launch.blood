@@ -100,34 +100,14 @@ pub fn on_pr_merged(
     .Ok(())
 }
 
-pub fn launch_pr_fix(
-    supervisor: SupervisorBridge,
-    mut st: PrWatchState,
-    project_id: str,
-    pr_number: i64,
-    agent_kind: str,
-    config: hostdb.J,
-    prompt: str,
-    thread_id: str
-) -> Result<(), str> {
-    if st.has_active_fix(project_id, pr_number) {
-        return .Err("PR fix already active.")
+pub fn pr_fix_payload(watch: hostdb.J, path: str, prompt: str, thread_id: str) -> hostdb.J {
+    let payload = hostdb.record([("threadId", .string(thread_id)), ("projectId", watch.copy_at("projectId")),
+        ("agentKind", watch.copy_at("agentKind")), ("config", watch.copy_at("config")), ("prompt", .string(prompt)),
+        ("createIfMissing", .Bool(true)), ("worktreePath", .string(path)), ("worktreeBranch", watch.copy_at("headBranch")),
+        ("unattended", .Bool(true)), ("presentationMode", .Str("gui")), ("prNumber", watch.copy_at("prNumber"))])
+    if watch.present("repositories").is_some() {
+        payload.drop("worktreePath")
+        payload.set("repositories", watch.copy_at("repositories"))
     }
-    let payload = hostdb.J.object()
-    payload.set_text("threadId", thread_id)
-    payload.set_text("projectId", project_id)
-    payload.set_text("agentKind", agent_kind)
-    payload.set("config", config.clone())
-    payload.set_text("prompt", prompt)
-    payload.set("createBranch", .Bool(false))
-    payload.set("prNumber", .Int(pr_number))
-    match supervisor.call(.StartThread { payload }) {
-        .Ok(_) => {
-            st.mark_fix_active(project_id, pr_number, thread_id)
-            .Ok(())
-        },
-        .ReplyError { message } => .Err(message),
-        .Unanswered { message } => .Err(message),
-        .Unavailable => .Err(AUTO_FIX_UNAVAILABLE),
-    }
+    payload
 }

@@ -186,13 +186,13 @@ priv fn remove_mcp_def(servers: [hostdb.J], sid: str, keep_alive: bool) -> Resul
 
 pub fn handle_mcp_settings_read(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
     needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
-    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
     redacted_servers_response(ctx, req.keep_alive)
 }
 
 pub fn handle_mcp_settings_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
     needs { std.sys.Fs, hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
-    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
     if require_protocol_version(req) is .Err(r) { return r }
     let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
     let kind = (body.str_at("kind") ?? "").to_owned()
@@ -311,18 +311,6 @@ pub fn handle_mcp_settings_command(ctx: ServerContext, req: hostd_transport.Http
         _ => return hostd_transport.error_response(400, "invalid_request", "Unknown MCP settings command kind.", req.keep_alive),
     }
     redacted_servers_response(ctx, req.keep_alive)
-}
-
-pub fn handle_mcp_settings_operation(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative } {
-    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
-    if require_protocol_version(req) is .Err(r) { return r }
-    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
-    let kind = (body.str_at("kind") ?? "").to_owned()
-    if kind.is_empty() {
-        return hostd_transport.error_response(400, "invalid_request", "kind is required.", req.keep_alive)
-    }
-    hostd_transport.error_response(501, "supervisor_unavailable", "MCP server live operation \"$kind\" requires the supervisor runtime.", req.keep_alive)
 }
 
 pub fn handle_app_controls_mcp_http(

@@ -18,13 +18,14 @@ pub struct SettlementPayloadArgs {
 }
 
 pub fn build_settlement_payload(args: SettlementPayloadArgs) -> hostdb.J {
-    let result = hostdb.J.object()
-    result.set_text("stopReason", args.stop_reason)
-    result.set_text("summary", args.summary)
-    result.set("unread", .Bool(args.unread))
+    let summary: Option<str> = if args.summary.is_empty() { .None } else { .Some(args.summary.clone()) }
+    let stop: Option<str> = if args.status == "succeeded" { .None } else { .Some(args.stop_reason.clone()) }
+    let result = hostdb.reads.run_result(args.status, summary, [], stop, .Some(args.now_iso.clone()))
+    if !args.unread { result.set("unread", .Bool(false)) }
     let patch = hostdb.J.object()
     patch.set_text("status", args.status)
-    patch.set_text("summary", args.summary)
+    patch.set("summary", .maybe(summary))
+    patch.set("error", .Null)
     patch.set_text("completedAt", args.now_iso)
     patch.set("result", move result)
     let p = hostdb.J.object()
@@ -131,4 +132,26 @@ pub fn launch_schedule_run(
             }
         },
     }
+}
+
+// These are owner-only requests. The run identity travels outside client JSON.
+priv fn schedule_launch_payload(input: ScheduleInput, sid: str, run_id: str, tid: str) -> hostdb.J {
+    let p = hostdb.record([("scheduleRunId", .string(run_id)), ("scheduleId", .string(sid)),
+        ("threadId", .string(tid)), ("prompt", .string(input.prompt))])
+    p.set_text("title", input.name)
+    p.set_some("projectId", input.project_id)
+    if input.automation.action is .Shell {
+        let shell = shell_id(run_id)
+        p.set_text("shellId", shell)
+        if input.repositories is .Some(repos) { p.set("repositories", repos.clone()) }
+        p.set("initialSize", hostdb.record([("cols", .unsigned(SHELL_COLUMNS)), ("rows", .unsigned(SHELL_ROWS))]))
+    } else {
+        p.set_text("agentKind", input.agent_kind)
+        p.set("config", input.config.clone())
+        p.set("unattended", .Bool(true))
+        p.set("createIfMissing", .Bool(input.automation.execution_mode is .NewThread))
+        p.set_text("presentationMode", "gui")
+        if input.repositories is .Some(repos) { p.set("repositories", repos.clone()) }
+    }
+    p
 }

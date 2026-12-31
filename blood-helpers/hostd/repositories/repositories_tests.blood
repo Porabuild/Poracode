@@ -236,3 +236,17 @@ test "start validates required worktreePath and LiveSupervisorHook handles start
     }
     }
 }
+
+test "only internal schedule continuations may resume without a waiting caller" {
+    let box = SupervisorInbox {}
+    for pair in [(0u64, ""), (4u64, "stale"), (0u64, "scheduled")] {
+        box.pending.push_back(SupervisorRequest { id: pair.0, size: 2, procedure: "startThread",
+            payload: .Null, schedule_run: pair.1.clone(), deadline: 100 })
+        box.bytes += 2
+    }
+    assert box.take_request() is .Some(job) && job.schedule_run == "scheduled"
+    assert box.take_request().is_none() && box.bytes == 0
+    assert request_deadline("browser-command", 0) > 60000
+    assert request_deadline("browser-state", 0) > 60000
+    assert request_deadline("importTransfer", 0) >= 60000
+}

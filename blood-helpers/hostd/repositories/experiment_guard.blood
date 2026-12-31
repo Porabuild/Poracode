@@ -104,25 +104,45 @@ pub fn check_experiment_group_change(
     .Ok((auth.group_id, auth.revision))
 }
 
-pub fn check_project_experiments_removable(mut db: hostd_db.EmbeddedDb, project_id: str) -> Result<(), DomainError>
+pub fn experiment_removal_plan(mut db: hostd_db.EmbeddedDb, project_id: str) -> Result<hostdb.J, DomainError>
     needs { hostdb.Engine } {
-    let snap = match db.exec_op_code("experiment_snapshot", hostdb.J.object()) {
-        .Ok(v) => v,
-        .Err((_, _)) => return .Err(exp_unavailable()),
-    }
-    if snap.str_at("status") != .Some("ok") {
-        return .Err(exp_unavailable())
-    }
-    if snap.get("records") is .Some(exps) && exps.is_object() {
-        for key in exps.keys() {
-            if exps.get(key) is .Some(rec) && rec.is_object() {
-                if rec.str_at("projectId") == .Some(project_id) {
-                    if rec.array_at("candidates") is .Some(cands) && !cands.is_empty() {
-                        return .Err(domain_err(503, "supervisor_unavailable", "The supervisor is not available."))
-                    }
-                }
-            }
+    let .Ok(snap) = db.exec_op_code("experiment_snapshot", hostdb.J.object()) else { return .Err(exp_unavailable()) }
+    if !snap.is_text("status", "ok") { return .Err(exp_unavailable()) }
+    let records = snap.copy_at("records")
+    let ids = hostdb.J.array()
+    let threads = hostdb.J.array()
+    for key in records.keys() {
+        let rec = records.copy_at(key)
+        if !rec.is_text("projectId", project_id) { continue }
+        if !rec.is_text("id", key) { return .Err(exp_unavailable()) }
+        let .Some(candidates) = rec.array_at("candidates") else { return .Err(exp_unavailable()) }
+        ids.push(.string(key))
+        for candidate in candidates {
+            let .Some(tid) = candidate.owned_at("threadId") else { return .Err(exp_unavailable()) }
+            let .Ok(row) = db.exec_op_code("read_thread", hostdb.record([("id", .string(tid))])) else { return .Err(exp_unavailable()) }
+            if !row.is_null() && !row.is_text("projectId", project_id) { return .Err(exp_unavailable()) }
+            threads.push(.Str(tid))
         }
     }
-    .Ok(())
+    let command = hostdb.record([("kind", .Str("remove-project")), ("projectId", .string(project_id)), ("recordIds", ids)])
+    .Ok(hostdb.record([("baseline", snap.copy_at("revision")), ("command", command), ("threads", threads)]))
+}
+
+pub fn retire_project_candidates(db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>,
+    shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>, pid: str)
+    -> Result<hostdb.J, DomainError> needs { hostdb.Engine, std.sys.Clock, hostd_core.SignalNative } {
+    let plan = db.with_mutex { mut d => experiment_removal_plan(mut d, pid) }?
+    for id in plan.array_at("threads") ?? [] {
+        if !confirm_retirement(shared, id.as_str() ?? "") {
+            return .Err(domain_err(409, "candidate_retirement_unconfirmed", "A candidate runtime could not be confirmed retired; nothing was deleted."))
+        }
+    }
+    .Ok(plan)
+}
+
+pub fn confirm_retirement(shared: std.sync.Shared<std.sync.Mutex<RemovalsState>>, tid: str) -> bool
+    needs { std.sys.Clock, hostd_core.SignalNative } {
+    if tid.is_empty() { return false }
+    let payload = hostdb.record([("threadId", .string(tid))])
+    call_owner(shared, "retireConfirmed", payload) is .Ok(.Bool(true))
 }

@@ -1,0 +1,92 @@
+namespace hostd_desktop_ipc
+
+// The connection loop owns all framing. Workers only enqueue values and
+// wait for the corresponding native reply, never reading the socket.
+priv fn service_browser(ctx: hostd_http_v3.ServerContext, conn: hostd_transport.Conn,
+    mut router: DesktopHostRouter) -> bool needs { hostd_transport.NetNative, std.sys.Clock, oscrypto.Native } {
+    let now = hostd_core.now_unix_ms()
+    let _ = router.native_requests.expire_overdue(now)
+    for key in router.browser.keys() {
+        let .Some(result) = router.native_requests.take_resolved(key) else { continue }
+        let .Some(ticket) = router.browser.remove(key) else { continue }
+        let answer: Result<hostdb.J, hostd_repositories.DomainError> = match result {
+            .Ok(raw) => .Ok(hostdb.read_json(raw) ?? .Null),
+            .Err(msg) => .Err(hostd_repositories.domain_err(502, "browser_command_failed", msg)),
+        }
+        ctx.removals.with_mutex { mut state => state.supervisor.respond(ticket, move answer) }
+    }
+    for _ in 0..8 {
+        if router.browser.len() >= 16 { break }
+        let job: Option<hostd_repositories.SupervisorRequest> = ctx.removals.with_mutex { mut state => {
+            while state.supervisor.browser.pop_front() is .Some(q) {
+                state.supervisor.bytes = state.supervisor.bytes.saturating_sub(q.size)
+                if state.supervisor.waiting.contains(q.id) && q.deadline > now { return .Some(move q) }
+            }
+            .None
+        } }
+        let .Some(request) = job else { break }
+        let .Ok((id, raw)) = router.native_requests.begin_request(request.procedure, request.payload.serde(), now) else {
+            ctx.removals.with_mutex { mut state => state.supervisor.respond(request.id, .Err(hostd_repositories.disconnected_browser())) }
+            return false
+        }
+        router.browser.insert(id, request.id)
+        let .Some(frame) = encode_json_frame(raw) else { return false }
+        if !conn.write_all(frame) { return false }
+    }
+    true
+}
+
+priv fn internal_procedure(name: str) -> bool {
+    if name.starts_with("xfer") { return true }
+    match name {
+        "browser-command" | "browser-state" | "retireConfirmed" | "watchOrigin" | "forgeGetPrForBranch" |
+        "importTransfer" | "addRepositoryCheckout" | "resolveRepositoryBase" | "inspectSessionImport" |
+        "startScheduledThread" | "removeRepositoryCheckout" | "deleteRepositoryBranch" | "transferHead" => true,
+        _ => false,
+    }
+}
+
+priv fn disconnect_browser(ctx: hostd_http_v3.ServerContext, mut router: DesktopHostRouter) {
+    ctx.removals.with_mutex { mut state => {
+        state.supervisor.attached = false
+        while state.supervisor.browser.pop_front() is .Some(job) {
+            state.supervisor.bytes = state.supervisor.bytes.saturating_sub(job.size)
+            state.supervisor.respond(job.id, .Err(hostd_repositories.disconnected_browser()))
+        }
+        for key in router.browser.keys() {
+            if router.browser.remove(key) is .Some(ticket) {
+                state.supervisor.respond(ticket, .Err(hostd_repositories.disconnected_browser()))
+            }
+        }
+        for id in router.calls.keys() {
+            let _ = state.supervisor.waiting.remove(id)
+            let _ = state.supervisor.replies.remove(id)
+        }
+    } }
+    router.calls = Map.new()
+}
+
+priv fn drain_supervisor(ctx: hostd_http_v3.ServerContext, conn: hostd_transport.Conn, mut router: DesktopHostRouter)
+    -> bool needs { std.sys.Clock, hostd_transport.NetNative } {
+    let now = hostd_core.now_unix_ms()
+    for ticket in router.calls.keys() {
+        let .Some((id, deadline)) = router.calls.remove(ticket) else { continue }
+        let answer: Option<Result<hostdb.J, hostd_repositories.DomainError>> = ctx.removals.with_mutex { mut state => {
+            let reply = state.supervisor.replies.remove(ticket)
+            if reply.is_none() && state.supervisor.online && now < deadline { return .None }
+            let _ = state.supervisor.waiting.remove(ticket)
+            if reply.is_none() {
+                return .Some(.Err(hostd_repositories.domain_err(504, "command_outcome_uncertain", "Supervisor did not confirm the command.")))
+            }
+            reply
+        } }
+        let .Some(result) = answer else { router.calls.insert(ticket, (id, deadline)); continue }
+        let text = match result {
+            .Ok(value) => format_reply_ok(id, value.serde()),
+            .Err(err) => format_reply_err(id, err.message),
+        }
+        let .Some(frame) = encode_json_frame(text) else { return false }
+        if !conn.write_all(frame) { return false }
+    }
+    true
+}

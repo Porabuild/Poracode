@@ -1,0 +1,76 @@
+namespace hostd_http_v3
+
+priv fn endpoint(server: hostdb.J) -> str {
+    let t = server.copy_at("transport")
+    if t.is_text("type", "http") || t.is_text("type", "sse") { t.text_at("url") } else { "" }
+}
+
+pub fn handle_mcp_settings_operation(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.FsNative, hostd_core.SignalNative, std.sys.Fs, std.sys.Clock } {
+    if require_auth(ctx, req, "projects:manage", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let .Some(kind) = body.owned_at("kind") else { return domain_error(req, 400, "invalid_request", "kind is required.") }
+    let scope = match parse_mcp_scope(body.get("scope"), false) { .Ok(s) => s, .Err(r) => return r }
+    let servers: Vec<hostdb.J> = []
+    let params = hostdb.J.object()
+    if scope is .Some(pid) {
+        let .Ok(project) = domain_db(ctx, "read_project", hostdb.record([("id", .string(pid))])) else {
+            return domain_error(req, 404, "mcp_project_not_found", "Project not found.")
+        }
+        if project.is_null() { return domain_error(req, 404, "mcp_project_not_found", "Project not found.") }
+        params.set("projectLocation", project.copy_at("location"))
+        for server in project.array_at("mcpServers") ?? [] { servers.push(server.clone()) }
+    } else {
+        servers = match read_mcp_scope_list(ctx, scope, req.keep_alive) { .Ok(v) => v, .Err(r) => return r }
+    }
+    let method = match kind {
+        "probe" => "probeMcpServer",
+        "oauth-begin" => "beginMcpServerOauth",
+        "oauth-wait" | "oauth-complete" => "waitMcpServerOauth",
+        "oauth-clear" => "clearMcpServerOauth",
+        "oauth-status" => "getMcpOauthStatus",
+        _ => return domain_error(req, 400, "invalid_request", "Unknown MCP settings operation."),
+    }
+    let resolve = kind != "oauth-status" && kind != "oauth-wait"
+    if resolve && body.str_at("serverId").is_none() { return domain_error(req, 400, "invalid_request", "serverId is required.") }
+    if method == "waitMcpServerOauth" {
+        if body.str_at("flowId").is_none() { return domain_error(req, 400, "invalid_request", "flowId is required.") }
+        params.set("flowId", body.copy_at("flowId"))
+    }
+    if kind == "oauth-complete" && body.str_at("callbackUrl").is_none() {
+        return domain_error(req, 400, "invalid_request", "callbackUrl is required.")
+    }
+    if resolve {
+        let server = for row in servers {
+            if row.same_as("id", body, "serverId") { break row.clone() }
+        } else { return domain_error(req, 404, "mcp_server_not_found", "MCP server not found.") }
+        if kind == "oauth-complete" || kind == "oauth-clear" {
+            let url = endpoint(server)
+            if url.is_empty() {
+                return domain_error(req, 400, "mcp_oauth_transport_unsupported", "This MCP server does not support OAuth.")
+            }
+            if kind == "oauth-complete" {
+                params.set("callback", hostdb.record([("url", body.copy_at("callbackUrl")), ("serverUrl", .Str(url))]))
+            } else { params.set_text("url", url) }
+        } else { params.set("server", server) }
+    }
+    let result = match hostd_repositories.call_owner(ctx.removals, method, params) {
+        .Ok(v) => v,
+        .Err(err) => {
+            if err.code == "supervisor_bridge_error" { return domain_error(req, 502, err.code, "The supervisor request failed.") }
+            return domain_err_response(err, req.keep_alive)
+        },
+    }
+    let out = hostdb.record([("kind", .string(kind))])
+    if kind == "oauth-status" {
+        let urls = result.copy_at("authenticatedUrls")
+        let ids = hostdb.J.array()
+        for row in servers {
+            let url = endpoint(row)
+            if !url.is_empty() && includes_string(urls, url) { ids.push(row.copy_at("id")) }
+        }
+        out.set("authenticatedServerIds", ids)
+    } else if kind != "oauth-clear" { out.set("result", result) }
+    domain_ok(req, out)
+}

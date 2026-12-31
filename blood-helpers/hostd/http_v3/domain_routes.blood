@@ -65,7 +65,7 @@ priv fn domain_db(ctx: ServerContext, op: str, move params: hostdb.J) -> Result<
 
 priv fn dispatch_v3_domain_routes(ctx: ServerContext, req: hostd_transport.HttpRequest, path: str, now_ms: u64, is_loopback: bool)
     -> Option<hostd_transport.HttpResponse>
-    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_device_workspace.DeviceNative } {
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, std.sys.Fs, hostd_core.FsNative, hostd_core.SignalNative, hostd_device_workspace.DeviceNative } {
     let id = domain_route(req.method, path)?
     let (sid, scopes) = match require_auth(ctx, req, domain_scope(id), now_ms) {
         .Ok(v) => v,
@@ -91,7 +91,7 @@ priv fn dispatch_v3_domain_routes(ctx: ServerContext, req: hostd_transport.HttpR
         "experiment-state" | "experiment-command" =>
             experiment_route(ctx, req, id, move body, sid, now_ms, is_loopback),
         "host-update" | "host-update-check" | "host-update-install" | "browser-state" | "browser-command" =>
-            system_route(ctx, req, id),
+            system_route(ctx, req, id, body),
         "pr-watch-agent-sync" | "pr-watch-check" | "pr-watch-scoped-upsert" =>
             watch_route(ctx, req, id, body),
         _ => durable_route(ctx, req, id, body, hostd_transport.has_scope(scopes, "terminal:operate"), now_ms),
@@ -109,4 +109,9 @@ priv fn domain_error(req: hostd_transport.HttpRequest, status: u64, code: str, m
         _ => if code.starts_with("SQLITE_") { "The host database operation failed." } else { message.clone() },
     }
     hostd_transport.error_response(status, code, public, req.keep_alive)
+}
+
+pub fn includes_string(rows: hostdb.J, value: str) -> bool {
+    for row in rows.as_array() ?? [] { if row.as_str() == .Some(value) { return true } }
+    false
 }

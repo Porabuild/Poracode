@@ -1,0 +1,62 @@
+namespace hostd_http_v3
+
+priv fn import_session(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, std.sys.Fs, hostd_core.FsNative, std.sys.Clock, hostd_core.SignalNative, oscrypto.Native } {
+    for key in ["projectId", "title", "agentKind", "model", "path", "providerSessionId"] {
+        if body.text_at(key).trim().is_empty() { return .Err(hostd_repositories.domain_err(400, "invalid_request", "$key is required.")) }
+    }
+    let check = hostd_repositories.call_owner(ctx.removals, "inspectSessionImport", body)?
+    if !check.is_true("projectExists") { return .Err(hostd_repositories.domain_err(404, "project_not_found", "Project not found.")) }
+    if check.is_true("threadExists") { return .Err(hostd_repositories.domain_err(409, "thread_already_exists", "Thread already exists.")) }
+    if check.copy_at("existing").is_true("pending") { return .Err(hostd_repositories.domain_err(409, "session_import_in_progress", "Session import in progress.")) }
+    if check.present("existing").is_some() { return .Err(hostd_repositories.domain_err(409, "session_already_imported", "Session already imported.")) }
+    let home = ctx.computer_use_env.home ?? ""
+    let messages = match hostd_http_v3.providers.transcript(home, body) {
+        .Ok(v) => v,
+        .Err(msg) => return .Err(hostd_repositories.domain_err(400, "invalid_session", msg)),
+    }
+    let stamp = hostd_core.now_iso(now)
+    let imported = hostdb.record([("path", body.copy_at("path")), ("importedAt", .string(stamp))])
+    let config = hostdb.record([("model", body.copy_at("model")), ("importedFrom", imported)])
+    let reference = hostdb.record([("providerSessionId", body.copy_at("providerSessionId")), ("discoveredAt", .string(stamp))])
+    let thread = hostdb.record([("id", body.copy_at("threadId")), ("projectId", body.copy_at("projectId")), ("title", body.copy_at("title")),
+        ("agentKind", body.copy_at("agentKind")), ("presentationMode", .Str("gui")), ("threadStatusSource", .Str("server")),
+        ("config", config), ("sessionRef", reference), ("status", .Str("inactive")), ("attention", .Str("none")),
+        ("canResumeWithConfig", .Bool(true)), ("archived", .Bool(false)), ("done", .Bool(false)), ("starred", .Bool(false)),
+        ("createdAt", .string(stamp)), ("updatedAt", .Str(stamp))])
+    let save = hostdb.record([("kind", .Str("import")), ("thread", thread), ("expected", .Null), ("sortOrder", .Int(0 - now.to_i64()))])
+    let tid = body.text_at("threadId")
+    let failed = hostd_repositories.domain_err(500, "session_import_failed", "Session import failed.")
+    ctx.db.with_mutex { mut db => {
+        let .Ok(saved) = db.exec_op_code("catalog_save_thread", save) else { return .Err(failed) }
+        let settlement = hostdb.record([("threadId", .string(tid)), ("owner", saved.copy_at("owner"))])
+        let events = hostdb.J.array()
+        let ok = for i in 0..messages.len() {
+            let .Some(id) = oscrypto.uuid() else { break false }
+            let start = hostdb.record([("type", .Str("item.started")), ("threadId", .string(tid)), ("itemId", .string(id))])
+            if messages[i].0 {
+                start.set_text("itemType", "user_message")
+                let text = hostdb.record([("kind", .Str("text")), ("text", .string(messages[i].1))])
+                start.set("payload", hostdb.record([("content", .Arr([text]))]))
+                events.push(start)
+            } else {
+                start.set_text("itemType", "assistant_message")
+                events.push(start)
+                events.push(hostdb.record([("type", .Str("content.delta")), ("threadId", .string(tid)), ("itemId", .string(id)),
+                    ("stream", .Str("assistant_text")), ("delta", .string(messages[i].1))]))
+            }
+            events.push(hostdb.record([("type", .Str("item.completed")), ("threadId", .string(tid)), ("itemId", .Str(id))]))
+            if events.len() >= 198 || i + 1 == messages.len() {
+                let apply = hostdb.record([("threadId", .string(tid)), ("events", events)])
+                if !(db.exec_op_code("apply_thread_runtime_events", apply) is .Ok(v) && v.is_text("outcome", "committed")) {
+                    break false
+                }
+                events = hostdb.J.array()
+            }
+        } else { true }
+        settlement.set_text("action", if ok { "complete" } else { "abort" })
+        if db.exec_op_code("settle_session_import", settlement).is_err() || !ok { return .Err(failed) }
+        ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid], false) }
+        .Ok(hostdb.record([("ok", .Bool(true))]))
+    } }
+}

@@ -1,0 +1,213 @@
+namespace hostd_http_v3
+
+priv const MAX_ATTACHMENTS: u64 = 200
+priv const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024
+
+priv fn invalid_package(msg: str) -> hostd_repositories.DomainError {
+    hostd_repositories.domain_err(400, "thread_transfer_invalid_package", msg)
+}
+
+// Check the whole manifest before creating even the first output file.
+priv fn validate_attachments(package: hostdb.imports.Package) -> Result<(), hostd_repositories.DomainError> {
+    let list = package.header.array_at("attachments") ?? []
+    if list.len() > MAX_ATTACHMENTS { return .Err(invalid_package("Too many attachments in transfer package.")) }
+    let seen: Set<str> = Set.new()
+    let remaining = hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES
+    for item in list {
+        let .Ok(part) = try package.part(item.text_at("part")) else { return .Err(invalid_package("Missing attachment.")) }
+        if !part.name.starts_with("attachment-") || part.len > MAX_ATTACHMENT_BYTES || part.len > remaining || !seen.insert(part.name.clone()) {
+            return .Err(invalid_package("Invalid attachment."))
+        }
+        remaining -= part.len
+    }
+    .Ok(())
+}
+
+priv fn transfer_config(move config: hostdb.J) -> hostdb.J {
+    if !config.is_object() { return hostdb.J.object() }
+    for key in ["selectionBinding", "executionEnvironment", "importedFrom"] { config.drop(key) }
+    config
+}
+
+priv fn export_transfer(ctx: ServerContext, body: hostdb.J, now: u64) -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    let (thread, project) = transfer_source(ctx, body)?
+    match source_blocker(thread, project) {
+        "not_chat" => return .Err(hostd_repositories.domain_err(409, "thread_transfer_not_chat", "Only chat threads can move.")),
+        "busy" => return .Err(hostd_repositories.domain_err(409, "thread_transfer_busy", "Thread is currently busy.")),
+        "unsupported_location" => return .Err(hostd_repositories.domain_err(409, "thread_transfer_unsupported_location", "WSL workspaces cannot move.")),
+        _ => (),
+    }
+    let dir = hostd_repositories.ensure_transfer_dir(ctx.root)?
+    let .Some(uid) = oscrypto.uuid() else { return .Err(transfer_error()) }
+    let job_root = std.path.join_in(std.path.host_flavor(), dir, uid)
+    if (try std.sys.Fs.create_dir(job_root)).is_err() { return .Err(transfer_error()) }
+    defer { let _ = try std.sys.Fs.remove_tree(job_root) }
+    let work = std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), job_root, "exports"), uid)
+    if (try std.sys.Fs.make_dir_all(work)).is_err() { return .Err(transfer_error()) }
+    let path = std.path.join_in(std.path.host_flavor(), work, "items.json.gz")
+    let params = hostdb.record([("threadId", body.copy_at("threadId")), ("itemsGzipPath", .string(path))])
+    let database = ctx.db.with_mutex { mut db => db.path.clone() }
+    let .Ok(export) = try hostdb.history.Export.pin(database, params) else { return .Err(transfer_error()) }
+    let .Ok(snapshot) = try export.stage() else { return .Err(transfer_error()) }
+    if snapshot.is_null() { return .Err(hostd_repositories.domain_err(409, "thread_transfer_no_history", "Thread has no settled history.")) }
+    let .Some(items) = hostd_core.read_regular_bounded(path, hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES) else { return .Err(transfer_error()) }
+    let parts: Vec<hostd_repositories.TransferPartInput> = [hostd_repositories.TransferPartInput { name: "items", data: items }]
+    let (git, git_summary) = export_git(ctx, thread, body, uid, mut parts)?
+    let remaining = hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES
+    for part in parts {
+        if part.data.len() > remaining { return .Err(transfer_invalid("Transfer too large.")) }
+        remaining -= part.data.len()
+    }
+    let files = hostdb.J.array()
+    let base = std.path.join_in(std.path.host_flavor(), ctx.root, "attachments")
+    let real_base = hostd_core.canonicalize_path(base)
+    for item in snapshot.array_at("attachmentCandidatePaths") ?? [] {
+        let .Some(src) = item.as_str() else { continue }
+        let .Some(owned) = real_base else { continue }
+        let .Some(real) = hostd_core.canonicalize_path(src) else {
+            if hostd_core.is_contained_path(base, src) { return .Err(transfer_error()) }
+            continue
+        }
+        if !hostd_core.is_contained_path(owned, real) { continue }
+        if files.len() >= MAX_ATTACHMENTS { return .Err(invalid_package("Too many attachments in transfer package.")) }
+        let .Some(data) = hostd_core.read_regular_bounded(real, std.num.min(remaining, MAX_ATTACHMENT_BYTES)) else { return .Err(transfer_error()) }
+        remaining -= data.len()
+        let name = (std.path.file_name_view_in(std.path.host_flavor(), real) ?? "attachment").to_owned()
+        let i = files.len()
+        parts.push(hostd_repositories.TransferPartInput { name: "attachment-$i", data })
+        files.push(hostdb.record([("part", .Str("attachment-$i")), ("sourcePath", item.clone()), ("fileName", .string(name))]))
+    }
+    let title = hostdb.J.object()
+    for key in ["id", "title", "agentKind", "createdAt", "starred", "presentationMode"] { title.set(key, thread.copy_at(key)) }
+    title.set("config", transfer_config(thread.copy_at("config")))
+    title.set_some("workingDirectory", if thread.has("worktreePath") { thread.owned_at("worktreePath") } else { project.copy_at("location").owned_at("path") })
+    let source = hostdb.record([("hostId", .string(ctx.desktop_id)), ("hostLabel", .string(ctx.label)), ("appVersion", .string(ctx.app_version))])
+    let transcript = hostdb.record([("throughItemId", snapshot.copy_at("throughItemId")), ("turns", snapshot.copy_at("turns"))])
+    let header = hostdb.record([("createdAt", .Str(hostd_core.now_iso(now))), ("source", source), ("thread", title),
+        ("transcript", transcript), ("attachments", files.clone()), ("git", git)])
+    let (bytes, package) = hostd_repositories.encode_transfer_package(header, parts)?
+    let target = std.path.join_in(std.path.host_flavor(), dir, "$uid.pct")
+    if (try hostd_core.replace_private_file(target, bytes)).is_err() { return .Err(transfer_error()) }
+    let summary = hostdb.record([("itemCount", snapshot.copy_at("itemCount")), ("turnCount", .unsigned(snapshot.copy_at("turns").len())),
+        ("attachmentCount", .unsigned(files.len())), ("git", git_summary)])
+    let reply = hostdb.record([("kind", .Str("export")), ("transferId", body.copy_at("transferId")), ("summary", summary),
+        ("byteLength", .unsigned(package.byte_length)), ("sha256", .Str(package.sha256))])
+    .Ok(hostdb.record([("path", .Str(target)), ("threadId", body.copy_at("threadId")), ("result", reply)]))
+}
+
+priv fn commit_transfer(ctx: ServerContext, body: hostdb.J, entry: hostdb.J, receipt: hostdb.J, now: u64)
+    -> Result<hostdb.J, hostd_repositories.DomainError>
+    needs { hostdb.Engine, std.sys.Fs, std.sys.Clock, hostd_core.FsNative, hostd_core.SignalNative, oscrypto.Native } {
+    let .Some(tid) = body.owned_at("threadId") else { return .Err(transfer_invalid("threadId is required.")) }
+    let .Some(pid) = body.owned_at("projectId") else { return .Err(transfer_invalid("projectId is required.")) }
+    let total = body.unsigned_at("byteLength") ?? 0
+    if total < 1 || total > hostd_repositories.TRANSFER_PACKAGE_MAX_BYTES { return .Err(transfer_invalid("Invalid byteLength.")) }
+    let sha = std.text.ascii_lower_str(body.text_at("sha256"))
+    if !hostd_core.is_valid_sha256_hex(sha) { return .Err(transfer_invalid("Invalid sha256.")) }
+    if !receipt.is_null() {
+        if !receipt.is_text("sha256", sha) || !receipt.same_at(body, "threadId") ||
+            !receipt.same_at(body, "projectId") || !receipt.same_at(body, "byteLength") { return .Err(transfer_mismatch()) }
+        let replay = receipt.copy_at("result")
+        replay.set("replayed", .Bool(true))
+        return .Ok(replay)
+    }
+    let query = hostdb.record([("id", .string(tid))])
+    let .Ok(source) = domain_db(ctx, "read_transfer_source", query) else { return .Err(transfer_error()) }
+    let existing = source.copy_at("thread")
+    let out = hostdb.record([("kind", .Str("commit")), ("branchRenamed", .Bool(false)), ("replayed", .Bool(false))])
+    if existing.is_object() {
+        let meta = existing.copy_at("forkedFrom").copy_at("transfer")
+        if !meta.same_at(body, "transferId") { return .Err(hostd_repositories.domain_err(409, "thread_already_exists", "Thread already exists.")) }
+        if !existing.is_text("projectId", pid) || !meta.is_text("sha256", sha) || !meta.same_at(body, "byteLength") {
+            return .Err(hostd_repositories.domain_err(409, "thread_transfer_mismatch", "The commit does not match the previous transfer."))
+        }
+        out.set("replayed", .Bool(true))
+        out.set_some("worktreePath", existing.owned_at("worktreePath"))
+        out.set_some("branch", existing.owned_at("worktreeBranch"))
+        out.set("thread", existing)
+        return .Ok(out)
+    }
+    let .Some(path) = entry.owned_at("path") else { return .Err(expired()) }
+    if !entry.is_text("sha256", sha) || entry.unsigned_at("received") != .Some(total) || entry.unsigned_at("total") != .Some(total) {
+        return .Err(hostd_repositories.domain_err(409, "thread_transfer_incomplete", "The upload is incomplete."))
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err(expired()) }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(digest) = oscrypto.sha256_file(fd) else { return .Err(transfer_error()) }
+    if sha != std.enc.hex_str(digest) {
+        return .Err(hostd_repositories.domain_err(400, "thread_transfer_invalid_package", "Package SHA-256 mismatch."))
+    }
+    let .Ok(file) = try hostdb.imports.open_package(path) else { return .Err(transfer_error()) }
+    defer std.sys.Fs.close_quiet(move file)
+    let .Ok(package) = try hostdb.imports.read_layout(file, hostdb.imports.LIMITS) else { return .Err(transfer_invalid("Invalid package.")) }
+    validate_attachments(package)?
+    let header = package.header
+    let moved = hostdb.J.object()
+    let saved: Vec<str> = []
+    let committed = false
+    defer {
+        if !committed { for dest in saved.clone() { let _ = try std.sys.Fs.remove(dest) } }
+    }
+    for item in header.array_at("attachments") ?? [] {
+        let .Ok(part) = try package.part(item.text_at("part")) else { return .Err(transfer_invalid("Missing attachment.")) }
+        let .Some(data) = hostd_core.read_exact_at(fd, part.at, part.len) else { return .Err(transfer_error()) }
+        let .Some(sum) = oscrypto.sha256(data) else { return .Err(transfer_error()) }
+        if std.enc.hex_str(sum) != part.sha256 { return .Err(transfer_invalid("Attachment checksum mismatch.")) }
+        let .Ok(dest) = hostd_media.save_attachment(std.path.join_in(std.path.host_flavor(), ctx.root, "attachments"), tid, item.text_at("fileName"), data) else { return .Err(transfer_error()) }
+        saved.push(dest.clone())
+        moved.set_text(item.text_at("sourcePath"), dest)
+    }
+    let origin = header.copy_at("source")
+    let original = header.copy_at("thread")
+    let transcript = header.copy_at("transcript")
+    let turns = transcript.copy_at("turns")
+    let stamp = hostd_core.now_iso(now)
+    let meta = hostdb.record([("version", .Int(1)), ("transferId", body.copy_at("transferId")), ("sha256", .Str(sha)),
+        ("byteLength", .unsigned(total)), ("sourceHostId", origin.copy_at("hostId")), ("sourceHostLabel", origin.copy_at("hostLabel")),
+        ("targetHostLabel", .string(ctx.label)), ("transferredAt", .string(stamp))])
+    meta.set_some("sourceWorkingDirectory", original.owned_at("workingDirectory"))
+    let agent = body.copy_at("agent")
+    let kind = agent.owned_at("kind") ?? original.text_at("agentKind")
+    if !original.is_text("agentKind", kind) { meta.set("fromAgentKind", original.copy_at("agentKind")) }
+    let forked = hostdb.record([("version", .Int(1)), ("threadId", original.copy_at("id")), ("title", original.copy_at("title")),
+        ("throughItemId", transcript.copy_at("throughItemId")), ("inheritedTurnCount", .unsigned(std.num.max(1u64, turns.len()))),
+        ("contextStrategy", .Str("transcript")), ("transfer", meta)])
+    let config = if agent.has("config") { agent.copy_at("config") } else { original.copy_at("config") }
+    let thread = hostdb.record([("id", .string(tid)), ("projectId", .string(pid)), ("title", original.copy_at("title")),
+        ("agentKind", .Str(kind)), ("config", transfer_config(config)), ("status", .Str("inactive")), ("attention", .Str("none")),
+        ("canResumeWithConfig", .Bool(true)), ("archived", .Bool(false)), ("done", .Bool(false)), ("starred", .Bool(original.is_true("starred"))),
+        ("presentationMode", .Str("gui")), ("threadStatusSource", .Str("server")), ("forkedFrom", forked),
+        ("createdAt", original.copy_at("createdAt")), ("updatedAt", .Str(stamp))])
+    let q = hostdb.record([("id", .string(pid))])
+    let .Ok(project) = domain_db(ctx, "read_project", q) else { return .Err(transfer_error()) }
+    if project.is_null() { return .Err(hostd_repositories.domain_err(404, "project_not_found", "Project not found.")) }
+    if project.copy_at("location").is_text("kind", "wsl") { return .Err(transfer_invalid("WSL workspaces are not supported.")) }
+    let checkout = import_git(ctx, pid, package, fd)?
+    defer {
+        if !committed && checkout.is_object() { rollback_git(ctx, checkout.copy_at("rollback")) }
+    }
+    if checkout.is_object() {
+        thread.set("worktreePath", checkout.copy_at("worktreePath"))
+        thread.set_some("worktreeBranch", checkout.owned_at("branch"))
+        out.set("branchRenamed", checkout.copy_at("branchRenamed"))
+        out.set("worktreePath", checkout.copy_at("worktreePath"))
+        out.set_some("branch", checkout.owned_at("branch"))
+    }
+    let doc = hostdb.record([("thread", thread.clone()), ("turns", turns), ("sortOrder", .Int(0 - now.to_i64())), ("attachmentPaths", moved)])
+    let input = "$path.json"
+    if (try hostd_core.replace_private_text(input, doc.serde())).is_err() { return .Err(transfer_error()) }
+    defer { let _ = try std.sys.Fs.remove(input) }
+    let file_name = std.path.file_name_view_in(std.path.host_flavor(), path) ?? ""
+    let args = hostdb.record([("name", .Str(file_name.to_owned()))])
+    let _ = hostd_repositories.call_owner(ctx.removals, "importTransfer", args)?
+    committed = true
+    if checkout.is_object() {
+        let setup = hostdb.record([("projectId", .string(pid)), ("worktreePath", checkout.copy_at("worktreePath"))])
+        let _ = hostd_repositories.call_owner(ctx.removals, "prepareWorktree", setup)
+    }
+    ctx.bus.with_mutex { mut bus => hostd_repositories.publish_threads_changed(mut bus, [tid], false) }
+    out.set("thread", thread)
+    .Ok(out)
+}

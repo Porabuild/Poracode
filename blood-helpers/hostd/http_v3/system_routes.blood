@@ -16,12 +16,16 @@ priv fn desktop_update_status(ctx: ServerContext) -> hostdb.J {
     hostdb.read_json(raw) ?? .Null
 }
 
-priv fn system_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str) -> hostd_transport.HttpResponse {
+priv fn system_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, body: hostdb.J)
+    -> hostd_transport.HttpResponse needs { std.sys.Clock, hostd_core.SignalNative } {
+    if id == "browser-command" || id == "browser-state" {
+        match hostd_repositories.call_owner(ctx.removals, id, body) {
+            .Ok(v) => return domain_ok(req, hostdb.record([("state", v)])),
+            .Err(e) => { if id == "browser-command" { return domain_err_response(e, req.keep_alive) } },
+        }
+    }
     if id == "browser-state" {
         return hostd_transport.json_response(200, r#"{"state":{"tabs":[],"activeTabId":null}}"#, req.keep_alive)
-    }
-    if id == "browser-command" {
-        return hostd_transport.error_response(503, "supervisor_bridge_not_configured", "The supervisor bridge is not configured.", req.keep_alive)
     }
     if ctx.host_mode == "desktop" && id == "host-update" {
         let status = desktop_update_status(ctx)
@@ -47,7 +51,7 @@ priv fn experiment_refusal(req: hostd_transport.HttpRequest, status: str) -> hos
 }
 
 priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, id: str, move input: hostdb.J,
-    sid: str, now_ms: u64, is_loopback: bool) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native } {
+    sid: str, now_ms: u64, is_loopback: bool) -> hostd_transport.HttpResponse needs { hostdb.Engine, oscrypto.Native, std.sys.Clock, hostd_core.SignalNative } {
     let keep = req.keep_alive
     if id == "experiment-state" {
         return match domain_db(ctx, "experiment_snapshot", hostdb.J.object()) {
@@ -71,16 +75,16 @@ priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, i
         body.set_text("experimentId", eid)
         if body.is_text("kind", "replace") && !body.has("rows") { body.set("rows", .array()) }
     }
-    ctx.db.with_mutex { mut db => {
+    let prepared: Result<(hostd_db.CommandReceipt, hostdb.J, hostdb.J), hostd_transport.HttpResponse> = ctx.db.with_mutex { mut db => {
         let claim = ctx.unsaved_settlements.with_mutex { mut us =>
             hostd_db.claim_command_with_unsaved(mut db, mut us, cmd, req.path, .Some(sid.clone()), body.clone())
         }
-        let receipt = match claim { .Ok(v) => v, .Err(rej) => return reject_response(rej, keep) }
+        let receipt = match claim { .Ok(v) => v, .Err(rej) => return .Err(reject_response(rej, keep)) }
         let baseline = match db.exec_op_code("experiment_snapshot", hostdb.J.object()) {
             .Ok(v) => v.copy_at("revision"),
             .Err(_) => {
                 receipt.fail_tracked(mut db, ctx.unsaved_settlements)
-                return experiment_refusal(req, "state_unavailable")
+                return .Err(experiment_refusal(req, "state_unavailable"))
             },
         }
         let params = hostdb.record([("phase", .Str("preflight")), ("baseline", baseline), ("now", .Str(hostd_core.now_iso(now_ms))), ("command", body)])
@@ -88,18 +92,26 @@ priv fn experiment_route(ctx: ServerContext, req: hostd_transport.HttpRequest, i
             .Ok(v) => v,
             .Err((_, msg)) => {
                 receipt.fail_tracked(mut db, ctx.unsaved_settlements)
-                return hostd_transport.error_response(400, "invalid_request", msg, keep)
+                return .Err(hostd_transport.error_response(400, "invalid_request", msg, keep))
             },
         }
         if !plan.is_text("status", "plan") {
             receipt.fail_tracked(mut db, ctx.unsaved_settlements)
-            return experiment_refusal(req, plan.str_at("status") ?? "experiment_conflict")
+            return .Err(experiment_refusal(req, plan.str_at("status") ?? "experiment_conflict"))
         }
-        // Never apply a destructive plan without confirmation from the runtime owner.
-        if plan.array_at("retiringThreadIds") is .Some(ids) && !ids.is_empty() {
-            receipt.uncertain_tracked(mut db, ctx.unsaved_settlements)
-            return hostd_transport.error_response(409, "candidate_retirement_unconfirmed", "A candidate runtime could not be confirmed retired; nothing was deleted.", keep)
+        .Ok((receipt, params, plan))
+    } }
+    let (receipt, params, plan) = match prepared { .Ok(v) => v, .Err(r) => return r }
+    if plan.array_at("retiringThreadIds") is .Some(ids) {
+        for tid in ids {
+            if !hostd_repositories.confirm_retirement(ctx.removals, tid.as_str() ?? "") {
+                ctx.db.with_mutex { mut db => receipt.uncertain_tracked(mut db, ctx.unsaved_settlements) }
+                return hostd_transport.error_response(409, "candidate_retirement_unconfirmed", "A candidate runtime could not be confirmed retired; nothing was deleted.", keep)
+            }
         }
+    }
+    // The writer rechecks both the revision and the candidate identities.
+    ctx.db.with_mutex { mut db => {
         params.set_text("phase", "apply")
         params.set("proof", plan.copy_at("proof"))
         let result = match db.exec_op_code("experiment_intent", move params) {

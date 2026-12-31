@@ -1,0 +1,94 @@
+namespace hostd_http_v3.providers
+
+priv const UNKNOWN: str = "This transcript is not in the agent's session store."
+priv const CHANGED: str = "This session changed on disk. Refresh the list and try again."
+
+priv fn store_for(kind: str, home: str) -> Result<str, str> {
+    match kind {
+        "codex" => .Ok(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".codex"), "sessions")),
+        "claude" => .Ok(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".claude"), "projects")),
+        "gemini" => .Ok(std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), home, ".gemini"), "tmp")),
+        _ => .Err("This agent does not support importing sessions."),
+    }
+}
+
+priv fn accepted(kind: str, name: str) -> bool {
+    match kind {
+        "codex" => name.starts_with("rollout-") && name.ends_with(".jsonl") && name.len() > 34,
+        "claude" => !name.starts_with("agent-") && name.ends_with(".jsonl"),
+        "gemini" => name.starts_with("session-") && (name.ends_with(".json") || name.ends_with(".jsonl")),
+        _ => false,
+    }
+}
+
+priv fn message(mut out: Vec<(bool, str)>, kind: str, role: str, content: hostdb.J) {
+    if role != "user" && role != "assistant" { return }
+    let text = (content.as_str() ?? "").to_owned()
+    for part in content.as_array() ?? [] {
+        let block = part.text_at("type")
+        if kind == "codex" && block != "input_text" && block != "output_text" { continue }
+        if kind == "claude" && block != "text" { continue }
+        if kind == "gemini" && !text.is_empty() { text.push("\n") }
+        text.push(part.as_str() ?? part.str_at("text") ?? "")
+    }
+    text = text.trim()
+    if text.is_empty() { return }
+    if role == "user" && (text.starts_with("<environment_context>") || text.starts_with("# AGENTS.md instructions")
+        || text.starts_with("<local-command-") || text.starts_with("<command-name>") || text.starts_with("[Request interrupted by user")) { return }
+    if text.len() > 100000 {
+        let chars: u64 = 0
+        let prefix = std.bytes.Bytes.new()
+        for ch in text.chars() {
+            if chars == 100000 { prefix.push_str("\n\n[…]"); break }
+            let _ = prefix.push_scalar(ch.to_u64().to_u32())
+            chars += 1
+        }
+        text = std.bytes.Bytes.into_str_lossy(move prefix)
+    }
+    out.push((role == "user", text))
+}
+
+pub fn transcript(home: str, request: hostdb.J) -> Result<Vec<(bool, str)>, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let kind = request.text_at("agentKind")
+    let path = request.text_at("path")
+    let session = request.text_at("providerSessionId")
+    let store = store_for(kind, home)?
+    if home.is_empty() || !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") || hostd_core.has_parent_segment(path)
+        || !accepted(kind, std.path.file_name_in(std.path.host_flavor(), path) ?? "") { return .Err(UNKNOWN) }
+    let .Some(root) = hostd_core.canonicalize_path(store) else { return .Err(UNKNOWN) }
+    let .Some(real) = hostd_core.canonicalize_path(path) else { return .Err(UNKNOWN) }
+    let name = std.path.file_name_in(std.path.host_flavor(), real) ?? ""
+    if !hostd_core.is_contained_path(root, real) || !accepted(kind, name) { return .Err(UNKNOWN) }
+    let .Some(raw) = hostd_core.read_private_text(real, 67108864) else { return .Err(UNKNOWN) }
+    let out: Vec<(bool, str)> = []
+    if kind == "claude" && name != "$session.jsonl" { return .Err(CHANGED) }
+    let lines: Vec<str> = if name.ends_with(".json") { [raw.clone()] } else { raw.split("\n") }
+    for i in 0..lines.len() {
+        let .Some(doc) = hostdb.read_json(lines[i]) else {
+            if i == 0 { return .Err(CHANGED) }
+            continue
+        }
+        if kind == "codex" {
+            let item = doc.copy_at("payload")
+            if i == 0 && (!doc.is_text("type", "session_meta") || !item.is_text("id", session)) { return .Err(CHANGED) }
+            if doc.is_text("type", "response_item") && item.is_text("type", "message") {
+                message(mut out, kind, item.text_at("role"), item.copy_at("content"))
+            }
+        } else if kind == "claude" {
+            if doc.is_true("isSidechain") || doc.is_true("isMeta") { continue }
+            message(mut out, kind, doc.text_at("type"), doc.copy_at("message").copy_at("content"))
+        } else {
+            let row = if doc.has("$$set") { doc.copy_at("$$set") } else { doc.clone() }
+            if i == 0 && !row.is_text("sessionId", session) { return .Err(CHANGED) }
+            if row.has("$$patch") || row.has("$$rewindTo") { return .Err(CHANGED) }
+            let entries = if row.has("messages") { row.copy_at("messages") } else { hostdb.J.Arr([row]) }
+            for item in entries.as_array() ?? [] {
+                let role = if item.is_text("type", "gemini") { "assistant" } else { item.text_at("type") }
+                message(mut out, kind, role, item.copy_at("content"))
+            }
+        }
+        if out.len() > 200000 { return .Err("Transcript is too large.") }
+    }
+    .Ok(out)
+}

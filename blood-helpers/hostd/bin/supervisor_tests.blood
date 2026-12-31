@@ -81,3 +81,32 @@ test "only native path boundaries imply project containment" {
     assert !inside_project("/repo", "/repo-other")
     assert inside_project("/repo", "/repo\\other") == (std.os.target() is .Windows)
 }
+
+test "unattended reopens change only the two runtime policies" {
+    let saved = hostdb.record([("model", .Str("saved")), ("approvalPolicy", .Str("ask")), ("sandboxMode", .Str("read-only"))])
+    let launch = hostdb.record([("config", saved.clone())])
+    let override = hostdb.record([("model", .Str("different")), ("approvalPolicy", .Str("never")), ("sandboxMode", .Str("yolo"))])
+    let body = hostdb.record([("config", override)])
+    assert structured_config(launch, body, false).same(saved)
+    body.set("unattended", .Bool(true))
+    let config = structured_config(launch, body, false)
+    assert config.is_text("model", "saved") && config.is_text("approvalPolicy", "never") && config.is_text("sandboxMode", "yolo")
+    assert structured_config(launch, body, true).same(saved)
+    assert launch.copy_at("config").same(saved)
+}
+
+test "scheduled PowerShell scripts are data and preserve exit status" {
+    let script = "-leading '€'\r\nexit 42"
+    let command = scheduled_powershell(script)
+    assert command.starts_with(r#"$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true;"#)
+    assert command.contains(std.enc.base64_str(std.bytes.of_str(script), .Standard))
+    assert !command.contains(script) && command.ends_with(r#"exit 1 }; exit $LASTEXITCODE"#)
+}
+
+test "retirement checks exact identities and prefixed scopes and fails closed" {
+    assert retirement_scopes_clear(.strings(["other:t2", "prefix-t1"]), "t1")
+    assert !retirement_scopes_clear(.strings(["t1"]), "t1")
+    assert !retirement_scopes_clear(.strings(["worker:mode:t1"]), "t1")
+    assert !retirement_scopes_clear(.Null, "t1")
+    assert !retirement_scopes_clear(.Arr([.Null]), "t1")
+}
