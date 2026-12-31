@@ -179,6 +179,7 @@ typedef struct {
     LONG BasePriority;
     HANDLE UniqueProcessId;
 } pc_sys_proc_info;
+typedef struct { char pad; pc_sys_proc_info info; } pc_sys_proc_align;
 
 // Fallback when OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) fails with
 // ERROR_ACCESS_DENIED (e.g., PID reused by a protected/elevated process).
@@ -205,7 +206,7 @@ static int pc_query_pid_creation_nt(DWORD pid, uint64_t *out_ticks) {
         size_t offset = 0;
         int found = 0;
         while (offset + sizeof(pc_sys_proc_info) <= written) {
-            if (offset % _Alignof(pc_sys_proc_info) != 0) { free(buf); return -1; }
+            if (offset % offsetof(pc_sys_proc_align, info) != 0) { free(buf); return -1; }
             const pc_sys_proc_info *info = (const pc_sys_proc_info *)(buf + offset);
             if ((DWORD)(uintptr_t)info->UniqueProcessId == pid) {
                 if (info->CreateTime.QuadPart <= 0) { free(buf); return -1; }

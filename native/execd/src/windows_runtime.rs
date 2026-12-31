@@ -14,7 +14,7 @@ use crate::protocol::{
 };
 use crate::recovery::{RecoverySnapshot, SnapshotBinding};
 use crate::stderr_tail::reply_fields;
-use crate::store::{FinalDisposition, Readoption, Store, StoreOpenError};
+use crate::store::{FinalDisposition, Readoption, Record, Store, StoreOpenError};
 use crate::terminal_events::{TerminalOsc, TerminalRules, live_frames};
 use execution::{Controller, Event, EventKind};
 use serde_json::{Value, json};
@@ -1747,7 +1747,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                 generation_id,
                                 lease_id,
                             } => {
-                                let mut reconcile_record: Option<store::Record> = None;
+                                let mut reconcile_record: Option<Record> = None;
                                 {
                                     let _gate = authorization_gate
                                         .lock()
@@ -1938,7 +1938,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                 generation_id,
                                 lease_id,
                             } => {
-                                let mut reconcile_record: Option<store::Record> = None;
+                                let mut reconcile_record: Option<Record> = None;
                                 {
                                     let _gate = authorization_gate
                                         .lock()

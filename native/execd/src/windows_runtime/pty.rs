@@ -1826,7 +1826,7 @@ mod reconciliation_tests {
         );
         unsafe { AssignProcessToJobObject(job.0, HANDLE(job_member.0.as_raw_handle())).unwrap() };
         // Unrelated live process outside the job simulates PID reuse of the dead root.
-        let unrelated = ChildGuard(
+        let mut unrelated = ChildGuard(
             hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
