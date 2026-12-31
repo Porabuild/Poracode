@@ -158,7 +158,7 @@
   "rust": "dd5b4ff2ade83ffb030e078a2fd308d24c26daa48462ae9dbed44fb46a8217f2",
   "blood": "d3347a1d4a850b27840d3f4959fb7614edb6bc3934b0cb625445afd4e85ffd67",
   "source": "ab640b407b2f2ee1761e7725b199da3b1447e9210ebed4dfc06178d5301cfad4",
-  "reference": "4a770cefe0bbce88e6f35a677a5694f5f000a72d1d7aafcd51c438937a001a24",
+  "reference": "b9e7c47495e48e3e8ca052801d2aca80f5a4d65332f0102f8a530c4afd13c371",
   "hostedWindow": false,
   "cases": {
     "hello.bare": 1,
@@ -264,7 +264,7 @@
   },
   "total": 2399,
   "drivers": {
-    "rust": "d1b3689ea38db353316869432776eb3185f5260f6edb58717d1b6c0d954e963e",
+    "rust": "b78542c3141152b9af3ba8ed1376982f23add81cf1a2117021aaaa6127aa5027",
     "blood": "ebb61a361172be9a92fc3ef4344275be71811a9fc53a010ff3e49f0e1cefa9cc",
     "mock": "6ee834e8b42c34246bd813d77ad9ba75e3e52ecee08f6372bae10979e97ccf62"
   },
